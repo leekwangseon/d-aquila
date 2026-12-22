@@ -576,6 +576,18 @@ function renderPartitionHelp() {
   setText("#partitionHelp", parts.join(" · "));
 }
 
+function setNotify(email, on) {
+  const ready = !!submitOptions?.mail_ready;
+  const box = document.querySelector("#notifyFailure");
+  const input = submitForm().elements.notify_email;
+  box.disabled = !ready;
+  box.checked = ready && on;
+  if (email) input.value = email;
+  input.hidden = !box.checked;
+  input.required = box.checked;
+  setText("#notifyHelp", !submitOptions || ready ? (box.checked ? "제한 시간 초과와 메모리 부족도 알려 줍니다. 작업 배열은 많아야 두 번 보냅니다." : "") : "관리자가 설정 화면에서 메일 서버를 등록하면 쓸 수 있습니다.");
+}
+
 function selectedTemplate() {
   return submitOptions?.templates.find((item) => item.id === submitForm().elements.template_id.value) || null;
 }
@@ -640,6 +652,7 @@ async function openSubmitForm(prefill = null, mode = "job") {
   document.querySelector("#accountChoices").innerHTML = submitOptions.accounts.map((item) => `<option value="${escapeHtml(item)}"></option>`).join("");
   document.querySelector("#qosChoices").innerHTML = submitOptions.qos.map((item) => `<option value="${escapeHtml(item)}"></option>`).join("");
   form.elements.workdir.placeholder = submitOptions.home;
+  setNotify(form.elements.notify_email.value || submitOptions.last_email, document.querySelector("#notifyFailure").checked);
   if (mode === "jupyter") fillJupyterForm(prefill?.request || submitOptions.last_jupyter);
   else if (prefill) fillSubmitForm(prefill);
   renderSubmitMode();
@@ -664,6 +677,7 @@ function fillSubmitForm({ request, script }) {
       if (field in request) form.elements[field].value = request[field] ?? "";
     });
     form.dataset.gpuType = request.gpu_type || "";
+    if ("notify_email" in request) setNotify(request.notify_email, !!request.notify_email);
     if (!selectPartition(request.partition)) renderPartitionHelp();
     // An old dependency has usually finished, and would stop the new job from ever starting.
     form.elements.dependency.value = "";
@@ -692,6 +706,7 @@ function submitPayload() {
     workdir: value("workdir"),
     output: value("output"),
     template_id: value("template_id"),
+    notify_email: document.querySelector("#notifyFailure").checked ? value("notify_email") : "",
     script: form.elements.script.value
   };
 }
@@ -850,6 +865,10 @@ document.querySelector("#jobDialog").addEventListener("close", () => {
 document.querySelector("#openSubmit").addEventListener("click", () => openSubmitForm());
 document.querySelector("#openJupyter").addEventListener("click", () => openSubmitForm(null, "jupyter"));
 document.querySelector("#jobForm").addEventListener("submit", sendSubmitForm);
+document.querySelector("#notifyFailure").addEventListener("change", (event) => {
+  setNotify("", event.target.checked);
+  if (event.target.checked) submitForm().elements.notify_email.focus();
+});
 document.querySelector("#jobForm").elements.partition.addEventListener("change", renderPartitionHelp);
 document.querySelector("#jobForm").elements.script.addEventListener("change", moveDirectivesToForm);
 document.querySelector("#jobForm").elements.template_id.addEventListener("change", () => {

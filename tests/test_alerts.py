@@ -1,0 +1,445 @@
+"""Checks of the messages about problems and failed jobs. The mail goes to a small mail server inside the test."""
+
+import email
+import json
+import socketserver
+import sys
+import tempfile
+import threading
+import unittest
+from email.policy import default as mail_policy
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from fastapi import HTTPException  # noqa: E402
+
+from backend import alerts, d_aquila, messages  # noqa: E402
+from backend.alerts import Findings, Problem  # noqa: E402
+
+
+class MailServer(socketserver.ThreadingTCPServer):
+    """Accepts mail like a real server. `refuse` holds addresses it does not want."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self):
+            say = lambda text: self.wfile.write(f"{text}\r\n".encode())  # noqa: E731
+            say("220 test")
+            to = []
+            while line := self.rfile.readline().decode().strip():
+                word = line.split(" ")[0].upper()
+                if word == "EHLO":
+                    say("250-test")
+                    say("250 AUTH PLAIN" if self.server.login else "250 HELP")
+                elif word == "AUTH":
+                    say("535 5.7.8 Username and Password not accepted")
+                elif word == "MAIL":
+                    to = []
+                    say("250 ok")
+                elif word == "RCPT":
+                    address = line[line.index("<") + 1:line.index(">")]
+                    if address in self.server.refuse:
+                        say("550 no such user")
+                    else:
+                        to.append(address)
+                        say("250 ok")
+                elif word == "DATA":
+                    say("354 go")
+                    data = b""
+                    while (part := self.rfile.readline()) != b".\r\n":
+                        data += part
+                    self.server.mails.append((to, email.message_from_bytes(data, policy=mail_policy)))
+                    say("250 ok")
+                elif word == "QUIT":
+                    say("221 bye")
+                    return
+                else:
+                    say("250 ok")
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), self.Handler)
+        self.mails, self.refuse, self.login = [], set(), False
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def settings(self, **more):
+        return {"smtp_host": "127.0.0.1", "smtp_port": self.server_address[1], "smtp_tls": False, "smtp_from": "d-aquila@example.com",
+                "email_recipients": ["ops@example.com"], "enabled_events": list(alerts.PROBLEMS), **more}
+
+
+class WithMailServer(unittest.TestCase):
+    def setUp(self):
+        self.server = MailServer()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    @property
+    def subjects(self):
+        return [mail["Subject"] for _, mail in self.server.mails]
+
+
+class MailTests(WithMailServer):
+    def test_a_mail_arrives_whole(self):
+        messages.send_mail(self.server.settings(), ["a@example.com", "b@example.com"], "장애:\n gpu11 꺼짐", "본문입니다.\n둘째 줄")
+        to, mail = self.server.mails[0]
+        self.assertEqual(to, ["a@example.com", "b@example.com"])
+        self.assertEqual(mail["Subject"], "장애: gpu11 꺼짐")
+        self.assertEqual(mail.get_content().replace("\r\n", "\n"), "본문입니다.\n둘째 줄")
+        self.assertEqual(mail["Auto-Submitted"], "auto-generated")
+
+    def test_a_long_subject_keeps_its_spaces(self):
+        for length in range(1, 60):
+            subject = " ".join(["[D-aquila]", "가" * length, "제한 시간 초과 외 2건 gpu11 꺼짐 저장 공간 91% 사용"])
+            messages.send_mail(self.server.settings(smtp_from="관제 알림 <d-aquila@example.com>"), ["a@example.com"], subject, "t")
+            self.assertEqual(self.subjects[-1], subject)
+        self.assertEqual(str(self.server.mails[-1][1]["From"]), "관제 알림 <d-aquila@example.com>")
+
+    def reason(self, to=("a@example.com",), **more):
+        with self.assertRaises(messages.SendError) as caught:
+            messages.send_mail(self.server.settings(**more), list(to), "s", "t")
+        return str(caught.exception)
+
+    def test_reasons_are_told(self):
+        self.assertIn("TLS를 지원하지 않습니다", self.reason(smtp_tls=True))
+        self.assertIn("찾을 수 없습니다", self.reason(smtp_host="no-such-host.invalid"))
+        self.assertIn("보내는 주소가 올바르지 않습니다", self.reason(smtp_from="nobody"))
+        self.assertIn("메일 주소가 올바르지 않습니다", self.reason(to=["a@example.com\nBcc: b@example.com"]))
+        self.assertIn("로그인이 필요 없는 서버라면", self.reason(smtp_username="me", smtp_password="x"))
+        self.server.login = True
+        self.assertIn("계정이나 비밀번호를 거절", self.reason(smtp_username="me", smtp_password="x"))
+        self.server.refuse = {"a@example.com"}
+        self.assertIn("받는 사람을 거절", self.reason())
+        self.server.shutdown()
+        self.server.server_close()
+        self.assertIn("연결을 받지 않습니다", self.reason())
+
+    def test_a_refused_address_does_not_stop_the_others(self):
+        self.server.refuse = {"gone@example.com"}
+        with self.assertRaises(messages.PartlySent):
+            messages.send_mail(self.server.settings(), ["a@example.com", "gone@example.com"], "s", "t")
+        self.assertEqual(self.server.mails[0][0], ["a@example.com"])
+
+    def test_only_web_addresses_are_posted_to(self):
+        with self.assertRaises(messages.SendError):
+            messages.post("file:///etc/passwd", {})
+
+
+class JudgeTests(unittest.TestCase):
+    def test_nodes(self):
+        states = {"n1": "ALLOCATED", "n2": "DOWN+NOT_RESPONDING", "n3": "IDLE+DRAIN", "n4": "IDLE+POWERED_DOWN", "n5": "DOWN+DRAIN+MAINT", "n6": "DOWN+POWERED_DOWN"}
+        found = alerts.judge_nodes({"name": name, "state": state, "reason": ""} for name, state in states.items())
+        self.assertEqual([item.key for item in found.bad], ["node.down:n2", "node.drain:n3", "node.down:n6"])
+        self.assertEqual(found.good, {"node.down:n1", "node.drain:n1", "node.down:n3", "node.down:n4", "node.drain:n4"})
+
+    def test_targets(self):
+        up, down = {"health": "up"}, {"health": "down", "lastError": "Get \"http://n2:9100\": dial tcp 10.0.0.2:9100: connect: connection refused"}
+        targets = [
+            {"job": "node-exporter", "instance": "10.0.0.1:9100", **up}, {"job": "dcgm-exporter", "instance": "10.0.0.1:9400", **up},
+            {"job": "node-exporter", "instance": "10.0.0.2:9100", **down}, {"job": "dcgm-exporter", "instance": "10.0.0.2:9400", **down},
+            {"job": "node-exporter", "instance": "n3:9100", **down}, {"job": "node-exporter", "instance": "10.0.0.4:9100", "health": "unknown"},
+        ]
+        found = alerts.judge_targets(targets, {"10.0.0.2": "gpu02"}, {"n3"})
+        self.assertEqual([(item.title, item.detail) for item in found.bad],
+                         [("gpu02 수집 중단", "dcgm-exporter, node-exporter 응답 없음 (10.0.0.2:9100: connect: connection refused)")])
+        self.assertEqual(found.good, {"target.down:10.0.0.1"})
+
+    def test_values_between_two_limits_change_nothing(self):
+        heat = alerts.judge_heat({"a": 85, "b": 82, "c": 60})
+        self.assertEqual(([item.place for item in heat.bad], heat.good), (["a"], {"gpu.hot:c"}))
+        disks = alerts.judge_disks({"mountpoint": place, "usage_percent": used, "free_bytes": 5 << 30} for place, used in (("/", 90), ("/home", 89), ("/data", 20)))
+        self.assertEqual(([item.detail for item in disks.bad], disks.good), (["5 GB 남았습니다."], {"disk.full:?", "disk.full:/data"}))
+
+
+NODE = lambda name: Problem("node.down", name, f"{name} 꺼짐", "Slurm 상태 DOWN")  # noqa: E731
+
+
+class WatchTests(WithMailServer):
+    def setUp(self):
+        super().setUp()
+        self.found = Findings()
+        self.options = self.server.settings()
+        self.watcher = self.make()
+
+    def make(self):
+        return alerts.Watcher(self.folder, [alerts.Look(lambda: self.found)], lambda: self.options, lambda: alerts.Writer("Demo"))
+
+    def run_for(self, start, end, bad=(), good=()):
+        self.found = Findings(list(bad), set(good))
+        for now in range(start, end, 30):
+            self.watcher.step(1_000_000 + now)
+
+    def test_one_mail_at_the_start_and_one_at_the_end(self):
+        self.run_for(0, 3000, [NODE("n1")])
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐"])
+        self.run_for(3000, 6000, good={"node.down:n1"})
+        self.assertEqual(self.subjects[1:], ["[D-aquila] 해결: n1 꺼짐"])
+        self.assertIn("50분", self.server.mails[1][1].get_content())
+        self.assertEqual(self.watcher.problems.items, {})
+
+    def test_a_short_break_is_not_told(self):
+        self.run_for(0, 90, [NODE("n1")])
+        self.run_for(90, 600, good={"node.down:n1"})
+        self.assertEqual(self.subjects, [])
+
+    def test_nodes_that_fail_together_share_a_mail(self):
+        self.run_for(0, 60, [NODE("n1")])
+        self.run_for(60, 900, [NODE("n1"), NODE("n2"), NODE("n3")])
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐 외 2건"])
+        self.run_for(900, 1200, [NODE("n3")], {"node.down:n1", "node.down:n2"})
+        self.assertEqual(self.subjects[1:], ["[D-aquila] 해결: n1 꺼짐 외 1건"])
+        self.assertIn("아직 남은 장애가 1건", self.server.mails[1][1].get_content())
+
+    def test_silence_is_not_a_repair(self):
+        self.run_for(0, 300, [NODE("n1")])
+        slurm = Problem("slurm.down", "slurm", "Slurm 응답 없음", "")
+        self.run_for(300, 900, [slurm])
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 장애: Slurm 응답 없음"])
+        self.assertIn("1건도 아직 이어지고", self.server.mails[1][1].get_content())
+
+    def test_a_restart_does_not_tell_twice(self):
+        self.run_for(0, 300, [NODE("n1")])
+        self.watcher = self.make()
+        self.run_for(300, 900, [NODE("n1")])
+        self.assertEqual(len(self.subjects), 1)
+        self.watcher = self.make()
+        self.run_for(900, 1200, good={"node.down:n1"})
+        self.assertEqual(self.subjects[1:], ["[D-aquila] 해결: n1 꺼짐"])
+
+    def test_an_unsteady_node_does_not_flood_the_mailbox(self):
+        for turn in range(12):
+            self.run_for(turn * 600, turn * 600 + 300, [NODE("n1")])
+            self.run_for(turn * 600 + 300, turn * 600 + 600, good={"node.down:n1"})
+        self.assertEqual(len(self.subjects), 3)
+
+    def test_a_failed_mail_is_sent_later(self):
+        self.server.refuse = {"ops@example.com"}
+        self.run_for(0, 300, [NODE("n1")])
+        self.assertFalse(self.watcher.status()["last"]["mail"]["ok"])
+        self.server.refuse = set()
+        self.run_for(300, 900, [NODE("n1")])
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐"])
+        self.assertTrue(self.watcher.status()["last"]["mail"]["ok"])
+
+    def test_a_partly_sent_mail_is_not_repeated(self):
+        self.options["email_recipients"] = ["ops@example.com", "gone@example.com"]
+        self.server.refuse = {"gone@example.com"}
+        self.run_for(0, 3000, [NODE("n1")])
+        self.assertEqual(len(self.subjects), 1)
+        self.assertIn("gone@example.com", self.watcher.status()["last"]["mail"]["detail"])
+
+    def test_kinds_that_are_off_are_not_told(self):
+        self.options["enabled_events"] = ["disk.full"]
+        self.run_for(0, 600, [NODE("n1")])
+        self.assertEqual(self.subjects, [])
+        self.options["enabled_events"] = ["node.down"]
+        self.run_for(600, 900, [NODE("n1")])
+        self.assertEqual(len(self.subjects), 1)
+
+    def test_a_check_that_hangs_is_a_problem_of_its_own(self):
+        gate = threading.Event()
+        look = alerts.Look(lambda: gate.wait() and Findings(good={"disk.full:?"}), alerts.DISKS_SILENT)
+        self.assertEqual([item.title for item in look.take(0.01).bad], ["저장소 응답 없음"])
+        self.assertEqual([item.title for item in look.take(0.01).bad], ["저장소 응답 없음"])
+        gate.set()
+        self.assertEqual(look.take(5).good, {"disk.full:?"})
+
+    def test_a_broken_check_tells_nothing(self):
+        with self.assertLogs(alerts.log):
+            self.assertEqual(alerts.Look(lambda: 1 / 0).take(5), Findings())
+
+
+def row(job, status, base=None, **more):
+    return {"id": job, "base_id": base or job, "status": status, "elapsed": "00:10:00", "nodelist": "n1", **more}
+
+
+class JobTests(WithMailServer):
+    def setUp(self):
+        super().setUp()
+        self.rows, self.past = [], None
+        self.options = self.server.settings()
+        self.watcher = alerts.Watcher(self.folder, [], lambda: self.options, lambda: alerts.Writer("Demo"))
+        self.watcher.job_queue = lambda: self.rows
+        self.watcher.job_history = lambda _job: self.past
+        self.watcher.job_exit = lambda _job: "1:0"
+        self.now = 1_000_000
+
+    def look(self, rows, times=6):
+        self.rows = rows
+        for _ in range(times):
+            self.now += 30
+            self.watcher.step(self.now)
+
+    def add(self, job="7", address="a@example.com"):
+        self.watcher.jobs.add(job, "train", "alice", address)
+
+    def test_a_failed_job(self):
+        self.add()
+        self.look([row("7", "running")])
+        self.assertEqual(self.subjects, [])
+        self.look([row("7", "failed"), row("8", "failed")])
+        self.assertEqual(self.subjects, ["[D-aquila] 작업 실패: train (7)"])
+        self.assertEqual(self.server.mails[0][0], ["a@example.com"])
+        self.assertIn("종료 코드 1", self.server.mails[0][1].get_content())
+        self.assertEqual(self.watcher.jobs.items, {})
+
+    def test_success_and_cancel_are_not_told(self):
+        for status in ("completed", "cancelled"):
+            self.add()
+            self.look([row("7", status)])
+        self.assertEqual((self.subjects, self.watcher.jobs.items), ([], {}))
+
+    def test_a_job_that_slurm_starts_again(self):
+        self.add()
+        self.look([row("7", "node_fail")], 1)
+        self.look([row("7", "pending")])
+        self.look([row("7", "completed")])
+        self.assertEqual(self.subjects, [])
+
+    def test_a_job_array_gives_at_most_two_mails(self):
+        self.add()
+        for count in range(1, 6):
+            self.look([row(f"7_{task}", "timeout", "7") for task in range(count)] + [row("7_[8-9]", "pending", "7")])
+        self.assertEqual(len(self.subjects), 1)
+        self.look([row(f"7_{task}", "timeout", "7") for task in range(5)])
+        self.assertEqual(len(self.subjects), 2)
+        self.assertIn("7_4 제한 시간 초과", self.server.mails[1][1].get_content())
+        self.assertNotIn("7_0 ", self.server.mails[1][1].get_content())
+
+    def test_jobs_that_fail_together_share_a_mail(self):
+        for job in ("7", "9", "10"):
+            self.add(job)
+        self.look([row(job, "out_of_memory") for job in ("7", "9", "10")])
+        self.assertEqual(self.subjects, ["[D-aquila] 작업 3개 실패: train 외"])
+
+    def test_slurm_forgot_the_job(self):
+        self.add()
+        self.past = [row("7", "timeout", exit_code="0:15")]
+        self.look([])
+        self.assertEqual(self.subjects, ["[D-aquila] 제한 시간 초과: train (7)"])
+        self.add()
+        self.past = None
+        self.look([])
+        self.assertEqual(self.subjects[1:], ["[D-aquila] 작업 결과 확인 필요: train (7)"])
+
+    def test_a_failed_job_that_slurm_forgets_at_once(self):
+        self.add()
+        self.look([row("7", "failed")], 1)
+        self.look([], 1)
+        self.assertEqual(self.subjects, ["[D-aquila] 작업 실패: train (7)"])
+
+    def test_slurm_is_away(self):
+        self.add()
+        self.watcher.job_queue = mock.Mock(side_effect=HTTPException(status_code=502, detail="gone"))
+        self.look([], 20)
+        self.assertEqual(self.subjects, [])
+        self.assertIn("7", self.watcher.jobs.items)
+
+    def test_watched_jobs_survive_a_restart(self):
+        self.add()
+        self.assertIn("7", alerts.JobBook(self.folder / "job-alerts.json").items)
+
+
+class SettingsTests(WithMailServer):
+    def setUp(self):
+        super().setUp()
+        patches = [
+            mock.patch.object(d_aquila, "RUNTIME_CONFIG", {**d_aquila.RUNTIME_CONFIG, "alert_channels": self.server.settings(smtp_username="me", smtp_password="kept")}),
+            mock.patch.object(d_aquila, "session_user", return_value="root"),
+            mock.patch.object(d_aquila, "require_permission"),
+            mock.patch.object(d_aquila, "has_permission", return_value=True),
+            mock.patch.object(d_aquila, "save_runtime_config"),
+            mock.patch.object(d_aquila, "audit"),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def form(self, **more):
+        fields = {key: value for key, value in self.server.settings(**more).items()}
+        return d_aquila.AlertChannelsRequest(**fields)
+
+    def test_the_password_is_kept_but_never_shown(self):
+        shown = d_aquila.set_alert_channels(self.form(smtp_username="me"), "t")
+        self.assertNotIn("kept", json.dumps(shown))
+        self.assertTrue(shown["alert_channels"]["smtp_password_set"])
+        self.assertEqual(d_aquila.RUNTIME_CONFIG["alert_channels"]["smtp_password"], "kept")
+        d_aquila.set_alert_channels(self.form(smtp_username=""), "t")
+        self.assertEqual(d_aquila.RUNTIME_CONFIG["alert_channels"]["smtp_password"], "")
+
+    def test_a_test_tells_the_truth(self):
+        self.assertEqual(d_aquila.test_alert_channels(self.form(), "t")["results"][0]["ok"], True)
+        self.assertEqual(self.subjects, ["[D-aquila] 시험 알림"])
+        answer = d_aquila.test_alert_channels(self.form(smtp_tls=True), "t")
+        self.assertFalse(answer["sent"])
+        self.assertIn("TLS", answer["results"][0]["detail"])
+        with self.assertRaises(HTTPException):
+            d_aquila.test_alert_channels(self.form(email_recipients=[]), "t")
+
+    def test_old_settings_learn_the_new_kinds(self):
+        old = {"enabled_events": ["job.submit", "node.down", "target.down"], "smtp_host": "h"}
+        self.assertEqual(set(d_aquila.complete_alert_channels(old)["enabled_events"]), {"job.submit", *alerts.PROBLEMS})
+        chosen = d_aquila.complete_alert_channels({**old, "known_problems": list(alerts.PROBLEMS)})
+        self.assertEqual(chosen["enabled_events"], old["enabled_events"])
+        self.assertEqual(d_aquila.complete_alert_channels({**old, "enabled_events": ["job.submit"]})["enabled_events"], ["job.submit"])
+        unused = d_aquila.complete_alert_channels({**old, "smtp_host": ""})
+        self.assertEqual(set(unused["enabled_events"]), {"approval.request", *alerts.PROBLEMS})
+
+    def test_events_are_put_into_words(self):
+        d_aquila.send_event("approval.request", {"template_name": "GPU", "requester": "alice", "status": "pending", "parameters": {"script": "secret"}}, self.server.settings())
+        text = self.server.mails[0][1].get_content()
+        self.assertEqual(self.subjects, ["[D-aquila] 승인 요청: GPU"])
+        self.assertIn("요청한 사람: alice", text)
+        self.assertNotIn("secret", text)
+
+    def test_a_failure_mail_needs_an_address_and_a_server(self):
+        d_aquila.check_notify_email("")
+        d_aquila.check_notify_email("a@example.com")
+        with self.assertRaises(HTTPException):
+            d_aquila.check_notify_email("not an address")
+        d_aquila.RUNTIME_CONFIG["alert_channels"]["smtp_host"] = ""
+        with self.assertRaises(HTTPException):
+            d_aquila.check_notify_email("a@example.com")
+
+
+class LookTests(unittest.TestCase):
+    """What the server asks Slurm and Prometheus."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        watcher = alerts.Watcher(Path(folder.name), [], dict, lambda: alerts.Writer("Demo"))
+        for name, value in (("WATCHER", watcher), ("IS_WINDOWS", False)):
+            patch = mock.patch.object(d_aquila, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.gone = HTTPException(status_code=503, detail="gone")
+
+    def look(self, nodes, prometheus):
+        with mock.patch.object(d_aquila, "slurm_node_rows", side_effect=nodes), mock.patch.object(d_aquila, "prometheus", side_effect=prometheus), \
+                mock.patch.object(d_aquila, "read_nvidia_smi", return_value={"summary": {"count": 0}}):
+            return d_aquila.look_at_cluster()
+
+    def test_a_server_without_slurm_and_prometheus_has_no_problem(self):
+        self.assertEqual(self.look(self.gone, self.gone).bad, [])
+
+    def test_what_worked_before_and_stopped_is_a_problem(self):
+        node = {"name": "n1", "hostname": "n1", "addr": "10.0.0.1", "state": "DOWN*", "reason": ""}
+
+        def answer(path, params=None):
+            if path.endswith("targets"):
+                return {"activeTargets": [{"labels": {"job": "node", "instance": "10.0.0.1:9100"}, "health": "down"}]}
+            return {"result": [{"metric": {"instance": "10.0.0.2:9400", "Hostname": "n2"}, "value": [0, "91"]}] if "TEMP" in params["query"] else []}
+
+        found = self.look([[node]], answer)
+        self.assertEqual([item.title for item in found.bad], ["n1 꺼짐", "n2 GPU 91°C"])
+        self.assertEqual([item.title for item in self.look(self.gone, self.gone).bad], ["Slurm 응답 없음", "Prometheus 응답 없음"])
+
+
+if __name__ == "__main__":
+    unittest.main()

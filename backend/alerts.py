@@ -1,0 +1,618 @@
+"""Watches the cluster in the background and tells people when something breaks and when it works again.
+
+One problem gives one message when it starts and one when it ends. Problems that start together
+share a message, and one that is gone again after a moment is never sent.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import threading
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from backend import messages
+
+
+log = logging.getLogger("uvicorn.error")
+
+INTERVAL = 30
+# A problem must last this long before it is told, and be gone this long before its end is told.
+START_AFTER = 120
+# Slurm needs up to five minutes to call a node down. Its exporters stop at once, and would get a message of their own.
+START_AFTER_KIND = {"target.down": 330}
+END_AFTER = 120
+# A problem that comes back within an hour is unsteady. Its end is told only after a longer quiet time.
+UNSTEADY_WITHIN = 3600
+END_AFTER_UNSTEADY = 1800
+# How long the first problem waits for others that have just begun, to share one message.
+SHARE_WAIT = 60
+# After this time without any answer about it, a problem is dropped. The node was probably removed.
+FORGET_AFTER = 86400
+RETRY_AFTER = (60, 120, 300, 900, 1800)
+
+HOT, COOL = 85, 80
+FULL, ROOMY = 90, 88
+
+PROBLEMS = {
+    "node.down": "노드 꺼짐",
+    "node.drain": "노드 점검 상태",
+    "slurm.down": "Slurm 응답 없음",
+    "gpu.hot": f"GPU {HOT}°C 이상",
+    "disk.full": f"저장 공간 {FULL}% 이상",
+    "target.down": "수집 프로그램 중단",
+}
+EVENTS = {
+    **PROBLEMS,
+    "approval.request": "승인 요청",
+    "approval.decision": "승인 결과",
+    "approval.auto_submit": "승인 후 자동 제출",
+    "job.submit": "작업 제출",
+    "job.cancel": "작업 취소",
+}
+
+
+@dataclass
+class Problem:
+    kind: str
+    place: str
+    title: str
+    detail: str = ""
+
+    @property
+    def key(self) -> str:
+        return f"{self.kind}:{self.place}"
+
+
+@dataclass
+class Findings:
+    """What one look at the cluster showed. Whatever is in neither list is not known right now."""
+
+    bad: list[Problem] = field(default_factory=list)
+    good: set[str] = field(default_factory=set)
+
+    def add(self, other: Findings) -> None:
+        self.bad += other.bad
+        self.good |= other.good
+
+
+# ---------------------------------------------------------------------------
+# What counts as a problem
+# ---------------------------------------------------------------------------
+
+
+def node_condition(state: str) -> str:
+    """Sort a Slurm node state the same way as the screens do."""
+    # A node that Slurm switched off to save power is resting, not broken.
+    state = re.sub(r"power(ed|ing)?_down", "", state.lower())
+    if "down" in state or "not_responding" in state or state.endswith("*"):
+        return "down"
+    if "drain" in state or "fail" in state:
+        return "warn"
+    return "busy" if state.startswith(("alloc", "mix", "comp")) else "idle"
+
+
+def judge_nodes(rows: Iterable[dict[str, Any]]) -> Findings:
+    found = Findings()
+    for row in rows:
+        name, state = row["name"], str(row["state"])
+        down, drain = f"node.down:{name}", f"node.drain:{name}"
+        if "MAINT" in state.upper() or "REBOOT_ISSUED" in state.upper():
+            continue  # Planned work. What was wrong before stays as it was.
+        condition = node_condition(state)
+        reason = str(row.get("reason") or "").replace("_", " ")
+        detail = f"Slurm 상태 {state}" + (f", 사유: {reason}" if reason and reason != "(null)" else "")
+        if condition == "down":
+            found.bad.append(Problem("node.down", name, f"{name} 꺼짐", detail))
+        elif condition == "warn":
+            found.bad.append(Problem("node.drain", name, f"{name} 점검 상태", detail))
+            found.good.add(down)
+        else:
+            found.good |= {down, drain}
+    return found
+
+
+def host_of(instance: str) -> str:
+    return re.sub(r":\d+$", "", str(instance)).strip("[]")
+
+
+def judge_targets(targets: Iterable[dict[str, Any]], names: dict[str, str], silent: set[str]) -> Findings:
+    """Look at the exporters. `silent` holds nodes that are down or in maintenance: theirs are expected to stop."""
+    found = Findings()
+    hosts: dict[str, list[dict[str, Any]]] = {}
+    for target in targets:
+        hosts.setdefault(host_of(target.get("instance") or ""), []).append(target)
+    for host, items in hosts.items():
+        name = names.get(host) or host
+        stopped = [item for item in items if item.get("health") == "down"]
+        if not stopped:
+            if all(item.get("health") == "up" for item in items):
+                found.good.add(f"target.down:{host}")
+            continue
+        if {name.split(".")[0], host} & silent:
+            continue
+        jobs = ", ".join(sorted({str(item.get("job") or "exporter") for item in stopped}))
+        why = re.sub(r"^.*(?:dial tcp|lookup) ", "", str(stopped[0].get("lastError") or ""))[:160]
+        found.bad.append(Problem("target.down", host, f"{name} 수집 중단", f"{jobs} 응답 없음" + (f" ({why})" if why else "")))
+    return found
+
+
+def judge_heat(readings: dict[str, float]) -> Findings:
+    found = Findings()
+    for name, celsius in readings.items():
+        if celsius >= HOT:
+            found.bad.append(Problem("gpu.hot", name, f"{name} GPU {celsius:.0f}°C", f"{HOT}°C를 넘었습니다. 냉각과 팬을 확인하세요."))
+        elif celsius < COOL:
+            found.good.add(f"gpu.hot:{name}")
+    return found
+
+
+def size_text(size: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024:
+            return f"{size:.0f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TB"
+
+
+def judge_disks(disks: Iterable[dict[str, Any]]) -> Findings:
+    found = Findings(good={"disk.full:?"})
+    for disk in disks:
+        place, used = disk["mountpoint"], float(disk["usage_percent"])
+        if used >= FULL:
+            found.bad.append(Problem("disk.full", place, f"{place} 저장 공간 {used:.0f}% 사용", f"{size_text(disk['free_bytes'])} 남았습니다."))
+        elif used < ROOMY:
+            found.good.add(f"disk.full:{place}")
+    return found
+
+
+DISKS_SILENT = Problem("disk.full", "?", "저장소 응답 없음", "연결된 저장소(NFS 등)가 응답하지 않아 남은 공간을 확인하지 못하고 있습니다.")
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+
+def _load(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        json.dump(data, stream, ensure_ascii=False)
+    os.replace(temporary, path)
+
+
+def server_zone(root: str = "") -> ZoneInfo | None:
+    """Return the time zone of the server. A container has its own, usually UTC."""
+    try:
+        name = os.readlink(f"{root}/etc/localtime").split("zoneinfo/", 1)[1]
+        with open(f"{root}/usr/share/zoneinfo/{name}", "rb") as stream:
+            return ZoneInfo.from_file(stream, key=name)
+    except (OSError, IndexError, ValueError):
+        pass
+    try:
+        with open(f"{root}/etc/localtime", "rb") as stream:
+            return ZoneInfo.from_file(stream)
+    except (OSError, ValueError):
+        return None
+
+
+def span_text(seconds: float) -> str:
+    minutes = max(int(seconds // 60), 1)
+    days, minutes = divmod(minutes, 1440)
+    hours, minutes = divmod(minutes, 60)
+    parts = [f"{days}일" if days else "", f"{hours}시간" if hours else "", f"{minutes}분" if minutes and not days else ""]
+    return " ".join(part for part in parts if part)
+
+
+class Retry:
+    """Decides when to try again after a failure, and keeps the outcome for the settings screen."""
+
+    def __init__(self) -> None:
+        self._waits: dict[str, tuple[int, float]] = {}
+        self.last: dict[str, dict[str, Any]] = {}
+
+    def record(self, name: str, now: float, error: str = "") -> None:
+        self.last[name] = {"time": now, "ok": not error, "detail": error}
+
+    def ready(self, name: str, now: float) -> bool:
+        return now >= self._waits.get(name, (0, 0.0))[1]
+
+    def note(self, name: str, now: float, error: str = "") -> None:
+        self.record(name, now, error)
+        if not error:
+            self._waits.pop(name, None)
+            return
+        count = self._waits.get(name, (0, 0.0))[0]
+        self._waits[name] = (count + 1, now + RETRY_AFTER[min(count, len(RETRY_AFTER) - 1)])
+        if not count:
+            log.warning("Could not send a message (%s): %s", name, error)
+
+    def forget_waits(self) -> None:
+        self._waits.clear()
+
+
+# ---------------------------------------------------------------------------
+# Problems of the cluster
+# ---------------------------------------------------------------------------
+
+
+class ProblemBook:
+    """Remembers every problem from its first sign until people were told that it is over."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        data = _load(path)
+        # Signs from before a restart are too old to count on. Real problems show again.
+        self.items: dict[str, dict[str, Any]] = {key: item for key, item in (data.get("problems") or {}).items() if item.get("opened")}
+        self.seen: set[str] = set(data.get("seen") or [])
+        self._ended: dict[str, float] = {}
+        self._saved = ""
+
+    def save(self) -> None:
+        data = {"problems": self.items, "seen": sorted(self.seen)}
+        text = json.dumps(data)
+        if text != self._saved:
+            _save(self.path, data)
+            self._saved = text
+
+    def update(self, found: Findings, now: float) -> None:
+        for problem in found.bad:
+            item = self.items.setdefault(problem.key, {"kind": problem.kind, "since": now, "opened": None, "told": []})
+            item.update(title=problem.title, detail=problem.detail, seen=now, ended=None, closed=None)
+            if not item["opened"] and now - item["since"] >= START_AFTER_KIND.get(problem.kind, START_AFTER):
+                item["opened"] = now
+                item["unsteady"] = now - self._ended.get(problem.key, 0) < UNSTEADY_WITHIN
+        bad = {problem.key for problem in found.bad}
+        for key, item in list(self.items.items()):
+            if key in bad:
+                continue
+            if key not in found.good:
+                if now - item["seen"] > FORGET_AFTER:
+                    del self.items[key]
+            elif not item["opened"]:
+                del self.items[key]
+            else:
+                item["seen"] = now
+                item["ended"] = item.get("ended") or now
+                if not item.get("closed") and now - item["ended"] >= (END_AFTER_UNSTEADY if item.get("unsteady") else END_AFTER):
+                    item["closed"] = now
+                    self._ended[key] = now
+
+    def news(self, channel: str, kinds: Iterable[str], now: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Return the problems whose start, and those whose end, should be told through this channel now."""
+        items = self.items.values()
+        started = [item for item in items if item["opened"] and not item.get("closed") and channel not in item["told"] and item["kind"] in kinds]
+        if started and any(not item["opened"] for item in items) and now - min(item["opened"] for item in started) < SHARE_WAIT:
+            started = []
+        ended = [item for item in items if item.get("closed") and channel in item["told"]]
+        if ended and any(item.get("ended") and not item.get("closed") for item in items) and now - min(item["closed"] for item in ended) < SHARE_WAIT:
+            ended = []
+        return started, ended
+
+    def clean(self, channels: Iterable[str]) -> None:
+        """Drop problems that are over once nobody is left to be told."""
+        in_use = set(channels)
+        for key, item in list(self.items.items()):
+            if item.get("closed") and not in_use & set(item["told"]):
+                del self.items[key]
+
+    def open_problems(self) -> list[dict[str, Any]]:
+        rows = [item for item in self.items.values() if item["opened"] and not item.get("closed")]
+        return [{"kind": item["kind"], "title": item["title"], "detail": item["detail"], "since": item["since"]} for item in sorted(rows, key=lambda item: item["since"])]
+
+
+def _several(items: list[dict[str, Any]]) -> str:
+    return items[0]["title"] + (f" 외 {len(items) - 1}건" if len(items) > 1 else "")
+
+
+class Writer:
+    """Puts the messages into words."""
+
+    def __init__(self, place: str, zone: ZoneInfo | None = None) -> None:
+        self.place = place
+        self.zone = zone
+
+    def when(self, seconds: float) -> str:
+        return datetime.fromtimestamp(seconds, self.zone).strftime("%Y-%m-%d %H:%M")
+
+    def started(self, items: list[dict[str, Any]], others: int) -> tuple[str, str]:
+        lines = [f"{self.place}에서 장애 {len(items)}건이 시작됐습니다.", ""]
+        for item in items:
+            lines += [f"- {item['title']}", f"  {item['detail']}", f"  시작: {self.when(item['since'])}", ""]
+        if others:
+            lines += [f"전에 알려 드린 장애 {others}건도 아직 이어지고 있습니다.", ""]
+        lines += ["해결되면 한 번 더 알려 드립니다.", self.footer()]
+        return f"장애: {_several(items)}", "\n".join(lines)
+
+    def ended(self, items: list[dict[str, Any]], others: int) -> tuple[str, str]:
+        lines = [f"{self.place}에서 장애 {len(items)}건이 해결됐습니다.", ""]
+        for item in items:
+            lines += [f"- {item['title']}", f"  {self.when(item['since'])}부터 {self.when(item['ended'])}까지, {span_text(item['ended'] - item['since'])}", ""]
+        lines += [f"아직 남은 장애가 {others}건 있습니다." if others else "지금 남은 장애는 없습니다.", self.footer()]
+        return f"해결: {_several(items)}", "\n".join(lines)
+
+    def footer(self) -> str:
+        return f"\n{self.place}의 D-aquila가 보냈습니다. 설정 화면의 장애 알림에서 받을 내용을 바꿀 수 있습니다."
+
+    def jobs(self, items: list[dict[str, Any]]) -> tuple[str, str]:
+        lines: list[str] = []
+        for item in items:
+            lines += [f"{item['name']} (작업 {item['id']})"]
+            if item.get("lost"):
+                lines += ["  끝났지만 Slurm에 기록이 없어 성공했는지 확인하지 못했습니다. 출력 파일을 확인하세요."]
+            news = item["news"]
+            for task in news[:20]:
+                name = f"{task['id']} " if task["id"] != item["id"] else ""
+                more = [f"실행 시간 {task['elapsed']}" if task.get("elapsed") else "", f"노드 {task['nodelist']}" if task.get("nodelist") else "", exit_text(task.get("exit_code") or "")]
+                lines += [f"  {name}{FAILURES[task['status']]}" + "".join(f", {part}" for part in more if part)]
+            if len(news) > 20:
+                lines += [f"  그 밖에 {len(news) - 20}개"]
+            if len(news) == 1 and news[0]["status"] in ADVICE:
+                lines += [f"  {ADVICE[news[0]['status']]}"]
+            if item.get("running"):
+                lines += ["  작업 배열의 나머지는 아직 실행 중입니다. 더 실패하면 모두 끝난 뒤에 한 번 더 알려 드립니다."]
+            lines += [""]
+        lines += [f"{self.place}의 D-aquila에서 작업을 제출할 때 실패 알림을 켜서 보내 드렸습니다."]
+        first = items[0]
+        status = first["news"][0]["status"] if first["news"] else ""
+        what = "작업 결과 확인 필요" if first.get("lost") else "작업 실패" if status == "failed" else FAILURES[status]
+        subject = f"작업 {len(items)}개 실패: {first['name']} 외" if len(items) > 1 else f"{what}: {first['name']} ({first['id']})"
+        return subject, "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Failed jobs, for the people who asked when they submitted
+# ---------------------------------------------------------------------------
+
+
+FAILURES = {
+    "failed": "실패",
+    "timeout": "제한 시간 초과",
+    "out_of_memory": "메모리 부족",
+    "node_fail": "노드 장애",
+    "boot_fail": "노드 시작 실패",
+    "deadline": "마감 시각 초과",
+    "preempted": "다른 작업에 밀려 중단",
+}
+ADVICE = {
+    "failed": "출력 파일의 마지막 부분에서 이유를 확인하세요.",
+    "timeout": "제한 시간을 늘리거나 중간 저장을 넣어 다시 제출하세요.",
+    "out_of_memory": "메모리를 늘려 다시 제출하세요.",
+    "node_fail": "스크립트가 아니라 계산 노드의 문제입니다. 다시 제출하세요.",
+}
+OVER = {*FAILURES, "cancelled", "completed", "revoked"}
+
+
+def exit_text(code: str) -> str:
+    match = re.fullmatch(r"(\d+):(\d+)", code)
+    if not match or code == "0:0":
+        return ""
+    return f"종료 신호 {match[2]}" if match[2] != "0" else f"종료 코드 {match[1]}"
+
+
+class JobBook:
+    """The jobs whose owners want a mail when they fail."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.items: dict[str, dict[str, Any]] = _load(path).get("jobs") or {}
+        self._lock = threading.Lock()
+
+    def add(self, job_id: str, name: str, user: str, email: str) -> None:
+        with self._lock:
+            self.items[job_id] = {"id": job_id, "name": name, "user": user, "email": email, "quiet": 0, "failed": {}, "told": [], "ended": None}
+            _save(self.path, {"jobs": self.items})
+
+    def save(self) -> None:
+        with self._lock:
+            _save(self.path, {"jobs": self.items})
+
+    def update(self, queue: Callable[[], list[dict[str, Any]]], finished: Callable[[str], list[dict[str, Any]] | None], now: float) -> None:
+        """Look at the watched jobs. `finished` asks accounting, which not every cluster has; then it gives None."""
+        items = [item for item in list(self.items.values()) if not item["ended"]]
+        if not items:
+            return
+        rows: dict[str, list[dict[str, Any]]] = {}
+        for row in queue():
+            rows.setdefault(row["base_id"], []).append(row)
+        for item in items:
+            mine = rows.get(item["id"], [])
+            for row in mine:
+                if row["status"] in FAILURES:
+                    self._failed(item, row)
+                else:
+                    item["failed"].pop(row["id"], None)  # Slurm runs it again.
+            item["running"] = any(row["status"] not in OVER for row in mine)
+            item["quiet"] = 0 if item["running"] else item["quiet"] + 1
+            # Two looks, since a job that Slurm starts again shows as failed for a moment. More if nothing was seen of its end.
+            if item["quiet"] < (2 if mine or item["failed"] else 4):
+                continue
+            if not mine or any("_" in row["id"] for row in mine):
+                known = finished(item["id"])
+                for row in known or []:
+                    if row["status"] in FAILURES:
+                        self._failed(item, row)
+                item["lost"] = not known and not mine and not item["failed"]
+            item["ended"] = now
+
+    @staticmethod
+    def _failed(item: dict[str, Any], row: dict[str, Any]) -> None:
+        kept = item["failed"].setdefault(row["id"], {"looks": 0})
+        kept.update({key: row.get(key) or "" for key in ("id", "status", "elapsed", "nodelist", "exit_code")}, looks=kept["looks"] + 1)
+
+    def news(self) -> dict[str, list[dict[str, Any]]]:
+        """Return what to tell, by address. A job array gives a message at its first failure and one at its end."""
+        found: dict[str, list[dict[str, Any]]] = {}
+        for item in list(self.items.values()):
+            tasks = [task for key, task in item["failed"].items() if key not in item["told"] and (item["ended"] or task["looks"] >= 2)]
+            if (tasks and (item["ended"] or not item["told"])) or item.get("lost"):
+                tasks.sort(key=lambda task: [int(part) for part in re.findall(r"\d+", task["id"])])
+                found.setdefault(item["email"], []).append({**item, "news": tasks})
+        return found
+
+    def told(self, items: list[dict[str, Any]]) -> None:
+        for told in items:
+            item = self.items.get(told["id"])
+            if item:
+                item["told"] += [task["id"] for task in told["news"]]
+                item["lost"] = False
+
+    def clean(self, now: float) -> None:
+        with self._lock:
+            for key, item in list(self.items.items()):
+                waiting = item.get("lost") or set(item["failed"]) - set(item["told"])
+                if item["ended"] and (not waiting or now - item["ended"] > FORGET_AFTER):
+                    del self.items[key]
+
+
+# ---------------------------------------------------------------------------
+# The background work
+# ---------------------------------------------------------------------------
+
+
+class Look:
+    """Runs one check in a thread of its own, because a dead network disk can hold a program forever."""
+
+    def __init__(self, check: Callable[[], Findings], stuck: Problem | None = None) -> None:
+        self.check = check
+        self.stuck = stuck
+        self._thread: threading.Thread | None = None
+        self._result: Findings | None = None
+
+    def _work(self) -> None:
+        try:
+            self._result = self.check()
+        except Exception:  # noqa: BLE001 - one failed look must not stop the watching.
+            log.exception("Could not check the cluster for problems")
+            self._result = Findings()
+
+    def take(self, wait: float) -> Findings:
+        if self._thread is None:
+            self._result = None
+            self._thread = threading.Thread(target=self._work, name="alert-check", daemon=True)
+            self._thread.start()
+        self._thread.join(wait)
+        if self._thread.is_alive():
+            return Findings(bad=[self.stuck] if self.stuck else [])
+        self._thread = None
+        return self._result or Findings()
+
+
+class Watcher:
+    def __init__(self, folder: Path, looks: list[Look], settings: Callable[[], dict[str, Any]], writer: Callable[[], Writer]) -> None:
+        self.problems = ProblemBook(folder / "alerts.json")
+        self.jobs = JobBook(folder / "job-alerts.json")
+        self.looks = looks
+        self.settings = settings
+        self.writer = writer
+        self.retry = Retry()
+        self.job_queue: Callable[[], list[dict[str, Any]]] | None = None
+        self.job_history: Callable[[str], list[dict[str, Any]] | None] = lambda _job: None
+        self.job_exit: Callable[[str], str] = lambda _job: ""
+
+    def step(self, now: float | None = None, wait: float = 20) -> None:
+        now = time.time() if now is None else now
+        found = Findings()
+        for look in self.looks:
+            found.add(look.take(wait))
+        self.problems.update(found, now)
+        self.tell_problems(now)
+        self.problems.save()
+        if self.jobs.items and self.job_queue:
+            try:
+                self.jobs.update(self.job_queue, self.job_history, now)
+            except Exception as exc:  # noqa: BLE001 - Slurm may be away for a while.
+                log.debug("Could not look at the watched jobs: %s", exc)
+            self.tell_jobs(now)
+            self.jobs.clean(now)
+            self.jobs.save()
+
+    def tell_problems(self, now: float) -> None:
+        settings, writer = self.settings(), self.writer()
+        channels = messages.channels_in_use(settings)
+        for channel in channels:
+            started, ended = self.problems.news(channel, settings.get("enabled_events") or [], now)
+            if not (started or ended) or not self.retry.ready(channel, now):
+                continue
+            going_on = sum(1 for item in self.problems.items.values() if item["opened"] and not item.get("closed") and channel in item["told"])
+            if started:
+                subject, text = writer.started(started, going_on)
+                if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.started", {"problems": self._payload(started)})):
+                    for item in started:
+                        item["told"].append(channel)
+            if ended and self.retry.ready(channel, now):
+                subject, text = writer.ended(ended, going_on + len(started))
+                if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.ended", {"problems": self._payload(ended)})):
+                    for item in ended:
+                        item["told"].remove(channel)
+        self.problems.clean(channels)
+
+    def _send(self, name: str, now: float, action: Callable[[], None]) -> bool:
+        try:
+            action()
+        except messages.PartlySent as exc:
+            self.retry.record(name, now, str(exc))
+        except messages.SendError as exc:
+            self.retry.note(name, now, str(exc))
+            return False
+        else:
+            self.retry.note(name, now)
+        return True
+
+    @staticmethod
+    def _payload(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [{key: item.get(key) for key in ("kind", "title", "detail", "since", "ended")} for item in items]
+
+    def tell_jobs(self, now: float) -> None:
+        settings = self.settings()
+        if not messages.mail_ready(settings):
+            return
+        for address, items in self.jobs.news().items():
+            if not self.retry.ready(address, now):
+                continue
+            for item in items:
+                for task in item["news"][:20]:
+                    if task["status"] == "failed" and not task["exit_code"]:
+                        task["exit_code"] = self.job_exit(task["id"])
+            subject, text = self.writer().jobs(items)
+            if self._send(address, now, lambda: messages.send_mail(settings, [address], f"[D-aquila] {subject}", text)):
+                self.jobs.told(items)
+        # Nobody needs to see who gets mail about jobs.
+        for address in [name for name in self.retry.last if name not in messages.CHANNELS]:
+            del self.retry.last[address]
+
+    def status(self) -> dict[str, Any]:
+        return {"problems": self.problems.open_problems(), "last": dict(self.retry.last), "watched_jobs": len(self.jobs.items)}
+
+    def start(self) -> None:
+        def work() -> None:
+            reported = False
+            while True:
+                time.sleep(INTERVAL)
+                try:
+                    self.step()
+                    reported = False
+                except Exception:  # noqa: BLE001 - the watching must go on.
+                    if not reported:
+                        log.exception("Could not finish a round of watching")
+                    reported = True
+
+        threading.Thread(target=work, name="alerts", daemon=True).start()

@@ -116,7 +116,7 @@ dist\release\D-aquila-Windows-Setup.exe
 사용자는 이 파일 하나만 더블클릭해서 설치 마법사를 진행하면 됩니다. 설치 후 시작 메뉴와 선택한 경우 바탕화면 아이콘에서 D-aquila Windows Edition을 실행할 수 있습니다. Inno Setup은 선택적 대안 빌드에만 사용하며, 기본 배포 방식에는 필요하지 않습니다.
 
 - 승인 후 자동 제출 정책: 기본값은 꺼짐이며, 설정 화면의 작업 제출 정책에서 켜면 승인된 템플릿 작업을 자동으로 `sbatch` 제출합니다.
-- SMTP/Slack/Teams 알림 채널: generic webhook, Slack incoming webhook, Teams webhook, SMTP 메일 전송을 지원합니다.
+- 장애 알림: 노드 꺼짐, GPU 과열, 저장 공간 부족 같은 장애를 서버가 계속 확인해 이메일, Slack, Teams, Webhook으로 알립니다. ([장애 알림](#장애-알림))
 - 다중 랙 3D 배치 편집기: 노드 수에 따라 여러 랙을 자동 배치하고, 서버별 U 크기와 시작 U, PDU 용량/할당 전력을 중앙 설정으로 저장합니다.
 - 사용자/그룹별 세부 권한 매트릭스: OS 사용자/그룹 기반 역할 위에 기능별 권한을 JSON matrix로 관리합니다.
 
@@ -138,17 +138,6 @@ dist\release\D-aquila-Windows-Setup.exe
 - `facility.manage`
 - `alerts.manage`
 - `access.manage`
-
-### 알림 이벤트 예시
-
-- `job.submit`
-- `job.cancel`
-- `approval.request`
-- `approval.decision`
-- `approval.auto_submit`
-- `node.down`
-- `target.down`
-- `alert.test`
 
 D-aquila는 DASAN DATA HPC 환경을 위한 독립형 통합 관제 플랫폼입니다. Slurm 작업, CPU/GPU 자원, 노드 상태, Prometheus target, 전력, 온도, 로그, 하드웨어 랙 구성을 한 화면에서 조망하는 것을 목표로 합니다.
 
@@ -176,7 +165,8 @@ D-aquila는 DASAN DATA HPC 환경을 위한 독립형 통합 관제 플랫폼입
 - 시스템 로그, 보안 로그, 하드웨어 로그, 감사 로그
 - 3D 하드웨어 랙 뷰와 랙 배치/PDU 설정
 - 다중 랙/다중 전산실 배치 메타데이터 관리
-- Webhook 기반 알림 채널 연동
+- 장애 시작과 해결을 이메일, Slack, Teams, Webhook으로 알림
+- 작업이 실패하면 제출한 사람에게 이메일로 알림
 - Docker Compose 기반 원클릭 설치
 
 ## 소프트웨어 스택
@@ -696,16 +686,47 @@ IPMI exporter가 Prometheus에 연결되어 있으면 전력/온도 탭에서 �
 
 이 정보는 향후 3D 랙 뷰의 다중 랙/다중 전산실 표현과 연결하기 위한 운영 메타데이터입니다.
 
-## 알림 채널
+## 장애 알림
 
-Webhook 기반 알림 채널을 설정할 수 있습니다.
+화면을 열어 두지 않아도 D-aquila가 30초마다 클러스터를 확인하고, 장애가 시작될 때 한 번, 해결될 때 한 번 알립니다. 설정 화면의 "장애 알림"에서 메일 서버와 받는 사람을 입력하고 "시험 알림 보내기"로 확인하세요. 보내지 못하면 이유가 화면에 나옵니다.
 
-- Webhook URL
-- 이메일 수신자 메타데이터
-- 활성 이벤트 목록
-- 테스트 전송
+| 이벤트 | 알리는 때 |
+| --- | --- |
+| `node.down` | Slurm이 노드를 꺼짐이나 응답 없음으로 표시할 때 |
+| `node.drain` | 노드가 점검 상태(drain)나 오류 상태일 때 |
+| `slurm.down` | Slurm 명령이 실패할 때 |
+| `gpu.hot` | GPU가 85°C 이상일 때. 80°C 아래로 내려가면 해결로 봅니다. |
+| `disk.full` | 저장 공간을 90% 이상 썼거나 저장소가 응답하지 않을 때. 88% 아래로 내려가면 해결로 봅니다. |
+| `target.down` | Prometheus나 수집 프로그램(exporter)이 멈췄을 때 |
 
-현재 Webhook은 JSON payload를 POST합니다. 이메일은 메타데이터로 저장되며, SMTP/메일 게이트웨이 연동은 후속 확장 항목입니다.
+이 밖에 `approval.request`, `approval.decision`, `approval.auto_submit`, `job.submit`, `job.cancel`도 골라서 받을 수 있습니다. 처음에는 장애 여섯 가지와 승인 요청만 켜져 있습니다.
+
+메일이 너무 많이 오지 않게 다음 규칙을 지킵니다.
+
+- 2분 넘게 이어진 장애만 알립니다. 수집 프로그램은 5분 30초입니다. 노드가 꺼지면 수집 프로그램도 함께 멈추므로, 꺼진 노드의 수집 프로그램은 따로 알리지 않습니다.
+- 비슷한 때 시작된 장애는 한 통으로 묶습니다.
+- 한 시간 안에 같은 장애가 되풀이되면, 30분 동안 조용해야 해결로 알립니다.
+- Slurm 유지 보수 예약(MAINT) 중인 노드와 절전으로 꺼진 노드는 알리지 않습니다.
+- D-aquila를 다시 시작해도 이미 알린 장애를 또 알리지 않습니다.
+- 메일 서버가 받지 않으면 간격을 늘려 가며 다시 보냅니다.
+
+메일 서버 설정:
+
+- 포트 587과 25는 연결한 뒤에 TLS를 켜고(STARTTLS), 465는 처음부터 TLS로 연결합니다.
+- 메일 서버의 인증서를 확인합니다. 사내 서버가 직접 만든 인증서를 쓰면 "인증서 확인"을 끄세요.
+- 비밀번호는 `generated/d-aquila-config.json`에 저장되며 이 파일은 root만 읽을 수 있습니다. 화면으로는 다시 내보내지 않습니다.
+
+Webhook은 `{"event": "alert.started", "payload": {"problems": [...]}}` 형태의 JSON을 받습니다. 해결되면 `event`가 `alert.ended`입니다.
+
+D-aquila가 설치된 서버 자체가 꺼지거나 네트워크가 끊기면 알림을 보낼 수 없습니다. 그 서버는 다른 곳에서 따로 감시하세요.
+
+### 작업 실패 알림
+
+작업을 제출할 때 "실패하면 메일로 알려 주기"를 켜면 본인이 적은 주소로 알려 줍니다. 관리자가 메일 서버를 설정해야 쓸 수 있습니다.
+
+- 실패, 제한 시간 초과, 메모리 부족, 노드 장애, 다른 작업에 밀려 중단된 경우에 보냅니다. 성공하거나 취소한 작업은 보내지 않습니다.
+- 같은 때 실패한 작업은 한 통으로 묶습니다. 작업 배열은 처음 실패했을 때와 모두 끝났을 때, 많아야 두 통입니다.
+- D-aquila에서 제출한 작업만 해당합니다. 터미널의 `sbatch --mail-type`은 전과 같이 Slurm이 처리합니다.
 
 ## 사전 점검
 
@@ -757,6 +778,5 @@ python -m unittest discover tests
 - 이어 올리기, 자원 사용 효율 표시, VS Code 같은 다른 웹 도구
 - Keycloak 같은 OIDC 로그인, 추가 인증(OTP)
 - 승인 후 자동 제출 정책
-- SMTP/Slack/Teams 알림 채널
 - 다중 랙 3D 배치 편집기
 - 사용자/그룹별 세부 권한 매트릭스

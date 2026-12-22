@@ -51,8 +51,8 @@ const COLORS = {
 };
 
 function nodeType(node) {
-  const stateText = String(node?.state || "").toLowerCase();
-  if (stateText.includes("down")) return "down";
+  const stateText = String(node?.state || "").toLowerCase().replace(/power(ed|ing)?_down/g, "");
+  if (stateText.includes("down") || stateText.includes("not_responding")) return "down";
   if (stateText.includes("drain") || stateText.includes("fail")) return "warn";
   if (Number(node?.gpu_total || 0) > 0) return "gpu";
   if (stateText.includes("alloc") || stateText.includes("mix") || stateText.includes("completing")) return "busy";

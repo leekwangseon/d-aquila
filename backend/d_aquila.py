@@ -5,6 +5,7 @@ import json
 import math
 import os
 import platform
+import queue
 import re
 import secrets
 import subprocess
@@ -17,9 +18,7 @@ import threading
 import urllib.error
 from contextlib import asynccontextmanager
 from datetime import date, datetime
-from email.message import EmailMessage
 from pathlib import Path
-import smtplib
 from typing import Any
 
 import psutil
@@ -30,7 +29,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, file_transfer, host_mounts, jupyter, login_guard, metrics_history, request_origin, slurm_jobs
+from backend import accounts, alerts, file_transfer, host_mounts, jupyter, login_guard, messages, metrics_history, request_origin, slurm_jobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +78,8 @@ async def lifespan(_app: FastAPI):
     if not IS_WINDOWS:
         host_mounts.start_watching(accounts.host_root())
     metrics_history.start(HISTORY, collect_metrics)
+    WATCHER.start()
+    threading.Thread(target=send_events, name="event-messages", daemon=True).start()
     yield
 
 
@@ -129,6 +130,8 @@ class SubmitRequest(BaseModel):
     workdir: str = Field(default="", max_length=1000)
     output: str = Field(default="", max_length=1000)
     template_id: str = Field(default="", max_length=80)
+    # Where to write when the job fails. Empty: nobody is told.
+    notify_email: str = Field(default="", max_length=254)
 
 
 class JupyterRequest(BaseModel):
@@ -239,6 +242,7 @@ class AlertChannelsRequest(BaseModel):
     smtp_password: str = Field(default="", max_length=500)
     smtp_from: str = Field(default="", max_length=200)
     smtp_tls: bool = True
+    smtp_verify: bool = True
     email_recipients: list[str] = Field(default_factory=list)
     enabled_events: list[str] = Field(default_factory=list)
 
@@ -357,17 +361,10 @@ def default_alert_channels() -> dict[str, Any]:
         "smtp_password": "",
         "smtp_from": "",
         "smtp_tls": True,
+        "smtp_verify": True,
         "email_recipients": [],
-        "enabled_events": [
-            "job.submit",
-            "job.cancel",
-            "approval.request",
-            "approval.decision",
-            "approval.auto_submit",
-            "node.down",
-            "target.down",
-            "alert.test",
-        ],
+        "enabled_events": [*alerts.PROBLEMS, "approval.request"],
+        "known_problems": sorted(alerts.PROBLEMS),
     }
 
 
@@ -400,6 +397,21 @@ def default_admin_lifecycle() -> dict[str, Any]:
     }
 
 
+def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
+    """Bring saved alert settings up to date. Kinds of problems that did not exist yet when they were saved are switched on."""
+    known = stored.get("known_problems")
+    if not known:
+        if not messages.mail_ready(stored) and not messages.channels_in_use(stored):
+            # Nobody chose anything yet. The old defaults would send a mail for every job.
+            return {**default_alert_channels(), **stored, "enabled_events": default_alert_channels()["enabled_events"]}
+        # Before the watching existed, only these two could be chosen, and nothing ever sent them.
+        known = ["node.down", "target.down"]
+    events = list(stored.get("enabled_events") or [])
+    if set(events) & set(alerts.PROBLEMS):
+        events += [kind for kind in alerts.PROBLEMS if kind not in known]
+    return {**default_alert_channels(), **stored, "enabled_events": events, "known_problems": sorted(alerts.PROBLEMS)}
+
+
 def load_runtime_config() -> dict[str, Any]:
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)
     if not CONFIG_PATH.exists():
@@ -426,7 +438,7 @@ def load_runtime_config() -> dict[str, Any]:
         "job_templates": data.get("job_templates") or default_templates(),
         "approvals": data.get("approvals") or [],
         "facility_layout": {**default_facility_layout(), **(data.get("facility_layout") or {})},
-        "alert_channels": {**default_alert_channels(), **(data.get("alert_channels") or {})},
+        "alert_channels": complete_alert_channels(data.get("alert_channels") or {}),
         "admin_lifecycle": {**default_admin_lifecycle(), **(data.get("admin_lifecycle") or {})},
     }
 
@@ -552,58 +564,64 @@ def reload_prometheus() -> dict[str, Any]:
         return {"ok": False, "detail": str(exc)}
 
 
+EVENT_QUEUE: queue.Queue[tuple[str, dict[str, Any], dict[str, Any]]] = queue.Queue(maxsize=500)
+EVENT_FIELDS = {
+    "name": "작업 이름",
+    "template_name": "템플릿",
+    "job_id": "작업 번호",
+    "partition": "파티션",
+    "owner": "작업 주인",
+    "requester": "요청한 사람",
+    "user": "사용자",
+    "reviewer": "처리한 사람",
+    "status": "상태",
+    "comment": "의견",
+    "reason": "사유",
+}
+APPROVAL_STATES = {"pending": "대기", "approved": "승인", "rejected": "거절", "submitted": "제출됨"}
+
+
 def notify_event(event: str, payload: dict[str, Any]) -> None:
-    channels = RUNTIME_CONFIG.get("alert_channels") or {}
-    if event not in channels.get("enabled_events", []):
+    """Tell the operators about something a person did. It is sent in the background, so nobody waits for a mail server."""
+    channels = dict(RUNTIME_CONFIG.get("alert_channels") or {})
+    if event not in channels.get("enabled_events", []) or not messages.channels_in_use(channels):
         return
-    message = format_alert_message(event, payload)
-    for url, body in [
-        (channels.get("webhook_url"), {"event": event, "payload": payload}),
-        (channels.get("slack_webhook_url"), {"text": message}),
-        (channels.get("teams_webhook_url"), {"text": message}),
-    ]:
-        if not url:
-            continue
-        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            urllib.request.urlopen(req, timeout=min(COMMAND_TIMEOUT, 5)).read()
-        except Exception:
-            pass
-    send_smtp_alert(channels, event, message, payload)
-
-
-def format_alert_message(event: str, payload: dict[str, Any]) -> str:
-    title = {
-        "job.submit": "D-aquila job submitted",
-        "job.cancel": "D-aquila job cancelled",
-        "approval.request": "D-aquila approval requested",
-        "approval.decision": "D-aquila approval decided",
-        "approval.auto_submit": "D-aquila approved job auto-submitted",
-        "alert.test": "D-aquila alert test",
-    }.get(event, f"D-aquila event: {event}")
-    compact = ", ".join(f"{key}={value}" for key, value in payload.items() if key not in {"script"})
-    return f"{title}\n{compact}".strip()
-
-
-def send_smtp_alert(channels: dict[str, Any], event: str, message: str, payload: dict[str, Any]) -> None:
-    recipients = [item.strip() for item in channels.get("email_recipients", []) if item.strip()]
-    if not recipients or not channels.get("smtp_host"):
-        return
-    mail = EmailMessage()
-    mail["Subject"] = f"[D-aquila] {event}"
-    mail["From"] = channels.get("smtp_from") or channels.get("smtp_username") or "d-aquila@localhost"
-    mail["To"] = ", ".join(recipients)
-    mail.set_content(f"{message}\n\nPayload:\n{json.dumps(payload, ensure_ascii=False, indent=2)}")
     try:
-        with smtplib.SMTP(channels.get("smtp_host"), int(channels.get("smtp_port") or 587), timeout=min(COMMAND_TIMEOUT, 8)) as smtp:
-            if channels.get("smtp_tls", True):
-                smtp.starttls()
-            if channels.get("smtp_username"):
-                smtp.login(channels.get("smtp_username"), channels.get("smtp_password") or "")
-            smtp.send_message(mail)
-    except Exception:
+        EVENT_QUEUE.put_nowait((event, json.loads(json.dumps(payload, default=str)), channels))
+    except queue.Full:
         pass
+
+
+def event_text(event: str, payload: dict[str, Any]) -> tuple[str, str]:
+    subject = alerts.EVENTS.get(event, event)
+    about = payload.get("name") or payload.get("template_name") or payload.get("job_id")
+    lines = []
+    for key, label in EVENT_FIELDS.items():
+        value = str(payload.get(key) or "")
+        if value:
+            lines.append(f"{label}: {APPROVAL_STATES.get(value, value) if key == 'status' else value}")
+    return f"{subject}: {about}" if about else subject, "\n".join(lines)
+
+
+def send_event(event: str, payload: dict[str, Any], channels: dict[str, Any]) -> None:
+    subject, text = event_text(event, payload)
+    parameters = payload.get("parameters")
+    if isinstance(parameters, dict):
+        payload = {**payload, "parameters": {key: value for key, value in parameters.items() if key != "notify_email"}}
+    for channel in messages.channels_in_use(channels):
+        try:
+            messages.send(channel, channels, subject, text, event, payload)
+            WATCHER.retry.record(channel, time.time())
+        except messages.SendError as exc:
+            WATCHER.retry.record(channel, time.time(), str(exc))
+
+
+def send_events() -> None:
+    while True:
+        try:
+            send_event(*EVENT_QUEUE.get())
+        except Exception:  # noqa: BLE001 - one bad message must not stop the others.
+            alerts.log.exception("Could not send a message")
 
 
 def session_user(token: str | None) -> str | None:
@@ -1356,6 +1374,13 @@ def slurm_account(user: str | None) -> accounts.Account:
     return account
 
 
+def check_notify_email(address: str) -> None:
+    if address and not messages.valid_address(address):
+        raise HTTPException(status_code=400, detail=f"실패 알림을 받을 메일 주소가 올바르지 않습니다: {address}")
+    if address and not messages.mail_ready(RUNTIME_CONFIG.get("alert_channels") or {}):
+        raise HTTPException(status_code=400, detail="메일 서버가 설정되지 않아 실패 알림을 보낼 수 없습니다. 알림을 끄고 제출하거나 관리자에게 요청하세요.")
+
+
 def slurm_viewer(user: str | None) -> accounts.Account | None:
     """Return the account to read the queue with. Operators, and servers that cannot switch, use the server account."""
     if AUTH_MODE == "disabled" or has_permission(user, "jobs.cancel"):
@@ -1373,6 +1398,8 @@ def run_sbatch_request(
 ) -> dict[str, Any]:
     """Submit as `user`. The job belongs to that Linux account, just like one submitted in a terminal."""
     account = slurm_account(user)
+    request.notify_email = request.notify_email.strip()
+    check_notify_email(request.notify_email)
     fields = {**request.model_dump(), **(remember or {})}
     plan = slurm_jobs.plan_submission(fields)
     enforce_submit_policy(request, plan["total"])
@@ -1385,6 +1412,12 @@ def run_sbatch_request(
         audit(audit_action, account.name, {**detail, "error": exc.detail}, "error")
         raise
     audit(audit_action, account.name, {**detail, "job_id": result["job_id"]}, "ok")
+    if request.notify_email:
+        try:
+            WATCHER.jobs.add(result["job_id"], request.name, account.name, request.notify_email)
+        except OSError:
+            # The job is in. Saying that it failed would make people submit it again.
+            alerts.log.exception("Could not remember to watch job %s", result["job_id"])
     notify_event("job.submit", {"user": account.name, "name": request.name, "partition": request.partition, "job_id": result["job_id"]})
     return result
 
@@ -1413,7 +1446,7 @@ def submit_request_from_template(template: dict[str, Any], parameters: dict[str,
         "time": str(params.get("time") or template.get("time") or "01:00:00"),
         "script": str(params.get("script") or template.get("script") or "#!/bin/bash\nhostname\n"),
     }
-    for key in ("gpu_type", "nodes", "ntasks", "array", "account", "qos", "dependency", "workdir", "output"):
+    for key in ("gpu_type", "nodes", "ntasks", "array", "account", "qos", "dependency", "workdir", "output", "notify_email"):
         if params.get(key):
             payload[key] = params[key]
     try:
@@ -1768,16 +1801,6 @@ NODE_QUERIES = {
 }
 
 
-def node_condition(state: str) -> str:
-    """Sort a Slurm node state the same way as the screens do."""
-    state = state.lower()
-    if "down" in state or "not_responding" in state or state.endswith("*"):
-        return "down"
-    if "drain" in state or "fail" in state:
-        return "warn"
-    return "busy" if state.startswith(("alloc", "mix", "comp")) else "idle"
-
-
 def percent(value: float) -> float:
     """Keep a share between 0 and 100. A counter that starts over can give a value far outside."""
     return value if math.isnan(value) else min(max(value, 0.0), 100.0)
@@ -1806,7 +1829,7 @@ def collect_metrics() -> dict[str, float]:
         states = run_command(["squeue", "-h", "-r", "-o", "%T"]).split()
     except HTTPException:
         return values
-    conditions = [node_condition(row["state"]) for row in rows]
+    conditions = [alerts.node_condition(row["state"]) for row in rows]
     values.update({f"nodes_{name}": conditions.count(name) for name in ("idle", "busy", "warn", "down")})
     for name in ("cpu", "gpu"):
         total = sum(row[f"{name}_total"] for row in rows)
@@ -1826,6 +1849,104 @@ def metric_history(range: str = "6h", start: float | None = None, end: float | N
 
 def host_of_instance(labels: dict[str, Any]) -> str:
     return str(labels.get("instance") or "").rsplit(":", 1)[0]
+
+
+# ---------------------------------------------------------------------------
+# Watching for problems. What to do with them is in alerts.py.
+# ---------------------------------------------------------------------------
+
+
+def look_at_slurm(found: alerts.Findings) -> set[str]:
+    """Add what Slurm says about its nodes. Returns the names of nodes that are down or in maintenance."""
+    try:
+        rows = slurm_node_rows(node_exporter_usage_by_name())
+    except HTTPException as exc:
+        # A server that never had Slurm has no problem with it.
+        if "slurm" in WATCHER.problems.seen:
+            found.bad.append(alerts.Problem("slurm.down", "slurm", "Slurm 응답 없음", " ".join(str(exc.detail).split())[:300]))
+        return set()
+    if rows:
+        WATCHER.problems.seen.add("slurm")
+    found.good.add("slurm.down:slurm")
+    found.add(alerts.judge_nodes(rows))
+    quiet = [row for row in rows if alerts.node_condition(row["state"]) == "down" or "MAINT" in row["state"].upper()]
+    return {str(row[key]).split(".")[0] if key != "addr" else row[key] for row in quiet for key in ("name", "hostname", "addr")}
+
+
+def gpu_heat(names: dict[str, str]) -> dict[str, float]:
+    heat: dict[str, float] = {}
+    for row in prom_series_value("max by (instance, Hostname) (DCGM_FI_DEV_GPU_TEMP)"):
+        host = host_of_instance(row["metric"])
+        name = names.get(host) or row["metric"].get("Hostname") or host
+        if row["value"] is not None:
+            heat[name] = max(row["value"], heat.get(name, 0.0))
+    if not heat:
+        local = read_nvidia_smi()["summary"]
+        if local["count"]:
+            heat[socket.gethostname()] = local["max_temperature_celsius"]
+    return heat
+
+
+def look_at_cluster() -> alerts.Findings:
+    found = alerts.Findings()
+    names: dict[str, str] = {}
+    if not IS_WINDOWS:
+        quiet = look_at_slurm(found)
+        try:
+            rows = targets()["targets"]
+            WATCHER.problems.seen.add("prometheus")
+            # Asked for the last day, so that a node that is off now still has its name.
+            for row in prom_vector("last_over_time(node_uname_info[1d])"):
+                names[host_of_instance(row.get("metric", {}))] = str(row.get("metric", {}).get("nodename") or "").split(".")[0]
+            found.good.add("target.down:prometheus")
+            found.add(alerts.judge_targets(rows, names, quiet))
+        except HTTPException as exc:
+            if "prometheus" in WATCHER.problems.seen:
+                found.bad.append(alerts.Problem("target.down", "prometheus", "Prometheus 응답 없음", str(exc.detail)[:300]))
+    found.add(alerts.judge_heat(gpu_heat(names)))
+    return found
+
+
+def look_at_disks() -> alerts.Findings:
+    disks = read_filesystems()
+    if not disks:
+        path = os.getenv("D_AQUILA_DISK_PATH") or "/"
+        usage = psutil.disk_usage(path)
+        disks = [{"mountpoint": path, "usage_percent": usage.percent, "free_bytes": usage.free}]
+    return alerts.judge_disks(disks)
+
+
+def all_jobs() -> list[dict[str, Any]]:
+    # Not asked for by user: one account that was deleted would make squeue refuse the whole question.
+    return slurm_jobs.queue(None, ["-t", "all"])
+
+
+def finished_tasks(job_id: str) -> list[dict[str, Any]] | None:
+    try:
+        return slurm_jobs.accounting_jobs(None, [f"--jobs={job_id}"])
+    except HTTPException:
+        return None
+
+
+def job_exit_code(job_id: str) -> str:
+    try:
+        return next((row["exit_code"] for row in slurm_jobs.controller_jobs(job_id, None)), "")
+    except HTTPException:
+        return ""
+
+
+def message_writer() -> alerts.Writer:
+    return alerts.Writer(SITE_NAME or socket.gethostname(), None if IS_WINDOWS else alerts.server_zone(accounts.host_root()))
+
+
+WATCHER = alerts.Watcher(
+    GENERATED_DIR,
+    [alerts.Look(look_at_cluster), alerts.Look(look_at_disks, alerts.DISKS_SILENT)],
+    lambda: RUNTIME_CONFIG.get("alert_channels") or {},
+    message_writer,
+)
+if not IS_WINDOWS:
+    WATCHER.job_queue, WATCHER.job_history, WATCHER.job_exit = all_jobs, finished_tasks, job_exit_code
 
 
 @app.get("/api/history/nodes")
@@ -2084,6 +2205,8 @@ def submit_options(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -
         "needs_approval": not has_permission(user, "templates.manage"),
         "jupyter_blocked": jupyter_blocked(user),
         "last_jupyter": slurm_jobs.last_jupyter_request(account),
+        "mail_ready": messages.mail_ready(RUNTIME_CONFIG.get("alert_channels") or {}),
+        "last_email": slurm_jobs.last_notify_email(account),
         "limits": {key: policy.get(key) for key in ("max_cpu", "max_gpu", "max_memory_gb", "max_time_hours")},
         "partitions": [row for row in partitions_found if not allowed or row["name"] in allowed],
         "templates": RUNTIME_CONFIG.get("job_templates") or default_templates(),
@@ -2539,6 +2662,7 @@ def request_approval(request: ApprovalRequest, username: str = Cookie(default=No
     template = next((item for item in RUNTIME_CONFIG.get("job_templates", []) if item.get("id") == request.template_id), None)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
+    check_notify_email(str(request.parameters.get("notify_email") or "").strip())
     approval = {
         "id": secrets.token_hex(8),
         "template_id": request.template_id,
@@ -2615,36 +2739,72 @@ def set_facility_layout(request: FacilityLayoutRequest, username: str = Cookie(d
     return {"facility_layout": layout}
 
 
+def alert_settings(user: str | None) -> dict[str, Any]:
+    channels = dict(RUNTIME_CONFIG.get("alert_channels") or {})
+    # The password goes in, but never out again.
+    channels["smtp_password_set"] = bool(channels.pop("smtp_password", ""))
+    if not has_permission(user, "alerts.manage"):
+        for key in ("webhook_url", "slack_webhook_url", "teams_webhook_url", "smtp_username"):
+            channels[key] = ""
+    return {"alert_channels": channels, "events": alerts.EVENTS, "problem_events": list(alerts.PROBLEMS), "status": WATCHER.status()}
+
+
+def read_alert_form(request: AlertChannelsRequest) -> dict[str, Any]:
+    stored = RUNTIME_CONFIG.get("alert_channels") or {}
+    channels = {key: value.strip() if isinstance(value, str) and key != "smtp_password" else value for key, value in request.model_dump().items()}
+    channels["email_recipients"] = sorted(set(item.strip() for item in channels["email_recipients"] if item.strip()))
+    channels["enabled_events"] = sorted(set(item.strip() for item in channels["enabled_events"] if item.strip()))
+    channels["known_problems"] = sorted(alerts.PROBLEMS)
+    wrong = next((item for item in channels["email_recipients"] if not messages.valid_address(item)), None)
+    if wrong:
+        raise HTTPException(status_code=400, detail=f"메일 주소가 올바르지 않습니다: {wrong}")
+    # The screen does not know the stored password, so an empty field means "as before".
+    if channels["smtp_username"] and not channels["smtp_password"]:
+        channels["smtp_password"] = stored.get("smtp_password") or ""
+    return channels
+
+
 @app.get("/api/alert-channels")
 def get_alert_channels(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
-    channels = dict(RUNTIME_CONFIG.get("alert_channels") or {})
-    if not has_permission(session_user(username), "alerts.manage"):
-        for key in ("webhook_url", "slack_webhook_url", "teams_webhook_url", "smtp_username", "smtp_password"):
-            channels[key] = ""
-    return {"alert_channels": channels}
+    return alert_settings(session_user(username))
 
 
 @app.post("/api/alert-channels")
 def set_alert_channels(request: AlertChannelsRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
     require_permission(user, "alerts.manage")
-    channels = request.model_dump() if hasattr(request, "model_dump") else request.dict()
-    channels["email_recipients"] = sorted(set(item.strip() for item in channels.get("email_recipients", []) if item.strip()))
-    channels["enabled_events"] = sorted(set(item.strip() for item in channels.get("enabled_events", []) if item.strip()))
+    channels = read_alert_form(request)
     RUNTIME_CONFIG["alert_channels"] = channels
     save_runtime_config()
+    WATCHER.retry.forget_waits()
     audit("alerts.update", user, {"enabled_events": channels["enabled_events"], "webhook": bool(channels.get("webhook_url")), "slack": bool(channels.get("slack_webhook_url")), "teams": bool(channels.get("teams_webhook_url")), "smtp": bool(channels.get("smtp_host"))}, "ok")
-    return {"alert_channels": channels}
+    return alert_settings(user)
 
 
 @app.post("/api/alert-channels/test")
-def test_alert_channels(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Send a test with what is in the form, saved or not, and say for every channel how it went."""
     user = session_user(username)
     require_permission(user, "alerts.manage")
-    payload = {"message": "D-aquila alert channel test", "user": user, "time": datetime.now().astimezone().isoformat(timespec="seconds")}
-    notify_event("alert.test", payload)
-    audit("alerts.test", user, payload, "ok")
-    return {"sent": True}
+    channels = read_alert_form(request)
+    names = messages.channels_in_use(channels)
+    if not names:
+        missing = "받는 사람" if messages.mail_ready(channels) else "메일 서버와 받는 사람"
+        raise HTTPException(status_code=400, detail=f"보낼 곳이 없습니다. {missing}이나 Webhook 주소를 입력하세요.")
+    writer = message_writer()
+    text = f"{writer.place}의 D-aquila가 보낸 시험 알림입니다. 이 알림이 보이면 장애가 났을 때도 여기로 옵니다.\n\n보낸 사람: {user}\n시각: {writer.when(time.time())}"
+    results = []
+    for name in names:
+        error = ""
+        try:
+            messages.send(name, channels, "시험 알림", text, "alert.test", {"message": "D-aquila alert channel test", "user": user})
+        except messages.SendError as exc:
+            error = str(exc)
+        target = ", ".join(channels["email_recipients"]) if name == "mail" else ""
+        results.append({"channel": name, "label": messages.CHANNELS[name], "ok": not error, "detail": error or target})
+    failed = [item["label"] for item in results if not item["ok"]]
+    audit("alerts.test", user, {"channels": names, "failed": failed}, "error" if failed else "ok")
+    return {"sent": not failed, "results": results}
 
 
 @app.get("/api/admin")
@@ -2675,7 +2835,7 @@ def admin_console(username: str = Cookie(default=None, alias=SESSION_COOKIE)) ->
 
     total_nodes = len(node_rows)
     gpu_nodes = sum(1 for node in node_rows if float(node.get("gpu_total") or 0) > 0)
-    down_nodes = sum(1 for node in node_rows if "down" in str(node.get("state") or "").lower())
+    down_nodes = sum(1 for node in node_rows if alerts.node_condition(str(node.get("state") or "")) == "down")
     drained_nodes = sum(1 for node in node_rows if "drain" in str(node.get("state") or "").lower())
     target_down = sum(1 for target in target_rows if target.get("health") != "up")
     ipmi_visible = sum(1 for target in target_rows if "ipmi" in str(target.get("job") or "").lower() and target.get("health") == "up")

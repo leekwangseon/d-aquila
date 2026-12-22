@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261222-live6" />
+    <link rel="stylesheet" href="./styles.css?v=20261222-alert1" />
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
@@ -1106,28 +1106,42 @@
             <article class="panel settings-panel ops-admin-panel">
               <div class="panel-header">
                 <div>
-                  <h2>알림 채널 연동</h2>
-                  <p>Webhook 기반 알림 채널과 이벤트 종류를 관리합니다.</p>
+                  <h2>장애 알림</h2>
+                  <p>화면을 열어 두지 않아도 서버가 30초마다 확인합니다. 장애가 시작될 때 한 번, 해결될 때 한 번 보냅니다.</p>
                 </div>
               </div>
               <form class="ops-grid" id="alertChannelForm">
-                <label class="ops-wide">Webhook URL<input id="alertWebhookUrl" placeholder="https://example.com/webhook" /></label>
-                <label class="ops-wide">Slack Webhook URL<input id="alertSlackWebhookUrl" placeholder="https://hooks.slack.com/services/..." /></label>
-                <label class="ops-wide">Teams Webhook URL<input id="alertTeamsWebhookUrl" placeholder="https://outlook.office.com/webhook/..." /></label>
-                <label>SMTP host<input id="alertSmtpHost" placeholder="smtp.example.com" /></label>
-                <label>SMTP port<input id="alertSmtpPort" type="number" min="1" max="65535" value="587" /></label>
-                <label>SMTP username<input id="alertSmtpUsername" placeholder="d-aquila@example.com" /></label>
-                <label>SMTP password<input id="alertSmtpPassword" type="password" autocomplete="new-password" /></label>
-                <label>SMTP from<input id="alertSmtpFrom" placeholder="d-aquila@example.com" /></label>
-                <label class="toggle-row"><input id="alertSmtpTls" type="checkbox" checked /> SMTP TLS 사용</label>
-                <label>Email recipients<input id="alertEmails" placeholder="ops@example.com" /></label>
-                <label>Enabled events<input id="alertEvents" placeholder="job.submit,job.cancel,approval.request,alert.test" /></label>
-                <div class="wizard-actions">
-                  <button class="ghost-action" id="testAlertChannel" type="button">테스트 전송</button>
-                  <button class="primary-action" type="submit">알림 저장</button>
+                <label class="ops-wide">받는 사람 (여러 명은 쉼표로 구분)<input id="alertEmails" placeholder="ops@example.com, admin@example.com" /></label>
+                <label>메일 서버 (SMTP)<input id="alertSmtpHost" placeholder="smtp.example.com" /></label>
+                <label>포트<input id="alertSmtpPort" type="number" min="1" max="65535" value="587" /></label>
+                <label>계정<input id="alertSmtpUsername" autocomplete="off" placeholder="로그인이 필요 없으면 비움" /></label>
+                <label>비밀번호<input id="alertSmtpPassword" type="password" autocomplete="new-password" /></label>
+                <label class="ops-wide">보내는 주소<input id="alertSmtpFrom" placeholder="d-aquila@example.com" /></label>
+                <label class="toggle-row"><input id="alertSmtpTls" type="checkbox" checked /> TLS로 암호화</label>
+                <label class="toggle-row"><input id="alertSmtpVerify" type="checkbox" checked /> 인증서 확인</label>
+                <fieldset class="ops-wide choice-group">
+                  <legend>알릴 장애</legend>
+                  <div class="choice-grid" id="alertProblems"></div>
+                </fieldset>
+                <fieldset class="ops-wide choice-group">
+                  <legend>그 밖에 알릴 일</legend>
+                  <div class="choice-grid" id="alertEvents"></div>
+                </fieldset>
+                <details class="ops-wide advanced-fields" id="alertOtherChannels">
+                  <summary>Slack, Teams, Webhook으로도 보내기</summary>
+                  <div class="form-grid">
+                    <label class="form-wide">Slack Webhook 주소<input id="alertSlackWebhookUrl" placeholder="https://hooks.slack.com/services/..." /></label>
+                    <label class="form-wide">Teams Webhook 주소<input id="alertTeamsWebhookUrl" placeholder="https://outlook.office.com/webhook/..." /></label>
+                    <label class="form-wide">Webhook 주소 (JSON)<input id="alertWebhookUrl" placeholder="https://example.com/webhook" /></label>
+                  </div>
+                </details>
+                <div class="wizard-actions ops-wide">
+                  <button class="primary-action" type="submit">저장</button>
+                  <button class="ghost-action" id="testAlertChannel" type="button">시험 알림 보내기</button>
                 </div>
               </form>
-              <div class="wizard-result" id="alertChannelResult"></div>
+              <div class="wizard-result" id="alertChannelResult" role="status"></div>
+              <div class="wizard-result" id="alertStatus"></div>
             </article>
 
             <article class="panel settings-panel">
@@ -1194,6 +1208,12 @@
                 </div>
                 <small>비워 두면 홈 폴더에서 실행됩니다.</small>
               </div>
+            </div>
+
+            <div class="notify-field" data-submit-mode="job">
+              <label class="toggle-row"><input id="notifyFailure" type="checkbox" /> 실패하면 메일로 알려 주기</label>
+              <input name="notify_email" type="email" maxlength="254" autocomplete="email" placeholder="me@example.com" aria-label="실패 알림을 받을 메일 주소" hidden />
+              <small id="notifyHelp"></small>
             </div>
 
             <details class="advanced-fields" id="advancedFields">
@@ -1331,12 +1351,12 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261222-live6"></script>
-    <script type="module" src="./cluster3d.js?v=20261222-live6"></script>
-    <script src="./charts.js?v=20261222-live6"></script>
-    <script src="./dashboards.js?v=20261222-live6"></script>
-    <script src="./jobs.js?v=20261222-live6"></script>
-    <script src="./files.js?v=20261222-live6"></script>
-    <script src="./app.js?v=20261222-live6"></script>
+    <script type="module" src="./hardware3d.js?v=20261222-alert1"></script>
+    <script type="module" src="./cluster3d.js?v=20261222-alert1"></script>
+    <script src="./charts.js?v=20261222-alert1"></script>
+    <script src="./dashboards.js?v=20261222-alert1"></script>
+    <script src="./jobs.js?v=20261222-alert1"></script>
+    <script src="./files.js?v=20261222-alert1"></script>
+    <script src="./app.js?v=20261222-alert1"></script>
   </body>
 </html>

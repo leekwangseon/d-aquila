@@ -686,6 +686,12 @@ def last_jupyter_request(account: Account) -> dict[str, Any] | None:
     return {key: value for key, value in last.items() if key != "script"} if last else None
 
 
+def last_notify_email(account: Account) -> str:
+    """Return the address this user last gave for mail about a failed job."""
+    requests = (item.get("request") or {} for item in load_submissions(account))
+    return next((str(item["notify_email"]) for item in requests if item.get("notify_email")), "")
+
+
 def remember_states(account: Account, rows: list[dict[str, Any]]) -> None:
     """Keep the last state Slurm reported, because Slurm forgets finished jobs after a few minutes."""
     seen = {row["base_id"]: row for row in rows if row["id"] == row["base_id"]}
@@ -813,7 +819,7 @@ HISTORY_FIELDS = [
 ]
 
 
-def accounting_jobs(account: Account, filters: list[str]) -> list[dict[str, Any]]:
+def accounting_jobs(account: Account | None, filters: list[str]) -> list[dict[str, Any]]:
     output = run_slurm(
         ["sacct", "-X", "-n", "-P", "--delimiter=|", f"--format={','.join(HISTORY_FIELDS)}", *filters],
         account,

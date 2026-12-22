@@ -71,6 +71,7 @@ function showApp(auth) {
   });
   // Do not show one person's folder to the next one who logs in here.
   if (isNewUser) filesData = null;
+  if (isNewUser) document.querySelectorAll(SETTINGS_FORMS).forEach((form) => { form.reset(); delete form.dataset.changed; });
   if (isNewUser) openView(can("ops.view") ? "overview" : "jobs");
 }
 
@@ -149,8 +150,9 @@ async function loadOps(path, fallback) {
 }
 
 function nodeHealthType(node) {
-  const state = String(node.state || "").toLowerCase();
-  if (state.includes("down")) return "down";
+  // A node that Slurm switched off to save power is resting, not broken.
+  const state = String(node.state || "").toLowerCase().replace(/power(ed|ing)?_down/g, "");
+  if (state.includes("down") || state.includes("not_responding")) return "down";
   if (state.includes("drain") || state.includes("fail")) return "warn";
   if (state.includes("alloc") || state.includes("mix") || state.includes("completing")) return "busy";
   return "idle";
@@ -560,11 +562,11 @@ function renderJobPolicy(policy = {}) {
   const allowed = Array.isArray(policy.allowed_partitions) ? policy.allowed_partitions : [];
   const setValue = (selector, value) => {
     const element = document.querySelector(selector);
-    if (element) element.value = value ?? "";
+    if (mayFill(element)) element.value = value ?? "";
   };
   const setChecked = (selector, value) => {
     const element = document.querySelector(selector);
-    if (element) element.checked = !!value;
+    if (mayFill(element)) element.checked = !!value;
   };
   setChecked("#policyEnabled", enabled);
   setValue("#policyPartitions", allowed.join(","));
@@ -581,7 +583,7 @@ function renderPrometheusWizard(config = {}) {
   latestPrometheusConfig = config;
   const setValue = (selector, value) => {
     const element = document.querySelector(selector);
-    if (element && document.activeElement !== element) element.value = value ?? "";
+    if (mayFill(element)) element.value = value ?? "";
   };
   setValue("#prometheusUrlInput", config.url || latestDiscovery?.prometheus?.url || "http://localhost:9090");
   setValue("#prometheusNodeTargets", (config.node_targets || []).join("\n"));
@@ -648,13 +650,29 @@ function renderAuditLogs(data = {}) {
     : `<div class="empty-inline"><strong>감사 로그 없음</strong><span>로그인, 제출, 취소, 정책 변경 시 기록됩니다.</span></div>`;
 }
 
+// The screens refresh every 15 seconds. What someone is typing into a settings form has to survive that.
+const SETTINGS_FORMS = "#policyForm, #prometheusWizardForm, #accessModelForm, #facilityForm, #adminLifecycleForm, #alertChannelForm";
+
+document.addEventListener("input", (event) => {
+  const form = event.target.closest?.(SETTINGS_FORMS);
+  if (form) form.dataset.changed = "yes";
+});
+
+function mayFill(element) {
+  return !!element && document.activeElement !== element && !element.closest("form")?.dataset.changed;
+}
+
+function formSaved(selector) {
+  delete document.querySelector(selector)?.dataset.changed;
+}
+
 function csvValue(selector) {
   return String(document.querySelector(selector)?.value || "").split(",").map((item) => item.trim()).filter(Boolean);
 }
 
 function setCsv(selector, items = []) {
   const element = document.querySelector(selector);
-  if (element && document.activeElement !== element) element.value = (items || []).join(",");
+  if (mayFill(element)) element.value = (items || []).join(",");
 }
 
 function renderAccessModel(data = {}) {
@@ -668,7 +686,7 @@ function renderAccessModel(data = {}) {
   setCsv("#accessOperatorGroups", model.operator_groups);
   setCsv("#accessViewerGroups", model.viewer_groups);
   const permissions = document.querySelector("#accessPermissions");
-  if (permissions && document.activeElement !== permissions) {
+  if (mayFill(permissions)) {
     permissions.value = JSON.stringify(model.permissions || {}, null, 2);
   }
 }
@@ -726,10 +744,10 @@ function renderFacilityLayout(data = {}) {
   const racksInput = document.querySelector("#facilityRacks");
   const devicesInput = document.querySelector("#facilityDevices");
   const pduInput = document.querySelector("#facilityPdu");
-  if (roomsInput && document.activeElement !== roomsInput) roomsInput.value = JSON.stringify(layout.rooms || [], null, 2);
-  if (racksInput && document.activeElement !== racksInput) racksInput.value = JSON.stringify(layout.racks || [], null, 2);
-  if (devicesInput && document.activeElement !== devicesInput) devicesInput.value = JSON.stringify(layout.devices || [], null, 2);
-  if (pduInput && document.activeElement !== pduInput) pduInput.value = JSON.stringify(layout.pdu || {}, null, 2);
+  if (mayFill(roomsInput)) roomsInput.value = JSON.stringify(layout.rooms || [], null, 2);
+  if (mayFill(racksInput)) racksInput.value = JSON.stringify(layout.racks || [], null, 2);
+  if (mayFill(devicesInput)) devicesInput.value = JSON.stringify(layout.devices || [], null, 2);
+  if (mayFill(pduInput)) pduInput.value = JSON.stringify(layout.pdu || {}, null, 2);
   const target = document.querySelector("#facilitySummary");
   if (target) {
     target.innerHTML = `
@@ -740,34 +758,76 @@ function renderFacilityLayout(data = {}) {
   }
 }
 
+function renderChoices(selector, names, labels, chosen) {
+  const box = document.querySelector(selector);
+  if (!box || !mayFill(box)) return;
+  box.innerHTML = names.map((name) => `<label class="toggle-row"><input type="checkbox" value="${escapeHtml(name)}" ${chosen.includes(name) ? "checked" : ""} /> ${escapeHtml(labels[name])}</label>`).join("");
+}
+
+function resultRow(tone, title, detail) {
+  return `<div class="check-row ${tone}"><span></span><div><strong>${escapeHtml(title)}</strong><small>${escapeHtml(detail)}</small></div></div>`;
+}
+
+const CHANNEL_NAMES = { mail: "이메일", webhook: "Webhook", slack: "Slack", teams: "Teams" };
+
 function renderAlertChannels(data = {}) {
   const channels = data.alert_channels || {};
+  const events = data.events || {};
   latestAlertChannels = channels;
-  const webhook = document.querySelector("#alertWebhookUrl");
-  if (webhook && document.activeElement !== webhook) webhook.value = channels.webhook_url || "";
-  const slack = document.querySelector("#alertSlackWebhookUrl");
-  const teams = document.querySelector("#alertTeamsWebhookUrl");
-  const smtpHost = document.querySelector("#alertSmtpHost");
-  const smtpPort = document.querySelector("#alertSmtpPort");
-  const smtpUsername = document.querySelector("#alertSmtpUsername");
-  const smtpPassword = document.querySelector("#alertSmtpPassword");
-  const smtpFrom = document.querySelector("#alertSmtpFrom");
-  const smtpTls = document.querySelector("#alertSmtpTls");
-  if (slack && document.activeElement !== slack) slack.value = channels.slack_webhook_url || "";
-  if (teams && document.activeElement !== teams) teams.value = channels.teams_webhook_url || "";
-  if (smtpHost && document.activeElement !== smtpHost) smtpHost.value = channels.smtp_host || "";
-  if (smtpPort && document.activeElement !== smtpPort) smtpPort.value = channels.smtp_port || 587;
-  if (smtpUsername && document.activeElement !== smtpUsername) smtpUsername.value = channels.smtp_username || "";
-  if (smtpPassword && document.activeElement !== smtpPassword && channels.smtp_password) smtpPassword.value = channels.smtp_password || "";
-  if (smtpFrom && document.activeElement !== smtpFrom) smtpFrom.value = channels.smtp_from || "";
-  if (smtpTls) smtpTls.checked = channels.smtp_tls !== false;
-  setCsv("#alertEmails", channels.email_recipients || []);
-  setCsv("#alertEvents", channels.enabled_events || []);
+  const fill = (selector, value) => {
+    const element = document.querySelector(selector);
+    if (!mayFill(element)) return;
+    if (element.type === "checkbox") element.checked = value;
+    else element.value = value;
+  };
+  fill("#alertWebhookUrl", channels.webhook_url || "");
+  fill("#alertSlackWebhookUrl", channels.slack_webhook_url || "");
+  fill("#alertTeamsWebhookUrl", channels.teams_webhook_url || "");
+  fill("#alertSmtpHost", channels.smtp_host || "");
+  fill("#alertSmtpPort", channels.smtp_port || 587);
+  fill("#alertSmtpUsername", channels.smtp_username || "");
+  fill("#alertSmtpPassword", "");
+  fill("#alertSmtpFrom", channels.smtp_from || "");
+  fill("#alertSmtpTls", channels.smtp_tls !== false);
+  fill("#alertSmtpVerify", channels.smtp_verify !== false);
+  fill("#alertEmails", (channels.email_recipients || []).join(", "));
+  document.querySelector("#alertSmtpPassword").placeholder = channels.smtp_password_set ? "저장되어 있음. 바꿀 때만 입력" : "";
+  const problems = data.problem_events || [];
+  const chosen = channels.enabled_events || [];
+  renderChoices("#alertProblems", problems, events, chosen);
+  renderChoices("#alertEvents", Object.keys(events).filter((name) => !problems.includes(name)), events, chosen);
+  const status = data.status || { problems: [], last: {} };
+  const rows = status.problems.map((item) => resultRow("bad", item.title, `${formatWhen(item.since * 1000)}부터. ${item.detail}`));
+  Object.entries(status.last).forEach(([name, item]) => {
+    rows.push(resultRow(item.ok ? "ok" : "bad", `${CHANNEL_NAMES[name] || name} ${item.ok ? "보냄" : "보내지 못함"}`, `${formatWhen(item.time * 1000)}${item.detail ? `. ${item.detail}` : ""}`));
+  });
+  document.querySelector("#alertStatus").innerHTML = rows.length ? `<h3>지금 상태</h3>${rows.join("")}` : "";
+}
+
+function alertPayload() {
+  const value = (selector) => document.querySelector(selector).value.trim();
+  const boxes = [...document.querySelectorAll("#alertProblems input, #alertEvents input")];
+  const shown = boxes.map((box) => box.value);
+  return {
+    webhook_url: value("#alertWebhookUrl"),
+    slack_webhook_url: value("#alertSlackWebhookUrl"),
+    teams_webhook_url: value("#alertTeamsWebhookUrl"),
+    smtp_host: value("#alertSmtpHost"),
+    smtp_port: Number(value("#alertSmtpPort") || 587),
+    smtp_username: value("#alertSmtpUsername"),
+    smtp_password: document.querySelector("#alertSmtpPassword").value,
+    smtp_from: value("#alertSmtpFrom"),
+    smtp_tls: document.querySelector("#alertSmtpTls").checked,
+    smtp_verify: document.querySelector("#alertSmtpVerify").checked,
+    email_recipients: csvValue("#alertEmails"),
+    // Kinds that this screen does not list stay as they were.
+    enabled_events: [...boxes.filter((box) => box.checked).map((box) => box.value), ...(latestAlertChannels.enabled_events || []).filter((name) => !shown.includes(name))]
+  };
 }
 
 function setJsonInput(selector, value) {
   const element = document.querySelector(selector);
-  if (element && document.activeElement !== element) element.value = JSON.stringify(value ?? {}, null, 2);
+  if (mayFill(element)) element.value = JSON.stringify(value ?? {}, null, 2);
 }
 
 function adminStatusClass(status = "") {
@@ -976,6 +1036,7 @@ document.querySelector("#policyForm")?.addEventListener("submit", async (event) 
   };
   try {
     const data = await apiPost("/api/job-policy", payload);
+    formSaved("#policyForm");
     renderJobPolicy(data.policy || payload);
     await refreshData();
   } catch (error) {
@@ -1030,6 +1091,7 @@ document.querySelector("#prometheusWizardForm")?.addEventListener("submit", asyn
   event.preventDefault();
   try {
     const result = await apiPost("/api/prometheus/config", prometheusWizardPayload());
+    formSaved("#prometheusWizardForm");
     showPrometheusWizardResult(result);
     await refreshData();
   } catch (error) {
@@ -1050,6 +1112,7 @@ document.querySelector("#accessModelForm")?.addEventListener("submit", async (ev
       permissions: JSON.parse(document.querySelector("#accessPermissions")?.value || "{}")
     };
     const result = await apiPost("/api/access-model", payload);
+    formSaved("#accessModelForm");
     renderAccessModel(result);
   } catch (error) {
     alert(`권한 저장 실패: ${error.message}`);
@@ -1111,6 +1174,7 @@ document.querySelector("#facilityForm")?.addEventListener("submit", async (event
       pdu: JSON.parse(document.querySelector("#facilityPdu")?.value || "{}")
     };
     const result = await apiPost("/api/facility-layout", payload);
+    formSaved("#facilityForm");
     renderFacilityLayout(result);
   } catch (error) {
     alert(`배치 저장 실패: ${error.message}`);
@@ -1119,24 +1183,14 @@ document.querySelector("#facilityForm")?.addEventListener("submit", async (event
 
 document.querySelector("#alertChannelForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const payload = {
-    webhook_url: document.querySelector("#alertWebhookUrl")?.value || "",
-    slack_webhook_url: document.querySelector("#alertSlackWebhookUrl")?.value || "",
-    teams_webhook_url: document.querySelector("#alertTeamsWebhookUrl")?.value || "",
-    smtp_host: document.querySelector("#alertSmtpHost")?.value || "",
-    smtp_port: Number(document.querySelector("#alertSmtpPort")?.value || 587),
-    smtp_username: document.querySelector("#alertSmtpUsername")?.value || "",
-    smtp_password: document.querySelector("#alertSmtpPassword")?.value || "",
-    smtp_from: document.querySelector("#alertSmtpFrom")?.value || "",
-    smtp_tls: !!document.querySelector("#alertSmtpTls")?.checked,
-    email_recipients: csvValue("#alertEmails"),
-    enabled_events: csvValue("#alertEvents")
-  };
+  const target = document.querySelector("#alertChannelResult");
   try {
-    const result = await apiPost("/api/alert-channels", payload);
+    const result = await apiPost("/api/alert-channels", alertPayload());
+    formSaved("#alertChannelForm");
     renderAlertChannels(result);
+    target.innerHTML = resultRow("ok", "저장했습니다", "시험 알림을 보내 잘 도착하는지 확인하세요.");
   } catch (error) {
-    alert(`알림 저장 실패: ${error.message}`);
+    target.innerHTML = resultRow("bad", "저장하지 못했습니다", error.message);
   }
 });
 
@@ -1151,6 +1205,7 @@ document.querySelector("#adminLifecycleForm")?.addEventListener("submit", async 
       automation_actions: JSON.parse(document.querySelector("#adminAutomationActions")?.value || "[]")
     };
     const result = await apiPost("/api/admin", payload);
+    formSaved("#adminLifecycleForm");
     renderAdminConsole(result);
     setText("#adminSaveStatus", "저장됨");
   } catch (error) {
@@ -1159,13 +1214,21 @@ document.querySelector("#adminLifecycleForm")?.addEventListener("submit", async 
   }
 });
 
-document.querySelector("#testAlertChannel")?.addEventListener("click", async () => {
+document.querySelector("#testAlertChannel")?.addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  const target = document.querySelector("#alertChannelResult");
+  button.disabled = true;
+  button.textContent = "보내는 중";
+  target.innerHTML = "";
   try {
-    await apiPost("/api/alert-channels/test", {});
-    const target = document.querySelector("#alertChannelResult");
-    if (target) target.innerHTML = `<div class="check-row ok"><span></span><div><strong>테스트 전송 요청 완료</strong><small>Webhook URL과 이벤트 설정을 확인하세요.</small></div></div>`;
+    const { results } = await apiPost("/api/alert-channels/test", alertPayload());
+    target.innerHTML = results.map((item) => resultRow(item.ok ? "ok" : "bad", `${item.label} ${item.ok ? "보냈습니다" : "보내지 못했습니다"}`,
+      item.ok ? `${item.detail ? `${item.detail}: ` : ""}도착했는지 확인하세요. 안 보이면 스팸함도 보세요.` : item.detail)).join("");
   } catch (error) {
-    alert(`알림 테스트 실패: ${error.message}`);
+    target.innerHTML = resultRow("bad", "보내지 못했습니다", error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "시험 알림 보내기";
   }
 });
 
