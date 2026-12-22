@@ -305,21 +305,48 @@ sudo bash scripts/install.sh deploy
 D_AQUILA_AUTH_MODE=pam
 ```
 
-사용자는 현재 서버의 Linux 계정과 비밀번호로 로그인합니다.
-
-Docker 컨테이너 안에서 호스트 PAM 모듈을 그대로 사용할 수 없는 환경이 있습니다. 예를 들어 Rocky/RHEL 계열 호스트의 PAM stack이 `pam_sss`, `pam_faillock` 같은 모듈을 요구하지만 Python slim 컨테이너에 해당 모듈이 없으면 비밀번호가 맞아도 PAM 인증이 실패할 수 있습니다.
-
-D-aquila는 이런 경우를 위해 기본적으로 로컬 계정에 한해 `/etc/shadow` 해시 검증 fallback을 사용합니다.
-
-```text
-D_AQUILA_AUTH_SHADOW_FALLBACK=true
-```
-
-이 fallback은 `/etc/shadow`에 존재하는 로컬 계정에만 동작합니다. LDAP, AD, SSSD 기반 중앙 계정은 별도 인증 연동을 추가하는 것이 권장됩니다. 보안 정책상 shadow fallback을 끄려면 다음 값을 사용합니다.
+사용자는 서버의 Linux 계정과 비밀번호로 로그인합니다. LDAP, Active Directory, FreeIPA 계정도 됩니다. D-aquila에 LDAP 주소를 따로 넣지 않습니다. 서버가 SSSD, nslcd, winbind 같은 방법으로 이미 연결돼 있으면 그대로 쓰입니다. 서버에서 다음 명령에 계정이 나오고 그 계정으로 `ssh` 로그인이 되면 D-aquila에서도 됩니다.
 
 ```bash
-export D_AQUILA_AUTH_SHADOW_FALLBACK=false
+getent passwd <계정>
 ```
+
+비밀번호는 컨테이너가 아니라 서버의 PAM이 확인합니다. 그래서 `ssh`와 같은 규칙이 적용됩니다.
+
+- 비밀번호를 바꾸거나 계정을 잠그면 다음 로그인부터 바로 반영됩니다. 이미 로그인한 사람은 `D_AQUILA_AUTH_SESSION_SECONDS`가 지날 때까지 유지됩니다.
+- 만료된 계정, 접근이 허용되지 않은 계정, 로그인 셸이 `nologin`이나 `false`인 계정은 비밀번호가 맞아도 거부합니다.
+- `pam_faillock`을 쓰는 서버에서는 D-aquila에서 틀린 횟수도 함께 셉니다.
+- `pam_mkhomedir`나 `pam_oddjob_mkhomedir`를 쓰는 서버에서는 첫 로그인 때 홈 폴더를 만듭니다.
+- LDAP 그룹도 권한 모델의 `admin_groups`, `operator_groups`, `viewer_groups`에 쓸 수 있습니다. 그룹이 바뀌면 1분 안에 반영됩니다.
+
+PAM 서비스는 `/etc/pam.d/d-aquila`, `sshd`, `login` 가운데 먼저 있는 것을 씁니다. `ssh` 로그인에 OTP 같은 추가 인증을 쓰는 서버에서는 비밀번호만으로 로그인할 수 없으므로, D-aquila용 규칙을 따로 만들어야 합니다. 다음은 추가 인증 없이 비밀번호만 확인하는 예입니다. 보안 정책에 맞는지 먼저 확인하세요.
+
+```text
+# /etc/pam.d/d-aquila (Rocky, RHEL)
+auth     include  password-auth
+account  required pam_nologin.so
+account  include  password-auth
+session  include  password-auth
+```
+
+```text
+# /etc/pam.d/d-aquila (Ubuntu, Debian)
+@include common-auth
+account  required pam_nologin.so
+@include common-account
+@include common-session
+```
+
+확인에는 서버에 있는 Python(`python3`, `platform-python`, `python2`)을 사용합니다. 서버에 Python이 없으면 로컬 계정만 `/etc/shadow`로 확인합니다. 이 방식을 끄려면 설치 폴더의 `.env`에 다음 줄을 넣고 `install.sh`를 다시 실행하세요.
+
+```text
+D_AQUILA_AUTH_SHADOW_FALLBACK=false
+```
+
+아직 안 되는 것도 있습니다.
+
+- 홈 폴더가 Kerberos 인증을 쓰는 NFS(`sec=krb5`)에 있으면 파일을 열 수 없습니다.
+- `autofs`로 그때그때 연결되는 홈 폴더는 컨테이너 안에서 보이지 않을 수 있습니다.
 
 개발 중 인증을 끄고 싶을 때만 다음 값을 사용할 수 있습니다.
 
@@ -331,15 +358,7 @@ export D_AQUILA_AUTH_MODE=disabled
 
 ## Docker 인증 주의사항
 
-Docker 컨테이너 안에서 호스트 OS 계정을 인증하려면 PAM과 계정 관련 파일을 읽을 수 있어야 합니다. 현재 Compose 설정은 다음 파일을 읽기 전용으로 마운트합니다.
-
-- `/etc/passwd`
-- `/etc/group`
-- `/etc/shadow`
-- `/etc/pam.d`
-- `/etc/nsswitch.conf`
-
-이 방식은 OS 계정 인증을 가능하게 하지만 `/etc/shadow`를 컨테이너에 노출합니다. 운영 보안 정책에 맞는지 반드시 검토해야 합니다. 장기적으로는 LDAP, AD, Keycloak, OIDC 같은 중앙 인증 연동을 권장합니다.
+로그인 확인과 작업 실행은 `/host`로 연결한 서버의 파일 시스템 안에서 이루어집니다. 컨테이너는 root로 실행되고 `/etc/shadow`를 포함한 서버 전체를 읽을 수 있습니다. 운영 보안 정책에 맞는지 반드시 검토하세요. 쓰기가 가능한 곳은 홈 폴더와, 로그인 실패 횟수를 적는 `/run/faillock`뿐입니다.
 
 ## 사이트 위치
 
@@ -424,7 +443,7 @@ Prometheus reload가 동작하려면 Prometheus lifecycle API가 활성화되어
 - 본인 작업만 취소하거나 보류할 수 있습니다. 다른 사용자의 작업은 `jobs.cancel` 권한이 있는 admin, operator만 다룰 수 있고 감사 로그에 남습니다.
 - 승인 워크플로우로 제출된 작업은 승인한 사람이 아니라 요청한 사람의 작업이 됩니다.
 - 이 기능에는 D-aquila가 root로 실행되어야 합니다. 기본 Docker 설정이 그렇습니다.
-- 컨테이너가 마운트한 `/etc/passwd`, `/etc/group`에 있는 계정만 사용할 수 있습니다. LDAP, AD 계정은 아직 지원하지 않습니다.
+- LDAP, AD 계정도 서버에 연결돼 있으면 로컬 계정과 똑같이 쓸 수 있습니다. [로그인 방식](#로그인-방식)을 참고하세요.
 - `D_AQUILA_AUTH_MODE=disabled`이면서 root로 실행 중이면 제출을 막습니다.
 
 ### 파일
@@ -633,7 +652,7 @@ python -m unittest discover tests
 ## 앞으로의 개발 후보
 
 - 웹 터미널, Jupyter, 이어 올리기
-- LDAP/AD/OIDC 인증 연동
+- Keycloak 같은 OIDC 로그인, 추가 인증(OTP)
 - 승인 후 자동 제출 정책
 - SMTP/Slack/Teams 알림 채널
 - 다중 랙 3D 배치 편집기

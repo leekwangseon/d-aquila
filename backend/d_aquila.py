@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import hmac
 import math
 import os
 import platform
@@ -28,7 +27,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import file_transfer, slurm_jobs
+from backend import accounts, file_transfer, slurm_jobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,7 +41,6 @@ AUTH_MODE = os.getenv("D_AQUILA_AUTH_MODE", "pam").lower()
 IS_WINDOWS = platform.system().lower() == "windows"
 if IS_WINDOWS and AUTH_MODE == "pam":
     AUTH_MODE = "disabled"
-AUTH_SHADOW_FALLBACK = os.getenv("D_AQUILA_AUTH_SHADOW_FALLBACK", "true").lower() in {"1", "true", "yes", "on"}
 AUTH_SESSION_SECONDS = int(os.getenv("D_AQUILA_AUTH_SESSION_SECONDS", "28800"))
 HOST_SLURM_FALLBACK = os.getenv("D_AQUILA_HOST_SLURM_FALLBACK", "true").lower() in {"1", "true", "yes", "on"}
 SITE_NAME = os.getenv("D_AQUILA_SITE_NAME", "")
@@ -438,18 +436,13 @@ RUNTIME_CONFIG = load_runtime_config()
 
 
 def user_groups(username: str | None) -> set[str]:
-    if not username:
+    if not username or IS_WINDOWS:
         return set()
     try:
-        import grp
-        import pwd
-
-        primary_gid = pwd.getpwnam(username).pw_gid
-        groups = {grp.getgrgid(primary_gid).gr_name}
-        groups.update(group.gr_name for group in grp.getgrall() if username in group.gr_mem)
-        return groups
+        account = accounts.find(username)
     except Exception:
         return set()
+    return set(account.group_names) if account else set()
 
 
 def user_role(username: str | None) -> str:
@@ -602,73 +595,22 @@ def require_user(d_aquila_session: str | None = Cookie(default=None, alias=SESSI
     return username
 
 
-def authenticate_os_user(username: str, password: str) -> None:
+def authenticate_os_user(username: str, password: str, peer: str = "") -> str:
+    """Return the account name the server knows this person by. It may differ from what was typed."""
     if AUTH_MODE == "disabled":
-        return
+        return username
     if AUTH_MODE != "pam":
         raise HTTPException(status_code=503, detail=f"Unsupported auth mode: {AUTH_MODE}")
-    try:
-        import pamela
-    except ImportError as exc:
-        if AUTH_SHADOW_FALLBACK and authenticate_shadow_user(username, password):
-            return
-        raise HTTPException(status_code=503, detail="PAM authentication is not available in this runtime") from exc
-    try:
-        pamela.authenticate(username, password)
-    except Exception as exc:
-        if AUTH_SHADOW_FALLBACK and authenticate_shadow_user(username, password):
-            return
-        raise HTTPException(status_code=401, detail="Invalid OS username or password") from exc
-
-
-def authenticate_shadow_user(username: str, password: str) -> bool:
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", username):
-        return False
-    try:
-        import crypt
-        import pwd
-        import spwd
-    except ImportError:
-        return False
-    try:
-        pwd.getpwnam(username)
-        shadow_hash = spwd.getspnam(username).sp_pwdp
-    except Exception:
-        return False
-    if not shadow_hash or shadow_hash[0] in {"!", "*"}:
-        return False
-    try:
-        checked = crypt.crypt(password, shadow_hash)
-    except Exception:
-        return False
-    return bool(checked) and hmac.compare_digest(checked, shadow_hash)
-
-
-def pam_available() -> bool:
-    try:
-        import pamela  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
-def shadow_fallback_available() -> bool:
-    if not AUTH_SHADOW_FALLBACK:
-        return False
-    try:
-        import crypt  # noqa: F401
-        import spwd  # noqa: F401
-    except ImportError:
-        return False
-    return os.access("/etc/shadow", os.R_OK)
+    return accounts.sign_in(username, password, peer)
 
 
 @app.post("/api/auth/login")
-def login(request: LoginRequest, response: Response) -> dict[str, Any]:
-    authenticate_os_user(request.username, request.password)
+def login(request: LoginRequest, response: Response, connection: Request) -> dict[str, Any]:
+    peer = connection.client.host if connection.client else ""
+    username = authenticate_os_user(request.username, request.password, peer)
     token = secrets.token_urlsafe(32)
     SESSIONS[token] = {
-        "username": request.username,
+        "username": username,
         "expires_at": time.time() + AUTH_SESSION_SECONDS,
     }
     response.set_cookie(
@@ -679,8 +621,8 @@ def login(request: LoginRequest, response: Response) -> dict[str, Any]:
         secure=os.getenv("D_AQUILA_COOKIE_SECURE", "false").lower() in {"1", "true", "yes", "on"},
         max_age=AUTH_SESSION_SECONDS,
     )
-    audit("auth.login", request.username, {"auth_mode": AUTH_MODE})
-    return {"authenticated": True, "username": request.username, "auth_mode": AUTH_MODE}
+    audit("auth.login", username, {"auth_mode": AUTH_MODE})
+    return {"authenticated": True, "username": username, "auth_mode": AUTH_MODE}
 
 
 @app.post("/api/auth/logout")
@@ -1358,23 +1300,23 @@ def apply_template_rules(request: SubmitRequest, user: str | None) -> SubmitRequ
     return request.model_copy(update={"script": template.get("script") or ""})
 
 
-def slurm_account(user: str | None) -> slurm_jobs.Account:
+def slurm_account(user: str | None) -> accounts.Account:
     """Return the Linux account that this person's Slurm commands run as."""
     if IS_WINDOWS:
         raise HTTPException(status_code=404, detail="Slurm is not used in D-aquila Windows Edition.")
     if AUTH_MODE != "disabled":
-        return slurm_jobs.lookup_account(str(user))
-    account = slurm_jobs.process_account()
+        return accounts.lookup_account(str(user))
+    account = accounts.process_account()
     if account.uid == 0:
         raise HTTPException(status_code=403, detail="로그인 인증이 꺼져 있어 누구의 작업인지 알 수 없습니다. 인증을 켜야 사용할 수 있습니다.")
     return account
 
 
-def slurm_viewer(user: str | None) -> slurm_jobs.Account | None:
+def slurm_viewer(user: str | None) -> accounts.Account | None:
     """Return the account to read the queue with. Operators, and servers that cannot switch, use the server account."""
     if AUTH_MODE == "disabled" or has_permission(user, "jobs.cancel"):
         return None
-    account = slurm_jobs.lookup_account(str(user))
+    account = accounts.lookup_account(str(user))
     return account if slurm_jobs.can_run_as(account) else None
 
 
@@ -1586,6 +1528,11 @@ def discovery() -> dict[str, Any]:
     except HTTPException:
         prometheus_ready = False
 
+    try:
+        pam_service = accounts.pam_service() if AUTH_MODE == "pam" else ""
+    except HTTPException:
+        pam_service = ""
+
     return {
         "commands": commands,
         "slurm_config_paths": slurm_config_paths,
@@ -1599,9 +1546,10 @@ def discovery() -> dict[str, Any]:
         "job_policy": RUNTIME_CONFIG.get("job_policy") or default_policy(),
         "auth": {
             "mode": AUTH_MODE,
-            "pam_available": pam_available(),
-            "shadow_fallback_enabled": AUTH_SHADOW_FALLBACK,
-            "shadow_fallback_available": shadow_fallback_available(),
+            "pam_available": bool(pam_service),
+            "pam_service": pam_service,
+            "shadow_fallback_enabled": accounts.SHADOW_FALLBACK,
+            "shadow_fallback_available": accounts.shadow_available(),
             "session_seconds": AUTH_SESSION_SECONDS,
         },
         "runtime": {
@@ -1925,7 +1873,7 @@ def jobs(user: str | None = None, state: str | None = None, username: str = Cook
         return {"jobs": [], "edition": "windows", "message": "Slurm is not used in D-aquila Windows Edition."}
     viewer = session_user(username)
     require_permission(viewer, "jobs.view")
-    own_name = slurm_jobs.process_account().name if AUTH_MODE == "disabled" else viewer
+    own_name = accounts.process_account().name if AUTH_MODE == "disabled" else viewer
     rows = []
     for row in slurm_jobs.queue(slurm_viewer(viewer)):
         if user and row["user"] != user:
@@ -2055,7 +2003,7 @@ def file_changes_blocked(user: str | None) -> str:
     return ""
 
 
-def file_manager(user: str | None) -> slurm_jobs.Account:
+def file_manager(user: str | None) -> accounts.Account:
     account = file_account(user)
     blocked = file_changes_blocked(user)
     if blocked:
@@ -2063,7 +2011,7 @@ def file_manager(user: str | None) -> slurm_jobs.Account:
     return account
 
 
-def file_account(user: str | None) -> slurm_jobs.Account:
+def file_account(user: str | None) -> accounts.Account:
     require_permission(user, "jobs.submit")
     account = slurm_account(user)
     if account.uid == 0:
@@ -2189,7 +2137,7 @@ def control_job(job_id: str, action: str, reason: str, user: str | None) -> dict
     detail = {"job_id": job_id, "owner": owner, "reason": reason}
     if owner == account.name:
         require_permission(user, "jobs.submit")
-        runner: slurm_jobs.Account | None = account
+        runner: accounts.Account | None = account
     elif has_permission(user, "jobs.cancel"):
         runner = None
     else:

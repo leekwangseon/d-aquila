@@ -1530,7 +1530,7 @@ function renderSettings(discovery) {
   setText("#settingsPromMetric", promReady ? "OK" : "미연결");
   setText("#settingsPromDetail", discovery?.prometheus?.url || "Prometheus URL 없음");
   setText("#settingsAuthMetric", auth.mode === "disabled" ? "Disabled" : okText(pamOk));
-  setText("#settingsAuthDetail", `${auth.mode || "-"} · shadow ${auth.shadow_fallback_available ? "ready" : "off"} · ${auth.session_seconds || "-"}s`);
+  setText("#settingsAuthDetail", `${auth.mode || "-"} · ${auth.pam_service || (auth.shadow_fallback_available ? "shadow" : "off")} · ${auth.session_seconds || "-"}s`);
   setText("#settingsSubmitMetric", submitEnabled ? "Enabled" : "Disabled");
 
   const checks = [
@@ -1538,7 +1538,7 @@ function renderSettings(discovery) {
     [slurmConfigOk ? "ok" : "warn", "Slurm config", slurmConfigOk ? discovery.slurm_config_paths.join(", ") : "/etc/slurm 또는 /etc/slurm-llnl 마운트를 확인하세요."],
     [mungeOk ? "ok" : "warn", "Munge socket", mungeOk ? discovery.munge_sockets.join(", ") : "/run/munge 또는 /var/run/munge 마운트를 확인하세요."],
     [promReady ? "ok" : "warn", "Prometheus", promReady ? `${discovery.prometheus.url} 응답 확인` : `${discovery?.prometheus?.url || "Prometheus"} 연결 실패`],
-    [pamOk ? "ok" : "warn", "OS account login", auth.mode === "disabled" ? "개발 모드: 인증이 비활성화되어 있습니다." : auth.pam_available ? "PAM 인증 모듈을 사용할 수 있습니다." : auth.shadow_fallback_available ? "PAM 실패 시 로컬 shadow 계정 검증을 사용할 수 있습니다." : "pamela/PAM 런타임 또는 호스트 계정 마운트를 확인하세요."],
+    [pamOk ? "ok" : "warn", "OS account login", auth.mode === "disabled" ? "개발 모드: 인증이 비활성화되어 있습니다." : auth.pam_available ? `서버의 PAM 설정(${auth.pam_service})으로 확인합니다. 서버에 연결된 LDAP, AD 계정도 로그인할 수 있습니다.` : auth.shadow_fallback_available ? "서버의 PAM을 쓸 수 없어 로컬 계정만 로그인할 수 있습니다. 서버에 python3가 있는지 확인하세요." : "서버의 PAM을 쓸 수 없습니다. 서버에 python3가 있는지, 컨테이너에 /host가 연결됐는지 확인하세요."],
     [submitEnabled ? "warn" : "ok", "Job submission", submitEnabled ? "작업 제출이 켜져 있습니다. 정책 제한을 확인하세요." : "작업 제출은 비활성화되어 있습니다."]
   ];
   const checkList = document.querySelector("#connectionChecks");
@@ -2430,9 +2430,7 @@ loginForm?.addEventListener("submit", async (event) => {
     loginForm.reset();
     await startSession(await apiGet("/api/auth/me"));
   } catch (error) {
-    loginMessage.textContent = error.message.includes("PAM")
-      ? "이 실행 환경에서는 OS 계정 인증을 사용할 수 없습니다. 로그인 노드에서 실행하세요."
-      : "로그인 실패: OS 계정과 비밀번호를 확인하세요.";
+    loginMessage.textContent = `로그인 실패: ${error.message}`;
   }
 });
 

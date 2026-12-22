@@ -43,11 +43,10 @@ services:
       - /:/host:ro
       # The one place D-aquila may write: people save and upload files with their own accounts.
       - ${D_AQUILA_HOME_DIR:-/home}:/host${D_AQUILA_HOME_DIR:-/home}
+      # Where the host's PAM (pam_faillock) counts wrong passwords. Logins are checked by the host itself.
+      - /run/faillock:/host/run/faillock
       - /etc/passwd:/etc/passwd:ro
       - /etc/group:/etc/group:ro
-      - /etc/shadow:/etc/shadow:ro
-      - /etc/pam.d:/etc/pam.d:ro
-      - /etc/nsswitch.conf:/etc/nsswitch.conf:ro
       - /sys:/sys:ro
       - /var/log:/var/log:ro
       - /run/log/journal:/run/log/journal:ro

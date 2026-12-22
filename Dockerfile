@@ -9,8 +9,6 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
       ca-certificates \
       curl \
-      libpam-modules \
-      libpam0g \
       munge \
       slurm-client \
     && rm -rf /var/lib/apt/lists/*

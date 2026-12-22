@@ -15,15 +15,15 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException
 
+from backend.accounts import HOST_ROOT, Account, host_root, process_account
 
-HOST_ROOT = os.getenv("D_AQUILA_HOST_ROOT", "/host").rstrip("/")
+
 HOST_FALLBACK = os.getenv("D_AQUILA_HOST_SLURM_FALLBACK", "true").lower() in {"1", "true", "yes", "on"}
 COMMAND_TIMEOUT = int(os.getenv("D_AQUILA_COMMAND_TIMEOUT", "10"))
 SUBMISSIONS_DIR = Path(__file__).resolve().parents[1] / "generated" / "submissions"
@@ -65,49 +65,6 @@ ERROR_HINTS = [
 ]
 
 
-@dataclass(frozen=True)
-class Account:
-    """A Linux account that commands can run as."""
-
-    name: str
-    uid: int
-    gid: int
-    groups: tuple[int, ...]
-    home: str
-    shell: str
-
-
-# ---------------------------------------------------------------------------
-# Accounts
-# ---------------------------------------------------------------------------
-
-
-def _account_from_entry(entry: Any) -> Account:
-    return Account(
-        name=entry.pw_name,
-        uid=entry.pw_uid,
-        gid=entry.pw_gid,
-        groups=tuple(os.getgrouplist(entry.pw_name, entry.pw_gid)),
-        home=entry.pw_dir or "/",
-        shell=entry.pw_shell or "/bin/bash",
-    )
-
-
-def lookup_account(name: str) -> Account:
-    import pwd
-
-    try:
-        return _account_from_entry(pwd.getpwnam(name))
-    except KeyError as exc:
-        raise HTTPException(status_code=403, detail=f"서버에서 '{name}' 계정을 찾을 수 없습니다.") from exc
-
-
-def process_account() -> Account:
-    import pwd
-
-    return _account_from_entry(pwd.getpwuid(os.geteuid()))
-
-
 def can_run_as(account: Account) -> bool:
     return os.geteuid() in {0, account.uid}
 
@@ -133,7 +90,7 @@ def _host_binary(command: str) -> str | None:
     if not HOST_ROOT:
         return None
     for folder in ("/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/local/bin", "/opt/slurm/bin"):
-        if Path(HOST_ROOT + folder, command).exists():
+        if os.path.lexists(f"{HOST_ROOT}{folder}/{command}"):  # A link may only lead somewhere inside the chroot.
             return f"{folder}/{command}"
     return None
 
@@ -197,7 +154,9 @@ _client_cache: dict[str, Any] = {"name": None, "expires_at": 0.0}
 
 
 def active_client() -> str:
-    """Pick the Slurm client that can reach the controller: the local one, or the host's through chroot.
+    """Pick the Slurm client that can reach the controller: the host's through chroot, or the local one.
+
+    The host's client comes first. It has the right version, and it knows the names of LDAP accounts.
 
     Commands then run once, through a client that is known to work. Retrying sbatch
     through a second client could submit the same job twice.
@@ -206,10 +165,10 @@ def active_client() -> str:
         return str(_client_cache["name"])
 
     candidates = []
-    if shutil.which("sinfo"):
-        candidates.append("local")
     if HOST_FALLBACK and os.geteuid() == 0 and _host_binary("sinfo"):
         candidates.append("host")
+    if shutil.which("sinfo"):
+        candidates.append("local")
     if not candidates:
         raise HTTPException(status_code=503, detail="이 서버에서 Slurm 명령을 찾을 수 없습니다.")
 
@@ -305,11 +264,10 @@ def file_helper_command() -> list[str]:
 
 def file_request(account: Account, op: str, path: str, **options: Any) -> dict[str, Any]:
     target = _switch_target(account)
-    use_host = bool(HOST_ROOT) and os.geteuid() == 0 and Path(HOST_ROOT + "/etc/passwd").exists()
     return {
         "op": op,
         "path": path,
-        "root": HOST_ROOT if use_host else "",
+        "root": host_root(),
         "uid": target.uid if target else None,
         "gid": target.gid if target else None,
         "groups": list(target.groups) if target else [],
