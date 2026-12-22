@@ -3,7 +3,8 @@
 // is jobs that wait. dashboards.js decides what is shown; without WebGL the picture stays hidden.
 import * as THREE from "./vendor/three/three.module.min.js";
 
-const STEP = 1.5; // from one column to the next
+const STEP = 1.5; // from one cell of the floor to the next
+const ROW = STEP * 0.8660254; // from one row of cells to the next
 const TALL = 3; // height of a column at 100%
 const CORE = 2.5; // height of the core above the floor
 const MOST_STREAMS = 160;
@@ -99,27 +100,64 @@ const COLUMN_FRAGMENT = `
     return max(p.y * 1.1547, p.y * 0.5774 + p.x);
   }
   void main() {
+    float high = clamp(vHeight, 0.0, vTop); // at the rim of a wall seen from the side the raw value runs away and flashes
     float rim = pow(max(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 0.0), 2.0);
     float edge = smoothstep(0.88, 1.0, abs(fract(vUv.x * 6.0) - 0.5) * 2.0);
-    float part = vHeight / vTop;
+    float part = high / vTop;
     float light;
     if (vCap > 0.5) {
       float d = hexagon((vUv - 0.5) * 2.0);
       float wave = fract(time * 0.32 + vPhase);
       light = 0.20 + 1.5 * smoothstep(0.82, 0.96, d) + 0.9 * (1.0 - wave) * smoothstep(0.14, 0.0, abs(d - wave));
     } else {
-      float rise = fract(vHeight * 0.5 - time * (0.16 + 0.12 * vTop / ${TALL.toFixed(2)}) + vPhase);
+      float rise = fract(high * 0.5 - time * (0.16 + 0.12 * vTop / ${TALL.toFixed(2)}) + vPhase);
       float band = smoothstep(0.0, 0.05, rise) * smoothstep(0.42, 0.05, rise);
-      float slots = smoothstep(0.10, 0.22, fract(vHeight * 6.0)) * smoothstep(0.02, 0.09, abs(fract(vUv.x * 6.0) - 0.5) + 0.0);
+      float slots = smoothstep(0.10, 0.22, fract(high * 6.0)) * smoothstep(0.02, 0.09, abs(fract(vUv.x * 6.0) - 0.5) + 0.0);
       light = 0.05 + 0.20 * part * part + edge * (0.28 + 0.9 * part) + band * slots * 0.55 + rim * 0.2;
-      light += 1.6 * smoothstep(vTop - 0.07, vTop, vHeight);
+      light += 1.6 * smoothstep(vTop - 0.07, vTop, high) + 0.55 * smoothstep(0.05, 0.0, high);
     }
     if (shell > 0.5) light = vCap > 0.5 ? 0.22 * smoothstep(0.86, 0.98, hexagon((vUv - 0.5) * 2.0)) : edge * 0.085 + rim * 0.02;
     light *= 1.0 + vAlarm * (0.05 + 0.5 * sin(time * 3.4 + vPhase * 6.0));
     float haze = exp(-max(vFar / away - 0.7, 0.0) * 0.6);
     vec3 color = vTint * light + vec3(0.75, 0.9, 1.0) * pow(max(light, 0.0), 3.0) * 0.022;
-    if (side < 0.0) color *= 0.34 * exp(-vHeight * 0.95);
+    if (side < 0.0) color *= vCap > 0.5 ? 0.0 : 0.13 * exp(-high * 2.4);
     gl_FragColor = vec4(color * haze, 1.0);
+  }
+`;
+
+// The cell of the floor a column stands on.
+const PAD_VERTEX = `
+  attribute vec2 place;
+  attribute vec3 tint;
+  attribute float alarm;
+  varying vec3 vTint;
+  varying vec2 vSpot;
+  varying float vAlarm;
+  varying float vFar;
+  void main() {
+    vTint = tint;
+    vSpot = position.xz;
+    vAlarm = alarm;
+    vec4 seen = viewMatrix * vec4(position.x + place.x, 0.0, position.z + place.y, 1.0);
+    vFar = -seen.z;
+    gl_Position = projectionMatrix * seen;
+  }
+`;
+
+const PAD_FRAGMENT = `
+  ${HEAD}
+  uniform float away;
+  varying vec3 vTint;
+  varying vec2 vSpot;
+  varying float vAlarm;
+  varying float vFar;
+  void main() {
+    vec2 q = abs(vSpot);
+    float d = max(q.x, q.x * 0.5 + q.y * 0.8660254) / ${(STEP / 2).toFixed(3)};
+    float wide = fwidth(d) * 1.3 + 0.02;
+    float light = 0.06 + 0.30 * exp(-max(d - 0.69, 0.0) * 9.0) + 0.55 * smoothstep(1.0 - wide * 2.0, 1.0 - wide, d);
+    light *= 1.0 + vAlarm * 0.5 * sin(time * 3.4);
+    gl_FragColor = vec4(vTint * light * exp(-max(vFar / away - 0.7, 0.0) * 0.6), 1.0);
   }
 `;
 
@@ -522,6 +560,12 @@ function build() {
   add(parts.columns, material(COLUMN_VERTEX, COLUMN_FRAGMENT, { side: { value: 1 }, shell: { value: 0 } }), 0);
   add(parts.columns, material(COLUMN_VERTEX, COLUMN_FRAGMENT, { side: { value: 1 }, shell: { value: 1 } }, LIGHT), 4);
 
+  const cell = new THREE.CircleGeometry(STEP / Math.sqrt(3), 6, Math.PI / 2).rotateX(-Math.PI / 2);
+  parts.pads = new THREE.InstancedBufferGeometry();
+  parts.pads.index = cell.index;
+  parts.pads.setAttribute("position", cell.attributes.position);
+  add(parts.pads, material(PAD_VERTEX, PAD_FRAGMENT, {}, LIGHT), 3);
+
   const cone = new THREE.CylinderGeometry(1, 1, 1, 24, 1, true).translate(0, 0.5, 0);
   parts.beacons = new THREE.InstancedBufferGeometry();
   parts.beacons.index = cone.index;
@@ -619,15 +663,18 @@ class Glow {
 
 // --- what is shown --------------------------------------------------------------
 
+// [along the row, row] of up to five columns, on cells in front of the core.
+const FEW = [[], [[0, 2]], [[-1, 2], [1, 2]], [[-2, 2], [0, 2], [2, 2]], [[-2.5, 1], [-1, 2], [1, 2], [2.5, 1]], [[-3.5, 1], [-2, 2], [0, 2], [2, 2], [3.5, 1]]];
+
 // Cells of a honeycomb around the core, wider than deep, filled from left to right.
 function arrange(count) {
-  if (count <= 5) return Array.from({ length: count }, (_, index) => ({ x: (index - (count - 1) / 2) * 2.7, z: 2.6 - Math.abs(index - (count - 1) / 2) * 0.35 }));
+  if (FEW[count]) return FEW[count].map(([along, row]) => ({ x: STEP * along, z: ROW * row }));
   const reach = Math.ceil(Math.sqrt(count) * 1.6) + 5;
   const cells = [];
   for (let row = -reach; row <= reach; row += 1) {
     for (let column = -reach; column <= reach; column += 1) {
       const x = STEP * (column + (Math.abs(row) % 2) / 2);
-      const z = STEP * 0.8660254 * row;
+      const z = ROW * row;
       if (Math.hypot(x / 1.2, z) >= 2.05) cells.push({ x, z, far: Math.hypot(x / 2.6, z) });
     }
   }
@@ -646,7 +693,7 @@ function rebuild() {
   names = items.map((item) => item.name);
   places = arrange(items.length);
   levels = items.map((item) => old.get(item.name) ?? 0.02);
-  [parts.columns, parts.beacons].forEach((geometry) => {
+  [parts.columns, parts.pads, parts.beacons].forEach((geometry) => {
     geometry.setAttribute("place", instanced(places.flatMap(({ x, z }) => [x, z]), 2));
     geometry.instanceCount = items.length;
   });
@@ -665,10 +712,10 @@ function rebuild() {
 
 // Three.js remembers how many copies the first drawing had. Without dispose() a new node or job would stay invisible.
 function paint() {
-  [parts.columns, parts.beacons, parts.streams].forEach((geometry) => geometry.dispose());
+  [parts.columns, parts.pads, parts.beacons, parts.streams].forEach((geometry) => geometry.dispose());
   const tint = instanced(items.flatMap((item) => shade(item.color)), 3);
   const alarm = instanced(items.map((item) => Number(!!item.alarm)), 1);
-  [parts.columns, parts.beacons].forEach((geometry) => {
+  [parts.columns, parts.pads, parts.beacons].forEach((geometry) => {
     geometry.setAttribute("tint", tint);
     geometry.setAttribute("alarm", alarm);
   });
