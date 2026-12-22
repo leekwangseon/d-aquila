@@ -9,6 +9,7 @@ import ctypes
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 
@@ -21,6 +22,8 @@ SUCCESS, BUF_ERR, AUTHINFO_UNAVAIL, NEW_AUTHTOK_REQD, ACCT_EXPIRED, CONV_ERR = 0
 WRONG_PASSWORD = (6, 7, 8, 10, 11)  # PERM_DENIED, AUTH_ERR, CRED_INSUFFICIENT, USER_UNKNOWN, MAXTRIES
 DISALLOW_NULL_AUTHTOK = 1
 ITEM_USER, ITEM_TTY, ITEM_RHOST = 2, 3, 4
+
+HOME_SECONDS = 15
 
 SECOND_FACTOR = re.compile(b"one.?time|otp|code|token|second factor|duo", re.IGNORECASE)
 
@@ -145,11 +148,13 @@ def session_rules(service, depth=0):
 
 def make_home(user, home, service):
     """Create a missing home folder, on servers that do so at the first login."""
-    if not home.startswith("/") or os.path.isdir(home):
+    if not home.startswith("/"):
         return
     for words in session_rules(service):
         if not any("mkhomedir.so" in word for word in words):
             continue
+        if os.path.isdir(home):
+            return
         options = dict(word.split("=", 1) for word in words if "=" in word and not word.startswith("["))
         for helper in ("/usr/sbin/mkhomedir_helper", "/sbin/mkhomedir_helper"):
             if os.path.exists(helper):
@@ -159,20 +164,28 @@ def make_home(user, home, service):
                 return
 
 
+def answer(result):
+    print("\n" + json.dumps(result))
+    sys.stdout.flush()
+
+
 def main():
     request = json.loads(sys.stdin.readline())
     pam = load_pam()
     service = pick_service()
     if request["op"] == "ready":
-        return {"result": "ready", "service": service}
+        return answer({"result": "ready", "service": service})
     user = request["user"].encode("utf-8")
     result, code = check_password(
         pam, service, user, request["password"].encode("utf-8"), request.get("peer", "").encode("utf-8")
     )
+    answer({"result": result, "service": service, "code": code})
     if result == "ok":
+        # A file server that does not respond must not keep people out, so this ends the program in time.
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.alarm(HOME_SECONDS)
         make_home(request["user"], request.get("home", ""), service)
-    return {"result": result, "service": service, "code": code}
 
 
 if __name__ == "__main__":
-    print("\n" + json.dumps(main()))
+    main()

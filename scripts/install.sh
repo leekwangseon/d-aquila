@@ -177,6 +177,15 @@ preflight() {
   detect_prometheus
 }
 
+# Homes that autofs connects while the container runs only show up there when the server shares its mounts.
+# Servers started by systemd do. Elsewhere Docker would refuse to start the container with "rslave".
+home_propagation() {
+  case "$(findmnt -no PROPAGATION -T "${D_AQUILA_HOME_DIR:-/home}" 2>/dev/null | tail -n 1)" in
+    private|unbindable) echo rprivate ;;
+    *) echo rslave ;;
+  esac
+}
+
 install_files() {
   log "Installing files from $REPO_ROOT to $INSTALL_DIR"
   mkdir -p "$INSTALL_DIR/generated/prometheus/file_sd"
@@ -223,6 +232,7 @@ D_AQUILA_AUTH_MODE=${D_AQUILA_AUTH_MODE:-pam}
 D_AQUILA_AUTH_SESSION_SECONDS=${D_AQUILA_AUTH_SESSION_SECONDS:-28800}
 D_AQUILA_COOKIE_SECURE=${D_AQUILA_COOKIE_SECURE:-false}
 D_AQUILA_HOME_DIR=${D_AQUILA_HOME_DIR:-/home}
+D_AQUILA_HOME_PROPAGATION=$(home_propagation)
 D_AQUILA_MAX_UPLOAD_GB=${D_AQUILA_MAX_UPLOAD_GB:-10}
 D_AQUILA_EXPORTER_MODE=$EXPORTER_MODE
 D_AQUILA_BUNDLED_PROMETHEUS=$BUNDLED_PROMETHEUS

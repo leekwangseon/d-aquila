@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -180,7 +181,8 @@ def _run_login_helper(python: str, request: dict[str, Any], timeout: int) -> dic
         answer = json.loads(proc.stdout.decode("utf-8", errors="replace").strip().split("\n")[-1])
     except json.JSONDecodeError:
         answer = None
-    if proc.returncode != 0 or not isinstance(answer, dict):
+    # SIGALRM: the answer was complete, but making the home folder took too long.
+    if proc.returncode not in {0, -signal.SIGALRM} or not isinstance(answer, dict):
         return {"result": "error"}
     return answer
 

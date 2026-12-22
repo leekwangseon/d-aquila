@@ -14,6 +14,7 @@ import shutil
 import socket
 import threading
 import urllib.error
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from email.message import EmailMessage
 from pathlib import Path
@@ -27,7 +28,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, file_transfer, slurm_jobs
+from backend import accounts, file_transfer, host_mounts, slurm_jobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,7 +68,14 @@ OPS_PATHS = {
 }
 
 
-app = FastAPI(title="D-aquila API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if not IS_WINDOWS:
+        host_mounts.start_watching(accounts.host_root())
+    yield
+
+
+app = FastAPI(title="D-aquila API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -827,6 +835,8 @@ def read_filesystems() -> list[dict[str, Any]]:
             usage = psutil.disk_usage(mountpoint)
         except (PermissionError, OSError):
             continue
+        if not usage.total:
+            continue  # Not a disk but a folder where autofs connects others.
         device = label
         for partition in psutil.disk_partitions(all=False):
             if partition.mountpoint == mountpoint:

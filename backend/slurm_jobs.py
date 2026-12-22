@@ -305,7 +305,12 @@ def file_operation(account: Account, op: str, path: str, timeout: int | None = N
 
 def list_folder(account: Account, path: str, hidden: bool = False) -> dict[str, Any]:
     folder = absolute_path(path, account)
-    result = file_operation(account, "list", folder, limit=1000, hidden=hidden)
+    try:
+        result = file_operation(account, "list", folder, limit=1000, hidden=hidden)
+    except HTTPException as exc:
+        if exc.status_code == 404 and folder == os.path.normpath(account.home):
+            exc.detail = f"홈 폴더가 없습니다. 아직 만들어지지 않았거나 파일 서버에 연결되지 않았습니다: {folder}"
+        raise
     parent = os.path.dirname(folder)
     return {"path": folder, "parent": parent if parent != folder else None, "home": account.home, **result}
 

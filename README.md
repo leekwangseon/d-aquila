@@ -346,7 +346,18 @@ D_AQUILA_AUTH_SHADOW_FALLBACK=false
 아직 안 되는 것도 있습니다.
 
 - 홈 폴더가 Kerberos 인증을 쓰는 NFS(`sec=krb5`)에 있으면 파일을 열 수 없습니다.
-- `autofs`로 그때그때 연결되는 홈 폴더는 컨테이너 안에서 보이지 않을 수 있습니다.
+
+### autofs로 연결되는 홈 폴더
+
+접속할 때 연결되는 홈 폴더(`autofs`, systemd automount)도 됩니다. 연결은 서버가 하고 컨테이너는 그 결과를 전달받습니다. 홈 폴더가 `/home`이 아니면 autofs가 관리하는 폴더를 `D_AQUILA_HOME_DIR`로 지정하세요.
+
+- 서버에서 autofs를 다시 시작하면 D-aquila도 몇 초 안에 스스로 다시 시작해 새로 연결합니다. 이때 로그인이 풀리므로 다시 로그인해야 합니다. 실행 중인 Slurm 작업에는 영향이 없습니다.
+- 파일 서버가 응답하지 않아도 로그인하고 작업을 볼 수 있습니다. 다만 첫 로그인 때 홈 폴더를 만드는 서버에서는 로그인이 15초쯤 걸릴 수 있습니다.
+- 서버의 마운트가 공유(`shared`) 상태여야 합니다. systemd로 부팅하는 서버는 기본으로 그렇습니다. `install.sh`는 공유 상태가 아니면 전달을 끄고 설치하며, 그러면 나중에 연결되는 홈 폴더가 보이지 않습니다. 다음 명령으로 확인하고, `private`이면 `sudo mount --make-rshared /`를 실행한 뒤 Docker를 다시 시작하고 `install.sh`를 다시 실행하세요. 이 명령은 재부팅하면 풀리므로 부팅할 때 실행되게 해 두어야 합니다.
+
+```bash
+findmnt -no PROPAGATION -T /home
+```
 
 개발 중 인증을 끄고 싶을 때만 다음 값을 사용할 수 있습니다.
 
@@ -358,7 +369,7 @@ export D_AQUILA_AUTH_MODE=disabled
 
 ## Docker 인증 주의사항
 
-로그인 확인과 작업 실행은 `/host`로 연결한 서버의 파일 시스템 안에서 이루어집니다. 컨테이너는 root로 실행되고 `/etc/shadow`를 포함한 서버 전체를 읽을 수 있습니다. 운영 보안 정책에 맞는지 반드시 검토하세요. 쓰기가 가능한 곳은 홈 폴더와, 로그인 실패 횟수를 적는 `/run/faillock`뿐입니다.
+로그인 확인과 작업 실행은 `/host`로 연결한 서버의 파일 시스템 안에서 이루어집니다. 컨테이너는 root로 실행되고 `/etc/shadow`를 포함한 서버 전체를 읽을 수 있습니다. 운영 보안 정책에 맞는지 반드시 검토하세요. 쓰기가 가능하게 연결하는 곳은 홈 폴더와, 로그인 실패 횟수를 적는 `/run/faillock`입니다. 컨테이너가 뜬 뒤에 서버에서 새로 연결된 저장소도 쓰기가 될 수 있습니다. 어느 경우든 사용자는 자기 계정의 권한만큼만 쓸 수 있습니다.
 
 ## 사이트 위치
 
@@ -461,8 +472,10 @@ Prometheus reload가 동작하려면 Prometheus lifecycle API가 활성화되어
 services:
   d-aquila:
     volumes:
-      - /data:/host/data
+      - /data:/host/data:rslave
 ```
+
+`:rslave`는 `/data` 아래에 나중에 연결되는 폴더도 보이게 합니다. autofs가 연결하는 저장소는 이렇게 적어 두어야 항상 쓸 수 있습니다. 적지 않으면 컨테이너가 뜰 때 이미 연결돼 있었는지에 따라 읽기만 될 수 있습니다.
 
 nginx를 앞에 두었다면 업로드가 막히지 않도록 `client_max_body_size 10g;`와 `proxy_request_buffering off;`를 설정하세요. nginx의 기본 한도는 1MB입니다.
 
