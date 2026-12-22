@@ -285,6 +285,12 @@ git pull
 sudo bash scripts/install.sh
 ```
 
+처음 설치할 때 지정한 값과 설치 폴더의 `.env`에 직접 추가한 값은 그대로 유지됩니다. 바꾸려면 새 값을 앞에 붙여 다시 실행하세요.
+
+```bash
+sudo D_AQUILA_HOME_DIR=/data/home bash scripts/install.sh
+```
+
 노드 exporter까지 다시 배포해야 하면:
 
 ```bash
@@ -449,7 +455,7 @@ nginx를 앞에 두었다면 업로드가 막히지 않도록 `client_max_body_s
 sudo D_AQUILA_ENABLE_SUBMIT=true bash scripts/install.sh
 ```
 
-사용자 비밀번호가 네트워크를 지나가므로, 사용자에게 열기 전에 HTTPS 리버스 프록시를 앞에 두고 `D_AQUILA_COOKIE_SECURE=true`를 설정하세요.
+사용자 비밀번호가 네트워크를 지나가므로, 사용자에게 열기 전에 HTTPS 리버스 프록시를 앞에 두고 `sudo D_AQUILA_COOKIE_SECURE=true bash scripts/install.sh`로 설치하세요. 이 값을 켜면 HTTPS로 접속할 때만 로그인이 유지됩니다.
 
 ### 알아둘 점
 

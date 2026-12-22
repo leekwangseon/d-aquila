@@ -254,6 +254,20 @@ def default_permission_matrix() -> dict[str, list[str]]:
     }
 
 
+def complete_permissions(stored: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Bring a saved permission table up to date, so the settings screen shows what really applies."""
+    if stored and "files.manage" not in stored and not any("user" in roles for roles in stored.values()):
+        # Saved before the "user" role existed. Such accounts were viewers, so they keep
+        # what viewers may do, and submitting stays as the administrator left it.
+        stored = {
+            key: [*roles, "user"]
+            if key in {"dashboard.view", "jobs.view", "approvals.request"} and "viewer" in roles
+            else roles
+            for key, roles in stored.items()
+        }
+    return {**default_permission_matrix(), **stored}
+
+
 def default_access_model() -> dict[str, Any]:
     return {
         "admin_users": ["root"],
@@ -373,10 +387,12 @@ def load_runtime_config() -> dict[str, Any]:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         data = {}
+    access_model = {**default_access_model(), **(data.get("access_model") or {})}
+    access_model["permissions"] = complete_permissions(access_model.get("permissions") or {})
     return {
         "prometheus": {"url": PROMETHEUS_URL, **(data.get("prometheus") or {})},
         "job_policy": {**default_policy(), **(data.get("job_policy") or {})},
-        "access_model": {**default_access_model(), **(data.get("access_model") or {})},
+        "access_model": access_model,
         "job_templates": data.get("job_templates") or default_templates(),
         "approvals": data.get("approvals") or [],
         "facility_layout": {**default_facility_layout(), **(data.get("facility_layout") or {})},
@@ -458,14 +474,7 @@ def require_role(username: str | None, allowed: set[str]) -> None:
 
 def permission_matrix() -> dict[str, list[str]]:
     model = RUNTIME_CONFIG.get("access_model") or default_access_model()
-    stored = model.get("permissions") or {}
-    matrix = {**default_permission_matrix(), **stored}
-    if stored and not any("user" in roles for roles in stored.values()):
-        # Saved before the "user" role existed. Such accounts were viewers, so they keep
-        # what viewers may do, and submitting stays as the administrator left it.
-        for key in ("dashboard.view", "jobs.view", "approvals.request"):
-            if "viewer" in matrix[key]:
-                matrix[key] = [*matrix[key], "user"]
+    matrix = {**default_permission_matrix(), **(model.get("permissions") or {})}
     return {
         key: sorted(set(str(role).strip() for role in roles if str(role).strip()))
         for key, roles in matrix.items()

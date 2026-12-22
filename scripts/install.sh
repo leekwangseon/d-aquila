@@ -5,6 +5,30 @@ APP_NAME="D-aquila"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 INSTALL_DIR="${D_AQUILA_INSTALL_DIR:-/opt/d-aquila}"
+OLD_ENV=""
+
+# An update keeps the settings of the previous install, unless this run sets them.
+# The install mode and the bundled Prometheus are decided anew every time.
+load_previous_settings() {
+  local line name value
+  [ -f "$INSTALL_DIR/.env" ] || return 0
+  OLD_ENV="$(tr -d '\r' < "$INSTALL_DIR/.env")"
+  while IFS= read -r line; do
+    name="${line%%=*}"
+    value="${line#*=}"
+    case "$name" in
+      D_AQUILA_PROMETHEUS_URL|D_AQUILA_ENABLE_SUBMIT|D_AQUILA_COMMAND_TIMEOUT|D_AQUILA_AUTH_MODE|\
+      D_AQUILA_AUTH_SESSION_SECONDS|D_AQUILA_COOKIE_SECURE|D_AQUILA_HOME_DIR|D_AQUILA_MAX_UPLOAD_GB) ;;
+      *) continue ;;
+    esac
+    case "$value" in
+      \"*\"|\'*\') value="${value:1:${#value}-2}" ;;
+    esac
+    [ -n "${!name:-}" ] || printf -v "$name" '%s' "$value"
+  done <<< "$OLD_ENV"
+}
+load_previous_settings
+
 PROMETHEUS_URL="${D_AQUILA_PROMETHEUS_URL:-http://localhost:9090}"
 ENABLE_SUBMIT="${D_AQUILA_ENABLE_SUBMIT:-false}"
 EXPORTER_MODE="${D_AQUILA_EXPORTER_MODE:-}"
@@ -164,6 +188,7 @@ install_files() {
       --exclude .venv \
       --exclude /generated \
       --exclude /docker-compose.override.yml \
+      --exclude /.env \
       "$REPO_ROOT/" "$INSTALL_DIR/"
   else
     (cd "$REPO_ROOT" && tar \
@@ -171,6 +196,8 @@ install_files() {
         --exclude .agents \
         --exclude .venv \
         --exclude ./generated \
+        --exclude ./docker-compose.override.yml \
+        --exclude ./.env \
         -cf - .) | tar -C "$INSTALL_DIR" -xf -
   fi
 }
@@ -187,17 +214,25 @@ keep_container_settings() {
 }
 
 write_env() {
+  local line name
   cat > "$INSTALL_DIR/.env" <<EOF
 D_AQUILA_PROMETHEUS_URL=$PROMETHEUS_URL
 D_AQUILA_ENABLE_SUBMIT=$ENABLE_SUBMIT
 D_AQUILA_COMMAND_TIMEOUT=${D_AQUILA_COMMAND_TIMEOUT:-10}
 D_AQUILA_AUTH_MODE=${D_AQUILA_AUTH_MODE:-pam}
 D_AQUILA_AUTH_SESSION_SECONDS=${D_AQUILA_AUTH_SESSION_SECONDS:-28800}
+D_AQUILA_COOKIE_SECURE=${D_AQUILA_COOKIE_SECURE:-false}
 D_AQUILA_HOME_DIR=${D_AQUILA_HOME_DIR:-/home}
 D_AQUILA_MAX_UPLOAD_GB=${D_AQUILA_MAX_UPLOAD_GB:-10}
 D_AQUILA_EXPORTER_MODE=$EXPORTER_MODE
 D_AQUILA_BUNDLED_PROMETHEUS=$BUNDLED_PROMETHEUS
 EOF
+  # Lines an administrator added by hand, such as D_AQUILA_SITE_NAME.
+  while IFS= read -r line; do
+    name="${line%%=*}"
+    [ -n "$line" ] || continue
+    grep -q "^$name=" "$INSTALL_DIR/.env" || printf '%s\n' "$line" >> "$INSTALL_DIR/.env"
+  done <<< "$OLD_ENV"
 }
 
 setup_exporters() {
@@ -219,6 +254,22 @@ start_app() {
   fi
 }
 
+# Permissions saved by an older version stay as they were, so say it when that shuts people out.
+check_user_permission() {
+  local code=0
+  [ -f "$INSTALL_DIR/generated/d-aquila-config.json" ] || return 0
+  docker exec d-aquila python -c '
+import json, sys
+model = json.load(open("/app/generated/d-aquila-config.json")).get("access_model") or {}
+roles = (model.get("permissions") or {}).get("jobs.submit", ["user"])
+sys.exit(0 if "user" in roles else 3)
+' >/dev/null 2>&1 || code=$?
+  if [ "$code" -eq 3 ]; then
+    log "NOTE: ordinary users cannot submit jobs, because the saved permissions do not allow it."
+    log "      To allow it, add \"user\" to jobs.submit in the permission table of the settings screen."
+  fi
+}
+
 main() {
   need_root
   choose_exporter_mode "${1:-}"
@@ -229,6 +280,7 @@ main() {
   write_env
   setup_exporters
   start_app
+  check_user_permission
   log "Installation complete."
   log "Open http://<login-node>:8000"
   log "Exporter report: $INSTALL_DIR/generated/exporters/install-report.txt"
