@@ -1,6 +1,5 @@
 const API_BASE = location.protocol.startsWith("http") ? location.origin : "http://127.0.0.1:8000";
 
-let racks = [];
 let jobs = [];
 let latestNodes = [];
 let latestTargets = [];
@@ -19,27 +18,23 @@ let latestApprovals = [];
 let latestFacilityLayout = null;
 let latestAlertChannels = null;
 let latestAdminConsole = null;
-let loadHistory = [];
-let powerHistory = [];
-let graphHistory = [];
 let refreshTimer = null;
+let stopSky = null;
 let currentUser = { username: "", role: "", permissions: [] };
 
 const loginScreen = document.querySelector("#loginScreen");
 const appShell = document.querySelector("#appShell");
 const loginForm = document.querySelector("#loginForm");
 const loginMessage = document.querySelector("#loginMessage");
-const rackMap = document.querySelector("#rackMap");
 const alertList = document.querySelector("#alerts");
 const searchInput = document.querySelector("#searchInput");
 const apiState = document.querySelector("#apiState");
 const viewTitle = document.querySelector("#viewTitle");
-const filesystemList = document.querySelector("#filesystemList");
 
 const viewTitles = {
   overview: "운영 개요",
   resources: "리소스 사용량",
-  graphs: "그래프 보드",
+  graphs: "그래프",
   hardware: "하드웨어 랙",
   jobs: "작업",
   files: "파일",
@@ -51,6 +46,7 @@ const viewTitles = {
 
 function showLogin(message = "") {
   loginScreen?.classList.remove("hidden");
+  stopSky ||= Charts.sky(document.querySelector("#loginSky"));
   appShell?.classList.add("locked");
   if (loginMessage && message) loginMessage.textContent = message;
   if (refreshTimer) clearInterval(refreshTimer);
@@ -65,6 +61,8 @@ function showApp(auth) {
   const isNewUser = auth.username !== currentUser.username;
   currentUser = { username: auth.username || "", role: auth.role || "", permissions: auth.permissions || [] };
   loginScreen?.classList.add("hidden");
+  stopSky?.();
+  stopSky = null;
   appShell?.classList.remove("locked");
   setText("#userBadge", currentUser.username);
   document.querySelectorAll("[data-permission]").forEach((element) => {
@@ -149,86 +147,6 @@ async function loadOps(path, fallback) {
   return can("ops.view") ? loadOptional(path, fallback) : { ...fallback, unavailable: true };
 }
 
-function groupNodes(nodes) {
-  const buckets = new Map();
-
-  nodes.forEach((node) => {
-    const gpuType = (node.gres.match(/gpu:([^:,\s]+)/) || [])[1];
-    const firstPartition = String(node.partitions || "").split(",").filter(Boolean)[0];
-    const type = node.gpu_total > 0 || node.gres.includes("gpu") ? "gpu" : "cpu";
-    const name = gpuType ? `GPU ${gpuType.toUpperCase()}` : firstPartition || (type === "gpu" ? "GPU nodes" : "CPU nodes");
-    const key = `${type}:${name}`;
-    if (!buckets.has(key)) {
-      buckets.set(key, { name, type, members: [] });
-    }
-    buckets.get(key).members.push(node);
-  });
-
-  return Array.from(buckets.values())
-    .map((group) => {
-      const members = group.members;
-      const busy = members.filter((node) => ["allocated", "mixed", "completing"].includes(node.state.toLowerCase())).length;
-      const down = members.filter((node) => node.state.toLowerCase().includes("down")).length;
-      const warn = members.filter((node) => node.state.toLowerCase().includes("drain") || node.state.toLowerCase().includes("fail")).length;
-      return {
-        ...group,
-        nodes: members.length,
-        busy,
-        warn,
-        down,
-        power: group.type === "gpu" ? "DCGM" : "node-exporter"
-      };
-    })
-    .sort((a, b) => `${a.type}:${a.name}`.localeCompare(`${b.type}:${b.name}`));
-}
-
-function renderRacks(filter = "all") {
-  rackMap.innerHTML = "";
-  const visible = racks.filter((rack) => filter === "all" || rack.type === filter || (filter === "warn" && rack.warn + rack.down > 0));
-
-  if (!visible.length) {
-    rackMap.innerHTML = `
-      <div class="empty-state">
-        <strong>노드 데이터 없음</strong>
-        <span>Slurm client, slurm.conf, Munge socket이 감지되면 실제 노드가 표시됩니다.</span>
-      </div>
-    `;
-    return;
-  }
-
-  visible.forEach((rack) => {
-    const card = document.createElement("article");
-    card.className = "rack";
-    card.innerHTML = `
-      <div class="rack-title">
-        <span>${rack.name}</span>
-        <span>${rack.type.toUpperCase()} / ${rack.power}</span>
-      </div>
-      <div class="node-grid"></div>
-    `;
-
-    const grid = card.querySelector(".node-grid");
-    const members = rack.members || [];
-    for (let i = 0; i < rack.nodes; i += 1) {
-      const nodeData = members[i];
-      const node = document.createElement("button");
-      const cpuPct = nodeData ? Math.round((nodeData.cpu_alloc / Math.max(nodeData.cpu_total, 1)) * 100) : 0;
-      let state = i < rack.busy ? "busy" : "idle";
-      if (nodeData?.state?.toLowerCase().includes("drain") || nodeData?.state?.toLowerCase().includes("fail")) state = "warn";
-      if (nodeData?.state?.toLowerCase().includes("down")) state = "down";
-      node.className = `node ${rack.type} ${state}`;
-      node.type = "button";
-      node.dataset.load = state === "idle" ? "" : `${cpuPct || ""}%`;
-      node.title = nodeData
-        ? `${nodeData.name} / ${nodeData.state} / CPU ${nodeData.cpu_alloc}/${nodeData.cpu_total} / GPU ${nodeData.gpu_alloc}/${nodeData.gpu_total}`
-        : `${rack.name}-${i + 1}`;
-      grid.appendChild(node);
-    }
-
-    rackMap.appendChild(card);
-  });
-}
-
 function nodeHealthType(node) {
   const state = String(node.state || "").toLowerCase();
   if (state.includes("down")) return "down";
@@ -237,288 +155,77 @@ function nodeHealthType(node) {
   return "idle";
 }
 
-function nodeNumber(node) {
-  const match = String(node.name || "").match(/(\d+)$/);
-  return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
-}
-
 function nodeFarmType(node) {
-  const name = String(node.name || "").toLowerCase();
-  const num = nodeNumber(node);
-  if (name.startsWith("login")) return "login";
-  if (num >= 21 || Number(node.gpu_total || 0) > 0 || String(node.gres || "").includes("gpu")) return "gpu";
-  if (num >= 1 && num <= 20) return "cpu";
-  return "other";
+  if (/^(login|head|master|mgmt)/i.test(node.name || "")) return "login";
+  return Number(node.gpu_total || 0) > 0 || String(node.gres || "").includes("gpu") ? "gpu" : "cpu";
 }
 
-function nodeGroupMeta(type) {
-  return {
-    login: { title: "Login / Management", subtitle: "login node, controller, service host", className: "login" },
-    cpu: { title: "CPU Farm", subtitle: "node01 - node20", className: "cpu" },
-    gpu: { title: "GPU Farm", subtitle: "node21 - node28", className: "gpu" },
-    other: { title: "Other Nodes", subtitle: "unclassified Slurm nodes", className: "other" }
-  }[type] || { title: "Other Nodes", subtitle: "unclassified Slurm nodes", className: "other" };
+function renderNodeCards(nodes) {
+  const list = document.querySelector("#nodeCardList");
+  if (!nodes.length) {
+    renderEmptyInline("#nodeCardList", latestNodes.length ? "해당하는 노드가 없습니다" : "노드 데이터 없음", latestNodes.length ? "위에서 다른 조건을 고르세요." : "Slurm이 연결되면 노드가 표시됩니다.");
+    return;
+  }
+  const bar = (name, note, percent, tone) => `
+    <div class="node-bar"><span>${name}<em>${note}</em></span><i style="--part: ${Math.max(0, Math.min(100, percent))}%; --tone: ${tone}"></i></div>`;
+  const titles = { login: "로그인·관리 노드", cpu: "CPU 노드", gpu: "GPU 노드" };
+  list.innerHTML = Object.keys(titles).map((type) => {
+    const group = sortedNodes(nodes).filter((node) => nodeFarmType(node) === type);
+    if (!group.length) return "";
+    const gpus = sumOf(group, "gpu_total");
+    return `
+      <section class="node-group">
+        <h3>${titles[type]} <span>${group.length}대 · CPU ${sumOf(group, "cpu_alloc")}/${sumOf(group, "cpu_total")}${gpus ? ` · GPU ${sumOf(group, "gpu_alloc")}/${gpus}` : ""}</span></h3>
+        <div class="node-cards">
+          ${group.map((node) => {
+            const health = nodeHealthType(node);
+            const used = nodeUsagePercent(node.cpu_alloc, node.cpu_total);
+            const load = measured(node.cpu_usage_percent);
+            const memory = measured(node.memory_usage_percent);
+            const partitions = String(node.partitions || "").split(",").filter(Boolean);
+            return `
+              <article class="node-card ${health}" data-node="${escapeHtml(node.name)}">
+                <header><strong title="${escapeHtml(node.name)}">${escapeHtml(node.name)}</strong><b>${escapeHtml(node.state || "-")}</b></header>
+                ${bar("CPU 할당", `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, used, TONE.cpu)}
+                ${Number.isFinite(load) ? bar("CPU 사용률", `${Math.round(load)}%`, load, TONE.receive) : ""}
+                ${Number.isFinite(memory) ? bar("메모리", `${Math.round(memory)}%`, memory, TONE.memory) : ""}
+                ${Number(node.gpu_total || 0) ? bar("GPU 할당", `${node.gpu_alloc || 0} / ${node.gpu_total}`, nodeUsagePercent(node.gpu_alloc, node.gpu_total), TONE.gpu) : ""}
+                ${["warn", "down"].includes(health) && node.reason ? `<p>${escapeHtml(node.reason)}</p>` : ""}
+                <footer>${partitions.slice(0, 3).map((name) => `<span>${escapeHtml(name)}</span>`).join("")}${partitions.length > 3 ? `<span>+${partitions.length - 3}</span>` : ""}</footer>
+              </article>`;
+          }).join("")}
+        </div>
+      </section>`;
+  }).join("");
+}
+
+// What needs attention now, most important first.
+function renderAlerts() {
+  const events = [
+    ...latestNodes.filter((node) => nodeHealthType(node) === "down").map((node) => ({ level: "bad", title: `${node.name} 꺼짐`, detail: node.reason || node.state })),
+    ...latestNodes.filter((node) => nodeHealthType(node) === "warn").map((node) => ({ level: "warn", title: `${node.name} ${node.state}`, detail: node.reason || "Slurm 상태를 확인하세요" })),
+    ...latestTargets.filter((target) => target.health !== "up").map((target) => ({
+      level: "warn",
+      title: `${target.job || "prometheus"} 수집 대상이 응답하지 않음`,
+      detail: `${target.instance || target.scrapeUrl || "-"} ${String(target.lastError || "").replace(/^.*(dial tcp|lookup) /, "$1 ")}`.trim(),
+      raw: `${target.instance || ""} ${target.lastError || ""}`.trim()
+    }))
+  ];
+  const now = currentNumbers();
+  [["디스크", now.disk], ["메모리", now.memory]].forEach(([name, value]) => {
+    if (value >= 80) events.push({ level: value >= 90 ? "bad" : "warn", title: `${name} 사용률 ${Math.round(value)}%`, detail: "공간을 비우거나 늘려야 할 수 있습니다." });
+  });
+  if (now.pending) events.push({ level: "info", title: `작업 ${now.pending}개가 기다리는 중`, detail: "자원이 비면 순서대로 시작합니다." });
+  if (!latestNodes.length && !jobs.length && latestSystem?.edition !== "windows") events.push({ level: "info", title: "Slurm이 연결되지 않음", detail: "이 서버의 상태만 표시합니다." });
+  if (!events.length) events.push({ level: "ok", title: "확인할 것 없음", detail: "노드와 저장 공간이 모두 정상입니다." });
+  const order = { bad: 0, warn: 1, info: 2, ok: 3 };
+  events.sort((a, b) => order[a.level] - order[b.level]);
+  alertList.innerHTML = eventRows(events.slice(0, 6)) + (events.length > 6 ? `<p class="more-events">외 ${events.length - 6}건</p>` : "");
 }
 
 function nodeUsagePercent(alloc, total) {
   const value = Number(total) ? (Number(alloc || 0) / Number(total)) * 100 : 0;
   return Math.max(0, Math.min(100, Math.round(value)));
-}
-
-function renderNodeInsights() {
-  const nodes = latestNodes;
-  const total = nodes.length;
-  const busy = nodes.filter((node) => nodeHealthType(node) === "busy").length;
-  const warn = nodes.filter((node) => nodeHealthType(node) === "warn").length;
-  const down = nodes.filter((node) => nodeHealthType(node) === "down").length;
-  const idle = Math.max(total - busy - warn - down, 0);
-  const active = total - warn - down;
-  const cpuAlloc = nodes.reduce((sum, node) => sum + Number(node.cpu_alloc || 0), 0);
-  const cpuTotal = nodes.reduce((sum, node) => sum + Number(node.cpu_total || 0), 0);
-  const gpuAlloc = nodes.reduce((sum, node) => sum + Number(node.gpu_alloc || 0), 0);
-  const gpuTotal = nodes.reduce((sum, node) => sum + Number(node.gpu_total || 0), 0);
-  const cpuPct = cpuTotal ? (cpuAlloc / cpuTotal) * 100 : Number.NaN;
-  const gpuPct = gpuTotal ? (gpuAlloc / gpuTotal) * 100 : Number.NaN;
-
-  setText("#nodeTotalMetric", String(total));
-  setText("#nodeActiveMetric", String(active));
-  setText("#nodeWarnMetric", String(warn + down));
-  setText("#nodeCpuMetric", Number.isFinite(cpuPct) ? `${Math.round(cpuPct)}%` : "N/A");
-  setText("#nodeCpuDetail", cpuTotal ? `${cpuAlloc} / ${cpuTotal} cores` : "allocated / total");
-  setText("#nodeGpuMetric", Number.isFinite(gpuPct) ? `${Math.round(gpuPct)}%` : "N/A");
-  setText("#nodeGpuDetail", gpuTotal ? `${gpuAlloc} / ${gpuTotal} GPUs` : "allocated / total");
-
-  const stateBars = document.querySelector("#nodeStateBars");
-  if (stateBars) {
-    const states = [
-      ["idle", "IDLE", idle],
-      ["busy", "ALLOC / MIX", busy],
-      ["warn", "DRAIN / FAIL", warn],
-      ["down", "DOWN", down]
-    ].filter(([, , value]) => value > 0);
-    if (!states.length) {
-      renderEmptyInline("#nodeStateBars", "노드 데이터 없음", "Slurm 노드가 연결되면 상태 분포가 표시됩니다.");
-    } else {
-      stateBars.innerHTML = states.map(([type, label, value]) => {
-        const pct = total ? Math.round((value / total) * 100) : 0;
-        return `
-          <div class="node-state-row ${type}">
-            <span>${label}</span>
-            <div class="bar"><i style="width: ${pct}%"></i></div>
-            <strong>${value}</strong>
-          </div>
-        `;
-      }).join("");
-    }
-  }
-
-  const gpuPool = document.querySelector("#gpuPool");
-  if (gpuPool) {
-    const gpuNodes = nodes.filter((node) => Number(node.gpu_total || 0) > 0);
-    if (!gpuNodes.length) {
-      renderEmptyInline("#gpuPool", "GPU 노드 없음", "GPU GRES가 감지되면 할당량이 표시됩니다.");
-    } else {
-      const free = Math.max(gpuTotal - gpuAlloc, 0);
-      gpuPool.innerHTML = `
-        <div class="gpu-ring" style="--gpu-pct: ${Math.max(0, Math.min(100, gpuPct || 0))}">
-          <strong>${Math.round(gpuPct || 0)}%</strong>
-          <span>allocated</span>
-        </div>
-        <div class="gpu-pool-meta">
-          <div><span>GPU Nodes</span><strong>${gpuNodes.length}</strong></div>
-          <div><span>Allocated</span><strong>${gpuAlloc}</strong></div>
-          <div><span>Free</span><strong>${free}</strong></div>
-          <div><span>Total</span><strong>${gpuTotal}</strong></div>
-        </div>
-      `;
-    }
-  }
-
-  const nodeCardList = document.querySelector("#nodeCardList");
-  if (nodeCardList) {
-    if (!nodes.length) {
-      renderEmptyInline("#nodeCardList", "노드 상세 없음", "Slurm scontrol show node가 연결되면 노드 카드가 표시됩니다.");
-    } else {
-      nodeCardList.innerHTML = nodes.slice(0, 24).map((node) => {
-        const type = nodeHealthType(node);
-        const nodeCpuPct = Number(node.cpu_total) ? Math.round((Number(node.cpu_alloc || 0) / Number(node.cpu_total)) * 100) : 0;
-        const nodeGpuPct = Number(node.gpu_total) ? Math.round((Number(node.gpu_alloc || 0) / Number(node.gpu_total)) * 100) : 0;
-        return `
-          <article class="node-card ${type}">
-            <div>
-              <strong>${escapeHtml(node.name || "-")}</strong>
-              <span>${escapeHtml(node.partitions || "-")}</span>
-            </div>
-            <b>${escapeHtml(node.state || "unknown")}</b>
-            <div class="node-card-bars">
-              <span>CPU <em>${node.cpu_alloc || 0}/${node.cpu_total || 0}</em></span>
-              <div class="mini-bar"><i style="width: ${nodeCpuPct}%"></i></div>
-              <span>GPU <em>${node.gpu_alloc || 0}/${node.gpu_total || 0}</em></span>
-              <div class="mini-bar gpu-mini"><i style="width: ${nodeGpuPct}%"></i></div>
-            </div>
-          </article>
-        `;
-      }).join("");
-    }
-  }
-}
-
-function renderNodeCardsGrouped() {
-  const nodeCardList = document.querySelector("#nodeCardList");
-  const nodes = latestNodes || [];
-  if (!nodeCardList) return;
-  if (!nodes.length) {
-    renderEmptyInline("#nodeCardList", "노드 상세 없음", "Slurm scontrol show node가 연결되면 노드 카드가 표시됩니다.");
-    return;
-  }
-
-  const grouped = nodes
-    .slice()
-    .sort((a, b) => nodeNumber(a) - nodeNumber(b) || String(a.name || "").localeCompare(String(b.name || "")))
-    .reduce((acc, node) => {
-      const type = nodeFarmType(node);
-      if (!acc[type]) acc[type] = [];
-      acc[type].push(node);
-      return acc;
-    }, {});
-
-  nodeCardList.innerHTML = ["login", "cpu", "gpu", "other"]
-    .filter((type) => grouped[type]?.length)
-    .map((type) => {
-      const group = grouped[type];
-      const meta = nodeGroupMeta(type);
-      const groupCpuAlloc = group.reduce((sum, node) => sum + Number(node.cpu_alloc || 0), 0);
-      const groupCpuTotal = group.reduce((sum, node) => sum + Number(node.cpu_total || 0), 0);
-      const groupGpuAlloc = group.reduce((sum, node) => sum + Number(node.gpu_alloc || 0), 0);
-      const groupGpuTotal = group.reduce((sum, node) => sum + Number(node.gpu_total || 0), 0);
-      const groupAttention = group.filter((node) => ["warn", "down"].includes(nodeHealthType(node))).length;
-
-      return `
-        <section class="node-farm ${meta.className}">
-          <div class="node-farm-header">
-            <div>
-              <strong>${meta.title}</strong>
-              <span>${meta.subtitle}</span>
-            </div>
-            <div class="node-farm-stats">
-              <b>${group.length} nodes</b>
-              <b>CPU ${groupCpuAlloc}/${groupCpuTotal}</b>
-              ${groupGpuTotal ? `<b>GPU ${groupGpuAlloc}/${groupGpuTotal}</b>` : ""}
-              ${groupAttention ? `<b class="warn">${groupAttention} attention</b>` : ""}
-            </div>
-          </div>
-          <div class="node-farm-grid">
-            ${group.map((node) => {
-              const health = nodeHealthType(node);
-              const farm = nodeFarmType(node);
-              const nodeCpuPct = nodeUsagePercent(node.cpu_alloc, node.cpu_total);
-              const nodeGpuPct = nodeUsagePercent(node.gpu_alloc, node.gpu_total);
-              const partitionList = String(node.partitions || "").split(",").filter(Boolean);
-              const partitions = partitionList.slice(0, 3);
-              const extraPartitions = Math.max(0, partitionList.length - partitions.length);
-              const gres = node.gres && node.gres !== "(null)" ? node.gres : "-";
-
-              return `
-                <article class="node-card ${health} ${farm}">
-                  <div class="node-card-head">
-                    <strong title="${escapeHtml(node.name || "-")}">${escapeHtml(node.name || "-")}</strong>
-                    <b>${escapeHtml(node.state || "unknown")}</b>
-                  </div>
-                  <div class="node-type-line">
-                    <span>${farm === "gpu" ? "GPU node" : farm === "cpu" ? "CPU node" : "Service node"}</span>
-                    <em>${escapeHtml(gres)}</em>
-                  </div>
-                  <div class="node-card-bars">
-                    <span>CPU <em>${node.cpu_alloc || 0}/${node.cpu_total || 0} · ${nodeCpuPct}%</em></span>
-                    <div class="mini-bar"><i style="width: ${nodeCpuPct}%"></i></div>
-                    <span>GPU <em>${node.gpu_alloc || 0}/${node.gpu_total || 0}${Number(node.gpu_total || 0) ? ` · ${nodeGpuPct}%` : ""}</em></span>
-                    <div class="mini-bar gpu-mini"><i style="width: ${nodeGpuPct}%"></i></div>
-                  </div>
-                  <div class="node-partitions">
-                    ${partitions.map((partition) => `<span>${escapeHtml(partition)}</span>`).join("")}
-                    ${extraPartitions ? `<span>+${extraPartitions}</span>` : ""}
-                  </div>
-                </article>
-              `;
-            }).join("")}
-          </div>
-        </section>
-      `;
-    }).join("");
-}
-
-function renderNodeCardsGrouped() {
-  const nodeCardList = document.querySelector("#nodeCardList");
-  const nodes = latestNodes || [];
-  if (!nodeCardList) return;
-  if (!nodes.length) {
-    renderEmptyInline("#nodeCardList", "노드 상세 없음", "Slurm scontrol show node가 연결되면 노드 카드가 표시됩니다.");
-    return;
-  }
-  const grouped = nodes
-    .slice()
-    .sort((a, b) => nodeNumber(a) - nodeNumber(b) || String(a.name || "").localeCompare(String(b.name || "")))
-    .reduce((acc, node) => {
-      const type = nodeFarmType(node);
-      if (!acc[type]) acc[type] = [];
-      acc[type].push(node);
-      return acc;
-    }, {});
-  nodeCardList.innerHTML = ["login", "cpu", "gpu", "other"]
-    .filter((type) => grouped[type]?.length)
-    .map((type) => {
-      const group = grouped[type];
-      const meta = nodeGroupMeta(type);
-      const groupCpuAlloc = group.reduce((sum, node) => sum + Number(node.cpu_alloc || 0), 0);
-      const groupCpuTotal = group.reduce((sum, node) => sum + Number(node.cpu_total || 0), 0);
-      const groupGpuAlloc = group.reduce((sum, node) => sum + Number(node.gpu_alloc || 0), 0);
-      const groupGpuTotal = group.reduce((sum, node) => sum + Number(node.gpu_total || 0), 0);
-      const groupAttention = group.filter((node) => ["warn", "down"].includes(nodeHealthType(node))).length;
-      return `
-        <section class="node-farm ${meta.className}">
-          <div class="node-farm-header">
-            <div><strong>${meta.title}</strong><span>${meta.subtitle}</span></div>
-            <div class="node-farm-stats">
-              <b>${group.length} nodes</b>
-              <b>CPU ${groupCpuAlloc}/${groupCpuTotal}</b>
-              ${groupGpuTotal ? `<b>GPU ${groupGpuAlloc}/${groupGpuTotal}</b>` : ""}
-              ${groupAttention ? `<b class="warn">${groupAttention} attention</b>` : ""}
-            </div>
-          </div>
-          <div class="node-farm-grid">
-            ${group.map((node) => {
-              const farm = nodeFarmType(node);
-              const health = nodeHealthType(node);
-              const nodeCpuPct = Number.isFinite(Number(node.cpu_usage_percent)) ? Math.round(Number(node.cpu_usage_percent)) : nodeUsagePercent(node.cpu_alloc, node.cpu_total);
-              const nodeMemPct = Number.isFinite(Number(node.memory_usage_percent)) ? Math.round(Number(node.memory_usage_percent)) : null;
-              const nodeGpuPct = nodeUsagePercent(node.gpu_alloc, node.gpu_total);
-              const partitionList = String(node.partitions || "").split(",").filter(Boolean);
-              const partitions = partitionList.slice(0, 3);
-              const extraPartitions = Math.max(0, partitionList.length - partitions.length);
-              const gres = node.gres && node.gres !== "(null)" ? node.gres : "-";
-              const cpuLabel = farm === "login" && Number.isFinite(Number(node.cpu_usage_percent))
-                ? `avg ${nodeCpuPct}%`
-                : `${node.cpu_alloc || 0}/${node.cpu_total || 0} · ${nodeCpuPct}%`;
-              return `
-                <article class="node-card ${health} ${farm}">
-                  <div class="node-card-head"><strong title="${escapeHtml(node.name || "-")}">${escapeHtml(node.name || "-")}</strong><b>${escapeHtml(node.state || "unknown")}</b></div>
-                  <div class="node-type-line"><span>${farm === "gpu" ? "GPU node" : farm === "cpu" ? "CPU node" : "Login node"}</span><em>${escapeHtml(gres)}</em></div>
-                  <div class="node-card-bars">
-                    <span>CPU <em>${cpuLabel}</em></span>
-                    <div class="mini-bar"><i style="width: ${nodeCpuPct}%"></i></div>
-                    ${nodeMemPct !== null ? `<span>Memory <em>avg ${nodeMemPct}%</em></span><div class="mini-bar memory-mini"><i style="width: ${nodeMemPct}%"></i></div>` : ""}
-                    <span>GPU <em>${node.gpu_alloc || 0}/${node.gpu_total || 0}${Number(node.gpu_total || 0) ? ` · ${nodeGpuPct}%` : ""}</em></span>
-                    <div class="mini-bar gpu-mini"><i style="width: ${nodeGpuPct}%"></i></div>
-                  </div>
-                  <div class="node-partitions">
-                    ${partitions.map((partition) => `<span>${escapeHtml(partition)}</span>`).join("")}
-                    ${extraPartitions ? `<span>+${extraPartitions}</span>` : ""}
-                  </div>
-                </article>`;
-            }).join("")}
-          </div>
-        </section>`;
-    }).join("");
 }
 
 function statusLabel(status) {
@@ -536,36 +243,6 @@ function jobStatusType(status) {
   return "other";
 }
 
-function extractCpu(job) {
-  if (Number.isFinite(job.cpus)) return job.cpus;
-  const direct = Number(job.min_cpus);
-  if (Number.isFinite(direct) && direct > 0) return direct;
-  const values = [job.resource, job.tres].map((value) => String(value || ""));
-  for (const value of values) {
-    const match = value.match(/cpu=(\d+)/i) || value.match(/(\d+)\s*CPU/i);
-    if (match) return Number(match[1]);
-  }
-  return 0;
-}
-
-function extractGpu(job) {
-  if (Number.isFinite(job.gpus)) return job.gpus;
-  const values = [job.tres, job.resource].map((value) => String(value || ""));
-  for (const value of values) {
-    const match = value.match(/(?:gres\/gpu=|gpu[:=]?|GPU\s*\/\s*)(\d+)/i) || value.match(/(\d+)\s*GPU/i);
-    if (match) return Number(match[1]);
-  }
-  return 0;
-}
-
-function countBy(items, keyFn) {
-  return items.reduce((map, item) => {
-    const key = keyFn(item) || "-";
-    map.set(key, (map.get(key) || 0) + 1);
-    return map;
-  }, new Map());
-}
-
 function renderEmptyInline(selector, title, detail) {
   const element = document.querySelector(selector);
   if (!element) return;
@@ -577,121 +254,6 @@ function renderEmptyInline(selector, title, detail) {
   `;
 }
 
-function renderJobInsights() {
-  const total = jobs.length;
-  const running = jobs.filter((job) => jobStatusType(job.status) === "running").length;
-  const pending = jobs.filter((job) => jobStatusType(job.status) === "pending").length;
-  const failed = jobs.filter((job) => jobStatusType(job.status) === "failed").length;
-  const completed = jobs.filter((job) => jobStatusType(job.status) === "completed").length;
-  const cpuTotal = jobs.reduce((sum, job) => sum + extractCpu(job), 0);
-  const gpuTotal = jobs.reduce((sum, job) => sum + extractGpu(job), 0);
-
-  setText("#jobTotalMetric", String(total));
-  setText("#jobRunningMetric", String(running));
-  setText("#jobPendingMetric", String(pending));
-  setText("#jobCpuMetric", cpuTotal ? String(cpuTotal) : "-");
-  setText("#jobGpuMetric", gpuTotal ? String(gpuTotal) : "-");
-
-  const stateBars = document.querySelector("#jobStateBars");
-  if (stateBars) {
-    const stateItems = [
-      ["running", "RUNNING", running],
-      ["pending", "PENDING", pending],
-      ["failed", "FAILED", failed],
-      ["completed", "COMPLETED", completed]
-    ].filter(([, , value]) => value > 0);
-    if (!stateItems.length) {
-      renderEmptyInline("#jobStateBars", "작업 데이터 없음", "Slurm squeue가 연결되면 큐 분포가 표시됩니다.");
-    } else {
-      stateBars.innerHTML = stateItems.map(([type, label, value]) => {
-        const pct = total ? Math.round((value / total) * 100) : 0;
-        return `
-          <div class="queue-row ${type}">
-            <span>${label}</span>
-            <div class="bar"><i style="width: ${pct}%"></i></div>
-            <strong>${value}</strong>
-          </div>
-        `;
-      }).join("");
-    }
-  }
-
-  const userCounts = Array.from(countBy(jobs, (job) => job.user).entries()).sort((a, b) => b[1] - a[1]).slice(0, 5);
-  const userList = document.querySelector("#jobUserList");
-  if (userList) {
-    if (!userCounts.length) {
-      renderEmptyInline("#jobUserList", "사용자 데이터 없음", "작업이 감지되면 사용자별 점유가 표시됩니다.");
-    } else {
-      const max = Math.max(...userCounts.map(([, count]) => count), 1);
-      userList.innerHTML = userCounts.map(([user, count]) => `
-        <div class="rank-row">
-          <div><strong>${escapeHtml(user)}</strong><span>${count} jobs</span></div>
-          <div class="mini-bar"><i style="width: ${Math.round((count / max) * 100)}%"></i></div>
-        </div>
-      `).join("");
-    }
-  }
-
-  const partitionCounts = Array.from(countBy(jobs, (job) => job.partition).entries()).sort((a, b) => b[1] - a[1]).slice(0, 5);
-  const partitionList = document.querySelector("#jobPartitionList");
-  if (partitionList) {
-    if (!partitionCounts.length) {
-      renderEmptyInline("#jobPartitionList", "파티션 데이터 없음", "작업이 감지되면 파티션별 큐가 표시됩니다.");
-    } else {
-      partitionList.innerHTML = partitionCounts.map(([partition, count]) => {
-        const partJobs = jobs.filter((job) => job.partition === partition);
-        const partRunning = partJobs.filter((job) => jobStatusType(job.status) === "running").length;
-        const partPending = partJobs.filter((job) => jobStatusType(job.status) === "pending").length;
-        return `
-          <div class="partition-row">
-            <strong>${escapeHtml(partition)}</strong>
-            <span>${count} jobs</span>
-            <small>${partRunning} running · ${partPending} pending</small>
-          </div>
-        `;
-      }).join("");
-    }
-  }
-}
-
-function renderAlerts() {
-  const downTargets = latestTargets.filter((target) => target.health !== "up");
-  const downNodes = latestNodes.filter((node) => node.state.toLowerCase().includes("down"));
-  const alerts = [
-    ...downNodes.slice(0, 4).map((node) => ({ level: "bad", title: `${node.name} ${node.state}`, detail: node.reason || "Slurm node state" })),
-    ...downTargets.slice(0, 4).map((target) => {
-      const instance = target.instance || target.scrapeUrl || "unknown target";
-      const shortError = String(target.lastError || "scrape failed")
-        .replace(/^.*dial tcp /, "dial tcp ")
-        .replace(/^.*lookup /, "lookup ");
-      return {
-        level: "warn",
-        title: `${target.job || "prometheus"} target down`,
-        detail: `${instance} - ${shortError}`,
-        raw: `${target.instance || ""} ${target.lastError || ""}`.trim()
-      };
-    })
-  ];
-
-  if (!alerts.length) {
-    alerts.push({ level: "info", title: "주요 알림 없음", detail: "연결된 데이터 소스에서 경고가 감지되지 않았습니다." });
-  }
-
-  alertList.innerHTML = alerts
-    .map(
-      (alert) => `
-        <div class="alert ${alert.level}">
-          <span class="alert-dot"></span>
-          <div title="${escapeHtml(alert.raw || alert.detail)}">
-            <strong>${escapeHtml(alert.title)}</strong>
-            <small>${escapeHtml(alert.detail)}</small>
-          </div>
-        </div>
-      `
-    )
-    .join("");
-}
-
 function escapeHtml(value) {
   return String(value ?? "")
     .replaceAll("&", "&amp;")
@@ -700,180 +262,9 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
-function setWidth(selector, value) {
-  const element = document.querySelector(selector);
-  if (!element) return;
-  const percent = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
-  element.style.width = `${percent}%`;
-}
-
 function setText(selector, value) {
   const element = document.querySelector(selector);
   if (element) element.textContent = value;
-}
-
-function prepareCanvas(canvas) {
-  const ratio = Math.max(window.devicePixelRatio || 1, 1);
-  const rect = canvas.getBoundingClientRect();
-  const width = Math.max(Math.round(rect.width || canvas.clientWidth || canvas.width), 1);
-  const height = Math.max(Math.round(rect.height || canvas.clientHeight || canvas.height), 1);
-  const targetWidth = Math.round(width * ratio);
-  const targetHeight = Math.round(height * ratio);
-  if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
-    canvas.width = targetWidth;
-    canvas.height = targetHeight;
-  }
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  return { ctx, width, height };
-}
-
-function drawSparkline(canvas, values, color) {
-  const { ctx, width, height } = prepareCanvas(canvas);
-  ctx.clearRect(0, 0, width, height);
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = color;
-  ctx.beginPath();
-  values.forEach((value, index) => {
-    const x = (index / (values.length - 1)) * width;
-    const y = height - (value / 100) * (height - 6) - 3;
-    if (index === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.stroke();
-}
-
-function drawLineChart(canvas, values = [], color, label, maxValue = 100) {
-  if (!canvas) return;
-  const { ctx, width, height } = prepareCanvas(canvas);
-  const series = values.length ? values : [0];
-  const scaleMax = Math.max(maxValue, ...series, 1);
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#f8fafc";
-  ctx.fillRect(0, 0, width, height);
-  ctx.strokeStyle = "#d7dde6";
-  ctx.lineWidth = 1;
-  for (let i = 1; i < 4; i += 1) {
-    const y = (height / 4) * i;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y);
-    ctx.stroke();
-  }
-  ctx.beginPath();
-  series.forEach((value, index) => {
-    const x = 16 + (index / Math.max(series.length - 1, 1)) * (width - 32);
-    const y = height - 18 - (value / scaleMax) * (height - 36);
-    if (index === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 3;
-  ctx.stroke();
-}
-
-function drawThermalChart(values = []) {
-  const canvas = document.querySelector("#thermalChart");
-  drawLineChart(canvas, values, "#d95f43", "max temperature °C", 100);
-}
-
-function drawPowerChart(values = []) {
-  const canvas = document.querySelector("#powerChart");
-  const maxValue = Math.max(500, ...values, 0);
-  drawLineChart(canvas, values, "#6957c8", "GPU power W", maxValue);
-}
-
-function drawMultiLineChart(canvas, seriesMap) {
-  if (!canvas) return;
-  const { ctx, width, height } = prepareCanvas(canvas);
-  const padding = { top: 16, right: 18, bottom: 22, left: 26 };
-  const plotWidth = width - padding.left - padding.right;
-  const plotHeight = height - padding.top - padding.bottom;
-  const keys = Object.keys(seriesMap);
-  const maxLength = Math.max(...keys.map((key) => seriesMap[key].values.length), 1);
-
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#f8fafc";
-  ctx.fillRect(0, 0, width, height);
-  ctx.strokeStyle = "#d7dde6";
-  ctx.lineWidth = 1;
-
-  for (let i = 0; i <= 4; i += 1) {
-    const y = padding.top + (plotHeight / 4) * i;
-    ctx.beginPath();
-    ctx.moveTo(padding.left, y);
-    ctx.lineTo(width - padding.right, y);
-    ctx.stroke();
-  }
-
-  keys.forEach((key) => {
-    const item = seriesMap[key];
-    const values = item.values.length ? item.values : [0];
-    ctx.beginPath();
-    values.forEach((value, index) => {
-      const x = padding.left + (index / Math.max(maxLength - 1, 1)) * plotWidth;
-      const y = padding.top + plotHeight - (Math.max(0, Math.min(100, value)) / 100) * plotHeight;
-      if (index === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.strokeStyle = item.color;
-    ctx.lineWidth = 3;
-    ctx.stroke();
-  });
-}
-
-function drawLoadChart(system) {
-  const canvas = document.querySelector("#loadChart");
-  if (!canvas) return;
-  const { ctx, width, height } = prepareCanvas(canvas);
-  const cores = Math.max(Number(system?.cpu?.logical_count || 1), 1);
-  const load1 = Number(system?.cpu?.load1 || 0);
-  const pressure = Math.min((load1 / cores) * 100, 100);
-  if (Number.isFinite(load1)) {
-    loadHistory.push({ load: load1, ratio: pressure });
-    loadHistory = loadHistory.slice(-30);
-  }
-  const series = loadHistory.length ? loadHistory : [{ load: 0, ratio: 0 }];
-
-  setText("#loadChartCurrent", Number.isFinite(load1) ? load1.toFixed(2) : "-");
-  setText("#loadChartCores", String(cores));
-  setText("#loadChartPressure", Number.isFinite(pressure) ? `${Math.round(pressure)}%` : "-");
-
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = "#f8fafc";
-  ctx.fillRect(0, 0, width, height);
-  ctx.strokeStyle = "#d7dde6";
-  ctx.lineWidth = 1;
-  for (let i = 1; i < 4; i += 1) {
-    const y = (height / 4) * i;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y);
-    ctx.stroke();
-  }
-
-  ctx.beginPath();
-  series.forEach((point, index) => {
-    const x = 16 + (index / Math.max(series.length - 1, 1)) * (width - 32);
-    const y = height - 18 - (point.ratio / 100) * (height - 42);
-    if (index === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.strokeStyle = "#0b6f7a";
-  ctx.lineWidth = 3;
-  ctx.stroke();
-
-  const latest = series[series.length - 1];
-  const dotX = series.length === 1 ? 16 : width - 16;
-  const dotY = height - 18 - (latest.ratio / 100) * (height - 42);
-  ctx.fillStyle = "#0b6f7a";
-  ctx.beginPath();
-  ctx.arc(dotX, dotY, 4, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function formatPercent(value) {
-  return Number.isFinite(value) ? `${Math.round(value)}%` : "N/A";
 }
 
 function formatBytes(bytes) {
@@ -888,10 +279,6 @@ function formatBytes(bytes) {
   return `${scaled >= 10 ? Math.round(scaled) : scaled.toFixed(1)} ${units[unit]}`;
 }
 
-function formatRate(bytesPerSecond) {
-  return `${formatBytes(bytesPerSecond)}/s`;
-}
-
 function formatClock(value) {
   if (!value) return "-";
   const date = new Date(value);
@@ -900,10 +287,8 @@ function formatClock(value) {
 }
 
 function formatDateShort(value) {
-  if (!value) return "-";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "-";
-  return date.toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  const date = new Date(value || NaN);
+  return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 function formatOs(osInfo) {
@@ -913,445 +298,6 @@ function formatOs(osInfo) {
   const kernel = osInfo.kernel_release ? `kernel ${osInfo.kernel_release}` : "";
   if (distro && kernel) return `${distro}${codename} · ${kernel}`;
   return distro || [osInfo.system, osInfo.kernel_release].filter(Boolean).join(" ") || "-";
-}
-
-function renderFilesystems(filesystems = []) {
-  if (!filesystemList) return;
-  if (!filesystems.length) {
-    filesystemList.innerHTML = `
-      <div class="empty-inline">
-        <strong>파일 시스템 데이터 없음</strong>
-        <span>서버에서 마운트 정보를 읽을 수 있으면 여기에 표시됩니다.</span>
-      </div>
-    `;
-    return;
-  }
-  filesystemList.innerHTML = filesystems
-    .map((fs) => {
-      const percent = Number(fs.usage_percent || 0);
-      return `
-        <div class="fs-row" title="${escapeHtml(`${fs.device} ${fs.fstype}`)}">
-          <div class="fs-meta">
-            <strong>${escapeHtml(fs.label ? `${fs.label} (${fs.mountpoint || "-"})` : (fs.mountpoint || "-"))}</strong>
-            <span>${formatBytes(fs.used_bytes)} / ${formatBytes(fs.total_bytes)}</span>
-          </div>
-          <div class="mini-bar"><i style="width: ${Math.max(0, Math.min(100, percent))}%"></i></div>
-          <b>${Math.round(percent)}%</b>
-        </div>
-      `;
-    })
-    .join("");
-}
-
-function usageLevel(value) {
-  if (!Number.isFinite(value)) return { label: "데이터 없음", className: "unknown" };
-  if (value >= 90) return { label: "위험", className: "bad" };
-  if (value >= 75) return { label: "주의", className: "warn" };
-  if (value >= 55) return { label: "보통", className: "busy" };
-  return { label: "여유", className: "ok" };
-}
-
-function renderOverviewInsights(summary, system) {
-  const cpu = Number(summary?.cluster_cpu_usage_percent ?? summary?.cpu_usage_percent ?? system?.cpu?.usage_percent);
-  const memory = Number(system?.memory?.usage_percent);
-  const disk = Number(system?.disk?.usage_percent);
-  const gpu = Number(summary?.gpu_usage_percent);
-  const pending = Number(summary?.jobs_pending ?? 0);
-  const downTargets = latestTargets.filter((target) => target.health !== "up").length;
-  const downNodes = latestNodes.filter((node) => node.state.toLowerCase().includes("down")).length;
-  const slurmTargetCount = Number(latestDiscovery?.prometheus?.targets_by_job?.["slurm-exporter"] || 0);
-  const slurmMetrics = ["cpu_total", "cpu_alloc", "jobs_running", "jobs_pending", "nodes_down"]
-    .some((key) => Number(summary?.[key] || 0) > 0);
-  const slurmCommands = latestDiscovery?.commands || {};
-  const slurmClientDetected = ["sinfo", "squeue", "scontrol"].some((name) => !!slurmCommands[name]);
-  const slurmConfigDetected = (latestDiscovery?.slurm_config_paths || []).length > 0;
-  const slurmConnected = latestNodes.length > 0 || jobs.length > 0 || slurmTargetCount > 0 || slurmMetrics || (slurmClientDetected && slurmConfigDetected);
-  const prometheusConnected = latestTargets.length > 0 || !!summary;
-  const connected = !!system || !!summary;
-  const risks = downTargets + downNodes + (disk >= 90 ? 1 : 0) + (memory >= 90 ? 1 : 0);
-  const health = risks > 0 ? "warn" : connected ? "ok" : "unknown";
-  const healthText = health === "ok" ? "정상" : health === "warn" ? "주의" : "확인 중";
-
-  const healthBadge = document.querySelector("#healthBadge");
-  if (healthBadge) {
-    healthBadge.textContent = healthText;
-    healthBadge.className = `health-badge ${health}`;
-  }
-  setText("#healthTitle", health === "ok" ? "운영 상태가 안정적입니다" : health === "warn" ? "확인할 신호가 있습니다" : "데이터를 기다리는 중입니다");
-  setText(
-    "#healthDetail",
-    health === "warn"
-      ? `장애 노드 ${downNodes}개, target down ${downTargets}개를 확인했습니다.`
-      : connected
-        ? "API가 응답하고 핵심 지표가 갱신되고 있습니다."
-        : "백엔드 API 또는 데이터 소스 연결을 확인해야 합니다."
-  );
-  setText("#apiSignal", connected ? "연결" : "대기");
-  setText("#slurmSignal", slurmConnected ? "연결" : "미연결");
-  setText("#promSignal", prometheusConnected ? "연결" : "미연결");
-
-  const candidates = [
-    { name: "CPU", value: cpu },
-    { name: "Memory", value: memory },
-    { name: "Disk", value: disk },
-    { name: "GPU", value: gpu > 0 ? gpu : Number.NaN }
-  ].filter((item) => Number.isFinite(item.value));
-  const hottest = candidates.sort((a, b) => b.value - a.value)[0];
-  const pressure = usageLevel(hottest?.value);
-  const pressureFill = document.querySelector("#pressureFill");
-  if (pressureFill) {
-    pressureFill.style.width = `${Math.max(0, Math.min(100, hottest?.value || 0))}%`;
-    pressureFill.className = `pressure-fill ${pressure.className}`;
-  }
-  setText("#pressureValue", hottest ? `${Math.round(hottest.value)}%` : "N/A");
-  setText("#pressureLabel", hottest ? `${hottest.name} 기준 ${pressure.label}` : "표시할 사용률 없음");
-  setText("#pressureSource", candidates.length ? candidates.map((item) => `${item.name} ${Math.round(item.value)}%`).join(" · ") : "CPU / Memory / Disk / GPU");
-
-  const clusterMode = slurmConnected ? "클러스터 모드" : "단독 서버 모드";
-  setText("#modePill", clusterMode);
-  setText("#profileHost", system?.hostname || "-");
-  setText("#profileIp", system?.ip_address || "-");
-  setText("#profileOs", formatOs(system?.os));
-  setText("#profileGpu", Number(summary?.gpu_total || 0) > 0 ? `${Math.round(summary.gpu_total)} detected` : "감지 안 됨");
-
-  const events = [];
-  if (!slurmConnected) events.push({ level: "info", title: "Slurm 미연결", detail: "단독 서버 모드로 시스템 자원을 표시합니다." });
-  if (!prometheusConnected) events.push({ level: "info", title: "Prometheus target 없음", detail: "시스템 API 중심으로 개요를 구성합니다." });
-  if (downTargets) events.push({ level: "warn", title: "Prometheus target down", detail: `${downTargets}개 target 확인 필요` });
-  if (downNodes) events.push({ level: "bad", title: "Slurm down node", detail: `${downNodes}개 노드 확인 필요` });
-  if (pending > 0) events.push({ level: "busy", title: "대기 작업 존재", detail: `${Math.round(pending)}개 작업이 대기 중입니다.` });
-  if (disk >= 75) events.push({ level: disk >= 90 ? "bad" : "warn", title: "디스크 사용률 상승", detail: `${Math.round(disk)}% 사용 중` });
-  if (memory >= 75) events.push({ level: memory >= 90 ? "bad" : "warn", title: "메모리 사용률 상승", detail: `${Math.round(memory)}% 사용 중` });
-  if (!events.length) events.push({ level: "ok", title: "주요 이벤트 없음", detail: "현재 개요 지표가 안정적입니다." });
-
-  const eventList = document.querySelector("#eventList");
-  if (eventList) {
-    eventList.innerHTML = events.slice(0, 5).map((event) => `
-      <div class="event ${event.level}">
-        <span></span>
-        <div>
-          <strong>${escapeHtml(event.title)}</strong>
-          <small>${escapeHtml(event.detail)}</small>
-        </div>
-      </div>
-    `).join("");
-  }
-}
-
-function targetStats(jobName) {
-  const matches = latestTargets.filter((target) => String(target.job || "").toLowerCase().includes(jobName));
-  const up = matches.filter((target) => target.health === "up").length;
-  return { total: matches.length, up, down: Math.max(matches.length - up, 0) };
-}
-
-function thermalLevel(value) {
-  if (!Number.isFinite(value) || value <= 0) return { label: "N/A", className: "unknown", detail: "온도 센서 없음" };
-  if (value >= 85) return { label: "위험", className: "bad", detail: "즉시 확인 필요" };
-  if (value >= 75) return { label: "주의", className: "warn", detail: "냉각 상태 확인 권장" };
-  return { label: "정상", className: "ok", detail: "온도 범위 안정" };
-}
-
-function renderPowerInsights(summary, system) {
-  const gpuTemp = Number(summary?.max_gpu_temp_celsius || 0);
-  const gpuPower = Number(summary?.gpu_power_watts || 0);
-  const gpuUtil = Number(summary?.gpu_usage_percent || 0);
-  const serverTemp = Number(system?.temperature?.max_celsius || 0);
-  const maxTemp = Math.max(gpuTemp, serverTemp);
-  const thermal = thermalLevel(maxTemp);
-  const dcgm = targetStats("dcgm");
-  const ipmi = targetStats("ipmi");
-  const sensorCount = system?.temperature?.readings?.length || 0;
-  const headroom = maxTemp > 0 ? Math.max(0, 85 - maxTemp) : Number.NaN;
-  const telemetrySignals = [dcgm.total > 0, ipmi.total > 0, sensorCount > 0];
-  const confidence = Math.round((telemetrySignals.filter(Boolean).length / telemetrySignals.length) * 100);
-  const powerPerUtil = gpuPower > 0 && gpuUtil > 0 ? gpuPower / gpuUtil : Number.NaN;
-  const efficiencySignal = !Number.isFinite(powerPerUtil)
-    ? "데이터 없음"
-    : powerPerUtil > 50
-      ? "비효율 의심"
-      : powerPerUtil > 25
-        ? "관찰 필요"
-        : "양호";
-
-  powerHistory.push({ temp: maxTemp || 0, power: gpuPower || 0 });
-  powerHistory = powerHistory.slice(-40);
-
-  setText("#thermalStatusMetric", thermal.label);
-  setText("#thermalStatusDetail", thermal.detail);
-  setText("#powerGpuTempMetric", gpuTemp > 0 ? `${Math.round(gpuTemp)}°C` : "N/A");
-  setText("#powerGpuWattMetric", gpuPower > 0 ? `${Math.round(gpuPower)} W` : "N/A");
-  setText("#powerServerTempMetric", serverTemp > 0 ? `${Math.round(serverTemp)}°C` : "N/A");
-  setText("#thermalHeadroomMetric", Number.isFinite(headroom) ? `${Math.round(headroom)}°C` : "N/A");
-  setText("#telemetryConfidenceMetric", `${confidence}%`);
-  setText("#telemetryConfidenceDetail", `${telemetrySignals.filter(Boolean).length}/3 sources`);
-  setText("#ipmiMetric", ipmi.total ? `${ipmi.up}/${ipmi.total}` : "N/A");
-  setText("#ipmiDetail", ipmi.total ? `${ipmi.down} down` : "target 없음");
-  setText("#dcgmTargets", dcgm.total ? `${dcgm.up}/${dcgm.total}` : "N/A");
-  setText("#dcgmSignal", dcgm.total ? `${dcgm.up}/${dcgm.total} up` : "미감지");
-  setText("#ipmiSignal", ipmi.total ? `${ipmi.up}/${ipmi.total} up` : "미감지");
-  setText("#sensorSignal", sensorCount ? `${sensorCount} sensors` : "미감지");
-  setText("#gpuEfficiencyUtil", gpuUtil > 0 ? `${Math.round(gpuUtil)}%` : "N/A");
-  setText("#gpuPowerPerUtil", Number.isFinite(powerPerUtil) ? `${powerPerUtil.toFixed(1)} W/%` : "N/A");
-  setText("#gpuEfficiencySignal", efficiencySignal);
-  setText("#powerCurrentStrip", gpuPower > 0 ? `${Math.round(gpuPower)} W` : "N/A");
-  setText("#powerPeakStrip", Math.max(...powerHistory.map((sample) => sample.power)) > 0 ? `${Math.round(Math.max(...powerHistory.map((sample) => sample.power)))} W` : "N/A");
-  setText("#powerSamplesStrip", String(powerHistory.length));
-
-  const badge = document.querySelector("#thermalBadge");
-  if (badge) {
-    badge.textContent = thermal.label;
-    badge.className = `health-badge ${thermal.className}`;
-  }
-  const gauge = document.querySelector("#thermalGauge");
-  if (gauge) {
-    gauge.style.setProperty("--thermal-pct", String(Math.max(0, Math.min(100, maxTemp || 0))));
-    gauge.className = `thermal-gauge ${thermal.className}`;
-  }
-  setText("#thermalGaugeValue", maxTemp > 0 ? `${Math.round(maxTemp)}°C` : "N/A");
-
-  const sensorList = document.querySelector("#sensorList");
-  if (sensorList) {
-    const readings = system?.temperature?.readings || [];
-    if (!readings.length) {
-      renderEmptyInline("#sensorList", "센서 데이터 없음", "OS 또는 컨테이너가 온도 센서를 노출하면 표시됩니다.");
-    } else {
-      sensorList.innerHTML = readings.slice(0, 8).map((sensor) => `
-        <div class="sensor-row">
-          <div>
-            <strong>${escapeHtml(sensor.label || sensor.chip || "-")}</strong>
-            <span>${escapeHtml(sensor.chip || "-")}</span>
-          </div>
-          <b>${Math.round(sensor.current_celsius)}°C</b>
-        </div>
-      `).join("");
-    }
-  }
-
-  const events = [];
-  if (!dcgm.total) events.push({ level: "info", title: "DCGM target 없음", detail: "GPU 온도/전력은 DCGM exporter 연결 후 표시됩니다." });
-  if (dcgm.down) events.push({ level: "warn", title: "DCGM target down", detail: `${dcgm.down}개 target 확인 필요` });
-  if (!ipmi.total) events.push({ level: "info", title: "IPMI target 없음", detail: "서버 전력/흡기 온도 계측은 IPMI exporter가 필요합니다." });
-  if (ipmi.down) events.push({ level: "warn", title: "IPMI target down", detail: `${ipmi.down}개 target 확인 필요` });
-  if (!sensorCount) events.push({ level: "info", title: "로컬 온도 센서 없음", detail: "컨테이너 권한 또는 하드웨어 센서 노출을 확인하세요." });
-  if (thermal.className === "warn" || thermal.className === "bad") events.push({ level: thermal.className, title: `열 상태 ${thermal.label}`, detail: `${Math.round(maxTemp)}°C 감지` });
-  if (Number.isFinite(headroom) && headroom <= 10) events.push({ level: "warn", title: "냉각 여유 부족", detail: `위험 기준까지 ${Math.round(headroom)}°C 남았습니다.` });
-  if (confidence < 67) events.push({ level: "warn", title: "계측 신뢰도 낮음", detail: `사용 가능한 데이터 소스 ${telemetrySignals.filter(Boolean).length}/3` });
-  if (efficiencySignal === "비효율 의심") events.push({ level: "warn", title: "전력 효율 확인", detail: `${powerPerUtil.toFixed(1)} W/% 수준입니다.` });
-  if (!events.length) events.push({ level: "ok", title: "전력/온도 이벤트 없음", detail: "수집된 전력/온도 신호가 안정적입니다." });
-
-  const eventList = document.querySelector("#powerEventList");
-  if (eventList) {
-    eventList.innerHTML = events.slice(0, 5).map((event) => `
-      <div class="event ${event.level}">
-        <span></span>
-        <div>
-          <strong>${escapeHtml(event.title)}</strong>
-          <small>${escapeHtml(event.detail)}</small>
-        </div>
-      </div>
-    `).join("");
-  }
-
-  drawThermalChart(powerHistory.map((sample) => sample.temp));
-  drawPowerChart(powerHistory.map((sample) => sample.power));
-}
-
-function clampPercent(value) {
-  return Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
-}
-
-function renderGraphRadials(values) {
-  const container = document.querySelector("#graphRadials");
-  if (!container) return;
-  const items = [
-    ["CPU", values.cpu, "cpu"],
-    ["Memory", values.memory, "memory"],
-    ["Disk", values.disk, "disk"],
-    ["GPU", values.gpu, "gpu"]
-  ];
-  container.innerHTML = items.map(([label, value, type]) => {
-    const pct = clampPercent(value);
-    const display = pct > 0 || type !== "gpu" ? `${Math.round(pct)}%` : "N/A";
-    return `
-      <div class="graph-ring ${type}" style="--ring-pct: ${pct}">
-        <strong>${display}</strong>
-        <span>${label}</span>
-      </div>
-    `;
-  }).join("");
-}
-
-function renderNodeDotMatrix() {
-  const container = document.querySelector("#nodeDotMatrix");
-  if (!container) return;
-  if (!latestNodes.length) {
-    renderEmptyInline("#nodeDotMatrix", "노드 데이터 없음", "Slurm 노드가 연결되면 도트 그래프가 표시됩니다.");
-    return;
-  }
-  container.innerHTML = latestNodes.slice(0, 120).map((node) => {
-    const type = nodeHealthType(node);
-    const cpuPct = Number(node.cpu_total) ? Math.round((Number(node.cpu_alloc || 0) / Number(node.cpu_total)) * 100) : 0;
-    return `<span class="dot ${type}" title="${escapeHtml(node.name || "-")} · ${escapeHtml(node.state || "-")} · CPU ${cpuPct}%"></span>`;
-  }).join("");
-}
-
-function renderNodeDotMatrix() {
-  const container = document.querySelector("#nodeDotMatrix");
-  if (!container) return;
-  if (!latestNodes.length) {
-    renderEmptyInline("#nodeDotMatrix", "노드 데이터 없음", "Slurm 노드가 연결되면 상태 도트가 표시됩니다.");
-    return;
-  }
-  const groups = ["login", "cpu", "gpu", "other"]
-    .map((type) => ({ type, meta: nodeGroupMeta(type), nodes: latestNodes.filter((node) => nodeFarmType(node) === type) }))
-    .filter((group) => group.nodes.length);
-  container.innerHTML = `
-    <div class="dot-explainer">
-      <strong>노드 1개 = 점 1개</strong>
-      <span>색상은 상태, 숫자는 CPU 사용률입니다. GPU 노드는 GPU 사용률도 함께 확인합니다.</span>
-    </div>
-    ${groups.map((group) => `
-      <div class="dot-group ${group.type}">
-        <div class="dot-group-title">
-          <strong>${group.meta.title}</strong>
-          <span>${group.nodes.length} nodes</span>
-        </div>
-        <div class="dot-grid">
-          ${group.nodes
-            .slice()
-            .sort((a, b) => nodeNumber(a) - nodeNumber(b) || String(a.name || "").localeCompare(String(b.name || "")))
-            .map((node) => {
-              const type = nodeHealthType(node);
-              const cpuPct = Number.isFinite(Number(node.cpu_usage_percent))
-                ? Math.round(Number(node.cpu_usage_percent))
-                : nodeUsagePercent(node.cpu_alloc, node.cpu_total);
-              const gpuPct = nodeUsagePercent(node.gpu_alloc, node.gpu_total);
-              const label = String(node.name || "-").replace(/^node/, "n").replace(/^login/, "L");
-              return `<span class="node-dot ${type}" style="--load:${Math.max(18, Math.min(100, cpuPct))}%" title="${escapeHtml(node.name || "-")} · ${escapeHtml(node.state || "-")} · CPU ${cpuPct}%${Number(node.gpu_total || 0) ? ` · GPU ${gpuPct}%` : ""}">${escapeHtml(label)}</span>`;
-            }).join("")}
-        </div>
-      </div>
-    `).join("")}
-  `;
-}
-
-function renderResourceHeatmap(values) {
-  const container = document.querySelector("#resourceHeatmap");
-  if (!container) return;
-  const rows = [
-    ["CPU", values.cpu, "cpu"],
-    ["Memory", values.memory, "memory"],
-    ["Disk", values.disk, "disk"],
-    ["GPU", values.gpu, "gpu"]
-  ];
-  container.innerHTML = rows.map(([label, value, type]) => {
-    const pct = clampPercent(value);
-    const filled = Math.round(pct / 5);
-    const cells = Array.from({ length: 20 }, (_, index) => `<span class="${index < filled ? "on" : ""}"></span>`).join("");
-    const display = pct > 0 || type !== "gpu" ? `${Math.round(pct)}%` : "N/A";
-    return `
-      <div class="heat-row ${type}">
-        <strong>${label}</strong>
-        <div>${cells}</div>
-        <b>${display}</b>
-      </div>
-    `;
-  }).join("");
-}
-
-function renderJobDistributionGraph() {
-  const container = document.querySelector("#jobDistributionGraph");
-  if (!container) return;
-  const total = Math.max(jobs.length, 1);
-  const items = [
-    ["실행", jobs.filter((job) => jobStatusType(job.status) === "running").length, "running"],
-    ["대기", jobs.filter((job) => jobStatusType(job.status) === "pending").length, "pending"],
-    ["실패", jobs.filter((job) => jobStatusType(job.status) === "failed").length, "failed"],
-    ["완료", jobs.filter((job) => jobStatusType(job.status) === "completed").length, "completed"]
-  ];
-  if (!jobs.length) {
-    renderEmptyInline("#jobDistributionGraph", "작업 데이터 없음", "Slurm squeue가 연결되면 작업 큐 분포가 표시됩니다.");
-    return;
-  }
-  container.innerHTML = items.map(([label, value, type]) => {
-    const pct = Math.round((value / total) * 100);
-    return `
-      <div class="dist-row ${type}">
-        <span>${label}</span>
-        <div><i style="width: ${pct}%"></i></div>
-        <strong>${value}</strong>
-      </div>
-    `;
-  }).join("");
-}
-
-function renderPowerPulseGraph(summary, system) {
-  const container = document.querySelector("#powerPulseGraph");
-  if (!container) return;
-  const gpuTemp = Number(summary?.max_gpu_temp_celsius || 0);
-  const gpuPower = Number(summary?.gpu_power_watts || 0);
-  const serverTemp = Number(system?.temperature?.max_celsius || 0);
-  const maxTemp = Math.max(gpuTemp, serverTemp);
-  const items = [
-    ["GPU Temp", gpuTemp > 0 ? `${Math.round(gpuTemp)}°C` : "N/A", clampPercent(gpuTemp), "temp"],
-    ["Server Temp", serverTemp > 0 ? `${Math.round(serverTemp)}°C` : "N/A", clampPercent(serverTemp), "server"],
-    ["GPU Power", gpuPower > 0 ? `${Math.round(gpuPower)} W` : "N/A", clampPercent((gpuPower / 500) * 100), "power"],
-    ["Thermal Headroom", maxTemp > 0 ? `${Math.max(0, 85 - Math.round(maxTemp))}°C` : "N/A", clampPercent(maxTemp ? 100 - ((maxTemp / 85) * 100) : 0), "headroom"]
-  ];
-  container.innerHTML = items.map(([label, value, pct, type]) => `
-    <div class="pulse-card ${type}">
-      <span>${label}</span>
-      <strong>${value}</strong>
-      <div class="pulse-meter"><i style="width: ${pct}%"></i></div>
-    </div>
-  `).join("");
-}
-
-function renderGraphBoard(summary, system) {
-  const cpu = Number(summary?.cluster_cpu_usage_percent ?? summary?.cpu_usage_percent ?? system?.cpu?.usage_percent);
-  const memory = Number(system?.memory?.usage_percent);
-  const disk = Number(system?.disk?.usage_percent);
-  const gpu = Number(summary?.gpu_usage_percent || 0);
-  const netRate = Number(system?.network?.rx_bytes_per_sec ?? 0) + Number(system?.network?.tx_bytes_per_sec ?? 0);
-  const netPct = clampPercent((netRate / (125 * 1024 * 1024)) * 100);
-
-  graphHistory.push({
-    cpu: clampPercent(cpu),
-    memory: clampPercent(memory),
-    disk: clampPercent(disk),
-    network: netPct
-  });
-  graphHistory = graphHistory.slice(-36);
-
-  drawMultiLineChart(document.querySelector("#resourceFlowChart"), {
-    cpu: { color: "#0b6f7a", values: graphHistory.map((sample) => sample.cpu) },
-    memory: { color: "#1f9d68", values: graphHistory.map((sample) => sample.memory) },
-    disk: { color: "#e5a423", values: graphHistory.map((sample) => sample.disk) },
-    network: { color: "#2478c8", values: graphHistory.map((sample) => sample.network) }
-  });
-  renderGraphRadials({ cpu, memory, disk, gpu });
-  renderNodeDotMatrix();
-  renderResourceHeatmap({ cpu, memory, disk, gpu });
-  renderJobDistributionGraph();
-  renderPowerPulseGraph(summary, system);
-}
-
-function renderHardwareView() {
-  const gpuNodes = latestNodes.filter((node) => Number(node.gpu_total || 0) > 0).length;
-  const warnNodes = latestNodes.filter((node) => ["warn", "down"].includes(nodeHealthType(node))).length;
-  const deviceCount = latestNodes.length || 1;
-  setText("#hardwareDeviceCount", String(deviceCount));
-  setText("#hardwareGpuCount", String(gpuNodes));
-  setText("#hardwareWarnCount", String(warnNodes));
-  setText("#hardwareRackSummary", latestNodes.length ? `${latestNodes.length} nodes mapped into virtual rack` : "단독 서버 1대 기준 가상 랙");
-  if (window.DAquilaHardware3D?.update) {
-    window.DAquilaHardware3D.update({
-      nodes: latestNodes,
-      system: latestSystem,
-      summary: latestSummary,
-      facility: latestFacilityLayout
-    });
-  }
 }
 
 function estimateHardwareRackCount(nodes) {
@@ -1914,171 +860,6 @@ function renderAdminConsole(data = {}) {
   setJsonInput("#adminAutomationActions", lifecycle.automation_actions || []);
 }
 
-function ensureLocationMetric(system) {
-  const grid = document.querySelector('.status-grid[aria-label="Operations summary"]');
-  if (!grid) return;
-  if (!document.querySelector("#locationMetric")) {
-    const card = document.createElement("article");
-    card.className = "metric location-metric";
-    card.innerHTML = `
-      <span class="metric-label">현재 위치</span>
-      <strong id="locationMetric">-</strong>
-      <small id="locationDetailMetric">master node</small>
-    `;
-    grid.appendChild(card);
-  }
-  setText("#locationMetric", system?.hostname || "-");
-  setText("#locationDetailMetric", [system?.ip_address, "D-aquila API"].filter(Boolean).join(" · ") || "master node");
-}
-
-function ensureLocationMetric(system, site = {}) {
-  const grid = document.querySelector('.status-grid[aria-label="Operations summary"]');
-  if (!grid) return;
-  if (!document.querySelector("#locationMetric")) {
-    const card = document.createElement("article");
-    card.className = "metric location-metric";
-    card.innerHTML = `
-      <span class="metric-label">물리 위치</span>
-      <strong id="locationMetric">-</strong>
-      <small id="locationDetailMetric">site not configured</small>
-    `;
-    grid.appendChild(card);
-  }
-  setText("#locationMetric", site.name || "위치 미설정");
-  setText(
-    "#locationDetailMetric",
-    [
-      site.facility,
-      site.latitude && site.longitude ? `${site.latitude}, ${site.longitude}` : "",
-      site.source?.startsWith("auto") ? "public IP auto" : "",
-      system?.hostname,
-    ].filter(Boolean).join(" · ") || "자동 감지 실패 또는 위치 미설정"
-  );
-}
-
-function ensureResourceHeroMetrics() {
-  const grid = document.querySelector('.status-grid[aria-label="Operations summary"]');
-  if (!grid) return;
-  document.querySelector("#coresMetric")?.closest(".metric")?.classList.add("resource-hero", "cpu-hero");
-  if (!document.querySelector("#totalGpuMetric")) {
-    const gpuCard = document.createElement("article");
-    gpuCard.className = "metric resource-hero gpu-hero";
-    gpuCard.innerHTML = `
-      <span class="metric-label">전체 GPU</span>
-      <strong id="totalGpuMetric">-</strong>
-      <small id="totalGpuDetailMetric">cluster total</small>
-    `;
-    document.querySelector("#coresMetric")?.closest(".metric")?.after(gpuCard);
-  }
-  if (!document.querySelector("#totalMemoryMetric")) {
-    const memCard = document.createElement("article");
-    memCard.className = "metric resource-hero memory-hero";
-    memCard.innerHTML = `
-      <span class="metric-label">전체 메모리</span>
-      <strong id="totalMemoryMetric">-</strong>
-      <small id="totalMemoryDetailMetric">cluster total</small>
-    `;
-    document.querySelector("#totalGpuMetric")?.closest(".metric")?.after(memCard);
-  }
-}
-
-function updateMetrics(summary, system) {
-  const systemCpu = Number(system?.cpu?.usage_percent);
-  const clusterCpu = Number(summary?.cluster_cpu_usage_percent ?? summary?.cpu_usage_percent);
-  const cpu = Number.isFinite(clusterCpu) ? clusterCpu : systemCpu;
-  const gpu = Number(summary?.gpu_usage_percent ?? 0);
-  const temp = Number(summary?.max_gpu_temp_celsius ?? 0);
-  const power = Number(summary?.gpu_power_watts ?? 0);
-  const pending = Number(summary?.jobs_pending ?? 0);
-  const serverTemp = Number(system?.temperature?.max_celsius ?? 0);
-  const netRate = Number(system?.network?.rx_bytes_per_sec ?? 0) + Number(system?.network?.tx_bytes_per_sec ?? 0);
-  const logicalCores = Number(system?.cpu?.logical_count || 0);
-  const physicalCores = Number(system?.cpu?.physical_count || 0);
-  const clusterCores = Number(summary?.cluster_core_total || summary?.cpu_total || 0);
-  const clusterGpus = Number(summary?.gpu_total || 0);
-  const clusterMemoryTotal = Number(summary?.cluster_memory_total_bytes || 0);
-  const clusterMemoryUsed = Number(summary?.cluster_memory_used_bytes || 0);
-  const site = summary?.site || {};
-  const load1 = Number(system?.cpu?.load1 || 0);
-  const load5 = Number(system?.cpu?.load5 || 0);
-  const load15 = Number(system?.cpu?.load15 || 0);
-  const loadPressure = logicalCores ? (load1 / logicalCores) * 100 : Number.NaN;
-
-  setText("#cpuMetric", formatPercent(cpu));
-  const cpuLabel = document.querySelector("#cpuMetric")?.closest(".metric")?.querySelector(".metric-label");
-  if (cpuLabel) cpuLabel.textContent = "전체 클러스터 CPU 사용률";
-  setText("#gpuMetric", gpu > 0 ? formatPercent(gpu) : "N/A");
-  const gpuLabel = document.querySelector("#gpuMetric")?.closest(".metric")?.querySelector(".metric-label");
-  if (gpuLabel) gpuLabel.textContent = "전체 클러스터 GPU 사용률";
-  setText("#queueMetric", String(Math.round(pending)));
-  setText("#tempMetric", temp > 0 ? `${Math.round(temp)}°C` : "N/A");
-  setText("#powerMetric", power > 0 ? `${Math.round(power)} W` : "N/A");
-  setText("#thermalTemp", temp > 0 ? `${Math.round(temp)}°C` : "N/A");
-  setText("#thermalPower", power > 0 ? `${Math.round(power)} W` : "N/A");
-  setText("#memMetric", Number.isFinite(system?.memory?.usage_percent) ? `${Math.round(system.memory.usage_percent)}%` : "N/A");
-  setText("#memDetail", system?.memory ? `${formatBytes(system.memory.used_bytes)} / ${formatBytes(system.memory.total_bytes)}` : "local server");
-  setText("#diskMetric", Number.isFinite(system?.disk?.usage_percent) ? `${Math.round(system.disk.usage_percent)}%` : "N/A");
-  setText("#diskDetail", system?.disk ? `${formatBytes(system.disk.used_bytes)} / ${formatBytes(system.disk.total_bytes)}` : "local server");
-  setText("#netMetric", netRate > 0 ? formatRate(netRate) : "0 B/s");
-  setText("#serverTempMetric", serverTemp > 0 ? `${Math.round(serverTemp)}°C` : "N/A");
-  setText("#timeMetric", formatClock(system?.time));
-  setText("#hostMetric", system?.hostname || "local server");
-  setText("#uptimeMetric", system?.uptime_human || "-");
-  setText("#bootShortMetric", system?.boot_time ? `boot ${formatDateShort(system.boot_time)}` : "boot time");
-  ensureLocationMetric(system, site);
-  ensureResourceHeroMetrics();
-  setText("#coresMetric", clusterCores ? `${Math.round(clusterCores)}` : "-");
-  setText("#coresDetailMetric", "cluster CPU cores");
-  setText("#totalGpuMetric", clusterGpus ? `${Math.round(clusterGpus)}` : "-");
-  setText("#totalGpuDetailMetric", "cluster GPUs");
-  setText("#totalMemoryMetric", clusterMemoryTotal ? formatBytes(clusterMemoryTotal) : "-");
-  setText("#totalMemoryDetailMetric", clusterMemoryTotal ? `${formatBytes(clusterMemoryUsed)} used` : "cluster memory");
-  setText("#coresDetailMetric", clusterGpus ? `${Math.round(clusterGpus)} GPUs · cluster total` : "cluster CPU cores");
-  setText("#cpuMetricDetail", formatPercent(cpu));
-  setText("#coresDetailMetric", "cluster CPU cores");
-  setText("#cpuDetail", system?.cpu ? `${system.cpu.logical_count} logical / ${system.cpu.physical_count || "-"} physical` : "logical cores");
-  setText("#memMetricDetail", Number.isFinite(system?.memory?.usage_percent) ? `${Math.round(system.memory.usage_percent)}%` : "N/A");
-  setText("#memDetailDetail", system?.memory ? `${formatBytes(system.memory.available_bytes)} available` : "local server");
-  setText("#diskMetricDetail", Number.isFinite(system?.disk?.usage_percent) ? `${Math.round(system.disk.usage_percent)}%` : "N/A");
-  setText("#diskDetailDetail", system?.disk ? `${system.disk.path} / ${formatBytes(system.disk.free_bytes)} free` : "local server");
-  setText("#thermalServerTemp", serverTemp > 0 ? `${Math.round(serverTemp)}°C` : "N/A");
-  setText("#loadDetail", system?.cpu ? `${system.cpu.load1} / ${system.cpu.load5} / ${system.cpu.load15}` : "-");
-  setText("#rxDetail", system?.network ? formatRate(system.network.rx_bytes_per_sec) : "-");
-  setText("#txDetail", system?.network ? formatRate(system.network.tx_bytes_per_sec) : "-");
-  setText("#bootDetail", system?.boot_time ? new Date(system.boot_time).toLocaleString("ko-KR") : "-");
-  setText("#diskReadRate", system?.disk_io ? formatRate(system.disk_io.read_bytes_per_sec) : "-");
-  setText("#diskWriteRate", system?.disk_io ? formatRate(system.disk_io.write_bytes_per_sec) : "-");
-  setText("#diskReadTotal", system?.disk_io ? `${formatBytes(system.disk_io.read_bytes)} total` : "total");
-  setText("#diskWriteTotal", system?.disk_io ? `${formatBytes(system.disk_io.write_bytes)} total` : "total");
-  setText("#diskReadOps", system?.disk_io ? Number(system.disk_io.read_count || 0).toLocaleString("ko-KR") : "-");
-  setText("#diskWriteOps", system?.disk_io ? Number(system.disk_io.write_count || 0).toLocaleString("ko-KR") : "-");
-  setText("#loadPressureMetric", Number.isFinite(loadPressure) ? `${Math.round(loadPressure)}%` : "-");
-  setText("#loadTrendMetric", system?.cpu ? `${load1.toFixed(2)} / ${load5.toFixed(2)} / ${load15.toFixed(2)}` : "-");
-  setText("#cpuBusyMetric", formatPercent(cpu));
-  setText("#memAvailableMetric", system?.memory ? formatBytes(system.memory.available_bytes) : "-");
-  setText("#memUsedMetric", system?.memory ? formatBytes(system.memory.used_bytes) : "-");
-  setText("#memTotalMetric", system?.memory ? formatBytes(system.memory.total_bytes) : "-");
-  setText("#rxTotalMetric", system?.network ? formatBytes(system.network.bytes_recv) : "-");
-  setText("#txTotalMetric", system?.network ? formatBytes(system.network.bytes_sent) : "-");
-  setText("#netNowMetric", netRate > 0 ? formatRate(netRate) : "0 B/s");
-  setText("#cpuBarText", formatPercent(cpu));
-  setText("#memBarText", Number.isFinite(system?.memory?.usage_percent) ? `${Math.round(system.memory.usage_percent)}%` : "N/A");
-  setText("#diskBarText", Number.isFinite(system?.disk?.usage_percent) ? `${Math.round(system.disk.usage_percent)}%` : "N/A");
-  setText("#gpuBarText", gpu > 0 ? formatPercent(gpu) : "N/A");
-  setWidth("#cpuBar", cpu);
-  setWidth("#memBar", system?.memory?.usage_percent);
-  setWidth("#diskBar", system?.disk?.usage_percent);
-  setWidth("#gpuBar", gpu);
-  if (document.querySelector("#cpuSpark")) drawSparkline(document.querySelector("#cpuSpark"), [0, 0, 0, cpu, cpu, cpu, cpu], "#0b6f7a");
-  if (document.querySelector("#gpuSpark")) drawSparkline(document.querySelector("#gpuSpark"), [0, 0, 0, gpu, gpu, gpu, gpu], "#4b62b5");
-  drawLoadChart(system);
-  renderFilesystems(system?.filesystems || []);
-  renderOverviewInsights(summary, system);
-  renderPowerInsights(summary, system);
-  renderGraphBoard(summary, system);
-  renderHardwareView();
-}
-
 async function refreshData() {
   const [summary, system, nodeData, jobData, targetData, discoveryData, logData, ipmiData, auditData, policyData, promConfigData, accessData, templateData, approvalData, facilityData, alertData, adminData] = await Promise.all([
     loadOptional("/api/summary", {}),
@@ -2118,12 +899,10 @@ async function refreshData() {
   latestTargets = targetData.targets || [];
   latestJobError = jobData.unavailable ? (jobData.error || "Slurm squeue request failed") : "";
   jobs = jobData.jobs || [];
-  racks = groupNodes(latestNodes);
 
-  updateMetrics(latestSummary, latestSystem);
-  renderRacks(document.querySelector(".segmented button.active")?.dataset.filter || "all");
-  renderNodeInsights();
-  renderNodeCardsGrouped();
+  drawDashboard();
+  loadGraphs();
+  renderHardwareView();
   renderJobs(searchInput.value);
   renderAlerts();
   renderSettings(latestDiscovery);
@@ -2154,6 +933,7 @@ function switchView(view) {
     requestAnimationFrame(renderHardwareView);
   }
   if (view === "files") openFilesView();
+  openDashboard(view);
 }
 
 window.addEventListener("d-aquila-hardware-ready", renderHardwareView);
@@ -2398,14 +1178,6 @@ document.querySelector("#refreshLogs")?.addEventListener("click", async () => {
 
 document.querySelector("#logCategoryFilter")?.addEventListener("change", renderLogs);
 document.querySelector("#logLevelFilter")?.addEventListener("change", renderLogs);
-
-document.querySelectorAll(".segmented button").forEach((button) => {
-  button.addEventListener("click", () => {
-    document.querySelectorAll(".segmented button").forEach((item) => item.classList.remove("active"));
-    button.classList.add("active");
-    renderRacks(button.dataset.filter);
-  });
-});
 
 function openView(view) {
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === view));

@@ -159,6 +159,7 @@ D-aquila는 DASAN DATA HPC 환경을 위한 독립형 통합 관제 플랫폼입
 - OS 계정 기반 로그인
 - 단독 서버와 Slurm 클러스터 모두 지원
 - CPU, 메모리, 디스크, 디스크 I/O, 네트워크, 업타임 모니터링
+- 15분부터 90일까지 기간을 골라 보는 그래프, 게이지, 노드 지도, 노드별 추이
 - 터미널 없이 쓰는 Slurm 작업 화면: 제출, 상태, 실시간 출력, 취소·보류·재실행, 지난 작업
 - 로그인한 Linux 계정으로 작업 제출과 제어
 - 계산 노드에서 JupyterLab을 실행해 브라우저로 열기 (노트북, 터미널)
@@ -179,7 +180,7 @@ D-aquila는 DASAN DATA HPC 환경을 위한 독립형 통합 관제 플랫폼입
 
 ## 소프트웨어 스택
 
-- Frontend: HTML, CSS, Vanilla JavaScript
+- Frontend: HTML, CSS, Vanilla JavaScript (그래프도 외부 라이브러리 없이 그립니다)
 - 3D View: Three.js
 - Backend: Python, FastAPI, Uvicorn
 - Auth: Linux PAM 기반 OS 계정 로그인
@@ -452,6 +453,19 @@ sudo D_AQUILA_BUNDLED_PROMETHEUS=true bash scripts/install.sh
 저장된 설정은 `generated/d-aquila-config.json`에 보관됩니다.
 
 Prometheus reload가 동작하려면 Prometheus lifecycle API가 활성화되어 있어야 합니다. 외부 Prometheus를 사용할 때는 `--web.enable-lifecycle` 설정을 확인하세요.
+
+## 그래프
+
+개요, 리소스, 그래프, 노드, 전력/온도 화면의 위쪽에서 기간을 고르면 그 화면의 그래프가 함께 바뀝니다.
+
+- 그래프에 마우스를 올리면 그 시각의 값이 나오고, 다른 그래프에도 같은 시각이 표시됩니다. 키보드로는 그래프를 고른 뒤 좌우 화살표를 씁니다.
+- 끌어서 구간을 고르면 확대됩니다. 두 번 누르면 돌아옵니다.
+- 아래 목록에서 항목을 누르면 그 항목만 봅니다.
+- 노드 지도에서는 한 칸이 노드 한 대입니다. 누르면 노드 화면에서 그 노드를 찾아 줍니다.
+
+클러스터와 이 서버의 값은 D-aquila가 15초마다 직접 기록합니다. Prometheus가 없어도 이 서버와 Slurm의 그래프는 나옵니다. 15초 값은 2일, 5분 평균은 92일 보관하고 오래된 값은 지웁니다. 기록은 설치 폴더의 `generated/metrics.sqlite3`에 있으며 약 20MB까지 커집니다.
+
+노드별 추이는 Prometheus에서 읽습니다. CPU, 메모리, 네트워크에는 node_exporter가, GPU에는 DCGM exporter가 필요합니다. 보관 기간은 Prometheus 설정을 따릅니다.
 
 ## 웹에서 Slurm 작업 하기
 

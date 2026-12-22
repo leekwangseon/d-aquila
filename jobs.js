@@ -121,7 +121,7 @@ function emptyRow(columns, title, detail) {
 }
 
 function renderJobs(query = "") {
-  renderJobInsights();
+  if (currentView === "jobs") drawDashboard();
   renderJobFilters();
   renderMyJobs(query);
   renderQueue(query);

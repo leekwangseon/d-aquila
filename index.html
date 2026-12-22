@@ -4,10 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261222-jupyter1" />
+    <link rel="stylesheet" href="./styles.css?v=20261222-dash3" />
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
+      <canvas id="loginSky" aria-hidden="true"></canvas>
       <form class="login-card" id="loginForm">
         <div class="brand login-brand">
           <div class="brand-mark" aria-hidden="true"><span></span></div>
@@ -17,7 +18,6 @@
           </div>
         </div>
         <div>
-          <p class="eyebrow">OS account login</p>
           <h1>운영 노드 계정으로 로그인</h1>
           <p>서버에 ssh로 로그인할 때 쓰는 계정을 사용합니다.</p>
         </div>
@@ -40,47 +40,47 @@
 
         <nav class="nav-list">
           <button class="nav-item active" type="button" data-view="overview">
-            <span class="icon">O</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13a9 9 0 0 1 18 0"/><path d="M12 13l4-5"/><path d="M5 18h14"/></svg>
             <span>개요</span>
           </button>
           <button class="nav-item" type="button" data-view="resources" data-permission="ops.view">
-            <span class="icon">R</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
             <span>리소스</span>
           </button>
           <button class="nav-item" type="button" data-view="graphs" data-permission="ops.view">
-            <span class="icon">G</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg>
             <span>그래프</span>
           </button>
           <button class="nav-item" type="button" data-view="hardware" data-permission="ops.view">
-            <span class="icon">H</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="5" rx="1"/><rect x="4" y="10" width="16" height="5" rx="1"/><path d="M4 17h16v4H4zM8 5.5h.01M8 12.5h.01M8 19h.01"/></svg>
             <span>하드웨어</span>
           </button>
           <button class="nav-item" type="button" data-view="jobs">
-            <span class="icon">J</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 5l1.5 1.5L7 4M3 11l1.5 1.5L7 10M3 17l1.5 1.5L7 16"/></svg>
             <span>작업</span>
           </button>
           <button class="nav-item" type="button" data-view="files" data-permission="jobs.submit">
-            <span class="icon">F</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
             <span>파일</span>
           </button>
           <button class="nav-item" type="button" data-view="nodes">
-            <span class="icon">N</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l4.3 2.5v5L12 12 7.700 9.500v-5zM7.700 12l4.300 2.500v5L7.700 22l-4.300-2.500v-5zM16.300 12l4.300 2.500v5L16.300 22 12 19.500"/></svg>
             <span>노드</span>
           </button>
           <button class="nav-item" type="button" data-view="power" data-permission="ops.view">
-            <span class="icon">P</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>
             <span>전력/온도</span>
           </button>
           <button class="nav-item" type="button" data-view="logs" data-permission="ops.view">
-            <span class="icon">L</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path d="M8 12h8M8 16h5"/></svg>
             <span>로그</span>
           </button>
           <button class="nav-item" type="button" data-view="admin" data-permission="ops.view">
-            <span class="icon">A</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 3v6c0 5-3.400 9-8 11-4.600-2-8-6-8-11V5z"/><path d="M9 12l2 2 4-4"/></svg>
             <span>관리자</span>
           </button>
           <button class="nav-item" type="button" data-view="settings" data-permission="ops.view">
-            <span class="icon">S</span>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></svg>
             <span>설정</span>
           </button>
         </nav>
@@ -97,12 +97,12 @@
       <main class="main">
         <header class="topbar">
           <div>
-            <p class="eyebrow">Bird's-eye command center</p>
             <h1 id="viewTitle">운영 개요</h1>
           </div>
+          <div class="segmented range-picker" id="rangePicker" role="group" aria-label="그래프 기간"></div>
           <div class="topbar-actions">
             <label class="search">
-              <span>Q</span>
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg>
               <input id="searchInput" type="search" placeholder="노드, 작업, 사용자 검색" />
             </label>
             <button class="primary-action" id="openSubmit" type="button">
@@ -115,337 +115,247 @@
         </header>
 
         <section class="view active" data-view-panel="overview">
-          <section class="status-grid" aria-label="Operations summary">
-            <article class="metric">
-              <span class="metric-label">CPU 사용률</span>
-              <strong id="cpuMetric">-</strong>
-              <canvas class="sparkline" id="cpuSpark" width="180" height="48"></canvas>
-            </article>
-            <article class="metric">
-              <span class="metric-label">메모리 사용률</span>
-              <strong id="memMetric">-</strong>
-              <small id="memDetail">local server</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">디스크 사용률</span>
-              <strong id="diskMetric">-</strong>
-              <small id="diskDetail">local server</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">대기 작업</span>
-              <strong id="queueMetric">-</strong>
-              <small>Slurm queue</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">업타임</span>
-              <strong id="uptimeMetric">-</strong>
-              <small id="bootShortMetric">boot time</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">전체 코어</span>
-              <strong id="coresMetric">-</strong>
-              <small id="coresDetailMetric">logical cores</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">현재 시간</span>
-              <strong id="timeMetric">-</strong>
-              <small id="hostMetric">local server</small>
-            </article>
-          </section>
-
-          <section class="dashboard-grid">
-            <article class="panel">
-              <div class="panel-header compact">
+          <div id="overviewStats"></div>
+          <div class="dash">
+            <article class="panel wide-8">
+              <div class="panel-header">
                 <div>
-                  <h2>리소스 사용량</h2>
-                  <p>단독 서버와 클러스터 환경 모두에서 핵심 자원을 추적합니다.</p>
+                  <h2>사용률 추이</h2>
+                  <p>그래프를 끌어서 고르면 그 구간이 확대되고, 두 번 누르면 돌아옵니다.</p>
                 </div>
               </div>
-              <div class="resource-bars">
-                <div class="bar-row"><span>CPU</span><div class="bar"><i id="cpuBar"></i></div><strong id="cpuBarText">-</strong></div>
-                <div class="bar-row"><span>Memory</span><div class="bar"><i id="memBar"></i></div><strong id="memBarText">-</strong></div>
-                <div class="bar-row"><span>Disk</span><div class="bar"><i id="diskBar"></i></div><strong id="diskBarText">-</strong></div>
-                <div class="bar-row"><span>GPU</span><div class="bar gpu-bar"><i id="gpuBar"></i></div><strong id="gpuBarText">-</strong></div>
-              </div>
+              <div id="usageChart" class="tall"></div>
             </article>
-
-            <article class="panel">
-              <div class="panel-header compact">
+            <article class="panel wide-4">
+              <div class="panel-header">
                 <div>
-                  <h2>알림</h2>
-                  <p>장애 노드와 Prometheus target 문제를 요약합니다.</p>
+                  <h2>지금 자원</h2>
+                  <p>할당된 양과 남은 공간입니다.</p>
                 </div>
-                <span class="badge soft">Auto</span>
               </div>
-              <div class="alerts" id="alerts"></div>
+              <div class="gauges" id="overviewGauges"></div>
             </article>
-          </section>
-
-          <section class="overview-insights">
-            <article class="panel health-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-7 slurm-only">
+              <div class="panel-header">
+                <div>
+                  <h2>노드 지도</h2>
+                  <p>한 칸이 노드 한 대입니다. 누르면 자세히 봅니다.</p>
+                </div>
+                <div class="segmented" data-node-map role="group" aria-label="노드 지도에 표시할 값">
+                  <button type="button" data-mode="state" aria-pressed="true">상태</button>
+                  <button type="button" data-mode="cpu" aria-pressed="false">CPU</button>
+                  <button type="button" data-mode="memory" aria-pressed="false">메모리</button>
+                  <button type="button" data-mode="gpu" aria-pressed="false">GPU 할당</button>
+                </div>
+              </div>
+              <div id="overviewNodes"></div>
+              <div class="map-key" id="overviewNodeKey"></div>
+            </article>
+            <article class="panel wide-5 slurm-only">
+              <div class="panel-header">
+                <div>
+                  <h2>작업 수 추이</h2>
+                  <p>Slurm에서 실행 중이거나 기다리는 작업입니다.</p>
+                </div>
+              </div>
+              <div id="jobFlowChart"></div>
+            </article>
+            <article class="panel wide-4">
+              <div class="panel-header">
                 <div>
                   <h2>운영 상태</h2>
-                  <p>현재 연결 상태와 위험 신호를 종합합니다.</p>
+                  <p>연결과 위험 신호를 모아 봅니다.</p>
                 </div>
                 <span class="health-badge" id="healthBadge">확인 중</span>
               </div>
-              <div class="health-score">
-                <strong id="healthTitle">상태 확인 중</strong>
-                <span id="healthDetail">API 데이터를 수집하고 있습니다.</span>
+              <div class="health">
+                <strong id="healthTitle">확인하는 중</strong>
+                <span id="healthDetail"></span>
               </div>
-              <div class="signal-grid">
-                <div><span>API</span><strong id="apiSignal">-</strong></div>
-                <div><span>Slurm</span><strong id="slurmSignal">-</strong></div>
-                <div><span>Prometheus</span><strong id="promSignal">-</strong></div>
-              </div>
+              <div class="signals" id="healthSignals"></div>
             </article>
-
-            <article class="panel pressure-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-4">
+              <div class="panel-header">
                 <div>
-                  <h2>자원 압박도</h2>
-                  <p>가장 높은 사용률 기준으로 혼잡도를 판단합니다.</p>
+                  <h2>알림</h2>
+                  <p>지금 살펴볼 것을 급한 순서로 보여 줍니다.</p>
                 </div>
               </div>
-              <div class="pressure-meter">
-                <div class="pressure-fill" id="pressureFill"></div>
-                <strong id="pressureValue">-</strong>
-              </div>
-              <div class="pressure-meta">
-                <span id="pressureLabel">데이터 수집 중</span>
-                <small id="pressureSource">CPU / Memory / Disk / GPU</small>
-              </div>
+              <div class="event-list" id="alerts"></div>
             </article>
-
-            <article class="panel profile-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-4">
+              <div class="panel-header">
                 <div>
-                  <h2>서버 프로필</h2>
-                  <p>단독 서버와 클러스터 모드를 자동으로 구분합니다.</p>
-                </div>
-                <span class="mode-pill" id="modePill">-</span>
-              </div>
-              <div class="profile-grid">
-                <div><span>Host</span><strong id="profileHost">-</strong></div>
-                <div><span>IP</span><strong id="profileIp">-</strong></div>
-                <div class="profile-os"><span>OS</span><strong id="profileOs">-</strong></div>
-                <div><span>GPU</span><strong id="profileGpu">-</strong></div>
-              </div>
-            </article>
-
-            <article class="panel timeline-panel">
-              <div class="panel-header compact">
-                <div>
-                  <h2>최근 이벤트</h2>
-                  <p>지금 확인할 만한 운영 신호입니다.</p>
+                  <h2>서버</h2>
+                  <p>D-aquila가 설치된 서버와 클러스터입니다.</p>
                 </div>
               </div>
-              <div class="event-list" id="eventList"></div>
+              <div id="serverProfile"></div>
             </article>
-          </section>
+          </div>
         </section>
 
         <section class="view" data-view-panel="resources">
-          <section class="status-grid">
-            <article class="metric">
-              <span class="metric-label">CPU 사용률</span>
-              <strong id="cpuMetricDetail">-</strong>
-              <small id="cpuDetail">logical cores</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">메모리</span>
-              <strong id="memMetricDetail">-</strong>
-              <small id="memDetailDetail">local server</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">디스크</span>
-              <strong id="diskMetricDetail">-</strong>
-              <small id="diskDetailDetail">local server</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">네트워크</span>
-              <strong id="netMetric">-</strong>
-              <small>RX + TX</small>
-            </article>
-            <article class="metric warn">
-              <span class="metric-label">서버 온도</span>
-              <strong id="serverTempMetric">-</strong>
-              <small>local sensor</small>
-            </article>
-          </section>
-
-          <section class="panel">
-            <div class="panel-header compact">
-              <div>
-                <h2>상세 리소스</h2>
-                <p>CPU load, 메모리, 디스크, 네트워크 사용량을 단독 서버 기준으로 표시합니다.</p>
-              </div>
-            </div>
-            <div class="detail-grid">
-              <div><span>Load Average</span><strong id="loadDetail">-</strong></div>
-              <div><span>Network RX</span><strong id="rxDetail">-</strong></div>
-              <div><span>Network TX</span><strong id="txDetail">-</strong></div>
-              <div><span>Boot Time</span><strong id="bootDetail">-</strong></div>
-            </div>
-          </section>
-
-          <section class="resource-signal-grid">
-            <article class="panel resource-signal-panel cpu-signal">
-              <div class="panel-header compact">
+          <div id="resourceStats"></div>
+          <div class="dash">
+            <article class="panel wide-6">
+              <div class="panel-header">
                 <div>
-                  <h2>CPU 압력</h2>
-                  <p>코어 수 대비 현재 load와 사용률을 함께 봅니다.</p>
+                  <h2>CPU 사용률</h2>
+                  <p>D-aquila가 설치된 이 서버의 값입니다.</p>
                 </div>
               </div>
-              <div class="signal-grid">
-                <div><span>Load / Core</span><strong id="loadPressureMetric">-</strong></div>
-                <div><span>1m / 5m / 15m</span><strong id="loadTrendMetric">-</strong></div>
-                <div><span>CPU Busy</span><strong id="cpuBusyMetric">-</strong></div>
-              </div>
+              <div id="serverCpuChart"></div>
             </article>
-
-            <article class="panel resource-signal-panel memory-signal">
-              <div class="panel-header compact">
+            <article class="panel wide-6">
+              <div class="panel-header">
                 <div>
-                  <h2>메모리 여유</h2>
-                  <p>사용률보다 남은 메모리와 전체 용량을 우선 확인합니다.</p>
+                  <h2>시스템 부하</h2>
+                  <p>코어 수보다 크면 일이 밀려 있는 것입니다.</p>
                 </div>
               </div>
-              <div class="signal-grid">
-                <div><span>Available</span><strong id="memAvailableMetric">-</strong></div>
-                <div><span>Used</span><strong id="memUsedMetric">-</strong></div>
-                <div><span>Total</span><strong id="memTotalMetric">-</strong></div>
-              </div>
+              <div id="serverLoadChart"></div>
             </article>
-
-            <article class="panel resource-signal-panel network-signal">
-              <div class="panel-header compact">
+            <article class="panel wide-6">
+              <div class="panel-header">
                 <div>
-                  <h2>네트워크 누적량</h2>
-                  <p>순간 처리량과 함께 부팅 후 누적 전송량을 표시합니다.</p>
+                  <h2>네트워크</h2>
+                  <p>위쪽이 받기, 아래쪽이 보내기입니다.</p>
                 </div>
               </div>
-              <div class="signal-grid">
-                <div><span>RX Total</span><strong id="rxTotalMetric">-</strong></div>
-                <div><span>TX Total</span><strong id="txTotalMetric">-</strong></div>
-                <div><span>Now</span><strong id="netNowMetric">-</strong></div>
-              </div>
+              <div id="serverNetworkChart"></div>
             </article>
-          </section>
-
-          <section class="resource-detail-grid">
-            <article class="panel">
-              <div class="panel-header compact">
+            <article class="panel wide-6">
+              <div class="panel-header">
                 <div>
-                  <h2>파일 시스템 사용률</h2>
-                  <p>마운트 포인트별 사용량을 표시합니다.</p>
+                  <h2>디스크 입출력</h2>
+                  <p>위쪽이 읽기, 아래쪽이 쓰기입니다.</p>
                 </div>
               </div>
-              <div class="filesystem-list" id="filesystemList"></div>
+              <div id="serverDiskChart"></div>
             </article>
-
-            <article class="panel">
-              <div class="panel-header compact">
+            <article class="panel wide-6">
+              <div class="panel-header">
                 <div>
-                  <h2>디스크 I/O</h2>
-                  <p>현재 서버의 읽기/쓰기 처리량입니다.</p>
+                  <h2>메모리 사용률</h2>
+                  <p>캐시를 뺀 실제 사용량입니다.</p>
                 </div>
               </div>
-              <div class="io-grid">
-                <div><span>Read</span><strong id="diskReadRate">-</strong><small id="diskReadTotal">total</small></div>
-                <div><span>Write</span><strong id="diskWriteRate">-</strong><small id="diskWriteTotal">total</small></div>
-                <div><span>Read Ops</span><strong id="diskReadOps">-</strong><small>since boot</small></div>
-                <div><span>Write Ops</span><strong id="diskWriteOps">-</strong><small>since boot</small></div>
-              </div>
+              <div id="serverMemoryChart"></div>
             </article>
-
-            <article class="panel load-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-6">
+              <div class="panel-header">
                 <div>
-                  <h2>시스템 로드 평균</h2>
-                  <p>1분 load average를 시간 흐름으로 표시합니다.</p>
+                  <h2>저장 공간</h2>
+                  <p>연결된 저장소의 사용량입니다.</p>
                 </div>
               </div>
-              <div class="load-summary-grid">
-                <div><span>현재 부하</span><strong id="loadChartCurrent">-</strong></div>
-                <div><span>코어</span><strong id="loadChartCores">-</strong></div>
-                <div><span>압력</span><strong id="loadChartPressure">-</strong></div>
-              </div>
-              <canvas class="load-chart" id="loadChart" width="640" height="180"></canvas>
+              <div id="filesystemList"></div>
             </article>
-          </section>
+            <article class="panel wide-12">
+              <div class="panel-header">
+                <div>
+                  <h2>자세한 값</h2>
+                  <p>부팅한 뒤로 쌓인 양을 함께 표시합니다.</p>
+                </div>
+              </div>
+              <div id="serverFacts"></div>
+            </article>
+          </div>
         </section>
 
         <section class="view" data-view-panel="graphs">
-          <section class="graph-board">
-            <article class="panel graph-hero-panel">
-              <div class="panel-header compact">
+          <div class="dash">
+            <article class="panel wide-12 slurm-only">
+              <div class="panel-header">
                 <div>
-                  <h2>리소스 플로우</h2>
-                  <p>CPU, 메모리, 디스크, 네트워크 변화량을 선형 그래프로 표시합니다.</p>
+                  <h2>노드별 추이</h2>
+                  <p>한 줄이 노드 한 대이고, 밝을수록 높습니다.</p>
                 </div>
-                <span class="badge soft">Live</span>
-              </div>
-              <canvas class="graph-line-chart" id="resourceFlowChart" width="900" height="260"></canvas>
-              <div class="graph-legend">
-                <span class="cpu">CPU</span>
-                <span class="memory">Memory</span>
-                <span class="disk">Disk</span>
-                <span class="network">Network</span>
-              </div>
-            </article>
-
-            <article class="panel graph-radial-panel">
-              <div class="panel-header compact">
-                <div>
-                  <h2>현재 자원 링</h2>
-                  <p>핵심 사용률을 원형 게이지로 비교합니다.</p>
+                <div class="segmented" id="nodeMetricPicker" role="group" aria-label="노드별 추이에 표시할 값">
+                  <button type="button" data-metric="cpu" aria-pressed="true">CPU</button>
+                  <button type="button" data-metric="memory" aria-pressed="false">메모리</button>
+                  <button type="button" data-metric="gpu" aria-pressed="false">GPU</button>
+                  <button type="button" data-metric="gpu_temp" aria-pressed="false">GPU 온도</button>
+                  <button type="button" data-metric="gpu_power" aria-pressed="false">GPU 전력</button>
+                  <button type="button" data-metric="network" aria-pressed="false">네트워크</button>
                 </div>
               </div>
-              <div class="radial-grid" id="graphRadials"></div>
+              <div id="nodeHeatMap"></div>
             </article>
-
-            <article class="panel graph-dot-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-8 slurm-only">
+              <div class="panel-header">
                 <div>
-                  <h2>노드 상태 도트</h2>
-                  <p>Slurm 노드 상태를 점 단위로 압축해 봅니다.</p>
+                  <h2>노드 사이의 차이</h2>
+                  <p>위에서 고른 값의 최고, 평균, 최저입니다.</p>
                 </div>
               </div>
-              <div class="dot-matrix" id="nodeDotMatrix"></div>
+              <div id="nodeSpreadChart"></div>
             </article>
-
-            <article class="panel graph-square-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-4 slurm-only">
+              <div class="panel-header">
                 <div>
-                  <h2>자원 히트 스퀘어</h2>
-                  <p>사용률 구간을 작은 사각형으로 표현합니다.</p>
+                  <h2><span id="busiestTitle">가장 바쁜 노드</span></h2>
+                  <p>가장 최근 값으로 정렬했습니다.</p>
                 </div>
               </div>
-              <div class="square-heatmap" id="resourceHeatmap"></div>
+              <div id="busiestNodes"></div>
             </article>
-
-            <article class="panel graph-bar-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-6">
+              <div class="panel-header">
                 <div>
-                  <h2>작업 큐 분포</h2>
-                  <p>실행, 대기, 실패, 완료 작업을 막대형 그래프로 표시합니다.</p>
+                  <h2>전체 사용률</h2>
+                  <p>노드가 여러 대면 평균입니다.</p>
                 </div>
               </div>
-              <div class="distribution-bars" id="jobDistributionGraph"></div>
+              <div id="clusterUsageChart"></div>
             </article>
-
-            <article class="panel graph-pulse-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-6 slurm-only">
+              <div class="panel-header">
                 <div>
-                  <h2>전력/온도 펄스</h2>
-                  <p>온도와 전력 신호를 카드형 미터로 요약합니다.</p>
+                  <h2>Slurm 할당률</h2>
+                  <p>작업에 배정된 자원의 비율입니다. 사용률보다 훨씬 높으면 자원이 놀고 있는 것입니다.</p>
                 </div>
               </div>
-              <div class="pulse-grid" id="powerPulseGraph"></div>
+              <div id="allocationChart"></div>
             </article>
-          </section>
+            <article class="panel wide-5 slurm-only">
+              <div class="panel-header">
+                <div>
+                  <h2>노드 상태 추이</h2>
+                  <p>상태별 노드 수입니다.</p>
+                </div>
+              </div>
+              <div id="nodeStateChart"></div>
+            </article>
+            <article class="panel wide-3 slurm-only">
+              <div class="panel-header">
+                <div>
+                  <h2>지금 노드 상태</h2>
+                  <p>Slurm이 알려 준 상태입니다.</p>
+                </div>
+              </div>
+              <div id="nodeStateDonut"></div>
+            </article>
+            <article class="panel wide-4 slurm-only">
+              <div class="panel-header">
+                <div>
+                  <h2>작업 수 추이</h2>
+                  <p>실행 중이거나 기다리는 작업입니다.</p>
+                </div>
+              </div>
+              <div id="jobCountChart"></div>
+            </article>
+            <article class="panel wide-12">
+              <div class="panel-header">
+                <div>
+                  <h2>GPU 전력</h2>
+                  <p>모든 GPU를 더한 값입니다.</p>
+                </div>
+              </div>
+              <div id="gpuPowerChart"></div>
+            </article>
+          </div>
         </section>
 
         <section class="view" data-view-panel="hardware">
@@ -465,7 +375,7 @@
             </div>
 
             <aside class="hardware-detail">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>장비 상세</h2>
                   <p>가상 랙의 장비를 클릭하면 하드웨어 정보가 표시됩니다.</p>
@@ -537,7 +447,7 @@
           <div data-job-panel="mine">
             <div class="ops-list my-approvals" id="myApprovals" hidden></div>
             <section class="panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>진행 중인 작업</h2>
                   <p id="myJobSummary">불러오는 중</p>
@@ -558,7 +468,7 @@
             </section>
 
             <section class="panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>지난 작업</h2>
                   <p id="pastJobNote">끝난 작업의 출력과 스크립트를 다시 볼 수 있습니다.</p>
@@ -584,68 +494,39 @@
           </div>
 
           <div data-job-panel="queue" hidden>
-          <section class="status-grid job-status-grid">
-            <article class="metric">
-              <span class="metric-label">전체 작업</span>
-              <strong id="jobTotalMetric">-</strong>
-              <small>visible queue</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">실행 중</span>
-              <strong id="jobRunningMetric">-</strong>
-              <small>RUNNING</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">대기 중</span>
-              <strong id="jobPendingMetric">-</strong>
-              <small>PENDING</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">요청 CPU</span>
-              <strong id="jobCpuMetric">-</strong>
-              <small>sum requested</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">요청 GPU</span>
-              <strong id="jobGpuMetric">-</strong>
-              <small>sum requested</small>
-            </article>
-          </section>
-
-          <section class="job-insights">
-            <article class="panel queue-panel">
-              <div class="panel-header compact">
+          <div id="jobStats"></div>
+          <div class="dash">
+            <article class="panel wide-4">
+              <div class="panel-header">
                 <div>
-                  <h2>큐 상태 분포</h2>
-                  <p>현재 작업 상태를 비율로 요약합니다.</p>
+                  <h2>상태</h2>
+                  <p>지금 큐에 있는 작업입니다.</p>
                 </div>
               </div>
-              <div class="queue-bars" id="jobStateBars"></div>
+              <div id="jobStateDonut"></div>
             </article>
-
-            <article class="panel user-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-4">
+              <div class="panel-header">
                 <div>
-                  <h2>사용자별 점유</h2>
-                  <p>작업 수 기준 상위 사용자를 표시합니다.</p>
+                  <h2>사용자별 작업</h2>
+                  <p>작업이 많은 순서입니다.</p>
                 </div>
               </div>
-              <div class="ranking-list" id="jobUserList"></div>
+              <div id="jobUserList"></div>
             </article>
-
-            <article class="panel partition-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-4">
+              <div class="panel-header">
                 <div>
-                  <h2>파티션별 큐</h2>
-                  <p>파티션별 실행/대기 작업을 비교합니다.</p>
+                  <h2>파티션별 작업</h2>
+                  <p>작업이 많은 순서입니다.</p>
                 </div>
               </div>
-              <div class="ranking-list" id="jobPartitionList"></div>
+              <div id="jobPartitionList"></div>
             </article>
-          </section>
+          </div>
 
           <section class="panel">
-            <div class="panel-header compact">
+            <div class="panel-header">
               <div>
                 <h2>Slurm 작업 현황</h2>
                 <p>squeue에서 가져온 작업 상태와 자원 요청량을 추적합니다.</p>
@@ -682,7 +563,7 @@
           </section>
 
           <section class="panel job-policy-panel" data-permission="jobs.policy.manage">
-            <div class="panel-header compact">
+            <div class="panel-header">
               <div>
                 <h2>작업 제출 정책 관리</h2>
                 <p>작업 하나가 요청할 수 있는 파티션과 최대 자원입니다. 노드와 태스크를 모두 더한 값으로 검사합니다.</p>
@@ -743,220 +624,115 @@
         </section>
 
         <section class="view" data-view-panel="nodes">
-          <section class="status-grid node-status-grid">
-            <article class="metric">
-              <span class="metric-label">전체 노드</span>
-              <strong id="nodeTotalMetric">-</strong>
-              <small>Slurm nodes</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">가동 노드</span>
-              <strong id="nodeActiveMetric">-</strong>
-              <small>alloc / mix / idle</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">문제 노드</span>
-              <strong id="nodeWarnMetric">-</strong>
-              <small>down / drain / fail</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">CPU 할당률</span>
-              <strong id="nodeCpuMetric">-</strong>
-              <small id="nodeCpuDetail">allocated / total</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">GPU 할당률</span>
-              <strong id="nodeGpuMetric">-</strong>
-              <small id="nodeGpuDetail">allocated / total</small>
-            </article>
-          </section>
-
-          <section class="node-insights">
-            <article class="panel node-health-panel">
-              <div class="panel-header compact">
+          <div id="nodeStats"></div>
+          <div class="dash">
+            <article class="panel wide-8">
+              <div class="panel-header">
                 <div>
-                  <h2>노드 상태 분포</h2>
-                  <p>가동, 할당, 경고, 장애 상태를 색으로 구분합니다.</p>
+                  <h2>노드 지도</h2>
+                  <p>한 칸이 노드 한 대입니다. 누르면 아래에서 찾아 줍니다.</p>
+                </div>
+                <div class="segmented" data-node-map role="group" aria-label="노드 지도에 표시할 값">
+                  <button type="button" data-mode="state" aria-pressed="true">상태</button>
+                  <button type="button" data-mode="cpu" aria-pressed="false">CPU</button>
+                  <button type="button" data-mode="memory" aria-pressed="false">메모리</button>
+                  <button type="button" data-mode="gpu" aria-pressed="false">GPU 할당</button>
                 </div>
               </div>
-              <div class="node-state-bars" id="nodeStateBars"></div>
+              <div id="nodeMap"></div>
+              <div class="map-key" id="nodeMapKey"></div>
             </article>
-
-            <article class="panel node-gpu-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-4">
+              <div class="panel-header">
                 <div>
-                  <h2>GPU 풀</h2>
-                  <p>GPU 노드의 할당량과 여유량을 요약합니다.</p>
+                  <h2>노드 상태 추이</h2>
+                  <p>상태별 노드 수입니다.</p>
                 </div>
               </div>
-              <div class="gpu-pool" id="gpuPool"></div>
+              <div id="nodeHistoryChart"></div>
             </article>
-          </section>
-
-          <section class="panel skyline">
-            <div class="panel-header">
-              <div>
-                <h2>클러스터 노드</h2>
-                <p>Slurm 노드 상태와 CPU/GPU 배정량을 그룹별로 표시합니다.</p>
+            <article class="panel wide-12">
+              <div class="panel-header">
+                <div>
+                  <h2>노드 목록</h2>
+                  <p>할당된 자원과 실제 사용률입니다.</p>
+                </div>
+                <div class="segmented" id="nodeFilter" role="group" aria-label="표시할 노드">
+                  <button type="button" data-filter="all" aria-pressed="true">전체</button>
+                  <button type="button" data-filter="gpu" aria-pressed="false">GPU</button>
+                  <button type="button" data-filter="warn" aria-pressed="false">확인할 노드</button>
+                </div>
               </div>
-              <div class="segmented" aria-label="Node filter">
-                <button class="active" type="button" data-filter="all">전체</button>
-                <button type="button" data-filter="gpu">GPU</button>
-                <button type="button" data-filter="warn">주의</button>
-              </div>
-            </div>
-            <div class="rack-map" id="rackMap" aria-label="Rack and node map"></div>
-          </section>
-
-          <section class="panel node-table-panel">
-            <div class="panel-header compact">
-              <div>
-                <h2>노드 상세</h2>
-                <p>CPU/GPU 할당량, 상태, 파티션을 노드별로 확인합니다.</p>
-              </div>
-            </div>
-            <div class="node-card-list" id="nodeCardList"></div>
-          </section>
+              <div id="nodeCardList"></div>
+            </article>
+          </div>
         </section>
 
         <section class="view" data-view-panel="power">
-          <section class="status-grid power-status-grid">
-            <article class="metric">
-              <span class="metric-label">열 상태</span>
-              <strong id="thermalStatusMetric">-</strong>
-              <small id="thermalStatusDetail">GPU / server</small>
-            </article>
-            <article class="metric warn">
-              <span class="metric-label">GPU 최고 온도</span>
-              <strong id="powerGpuTempMetric">N/A</strong>
-              <small>DCGM exporter</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">GPU 전력 합계</span>
-              <strong id="powerGpuWattMetric">N/A</strong>
-              <small>DCGM exporter</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">서버 온도</span>
-              <strong id="powerServerTempMetric">N/A</strong>
-              <small>local sensor</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">IPMI Target</span>
-              <strong id="ipmiMetric">-</strong>
-              <small id="ipmiDetail">Prometheus</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">냉각 여유</span>
-              <strong id="thermalHeadroomMetric">-</strong>
-              <small>to 85°C risk line</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">계측 신뢰도</span>
-              <strong id="telemetryConfidenceMetric">-</strong>
-              <small id="telemetryConfidenceDetail">DCGM / IPMI / Sensor</small>
-            </article>
-          </section>
-
-          <section class="power-insights">
-            <article class="panel thermal-gauge-panel">
-              <div class="panel-header compact">
+          <div id="powerStats"></div>
+          <div class="dash">
+            <article class="panel wide-3">
+              <div class="panel-header">
                 <div>
-                  <h2>열 위험도</h2>
-                  <p>GPU와 서버 센서 중 가장 높은 온도를 기준으로 판단합니다.</p>
-                </div>
-                <span class="health-badge" id="thermalBadge">확인 중</span>
-              </div>
-              <div class="thermal-gauge" id="thermalGauge">
-                <strong id="thermalGaugeValue">N/A</strong>
-                <span>max Celsius</span>
-              </div>
-            </article>
-
-            <article class="panel exporter-panel">
-              <div class="panel-header compact">
-                <div>
-                  <h2>전력 데이터 소스</h2>
-                  <p>DCGM, IPMI, 로컬 센서 연결 상태입니다.</p>
+                  <h2>열 상태</h2>
+                  <p>가장 뜨거운 GPU 또는 센서입니다.</p>
                 </div>
               </div>
-              <div class="signal-grid power-signal-grid">
-                <div><span>DCGM</span><strong id="dcgmSignal">-</strong></div>
-                <div><span>IPMI</span><strong id="ipmiSignal">-</strong></div>
-                <div><span>Local Sensor</span><strong id="sensorSignal">-</strong></div>
-              </div>
+              <div class="big-gauge"><div id="thermalGauge"></div></div>
+              <div class="signals" id="powerSources"></div>
             </article>
-
-            <article class="panel efficiency-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-9">
+              <div class="panel-header">
                 <div>
-                  <h2>전력 효율 신호</h2>
-                  <p>GPU 사용률 대비 전력 소모를 단순 신호로 표시합니다.</p>
+                  <h2>온도 추이</h2>
+                  <p>점선은 주의와 위험 기준입니다.</p>
                 </div>
               </div>
-              <div class="efficiency-grid">
-                <div><span>GPU Util</span><strong id="gpuEfficiencyUtil">N/A</strong></div>
-                <div><span>Power / Util</span><strong id="gpuPowerPerUtil">N/A</strong></div>
-                <div><span>Signal</span><strong id="gpuEfficiencySignal">N/A</strong></div>
-              </div>
+              <div id="thermalChart" class="tall"></div>
             </article>
-          </section>
-
-          <section class="power-history-grid">
-            <article class="panel">
-              <div class="panel-header compact">
-                <h2>온도 추이</h2>
-                <span class="badge">Live</span>
-              </div>
-              <canvas class="chart" id="thermalChart" width="640" height="240"></canvas>
-              <div class="thermal-list">
-                <div><span>GPU Temp</span><strong id="thermalTemp">N/A</strong><em>max</em></div>
-                <div><span>GPU Power</span><strong id="thermalPower">N/A</strong><em>sum</em></div>
-                <div><span>Server Temp</span><strong id="thermalServerTemp">N/A</strong><em>local</em></div>
-                <div><span>DCGM Targets</span><strong id="dcgmTargets">N/A</strong><em>up</em></div>
-              </div>
-            </article>
-
-            <article class="panel">
-              <div class="panel-header compact">
-                <h2>전력 추이</h2>
-                <span class="badge soft">GPU</span>
-              </div>
-              <canvas class="chart" id="powerChart" width="640" height="240"></canvas>
-              <div class="power-strip">
-                <div><span>Current</span><strong id="powerCurrentStrip">N/A</strong></div>
-                <div><span>Peak</span><strong id="powerPeakStrip">N/A</strong></div>
-                <div><span>Samples</span><strong id="powerSamplesStrip">0</strong></div>
-              </div>
-            </article>
-          </section>
-
-          <section class="power-detail-grid">
-            <article class="panel">
-              <div class="panel-header compact">
+            <article class="panel wide-6">
+              <div class="panel-header">
                 <div>
-                  <h2>센서 상세</h2>
-                  <p>OS가 노출한 온도 센서 목록입니다.</p>
+                  <h2>GPU 전력 추이</h2>
+                  <p>모든 GPU를 더한 값입니다.</p>
                 </div>
               </div>
-              <div class="sensor-list" id="sensorList"></div>
+              <div id="powerChart"></div>
             </article>
-            <article class="panel">
-              <div class="panel-header compact">
+            <article class="panel wide-6">
+              <div class="panel-header">
                 <div>
-                  <h2>전력/온도 알림</h2>
-                  <p>전력 계측과 온도 수집에서 확인할 항목입니다.</p>
+                  <h2>노드별 GPU 온도</h2>
+                  <p>노드마다 가장 뜨거운 GPU입니다. 밝을수록 뜨겁습니다.</p>
+                </div>
+              </div>
+              <div id="thermalMap"></div>
+            </article>
+            <article class="panel wide-6">
+              <div class="panel-header">
+                <div>
+                  <h2>이 서버의 센서</h2>
+                  <p>운영체제가 알려 준 온도입니다.</p>
+                </div>
+              </div>
+              <div id="sensorList"></div>
+            </article>
+            <article class="panel wide-6">
+              <div class="panel-header">
+                <div>
+                  <h2>알림</h2>
+                  <p>전력과 온도에서 살펴볼 것입니다.</p>
                 </div>
               </div>
               <div class="event-list" id="powerEventList"></div>
             </article>
-            <article class="panel ipmi-detail-panel">
-              <div class="panel-header compact">
+            <article class="panel wide-12">
+              <div class="panel-header">
                 <div>
-                  <h2>IPMI 전력 / 흡기 온도</h2>
-                  <p>IPMI exporter의 전력 센서와 inlet/intake/ambient 온도를 장비별로 표시합니다.</p>
+                  <h2>IPMI 전력과 흡기 온도</h2>
+                  <p>IPMI exporter가 모은 전원 센서와 흡기 온도입니다.</p>
                 </div>
-                <span class="badge soft" id="ipmiDetailBadge">IPMI</span>
+                <span class="badge" id="ipmiDetailBadge">IPMI</span>
               </div>
               <div class="ipmi-summary" id="ipmiSummary"></div>
               <div class="ipmi-sensor-grid">
@@ -970,7 +746,7 @@
                 </div>
               </div>
             </article>
-          </section>
+          </div>
         </section>
 
         <section class="view" data-view-panel="logs">
@@ -1009,7 +785,7 @@
 
           <section class="log-layout">
             <article class="panel log-main-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>마스터 서버 이벤트</h2>
                   <p>journalctl, 시스템 로그, 보안 로그, 커널/하드웨어 로그를 통합해서 보여줍니다.</p>
@@ -1036,7 +812,7 @@
 
             <aside class="log-side">
               <article class="panel log-panel security-log-panel">
-                <div class="panel-header compact">
+                <div class="panel-header">
                   <div>
                     <h2>보안 관찰</h2>
                     <p>SSH, sudo, PAM, 방화벽 신호를 요약합니다.</p>
@@ -1046,7 +822,7 @@
               </article>
 
               <article class="panel log-panel hardware-log-panel">
-                <div class="panel-header compact">
+                <div class="panel-header">
                   <div>
                     <h2>하드웨어 관찰</h2>
                     <p>커널, 디스크, GPU, 온도, PCIe 관련 신호입니다.</p>
@@ -1056,7 +832,7 @@
               </article>
 
               <article class="panel log-panel">
-                <div class="panel-header compact">
+                <div class="panel-header">
                   <div>
                     <h2>수집 소스</h2>
                     <p>읽을 수 있는 로그와 제한된 로그를 함께 표시합니다.</p>
@@ -1066,7 +842,7 @@
               </article>
 
               <article class="panel log-panel audit-log-panel">
-                <div class="panel-header compact">
+                <div class="panel-header">
                   <div>
                     <h2>감사 로그</h2>
                     <p>로그인, 작업 제출/취소, 정책 변경, Prometheus 설정 변경을 기록합니다.</p>
@@ -1082,7 +858,6 @@
           <section class="admin-console">
             <article class="panel admin-hero-panel">
               <div>
-                <p class="eyebrow">Enterprise administration</p>
                 <h2>D-aquila 관리자 콘솔</h2>
                 <p>자산, 펌웨어 기준, 보증, 전원 프로파일, 규정 준수, 자동화 액션을 한곳에서 관리합니다.</p>
               </div>
@@ -1103,7 +878,7 @@
 
             <section class="admin-grid">
               <article class="panel admin-panel">
-                <div class="panel-header compact">
+                <div class="panel-header">
                   <div>
                     <h2>수명주기 준수 상태</h2>
                     <p>펌웨어, 계측, 감사, exporter 상태를 운영 기준과 비교합니다.</p>
@@ -1113,7 +888,7 @@
               </article>
 
               <article class="panel admin-panel">
-                <div class="panel-header compact">
+                <div class="panel-header">
                   <div>
                     <h2>펌웨어 / 드라이버 기준</h2>
                     <p>BIOS, BMC/iDRAC, GPU 드라이버, CUDA, 커널 기준 버전을 관리합니다.</p>
@@ -1123,7 +898,7 @@
               </article>
 
               <article class="panel admin-panel">
-                <div class="panel-header compact">
+                <div class="panel-header">
                   <div>
                     <h2>보증 / 서비스 태그</h2>
                     <p>장비별 서비스 만료일과 자산 태그를 추적합니다.</p>
@@ -1133,7 +908,7 @@
               </article>
 
               <article class="panel admin-panel">
-                <div class="panel-header compact">
+                <div class="panel-header">
                   <div>
                     <h2>전원 프로파일</h2>
                     <p>랙/PDU 운영 정책과 성능/절전 모드를 정의합니다.</p>
@@ -1143,7 +918,7 @@
               </article>
 
               <article class="panel admin-panel">
-                <div class="panel-header compact">
+                <div class="panel-header">
                   <div>
                     <h2>자동화 액션</h2>
                     <p>장애, 온도, 승인, target down 이벤트에 대한 후속 조치를 정의합니다.</p>
@@ -1153,7 +928,7 @@
               </article>
 
               <article class="panel admin-panel">
-                <div class="panel-header compact">
+                <div class="panel-header">
                   <div>
                     <h2>센서 프리뷰</h2>
                     <p>IPMI 센서 중 운영자가 바로 볼 만한 값을 요약합니다.</p>
@@ -1164,7 +939,7 @@
             </section>
 
             <article class="panel admin-editor-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>관리자 고급 설정</h2>
                   <p>OpenManage Enterprise의 기준 템플릿처럼 수명주기 관리 데이터를 JSON으로 저장합니다.</p>
@@ -1214,7 +989,7 @@
 
           <section class="settings-grid">
             <article class="panel settings-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>연결 진단</h2>
                   <p>D-aquila가 현재 보고 있는 시스템 연결 상태입니다.</p>
@@ -1225,7 +1000,7 @@
             </article>
 
             <article class="panel settings-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>Prometheus Targets</h2>
                   <p>감지된 exporter target을 job 이름별로 요약합니다.</p>
@@ -1235,7 +1010,7 @@
             </article>
 
             <article class="panel settings-panel prometheus-wizard-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>Prometheus 설정 웹 마법사</h2>
                   <p>Prometheus URL과 exporter target 목록을 저장하고 연결을 테스트합니다.</p>
@@ -1257,7 +1032,7 @@
             </article>
 
             <article class="panel settings-panel ops-admin-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>사용자/그룹별 권한 모델</h2>
                   <p>OS 계정과 그룹 기준으로 admin, operator, viewer를 나눕니다. 여기에 없는 계정은 user이며 본인 작업만 다룹니다.</p>
@@ -1277,7 +1052,7 @@
             </article>
 
             <article class="panel settings-panel ops-admin-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>작업 템플릿 / 승인 워크플로우</h2>
                   <p>반복 작업 템플릿을 만들고, 승인 큐에서 제출 요청을 검토합니다.</p>
@@ -1299,7 +1074,7 @@
             </article>
 
             <article class="panel settings-panel ops-admin-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>다중 랙 / 전산실 배치 관리</h2>
                   <p>전산실, 층, 랙, PDU 용량을 운영 메타데이터로 관리합니다.</p>
@@ -1316,7 +1091,7 @@
             </article>
 
             <article class="panel settings-panel ops-admin-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>알림 채널 연동</h2>
                   <p>Webhook 기반 알림 채널과 이벤트 종류를 관리합니다.</p>
@@ -1343,7 +1118,7 @@
             </article>
 
             <article class="panel settings-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>Slurm 명령</h2>
                   <p>컨테이너 또는 호스트에서 감지한 Slurm CLI입니다.</p>
@@ -1353,7 +1128,7 @@
             </article>
 
             <article class="panel settings-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>운영 설정</h2>
                   <p>인증, 타임아웃, 디스크 기준 경로 등 실행 설정입니다.</p>
@@ -1363,7 +1138,7 @@
             </article>
 
             <article class="panel settings-wide-panel">
-              <div class="panel-header compact">
+              <div class="panel-header">
                 <div>
                   <h2>권장 조치</h2>
                   <p>미연결 항목이 있을 때 다음에 확인할 일을 정리합니다.</p>
@@ -1543,9 +1318,11 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261222-files1"></script>
-    <script src="./jobs.js?v=20261222-jupyter1"></script>
-    <script src="./files.js?v=20261222-jupyter1"></script>
-    <script src="./app.js?v=20261222-jupyter1"></script>
+    <script type="module" src="./hardware3d.js?v=20261222-dash3"></script>
+    <script src="./charts.js?v=20261222-dash3"></script>
+    <script src="./dashboards.js?v=20261222-dash3"></script>
+    <script src="./jobs.js?v=20261222-dash3"></script>
+    <script src="./files.js?v=20261222-dash3"></script>
+    <script src="./app.js?v=20261222-dash3"></script>
   </body>
 </html>

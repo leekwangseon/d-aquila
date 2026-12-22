@@ -1,0 +1,98 @@
+"""Checks of the numbers kept for the graphs."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend import metrics_history as mh  # noqa: E402
+
+
+NOW = 1_800_000_000  # A multiple of 300.
+
+
+class HistoryTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "metrics.sqlite3"
+        self.history = mh.History(self.path)
+        self.addCleanup(self.history.close)
+
+    def fill(self, start, seconds, value=lambda t: 10.0):
+        for t in range(start, start + seconds, mh.INTERVAL):
+            self.history.add({"cpu": value(t)}, now=t)
+
+    def test_even_points_and_gaps(self):
+        self.fill(NOW - 900, 300)
+        self.fill(NOW - 300, 300, lambda t: 50.0)
+        data = self.history.read(NOW - 1 - 900, NOW - 1, 60, now=NOW - 1)
+        cpu = data["series"]["cpu"]
+        self.assertEqual((data["step"], data["count"], len(cpu)), (15, 60, 60))
+        self.assertEqual((cpu[0], cpu[30], cpu[-1]), (10.0, None, 50.0))
+
+    def test_points_are_averages(self):
+        self.fill(NOW - 3600, 3600, lambda t: 0.0 if t // 15 % 2 else 100.0)
+        cpu = self.history.read(NOW - 1 - 3600, NOW - 1, 60, now=NOW - 1)["series"]["cpu"]
+        self.assertEqual(set(cpu), {50.0})
+
+    def test_long_ranges_use_five_minute_averages(self):
+        self.fill(NOW - 3 * 86400, 3600)
+        self.fill(NOW - 600, 615, lambda t: 80.0)
+        data = self.history.read(NOW - 7 * 86400, NOW, 360, now=NOW)
+        cpu = [value for value in data["series"]["cpu"] if value is not None]
+        self.assertEqual(data["step"], 1800)
+        self.assertEqual((cpu[0], cpu[-1]), (10.0, 80.0))
+
+    def test_old_samples_go(self):
+        self.fill(NOW - 3 * 86400, 600)
+        self.history._cleaned = 0
+        self.history.add({"cpu": 1.0}, now=NOW)
+        fine = self.history._db.execute("SELECT COUNT(*) FROM fine").fetchone()[0]
+        coarse = self.history._db.execute("SELECT COUNT(*) FROM coarse").fetchone()[0]
+        self.assertEqual((fine, coarse), (1, 2))
+
+    def test_survives_a_restart(self):
+        self.fill(NOW - 60, 60)
+        self.history.close()
+        again = mh.History(self.path)
+        self.addCleanup(again.close)
+        self.assertIn(10.0, again.read(NOW - 900, NOW, 60, now=NOW)["series"]["cpu"])
+
+    def test_values_that_are_not_numbers_are_left_out(self):
+        self.history.add({"cpu": float("nan"), "memory": None, "load1": 1}, now=NOW)
+        self.assertEqual(list(self.history.read(NOW - 900, NOW, 60, now=NOW)["series"]), ["load1"])
+
+    def test_a_part_picked_in_a_graph(self):
+        self.fill(NOW - 3 * 86400, 3600, lambda t: 30.0)
+        self.fill(NOW - 7200, 7200, lambda t: 70.0)
+        old = self.history.read(NOW - 3 * 86400, NOW - 3 * 86400 + 3600, 60, now=NOW)
+        self.assertEqual((old["step"], set(old["series"]["cpu"]) - {None}), (300, {30.0}))
+        new = self.history.read(NOW - 3600, NOW - 2700, 60, now=NOW)
+        self.assertEqual((new["step"], set(new["series"]["cpu"]), new["count"]), (15, {70.0}, 60))
+
+    def test_periods(self):
+        self.assertEqual(mh.period("1h", None, None, NOW), (NOW - 3600, NOW))
+        self.assertEqual(mh.period("nonsense", None, None, NOW), (NOW - 6 * 3600, NOW))
+        self.assertEqual(mh.period("", NOW - 60, NOW + 999, NOW), (NOW - 300, NOW))
+        begin, end = mh.period("", 0, 5, NOW)
+        self.assertTrue(NOW - mh.COARSE_SECONDS <= begin < end <= NOW)
+
+    def test_empty(self):
+        self.assertEqual(self.history.read(NOW - 3600, NOW, now=NOW)["series"], {})
+
+
+class SamplerTests(unittest.TestCase):
+    def test_rates_need_two_readings(self):
+        sampler = mh.ServerSampler()
+        self.assertNotIn("cpu", sampler.read())
+        sum(range(3_000_000))
+        second = sampler.read()
+        self.assertTrue(0 <= second["cpu"] <= 100)
+        self.assertGreaterEqual(second["net_rx"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

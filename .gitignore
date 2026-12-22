@@ -13,3 +13,4 @@ d-aquila-home-example.png
 generated/d-aquila-config.json
 generated/audit.log
 generated/submissions/
+generated/metrics.sqlite3*

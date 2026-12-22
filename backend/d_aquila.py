@@ -30,13 +30,15 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, file_transfer, host_mounts, jupyter, login_guard, request_origin, slurm_jobs
+from backend import accounts, file_transfer, host_mounts, jupyter, login_guard, metrics_history, request_origin, slurm_jobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATED_DIR = ROOT / "generated"
 CONFIG_PATH = GENERATED_DIR / "d-aquila-config.json"
 AUDIT_LOG_PATH = GENERATED_DIR / "audit.log"
+HISTORY = metrics_history.History(GENERATED_DIR / "metrics.sqlite3")
+SERVER_SAMPLER = metrics_history.ServerSampler()
 PROMETHEUS_URL = os.getenv("D_AQUILA_PROMETHEUS_URL", "http://localhost:9090").rstrip("/")
 ENABLE_SUBMIT = os.getenv("D_AQUILA_ENABLE_SUBMIT", "false").lower() in {"1", "true", "yes", "on"}
 COMMAND_TIMEOUT = int(os.getenv("D_AQUILA_COMMAND_TIMEOUT", "10"))
@@ -64,6 +66,7 @@ OPS_PATHS = {
     "/api/alert-channels",
     "/api/audit",
     "/api/discovery",
+    "/api/history/nodes",
     "/api/ipmi",
     "/api/logs",
     "/api/prometheus/config",
@@ -75,6 +78,7 @@ OPS_PATHS = {
 async def lifespan(_app: FastAPI):
     if not IS_WINDOWS:
         host_mounts.start_watching(accounts.host_root())
+    metrics_history.start(HISTORY, collect_metrics)
     yield
 
 
@@ -1744,6 +1748,123 @@ def system_metrics() -> dict[str, Any]:
     }
 
 
+NO_VALUE = float("nan")
+HISTORY_QUERIES = {
+    "cpu": '100 - avg(rate(node_cpu_seconds_total{mode="idle"}[2m])) * 100',
+    "memory": "100 * (1 - sum(node_memory_MemAvailable_bytes) / sum(node_memory_MemTotal_bytes))",
+    "gpu": "avg(DCGM_FI_DEV_GPU_UTIL)",
+    "gpu_memory": "100 * sum(DCGM_FI_DEV_FB_USED) / (sum(DCGM_FI_DEV_FB_USED) + sum(DCGM_FI_DEV_FB_FREE))",
+    "gpu_temp": "max(DCGM_FI_DEV_GPU_TEMP)",
+    "gpu_power": "sum(DCGM_FI_DEV_POWER_USAGE)",
+}
+# {window} becomes the time that one point of the graph covers.
+NODE_QUERIES = {
+    "cpu": ("%", '100 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[{rate}])) * 100'),
+    "memory": ("%", "100 * (1 - avg_over_time(node_memory_MemAvailable_bytes[{window}]) / node_memory_MemTotal_bytes)"),
+    "network": ("B/s", 'sum by (instance) (rate(node_network_receive_bytes_total{device!~"lo|veth.*|docker.*|br-.*|virbr.*"}[{rate}]) + rate(node_network_transmit_bytes_total{device!~"lo|veth.*|docker.*|br-.*|virbr.*"}[{rate}]))'),
+    "gpu": ("%", "avg by (instance, Hostname) (avg_over_time(DCGM_FI_DEV_GPU_UTIL[{window}]))"),
+    "gpu_temp": ("°C", "max by (instance, Hostname) (max_over_time(DCGM_FI_DEV_GPU_TEMP[{window}]))"),
+    "gpu_power": ("W", "sum by (instance, Hostname) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[{window}]))"),
+}
+
+
+def node_condition(state: str) -> str:
+    """Sort a Slurm node state the same way as the screens do."""
+    state = state.lower()
+    if "down" in state or "not_responding" in state or state.endswith("*"):
+        return "down"
+    if "drain" in state or "fail" in state:
+        return "warn"
+    return "busy" if state.startswith(("alloc", "mix", "comp")) else "idle"
+
+
+def percent(value: float) -> float:
+    """Keep a share between 0 and 100. A counter that starts over can give a value far outside."""
+    return value if math.isnan(value) else min(max(value, 0.0), 100.0)
+
+
+def collect_metrics() -> dict[str, float]:
+    """Read the numbers that the graphs show. Whatever is not available is left out."""
+    values = {f"server_{key}": value for key, value in SERVER_SAMPLER.read().items()}
+    values["server_disk"] = psutil.disk_usage(os.getenv("D_AQUILA_DISK_PATH") or ((Path.home().anchor or "C:\\") if IS_WINDOWS else "/")).percent
+    values["server_temp"] = read_temperature().get("max_celsius") or NO_VALUE
+    if not IS_WINDOWS:
+        for key, query in HISTORY_QUERIES.items():
+            value = prom_value(query, NO_VALUE)
+            values[key] = value if key in {"gpu_temp", "gpu_power"} else percent(value)
+    if math.isnan(values.get("gpu", NO_VALUE)):
+        local = read_nvidia_smi()["summary"]
+        if local["count"]:
+            values.update(
+                gpu=local["avg_utilization_percent"], gpu_temp=local["max_temperature_celsius"], gpu_power=local["total_power_watts"],
+                gpu_memory=100 * local["memory_used_mib"] / max(local["memory_total_mib"], 1),
+            )
+    if IS_WINDOWS:
+        return values
+    try:
+        rows = slurm_node_rows()
+        states = run_command(["squeue", "-h", "-r", "-o", "%T"]).split()
+    except HTTPException:
+        return values
+    conditions = [node_condition(row["state"]) for row in rows]
+    values.update({f"nodes_{name}": conditions.count(name) for name in ("idle", "busy", "warn", "down")})
+    for name in ("cpu", "gpu"):
+        total = sum(row[f"{name}_total"] for row in rows)
+        if total:
+            values[f"{name}_alloc"] = 100 * sum(row[f"{name}_alloc"] for row in rows) / total
+    values["jobs_running"] = sum(state in {"RUNNING", "COMPLETING"} for state in states)
+    values["jobs_pending"] = states.count("PENDING")
+    return values
+
+
+@app.get("/api/history")
+def metric_history(range: str = "6h", start: float | None = None, end: float | None = None) -> dict[str, Any]:
+    """Return the numbers of the cluster and of this server over time."""
+    begin, until = metrics_history.period(range, start, end)
+    return HISTORY.read(begin, until)
+
+
+def host_of_instance(labels: dict[str, Any]) -> str:
+    return str(labels.get("instance") or "").rsplit(":", 1)[0]
+
+
+@app.get("/api/history/nodes")
+def node_history(metric: str = "cpu", range: str = "6h", start: float | None = None, end: float | None = None) -> dict[str, Any]:
+    """Return one number of every node over time. This comes from Prometheus."""
+    if metric not in NODE_QUERIES:
+        raise HTTPException(status_code=400, detail="지원하지 않는 항목입니다.")
+    begin, until = metrics_history.period(range, start, end)
+    unit, query = NODE_QUERIES[metric]
+    step = max(math.ceil((until - begin) / 160 / 15) * 15, 15)
+    first = int(begin) // step * step + step
+    count = max(int(until) - first, 0) // step + 1
+    result = {"metric": metric, "unit": unit, "start": first, "step": step, "count": count, "nodes": {}}
+    query = query.replace("{window}", f"{max(step, 60)}s").replace("{rate}", f"{max(step, 120)}s")
+    span = {"start": str(first), "end": str(first + (count - 1) * step), "step": str(step)}
+    try:
+        found = prometheus("/api/v1/query_range", {"query": query, **span}).get("result", [])
+        # Asked for the whole period, so that a node that is off now still has its name.
+        names = {
+            host_of_instance(row.get("metric", {})): str(row.get("metric", {}).get("nodename") or "")
+            for row in prometheus("/api/v1/query_range", {"query": "node_uname_info", **span}).get("result", [])
+        }
+    except HTTPException as exc:
+        return {**result, "error": str(exc.detail)}
+    for row in found:
+        labels = row.get("metric", {})
+        host = host_of_instance(labels)
+        # A DCGM exporter in a container reports the name of the container, so the node's own name comes first.
+        name = names.get(host) or labels.get("Hostname") or host
+        if not re.fullmatch(r"[\d.]+|\[.*\]", name):
+            name = name.split(".")[0]
+        cells = result["nodes"].setdefault(name, [None] * count)
+        for when, text in row.get("values", []):
+            place, value = round((float(when) - first) / step), float(text)
+            if 0 <= place < count and math.isfinite(value):
+                cells[place] = round(percent(value) if unit == "%" else value, 1)
+    return result
+
+
 @app.get("/api/targets")
 def targets() -> dict[str, Any]:
     if IS_WINDOWS:
@@ -2135,9 +2256,13 @@ def nodes() -> dict[str, Any]:
             ],
             "edition": "windows",
         }
+    return {"nodes": slurm_node_rows(node_exporter_usage_by_name())}
+
+
+def slurm_node_rows(exporter_usage: dict[str, dict[str, float]] | None = None) -> list[dict[str, Any]]:
     output = run_command(["scontrol", "show", "node", "-o"])
     rows = []
-    exporter_usage = node_exporter_usage_by_name()
+    exporter_usage = exporter_usage or {}
     for line in output.splitlines():
         item = parse_kv_line(line)
         if not item.get("NodeName"):
@@ -2172,7 +2297,7 @@ def nodes() -> dict[str, Any]:
                 "slurmd_start_time": item.get("SlurmdStartTime", ""),
             }
         )
-    return {"nodes": rows}
+    return rows
 
 
 @app.post("/api/jobs/submit")
@@ -2640,7 +2765,7 @@ def set_admin_console(request: AdminLifecycleRequest, username: str = Cookie(def
     return admin_console(username)
 
 
-PAGE_FILES = {"index.html", "app.js", "files.js", "jobs.js", "hardware3d.js", "styles.css"}
+PAGE_FILES = {"index.html", "app.js", "charts.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "styles.css"}
 
 
 @app.get("/", include_in_schema=False)

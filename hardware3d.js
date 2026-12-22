@@ -109,7 +109,7 @@ function initScene() {
   if (!state.stage || state.renderer) return;
 
   state.scene = new THREE.Scene();
-  state.scene.background = new THREE.Color(0xeef2f6);
+  state.scene.background = new THREE.Color(0x0a0f1a);
 
   state.camera = new THREE.PerspectiveCamera(42, 1, 0.1, 100);
   state.camera.position.set(0.2, 1.15, state.zoom);
@@ -121,7 +121,7 @@ function initScene() {
   state.renderer.shadowMap.enabled = true;
   state.stage.appendChild(state.renderer.domElement);
 
-  const ambient = new THREE.HemisphereLight(0xffffff, 0x9aa8b5, 1.35);
+  const ambient = new THREE.HemisphereLight(0xbfd4ff, 0x1a2338, 1.5);
   state.scene.add(ambient);
 
   const key = new THREE.DirectionalLight(0xffffff, 2.4);
@@ -135,14 +135,14 @@ function initScene() {
 
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(34, 26),
-    new THREE.MeshStandardMaterial({ color: 0xf4f6f8, roughness: 0.82, metalness: 0.02 })
+    new THREE.MeshStandardMaterial({ color: 0x0d1422, roughness: 0.82, metalness: 0.02 })
   );
   floor.rotation.x = -Math.PI / 2;
   floor.position.y = -3.05;
   floor.receiveShadow = true;
   state.scene.add(floor);
 
-  const grid = new THREE.GridHelper(34, 48, 0x8c98a3, 0xcfd6dd);
+  const grid = new THREE.GridHelper(34, 48, 0x2dd4bf, 0x1d2b42);
   grid.position.y = -3.045;
   state.scene.add(grid);
 
@@ -438,10 +438,10 @@ function addCampusContext(parent, nodes, rackSize) {
 }
 
 function addRoomContext(parent, nodes, rackSize) {
-  const floorMat = createMaterial(0xe7edf3, 0.76, 0.03);
-  const lineMat = createMaterial(0x8ea0af, 0.62, 0.04);
+  const floorMat = createMaterial(0x141d2e, 0.76, 0.03);
+  const lineMat = createMaterial(0x3d5273, 0.62, 0.04);
   const glassMat = createMaterial(0x9cc8d8, 0.42, 0.02, { transparent: true, opacity: 0.32 });
-  const labelMat = createMaterial(0x243443, 0.58, 0.05);
+  const labelMat = createMaterial(0x24344c, 0.58, 0.05);
   const rooms = [
     { name: "GPU ROOM", x: -5.4, z: -3.8, color: 0x4b62b5 },
     { name: "CPU ROOM", x: 5.4, z: -3.8, color: 0x0b6f7a },
@@ -468,7 +468,7 @@ function addRoomContext(parent, nodes, rackSize) {
     }
   });
 
-  addBox(parent, [rackSize.width + 0.58, 0.028, rackSize.depth + 0.48], [0, -3.015, 0], createMaterial(0xd9eef0, 0.64, 0.02), "active-rack-pad");
+  addBox(parent, [rackSize.width + 0.58, 0.028, rackSize.depth + 0.48], [0, -3.015, 0], createMaterial(0x12645f, 0.64, 0.02), "active-rack-pad");
   addMiniRack(parent, [0, -2.35, 0], 0xd95f43, 0.92);
 }
 
@@ -488,7 +488,7 @@ function addMiniRack(parent, position, color, scale = 0.72) {
 }
 
 function addRoomLabel(parent, text, position, color) {
-  const texture = createTextTexture(text, { width: 512, height: 128, background: "rgba(255,255,255,0.92)", color: "#17202a", accent: color });
+  const texture = createTextTexture(text, { width: 512, height: 128, background: "rgba(12,18,32,0.92)", color: "#e8ecf4", accent: color });
   const material = new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.55, 0.38), material);
   mesh.position.set(...position);
@@ -529,8 +529,8 @@ function addHostnameLabel(parent, text, position, faceHeight) {
 }
 
 function addFloorContext(parent) {
-  const slabMat = createMaterial(0xf5f7fa, 0.8, 0.02);
-  const wallMat = createMaterial(0xcbd5df, 0.68, 0.04);
+  const slabMat = createMaterial(0x18223a, 0.8, 0.02);
+  const wallMat = createMaterial(0x33415f, 0.68, 0.04);
   const coreMat = createMaterial(0x213342, 0.5, 0.18);
   const levelNames = ["1F POWER", "2F DATA HALL", "3F GPU HALL", "4F NOC"];
   const zoneColors = [0xe5a423, 0x0b6f7a, 0x4b62b5, 0xd95f43];
