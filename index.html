@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261223-floor1" />
+    <link rel="stylesheet" href="./styles.css?v=20261223-switch1" />
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
@@ -124,6 +124,10 @@
               <p id="heroText"></p>
             </div>
             <div class="hero-actions">
+              <div class="segmented" id="sceneMode" role="group" aria-label="입체 그림에 표시할 것" hidden>
+                <button type="button" data-scene="nodes" aria-pressed="false">노드</button>
+                <button type="button" data-scene="resources" aria-pressed="false">자원</button>
+              </div>
               <button class="ghost-action" type="button" id="scenePause" aria-pressed="false">움직임 멈춤</button>
             </div>
             <div class="hero-key" id="heroKey"></div>
@@ -1351,12 +1355,12 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261223-floor1"></script>
-    <script type="module" src="./cluster3d.js?v=20261223-floor1"></script>
-    <script src="./charts.js?v=20261223-floor1"></script>
-    <script src="./dashboards.js?v=20261223-floor1"></script>
-    <script src="./jobs.js?v=20261223-floor1"></script>
-    <script src="./files.js?v=20261223-floor1"></script>
-    <script src="./app.js?v=20261223-floor1"></script>
+    <script type="module" src="./hardware3d.js?v=20261223-switch1"></script>
+    <script type="module" src="./cluster3d.js?v=20261223-switch1"></script>
+    <script src="./charts.js?v=20261223-switch1"></script>
+    <script src="./dashboards.js?v=20261223-switch1"></script>
+    <script src="./jobs.js?v=20261223-switch1"></script>
+    <script src="./files.js?v=20261223-switch1"></script>
+    <script src="./app.js?v=20261223-switch1"></script>
   </body>
 </html>

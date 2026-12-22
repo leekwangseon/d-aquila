@@ -28,6 +28,7 @@ let graphData = null;
 let graphRequest = 0;
 let nodeMetric = "cpu";
 let nodeMapMode = "state";
+let sceneMode = localStorage.getItem("sceneMode"); // "nodes" or "resources"; until one is picked the number of nodes decides
 let nodeFilter = "all";
 const nodeGraphs = new Map();
 
@@ -259,11 +260,17 @@ function expandHosts(text) {
   return names;
 }
 
-// The moving picture: the nodes of the cluster, or what one server without a cluster is made of.
-function drawScene(now, cluster) {
+// The moving picture: the nodes of the cluster, or the resources in use.
+function drawScene(now) {
   const hero = document.querySelector("#clusterHero");
   hero.hidden = !window.ClusterScene || (!latestSystem && !now.nodes);
   if (hero.hidden) return;
+  const slurm = now.nodes > 0 && !onWindows();
+  const many = slurm && now.nodes > 1;
+  const cluster = slurm && (sceneMode ? sceneMode === "nodes" : many);
+  const picker = document.querySelector("#sceneMode");
+  picker.hidden = !slurm;
+  picker.querySelectorAll("button").forEach((button) => button.setAttribute("aria-pressed", String((button.dataset.scene === "nodes") === cluster)));
   let items;
   const streams = [];
   if (cluster) {
@@ -283,18 +290,23 @@ function drawScene(now, cluster) {
     }));
   } else {
     const gpus = latestSystem?.gpu?.gpus || [];
-    items = [["CPU", now.cpu, TONE.cpu], ["메모리", now.memory, TONE.memory], ["디스크", now.disk, FULL_LEVELS.reduce((tone, [from, color]) => (now.disk >= from ? color : tone), TONE.disk)], ...(now.gpuTotal ? [["GPU", now.gpu, TONE.gpu]] : [])]
-      .map(([name, value, color]) => ({ name, value: (value || 0) / 100, color, rows: [{ name: "사용률", value: Charts.format(value, "%"), color }], lights: name === "GPU" ? now.gpuTotal : 0, lit: name === "GPU" ? gpus.filter((gpu) => Number(gpu.utilization_percent) > 5).length : 0 }));
+    items = [["CPU", now.cpu, TONE.cpu], ["메모리", now.memory, TONE.memory], [many ? "서버 디스크" : "디스크", now.disk, FULL_LEVELS.reduce((tone, [from, color]) => (now.disk >= from ? color : tone), TONE.disk)], ...(now.gpuTotal ? [["GPU", now.gpu, TONE.gpu]] : [])]
+      .map(([name, value, color]) => ({ name, value: (value || 0) / 100, color, rows: [{ name: "사용률", value: Charts.format(value, "%"), color }], lights: name === "GPU" ? now.gpuTotal : 0, lit: name !== "GPU" ? 0 : many ? now.gpuAlloc : gpus.filter((gpu) => Number(gpu.utilization_percent) > 5).length }));
     items.forEach((item, to) => streams.push({ to, color: item.color, seed: 0.2 + to * 0.23 }));
   }
   window.ClusterScene.update({ items, streams, waiting: now.pending, load: (cluster ? share(now.cpuAlloc, now.cpuTotal) : now.cpu) / 100 });
-  setText("#heroTitle", cluster ? "라이브 클러스터" : "라이브 서버");
+  // Without exporters on the nodes only this server is measured.
+  const whole = many && Number(latestSummary?.cluster_core_total || 0) > 0;
+  setText("#heroTitle", cluster || whole ? "라이브 클러스터" : "라이브 서버");
   setText("#heroText", cluster
     ? `노드 ${now.nodes}대에서 작업 ${now.running}개가 실행 중입니다.${now.pending ? ` ${now.pending}개가 차례를 기다립니다.` : ""}`
-    : "이 서버가 지금 쓰는 자원입니다.");
+    : whole ? `노드 ${now.nodes}대가 지금 쓰는 자원입니다.` : "이 서버가 지금 쓰는 자원입니다.");
+  const waiting = ["dot", TONE.pending, "가운데 떼: 대기 중인 작업"];
   const keys = cluster ? [
-    ["bar", TONE.busy, "기둥 높이: CPU 사용률"], ["stream", TONE.cpu, "빛줄기: 실행 중인 작업"], ...(now.gpuTotal ? [["stream", TONE.gpu, "GPU 작업"], ["dot", TONE.gpu, "기둥 위 불빛: 할당된 GPU"]] : []), ["dot", TONE.pending, "가운데 떼: 대기 중인 작업"]
-  ] : [["bar", TONE.plain, "기둥 높이: 사용률"]];
+    ["bar", TONE.busy, "기둥 높이: CPU 사용률"], ["stream", TONE.cpu, "빛줄기: 실행 중인 작업"], ...(now.gpuTotal ? [["stream", TONE.gpu, "GPU 작업"], ["dot", TONE.gpu, "기둥 위 불빛: 할당된 GPU"]] : []), waiting
+  ] : [
+    ["bar", TONE.plain, "기둥 높이: 사용률"], ...(now.gpuTotal ? [["dot", TONE.gpu, `기둥 위 불빛: ${many ? "할당된" : "사용 중인"} GPU`]] : []), ...(now.pending ? [waiting] : [])
+  ];
   document.querySelector("#heroKey").replaceChildren(...keys.map(([kind, color, text]) => {
     const item = document.createElement("span");
     const key = document.createElement("i");
@@ -310,7 +322,7 @@ window.addEventListener("cluster-scene-ready", () => drawDashboard());
 function drawOverview() {
   const now = currentNumbers();
   const slurm = now.nodes > 0 && !onWindows();
-  drawScene(now, now.nodes > 1 && !onWindows());
+  drawScene(now);
   const upNodes = now.nodes - now.states.warn - now.states.down;
   Charts.stats(document.querySelector("#overviewStats"), [
     { key: "cpu", label: "CPU 사용률", value: now.cpu, unit: "%", color: TONE.cpu, points: track("cpu"), note: slurm ? `${now.cpuAlloc.toLocaleString("ko-KR")} / ${now.cpuTotal.toLocaleString("ko-KR")} 코어 할당` : `${now.cores} 코어` },
@@ -588,6 +600,14 @@ document.querySelectorAll("[data-node-map] button").forEach((button) => {
     nodeMapMode = button.dataset.mode;
     document.querySelectorAll("[data-node-map] button").forEach((item) => item.setAttribute("aria-pressed", String(item.dataset.mode === nodeMapMode)));
     drawDashboard();
+  });
+});
+
+document.querySelectorAll("#sceneMode button").forEach((button) => {
+  button.addEventListener("click", () => {
+    sceneMode = button.dataset.scene;
+    localStorage.setItem("sceneMode", sceneMode);
+    drawScene(currentNumbers());
   });
 });
 
