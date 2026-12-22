@@ -21,6 +21,7 @@ $addData = @(
   "index.html;.",
   "app.js;.",
   "jobs.js;.",
+  "files.js;.",
   "styles.css;.",
   "hardware3d.js;.",
   "assets;assets",

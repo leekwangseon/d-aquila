@@ -261,15 +261,28 @@ def run_slurm(
 
 
 # ---------------------------------------------------------------------------
-# Files, read with the user's own permissions
+# Files, used with the user's own permissions
 # ---------------------------------------------------------------------------
 
 
 FILE_ERRORS = {
     "missing": (404, "파일이나 폴더가 없습니다"),
-    "denied": (403, "읽을 권한이 없습니다"),
-    "not_file": (400, "내용을 볼 수 있는 일반 파일이 아닙니다"),
+    "denied": (403, "권한이 없습니다"),
+    "not_file": (400, "내용을 다룰 수 있는 일반 파일이 아닙니다"),
     "not_folder": (400, "폴더가 아닙니다"),
+    "is_folder": (409, "같은 이름의 폴더가 있습니다"),
+    "exists": (409, "같은 이름이 이미 있습니다"),
+    "changed": (412, "그 사이에 다른 곳에서 파일이 바뀌었습니다"),
+    "not_empty": (409, "폴더가 비어 있지 않습니다"),
+    "not_text": (400, "UTF-8 텍스트 파일이 아니라 여기서 열 수 없습니다"),
+    "too_big": (400, "여기서 열기에는 파일이 너무 큽니다"),
+    "read_only": (403, "D-aquila가 읽기만 할 수 있는 저장소입니다. 쓰려면 관리자가 이 저장소를 쓰기 가능하게 연결해야 합니다"),
+    "full": (507, "저장 공간이나 할당량이 부족합니다"),
+    "incomplete": (400, "파일이 끝까지 올라오지 않아 저장하지 않았습니다"),
+    "other_storage": (400, "다른 저장소로는 옮길 수 없습니다. 내려받아 다시 올려 주세요"),
+    "bad_path": (400, "쓸 수 없는 이름이나 경로입니다"),
+    "protected": (403, "홈 폴더와 그 상위 폴더는 옮기거나 지울 수 없습니다"),
+    "partial": (403, "일부만 지웠습니다. 지우지 못한 항목"),
 }
 
 
@@ -286,10 +299,14 @@ def absolute_path(path: str, account: Account, base: str | None = None) -> str:
     return os.path.normpath(text)
 
 
-def file_operation(account: Account, op: str, path: str, **options: Any) -> dict[str, Any]:
+def file_helper_command() -> list[str]:
+    return [sys.executable, "-I", str(FILE_HELPER)]
+
+
+def file_request(account: Account, op: str, path: str, **options: Any) -> dict[str, Any]:
     target = _switch_target(account)
     use_host = bool(HOST_ROOT) and os.geteuid() == 0 and Path(HOST_ROOT + "/etc/passwd").exists()
-    request = {
+    return {
         "op": op,
         "path": path,
         "root": HOST_ROOT if use_host else "",
@@ -298,32 +315,39 @@ def file_operation(account: Account, op: str, path: str, **options: Any) -> dict
         "groups": list(target.groups) if target else [],
         **options,
     }
+
+
+def read_file_answer(output: bytes, errors: bytes, path: str) -> dict[str, Any]:
+    try:
+        result = json.loads(output)
+    except json.JSONDecodeError as exc:
+        detail = errors.decode("utf-8", errors="replace").strip().splitlines()[-1:] or ["unknown error"]
+        raise HTTPException(status_code=500, detail=f"파일 작업에 실패했습니다: {detail[0][:200]}") from exc
+    if result.get("error"):
+        status, message = FILE_ERRORS.get(result["error"], (502, result.get("detail") or "파일 작업에 실패했습니다"))
+        named = str(result.get("path") or path).encode("utf-8", errors="replace").decode("utf-8")
+        raise HTTPException(status_code=status, detail=f"{message}: {named}")
+    return result
+
+
+def file_operation(account: Account, op: str, path: str, timeout: int | None = None, **options: Any) -> dict[str, Any]:
     try:
         proc = subprocess.run(
-            [sys.executable, "-I", str(FILE_HELPER)],
+            file_helper_command(),
             check=False,
             capture_output=True,
-            input=json.dumps(request),
-            encoding="utf-8",
-            timeout=COMMAND_TIMEOUT,
+            input=json.dumps(file_request(account, op, path, **options)).encode() + b"\n",
+            timeout=timeout or COMMAND_TIMEOUT,
             env={"PATH": "/usr/bin:/bin"},
         )
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(status_code=504, detail=f"저장소 응답이 늦어 중단했습니다: {path}") from exc
-    try:
-        result = json.loads(proc.stdout)
-    except json.JSONDecodeError as exc:
-        detail = proc.stderr.strip().splitlines()[-1:] or ["unknown error"]
-        raise HTTPException(status_code=500, detail=f"파일을 읽지 못했습니다: {detail[0][:200]}") from exc
-    if result.get("error"):
-        status, message = FILE_ERRORS.get(result["error"], (502, result.get("detail") or "파일을 읽지 못했습니다"))
-        raise HTTPException(status_code=status, detail=f"{message}: {path}")
-    return result
+    return read_file_answer(proc.stdout, proc.stderr, path)
 
 
-def list_folder(account: Account, path: str) -> dict[str, Any]:
+def list_folder(account: Account, path: str, hidden: bool = False) -> dict[str, Any]:
     folder = absolute_path(path, account)
-    result = file_operation(account, "list", folder, limit=1000)
+    result = file_operation(account, "list", folder, limit=1000, hidden=hidden)
     parent = os.path.dirname(folder)
     return {"path": folder, "parent": parent if parent != folder else None, "home": account.home, **result}
 

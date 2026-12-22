@@ -4339,6 +4339,10 @@ tr:hover td {
   cursor: pointer;
 }
 
+.file-button[hidden] {
+  display: none !important;
+}
+
 .file-button input {
   position: absolute;
   inset: 0;
@@ -4547,6 +4551,169 @@ tr:hover td {
   font-size: 12px;
 }
 
+.files-path {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.files-path input {
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--ink);
+  font-family: Consolas, "Courier New", monospace;
+}
+
+.files-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.files-tools .file-button {
+  overflow: hidden;
+  font-weight: 700;
+}
+
+.files-tools .files-hidden {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.files-hidden input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+}
+
+#filesPanel .table-wrap {
+  margin-top: 12px;
+}
+
+#filesPanel.drop-target {
+  outline: 3px dashed var(--accent);
+  outline-offset: -8px;
+}
+
+.file-name {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  align-items: baseline;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-align: left;
+}
+
+.file-name strong {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+span.file-name {
+  color: var(--muted);
+}
+
+button.file-name:hover strong {
+  text-decoration: underline;
+}
+
+.file-actions {
+  text-align: right;
+}
+
+.file-actions button {
+  min-height: 30px;
+  margin-left: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.file-actions button:hover {
+  background: var(--panel-2);
+}
+
+.file-actions [data-file-action="delete"] {
+  color: var(--bad);
+}
+
+.files-empty {
+  color: var(--muted);
+  text-align: center;
+}
+
+.upload-panel {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel-2);
+}
+
+.upload-panel > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.upload-panel progress {
+  width: 100%;
+  height: 10px;
+  margin-top: 8px;
+  accent-color: var(--accent);
+}
+
+.upload-panel .form-error {
+  white-space: pre-line;
+}
+
+#filesPanel .form-error {
+  color: var(--bad);
+}
+
+.name-field {
+  margin: 16px 0 0;
+}
+
+#nameDialog .dialog-actions,
+#editorDialog .dialog-actions {
+  margin-top: 16px;
+}
+
+.editor-text {
+  width: 100%;
+  height: 58vh;
+  margin-top: 14px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.editor-text[readonly] {
+  background: var(--panel-2);
+}
+
 .approval-request pre {
   max-height: 220px;
   overflow: auto;
@@ -4574,5 +4741,18 @@ tr:hover td {
   .submit-columns {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
+  }
+
+  .files-path {
+    grid-template-columns: auto auto 1fr;
+  }
+
+  .files-path input {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+
+  .files-tools .files-hidden {
+    margin-left: 0;
   }
 }

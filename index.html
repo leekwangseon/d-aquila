@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261222-slurm1" />
+    <link rel="stylesheet" href="./styles.css?v=20261222-files1" />
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
@@ -58,6 +58,10 @@
           <button class="nav-item" type="button" data-view="jobs">
             <span class="icon">J</span>
             <span>작업</span>
+          </button>
+          <button class="nav-item" type="button" data-view="files" data-permission="jobs.submit">
+            <span class="icon">F</span>
+            <span>파일</span>
           </button>
           <button class="nav-item" type="button" data-view="nodes">
             <span class="icon">N</span>
@@ -697,6 +701,44 @@
             </form>
           </section>
           </div>
+        </section>
+
+        <section class="view" data-view-panel="files">
+          <section class="panel" id="filesPanel">
+            <form class="files-path" id="filesPathForm">
+              <button class="ghost-action" type="button" id="filesHome">홈</button>
+              <button class="ghost-action" type="button" id="filesUp" disabled>상위 폴더</button>
+              <input name="path" aria-label="폴더 경로" autocomplete="off" spellcheck="false" />
+              <button class="ghost-action" type="submit">열기</button>
+            </form>
+            <div class="files-tools">
+              <label class="ghost-action file-button" data-files-change hidden>파일 올리기<input type="file" id="uploadFilesInput" multiple /></label>
+              <label class="ghost-action file-button" data-files-change hidden>폴더 올리기<input type="file" id="uploadFolderInput" webkitdirectory /></label>
+              <button class="ghost-action" type="button" id="filesNewFolder" data-files-change hidden>새 폴더</button>
+              <button class="ghost-action" type="button" id="filesNewFile" data-files-change hidden>새 파일</button>
+              <button class="ghost-action" type="button" id="filesSubmitHere" hidden>이 폴더에서 작업 제출</button>
+              <label class="files-hidden"><input type="checkbox" id="filesShowHidden" /> 숨김 파일 보기</label>
+              <button class="ghost-action" type="button" id="filesReload">새로고침</button>
+            </div>
+            <p class="form-note" id="filesNote"></p>
+            <p class="form-error" id="filesError" role="alert"></p>
+            <div class="upload-panel" id="uploadPanel" hidden>
+              <div>
+                <span id="uploadText" role="status"></span>
+                <button class="ghost-action" type="button" id="uploadCancel">올리기 취소</button>
+              </div>
+              <progress id="uploadBar" max="1" value="0" aria-label="올리기 진행률"></progress>
+              <p class="form-error" id="uploadFailures"></p>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>이름</th><th>크기</th><th>수정한 때</th><th></th></tr>
+                </thead>
+                <tbody id="filesTable"></tbody>
+              </table>
+            </div>
+          </section>
         </section>
 
         <section class="view" data-view-panel="nodes">
@@ -1450,8 +1492,45 @@ date</textarea>
       </div>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261222-slurm1"></script>
-    <script src="./jobs.js?v=20261222-slurm1"></script>
-    <script src="./app.js?v=20261222-slurm1"></script>
+    <dialog class="submit-dialog picker-dialog" id="nameDialog" aria-labelledby="nameTitle">
+      <form class="submit-form" id="nameForm">
+        <div class="dialog-header">
+          <h2 id="nameTitle"></h2>
+          <button class="icon-button" type="button" data-close-dialog aria-label="닫기">×</button>
+        </div>
+        <label class="field name-field"><span id="nameLabel"></span><input name="name" required autocomplete="off" spellcheck="false" /></label>
+        <p class="form-note" id="nameNote"></p>
+        <p class="form-error" id="nameError" role="alert"></p>
+        <div class="dialog-actions">
+          <button class="ghost-action" type="button" data-close-dialog>닫기</button>
+          <button class="primary-action" type="submit">확인</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog class="submit-dialog" id="editorDialog" aria-labelledby="editorTitle">
+      <form class="submit-form" id="editorForm">
+        <div class="dialog-header">
+          <div>
+            <h2 id="editorTitle"></h2>
+            <p class="output-path" id="editorPath"></p>
+          </div>
+          <button class="icon-button" type="button" data-close-editor aria-label="닫기">×</button>
+        </div>
+        <textarea class="editor-text" name="content" aria-labelledby="editorTitle" wrap="off" spellcheck="false"></textarea>
+        <p class="form-note" id="editorNote" role="status"></p>
+        <p class="form-error" id="editorError" role="alert"></p>
+        <div class="dialog-actions">
+          <button class="ghost-action" type="button" data-close-editor>닫기</button>
+          <button class="ghost-action" type="button" id="editorSubmit">이 스크립트로 작업 제출</button>
+          <button class="primary-action" type="submit" id="editorSave">저장</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="./hardware3d.js?v=20261222-files1"></script>
+    <script src="./jobs.js?v=20261222-files1"></script>
+    <script src="./files.js?v=20261222-files1"></script>
+    <script src="./app.js?v=20261222-files1"></script>
   </body>
 </html>

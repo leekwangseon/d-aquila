@@ -28,7 +28,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import slurm_jobs
+from backend import file_transfer, slurm_jobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -122,6 +122,20 @@ class LoginRequest(BaseModel):
 
 class JobCancelRequest(BaseModel):
     reason: str = Field(default="", max_length=240)
+
+
+class FolderRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class FileMoveRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    new_path: str = Field(min_length=1, max_length=4096)
+
+
+class FileDeleteRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+    recursive: bool = False
 
 
 class JobActionRequest(BaseModel):
@@ -227,6 +241,7 @@ def default_permission_matrix() -> dict[str, list[str]]:
         "jobs.view": ["admin", "operator", "viewer", "user"],
         "jobs.submit": ["admin", "operator", "user"],
         "jobs.cancel": ["admin", "operator"],
+        "files.manage": ["admin", "operator", "user"],
         "jobs.policy.manage": ["admin"],
         "templates.manage": ["admin", "operator"],
         "approvals.request": ["admin", "operator", "viewer", "user"],
@@ -1948,13 +1963,95 @@ def submit_options(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -
 
 
 @app.get("/api/files")
-def browse_files(path: str = "", username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
-    return slurm_jobs.list_folder(file_account(session_user(username)), path)
+def browse_files(path: str = "", hidden: bool = False, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    return {
+        **slurm_jobs.list_folder(file_account(user), path, hidden),
+        "blocked": file_changes_blocked(user),
+        "max_upload": file_transfer.MAX_UPLOAD_BYTES,
+    }
 
 
 @app.get("/api/files/script")
 def open_script_file(path: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     return slurm_jobs.read_script_file(file_account(session_user(username)), path)
+
+
+@app.get("/api/files/text")
+def open_text_file(path: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    result = file_transfer.open_text(file_account(user), path)
+    return {**result, "writable": result["writable"] and not file_changes_blocked(user)}
+
+
+@app.get("/api/files/download")
+async def download_file(path: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> Response:
+    return await file_transfer.send(file_manager(session_user(username)), path)
+
+
+@app.put("/api/files/content")
+async def upload_file(
+    request: Request,
+    path: str,
+    overwrite: bool = False,
+    version: str = "",
+    parents: bool = False,
+    username: str = Cookie(default=None, alias=SESSION_COOKIE),
+) -> dict[str, Any]:
+    """Store the request body as one file. Uploads and the editor both save this way."""
+    account = file_manager(session_user(username))
+    length = request.headers.get("content-length", "")
+    if not length.isdigit():
+        raise HTTPException(status_code=411, detail="파일 크기를 알 수 없어 받을 수 없습니다.")
+    if int(length) > file_transfer.MAX_UPLOAD_BYTES:
+        limit = file_transfer.MAX_UPLOAD_BYTES / 1024**3
+        raise HTTPException(status_code=413, detail=f"파일 하나에 최대 {limit:g}GB까지 올릴 수 있습니다.")
+    return await file_transfer.receive(account, path, int(length), request.stream(), overwrite, version, parents)
+
+
+@app.post("/api/files/folder")
+def create_folder(request: FolderRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    return file_transfer.make_folder(file_manager(session_user(username)), request.path)
+
+
+@app.post("/api/files/move")
+def move_file(request: FileMoveRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    result = file_transfer.move(file_manager(user), request.path, request.new_path)
+    audit("file.move", user, {"from": result["previous"], "to": result["path"]})
+    return result
+
+
+@app.post("/api/files/delete")
+def delete_file(request: FileDeleteRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    account = file_manager(user)
+    detail = {"path": request.path, "recursive": request.recursive}
+    try:
+        result = file_transfer.delete(account, request.path, request.recursive)
+    except HTTPException as exc:
+        audit("file.delete", user, {**detail, "error": exc.detail}, "error")
+        raise
+    audit("file.delete", user, detail)
+    return result
+
+
+def file_changes_blocked(user: str | None) -> str:
+    """Return why this person may not transfer or change files, or an empty string."""
+    policy = RUNTIME_CONFIG.get("job_policy") or default_policy()
+    if not policy.get("enabled", ENABLE_SUBMIT):
+        return "관리자가 작업 제출을 꺼 두어 파일을 보기만 할 수 있습니다."
+    if not has_permission(user, "files.manage"):
+        return "이 계정은 파일을 보기만 할 수 있습니다. 관리자에게 요청하세요."
+    return ""
+
+
+def file_manager(user: str | None) -> slurm_jobs.Account:
+    account = file_account(user)
+    blocked = file_changes_blocked(user)
+    if blocked:
+        raise HTTPException(status_code=403, detail=blocked)
+    return account
 
 
 def file_account(user: str | None) -> slurm_jobs.Account:
@@ -2454,7 +2551,7 @@ def set_admin_console(request: AdminLifecycleRequest, username: str = Cookie(def
     return admin_console(username)
 
 
-PAGE_FILES = {"index.html", "app.js", "jobs.js", "hardware3d.js", "styles.css"}
+PAGE_FILES = {"index.html", "app.js", "files.js", "jobs.js", "hardware3d.js", "styles.css"}
 
 
 @app.get("/", include_in_schema=False)

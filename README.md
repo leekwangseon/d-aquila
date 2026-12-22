@@ -129,6 +129,7 @@ dist\release\D-aquila-Windows-Setup.exe
 - `jobs.view`
 - `jobs.submit`: 본인 작업 제출과 제어
 - `jobs.cancel`: 다른 사용자의 작업 제어
+- `files.manage`: 본인 권한으로 파일 올리기, 받기, 고치기, 지우기
 - `jobs.policy.manage`
 - `templates.manage`
 - `approvals.request`
@@ -405,6 +406,7 @@ Prometheus reload가 동작하려면 Prometheus lifecycle API가 활성화되어
 | `scontrol show job` | 작업 이름을 누르면 자원, 노드, 시간, 작업 폴더가 나옵니다. |
 | `tail -f slurm-123.out` | 작업 상세의 출력, 에러 탭. 실행 중에는 자동으로 이어집니다. |
 | `scancel`, `scontrol hold/release/requeue` | 작업 상세의 취소, 보류, 보류 해제, 처음부터 다시 실행 |
+| `scp`, `ls`, `vi`, `mv`, `rm` | 파일 화면. 파일과 폴더를 올리고, 파일을 받고, 텍스트 파일을 고치고, 이름을 바꾸거나 지웁니다. |
 | `sacct` | 지난 작업. 끝난 작업의 출력과 스크립트를 다시 보고, 같은 설정으로 새로 제출합니다. |
 
 작업 배열, 선행 작업, 여러 노드, Slurm 계정, QOS는 제출 화면의 고급 설정에 있습니다. 입력란에 없는 옵션은 스크립트에 `#SBATCH`로 적으면 그대로 적용됩니다.
@@ -418,6 +420,26 @@ Prometheus reload가 동작하려면 Prometheus lifecycle API가 활성화되어
 - 이 기능에는 D-aquila가 root로 실행되어야 합니다. 기본 Docker 설정이 그렇습니다.
 - 컨테이너가 마운트한 `/etc/passwd`, `/etc/group`에 있는 계정만 사용할 수 있습니다. LDAP, AD 계정은 아직 지원하지 않습니다.
 - `D_AQUILA_AUTH_MODE=disabled`이면서 root로 실행 중이면 제출을 막습니다.
+
+### 파일
+
+- 파일 화면에서 파일이나 폴더를 올립니다. 끌어다 놓아도 됩니다. 이미 있는 파일은 물어본 뒤에만 덮어씁니다.
+- 스크립트 파일은 고친 뒤 바로 작업으로 제출할 수 있고, 작업 상세에서 작업 폴더를 바로 열 수 있습니다.
+- 텍스트 편집은 1MB 이하의 UTF-8 파일만 됩니다. 연 뒤에 다른 곳에서 바뀐 파일은 확인 없이 덮어쓰지 않습니다.
+- 지우기는 되돌릴 수 없습니다. 홈 폴더와 그 상위 폴더는 지우거나 옮길 수 없습니다. 지우기와 옮기기는 감사 로그에 남습니다.
+- 올리기, 받기, 고치기, 지우기에는 `files.manage` 권한이 필요하고, 정책에서 작업 제출이 켜져 있어야 합니다. 없으면 보기만 됩니다.
+- 파일 하나의 최대 크기는 10GB이며 `D_AQUILA_MAX_UPLOAD_GB`로 바꿉니다. 끊기면 처음부터 다시 올려야 하므로, 아주 큰 데이터는 `scp`나 `rsync`가 낫습니다.
+
+컨테이너는 서버 전체를 읽기 전용으로 연결하고 `/home`만 쓰기 가능하게 연결합니다. 홈 폴더가 다른 곳에 있으면 설치할 때 `D_AQUILA_HOME_DIR=/경로`를 지정하세요. 다른 저장소에도 쓰게 하려면 설치 폴더에 `docker-compose.override.yml`을 만들고 다시 시작합니다.
+
+```yaml
+services:
+  d-aquila:
+    volumes:
+      - /data:/host/data
+```
+
+nginx를 앞에 두었다면 업로드가 막히지 않도록 `client_max_body_size 10g;`와 `proxy_request_buffering off;`를 설정하세요. nginx의 기본 한도는 1MB입니다.
 
 ### 켜는 방법
 
@@ -433,7 +455,7 @@ sudo D_AQUILA_ENABLE_SUBMIT=true bash scripts/install.sh
 
 - 출력은 `/host`로 읽기 전용 마운트된 파일 시스템에서 읽습니다. 홈 폴더를 컨테이너 시작 후에 마운트했다면 컨테이너를 다시 시작하세요.
 - `sacct`를 쓸 수 없는 클러스터에서는 D-aquila에서 제출한 작업만 지난 작업에 나옵니다. 이 기록은 `generated/submissions`에 저장됩니다.
-- 파일 업로드, 웹 터미널, Jupyter는 아직 없습니다. 실행할 코드와 데이터는 클러스터에 미리 있어야 합니다.
+- 웹 터미널과 Jupyter는 아직 없습니다. 폴더를 한 번에 받는 기능도 없으므로, 작업에서 `tar`로 묶은 뒤 받으세요.
 
 ## Slurm 연동
 
@@ -604,7 +626,7 @@ python -m unittest discover tests
 
 ## 앞으로의 개발 후보
 
-- 파일 업로드와 편집, 웹 터미널, Jupyter
+- 웹 터미널, Jupyter, 이어 올리기
 - LDAP/AD/OIDC 인증 연동
 - 승인 후 자동 제출 정책
 - SMTP/Slack/Teams 알림 채널

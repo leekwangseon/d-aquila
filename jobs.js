@@ -331,7 +331,10 @@ function renderJobDetail({ job, actions }) {
     .map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join("");
 
   const buttons = actions.map((action) => `<button class="${action === "cancel" ? "danger-action" : "ghost-action"}" type="button" data-job-action="${action}">${ACTION_LABELS[action]}</button>`);
-  if (job.mine && can("jobs.submit")) buttons.push(`<button class="ghost-action" type="button" data-job-resubmit>같은 설정으로 새로 제출</button>`);
+  if (job.mine && can("jobs.submit")) {
+    buttons.push(`<button class="ghost-action" type="button" data-job-resubmit>같은 설정으로 새로 제출</button>`);
+    if (job.workdir) buttons.push(`<button class="ghost-action" type="button" data-job-folder>작업 폴더 열기</button>`);
+  }
   document.querySelector("#jobDialogActions").innerHTML = buttons.join("");
 
   document.querySelector("#jobDialogTasks").innerHTML = job.tasks
@@ -714,7 +717,7 @@ async function openServerScript(path) {
     moveDirectivesToForm();
     document.querySelector("#pickerDialog").close();
   } catch (error) {
-    setText("#pickerError", error.message);
+    setText(document.querySelector("#pickerDialog").open ? "#pickerError" : "#submitError", error.message);
   }
 }
 
@@ -759,6 +762,11 @@ document.querySelector("#jobDialog").addEventListener("click", (event) => {
   else if (task) showJob(task.dataset.taskId);
   else if (tab) selectOutputTab(tab.dataset.outputTab);
   else if (event.target.closest("[data-job-resubmit]")) resubmitJob();
+  else if (event.target.closest("[data-job-folder]")) {
+    const folder = openJob.job.workdir;
+    document.querySelector("#jobDialog").close();
+    showFolder(folder);
+  }
 });
 document.querySelector("#jobDialog").addEventListener("close", () => {
   clearTimeout(outputTimer);

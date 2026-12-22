@@ -30,6 +30,7 @@ services:
       D_AQUILA_AUTH_SHADOW_FALLBACK: ${D_AQUILA_AUTH_SHADOW_FALLBACK:-true}
       D_AQUILA_AUTH_SESSION_SECONDS: ${D_AQUILA_AUTH_SESSION_SECONDS:-28800}
       D_AQUILA_HOST_SLURM_FALLBACK: ${D_AQUILA_HOST_SLURM_FALLBACK:-true}
+      D_AQUILA_MAX_UPLOAD_GB: ${D_AQUILA_MAX_UPLOAD_GB:-10}
       D_AQUILA_SITE_AUTO: ${D_AQUILA_SITE_AUTO:-true}
       D_AQUILA_SITE_NAME: ${D_AQUILA_SITE_NAME:-}
       D_AQUILA_SITE_FACILITY: ${D_AQUILA_SITE_FACILITY:-}
@@ -39,6 +40,8 @@ services:
       # Settings, the audit log and job records. Without this they vanish with the container.
       - ./generated:/app/generated
       - /:/host:ro
+      # The one place D-aquila may write: people save and upload files with their own accounts.
+      - ${D_AQUILA_HOME_DIR:-/home}:/host${D_AQUILA_HOME_DIR:-/home}
       - /etc/passwd:/etc/passwd:ro
       - /etc/group:/etc/group:ro
       - /etc/shadow:/etc/shadow:ro

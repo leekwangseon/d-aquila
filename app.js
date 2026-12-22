@@ -42,6 +42,7 @@ const viewTitles = {
   graphs: "그래프 보드",
   hardware: "하드웨어 랙",
   jobs: "작업",
+  files: "파일",
   nodes: "클러스터 노드",
   power: "전력/온도",
   logs: "로그 관제",
@@ -69,6 +70,8 @@ function showApp(auth) {
   document.querySelectorAll("[data-permission]").forEach((element) => {
     element.hidden = !can(element.dataset.permission);
   });
+  // Do not show one person's folder to the next one who logs in here.
+  if (isNewUser) filesData = null;
   if (isNewUser) openView(can("ops.view") ? "overview" : "jobs");
 }
 
@@ -2103,6 +2106,7 @@ async function refreshData() {
   document.body.classList.toggle("windows-edition", isWindowsEdition);
   const submitButton = document.querySelector("#openSubmit");
   if (submitButton) submitButton.hidden = isWindowsEdition || !can("jobs.submit");
+  document.querySelector('[data-view="files"]').hidden = isWindowsEdition || !can("jobs.submit");
   document.querySelectorAll(".brand small").forEach((item) => {
     item.textContent = isWindowsEdition ? "DASAN DATA Windows Server" : "DASAN DATA HPC";
   });
@@ -2149,6 +2153,7 @@ function switchView(view) {
   if (view === "hardware") {
     requestAnimationFrame(renderHardwareView);
   }
+  if (view === "files") openFilesView();
 }
 
 window.addEventListener("d-aquila-hardware-ready", renderHardwareView);
