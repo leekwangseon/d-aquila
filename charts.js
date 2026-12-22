@@ -3,7 +3,6 @@
 
 const Charts = (() => {
   const SVG = "http://www.w3.org/2000/svg";
-  const still = window.matchMedia("(prefers-reduced-motion: reduce)");
   const INK = "#e8ecf4";
   const MUTED = "#8b97ad";
   const GRID = "rgba(148, 163, 196, 0.13)";
@@ -31,6 +30,221 @@ const Charts = (() => {
     const number = parseInt(color.slice(1), 16);
     return `rgba(${number >> 16}, ${(number >> 8) & 255}, ${number & 255}, ${opacity})`;
   }
+
+  // --- movement ----------------------------------------------------------
+
+  // Everything that moves by itself stops together: with the button on the overview, or from the
+  // start where the system asks for less movement.
+  const MOTION_KEY = "sceneStill";
+  const less = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const motion = {
+    paused: localStorage.getItem(MOTION_KEY) === "true" || (less.matches && localStorage.getItem(MOTION_KEY) !== "false"),
+    slow: false,
+    show() {
+      document.body.classList.toggle("calm", motion.paused);
+      wakeLights();
+      window.dispatchEvent(new CustomEvent("motion-change"));
+    },
+    set(paused) {
+      motion.paused = paused;
+      localStorage.setItem(MOTION_KEY, String(paused));
+      motion.show();
+    },
+    // For computers without a graphics card.
+    limit() {
+      motion.slow = true;
+    }
+  };
+
+  const lights = new Set();
+  let looping = false;
+  let painted = 0;
+  let backdrop = null;
+
+  const watched = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => { entry.target.light.near = entry.isIntersecting; });
+    wakeLights();
+  });
+
+  const lightsMove = () => !motion.paused && !motion.slow && !document.hidden;
+
+  function wakeLights() {
+    if (looping || !lightsMove()) return;
+    looping = true;
+    requestAnimationFrame(paintLights);
+  }
+
+  function paintLights(now) {
+    const active = [...lights].filter((light) => light.near && light.lines.length);
+    if (!lightsMove() || (!active.length && !backdrop)) {
+      looping = false;
+      lights.forEach((light) => light.clear());
+      return;
+    }
+    requestAnimationFrame(paintLights);
+    if (now - painted < 30) return;
+    painted = now;
+    active.forEach((light) => light.paint(now / 1000));
+    backdrop?.(now / 1000);
+  }
+
+  const lamps = new Map();
+
+  // A soft round light, drawn once for every colour.
+  function lamp(color) {
+    if (!lamps.has(color)) {
+      const picture = document.createElement("canvas");
+      picture.width = 64;
+      picture.height = 64;
+      const context = picture.getContext("2d");
+      const glow = context.createRadialGradient(32, 32, 0, 32, 32, 32);
+      glow.addColorStop(0, "#ffffff");
+      glow.addColorStop(0.12, "#ffffff");
+      glow.addColorStop(0.28, fade(color, 0.85));
+      glow.addColorStop(1, fade(color, 0));
+      context.fillStyle = glow;
+      context.fillRect(0, 0, 64, 64);
+      lamps.set(color, picture);
+    }
+    return lamps.get(color);
+  }
+
+  // Light that runs along the lines of a graph, and a beat at the newest value.
+  class Light {
+    constructor(owner, before) {
+      this.canvas = element("canvas", "chart-light");
+      this.canvas.setAttribute("aria-hidden", "true");
+      this.lines = [];
+      this.near = false;
+      this.phase = Math.random() * 7;
+      owner.insertBefore(this.canvas, before);
+      owner.light = this;
+      watched.observe(owner);
+      lights.add(this);
+    }
+
+    // lines: [{color, points: [[x, y], ...], live}]
+    set(width, height, lines) {
+      if (width !== this.width || height !== this.height) {
+        this.context = fit(this.canvas, width, height);
+        Object.assign(this, { width, height });
+      } else this.clear();
+      this.lines = lines.filter((line) => line.points.length > 1);
+      wakeLights();
+    }
+
+    clear() {
+      this.context?.clearRect(0, 0, this.width, this.height);
+    }
+
+    paint(time) {
+      const { context } = this;
+      const size = Math.min(26, this.height * 0.36);
+      this.clear();
+      context.globalCompositeOperation = "lighter";
+      this.lines.forEach(({ color, points, live }, index) => {
+        const first = points[0][0];
+        const last = points[points.length - 1][0];
+        const long = Math.min(150, (last - first) * 0.3);
+        const part = ((time + this.phase + index * 1.9) / 6.5) % 1;
+        const head = first + part * (last - first + long);
+        const from = head - long;
+        const path = new Path2D();
+        let tip = null;
+        points.forEach(([x, y], place) => {
+          if (x < from || x > head) return;
+          if (tip) path.lineTo(x, y);
+          else path.moveTo(x, y);
+          tip = points[place];
+        });
+        if (tip) {
+          const glow = context.createLinearGradient(from, 0, head, 0);
+          glow.addColorStop(0, fade(color, 0));
+          glow.addColorStop(0.7, fade(color, 0.8));
+          glow.addColorStop(1, "rgba(255, 255, 255, 0.95)");
+          context.strokeStyle = glow;
+          context.lineWidth = 3;
+          context.lineJoin = "round";
+          context.stroke(path);
+          if (head <= last) context.drawImage(lamp(color), tip[0] - size / 2, tip[1] - size / 2, size, size);
+        }
+        if (!live) return;
+        const [x, y] = points[points.length - 1];
+        [0, 0.5].forEach((later) => {
+          const beat = (time / 2.2 + later + index * 0.17) % 1;
+          context.strokeStyle = fade(color, (1 - beat) ** 2 * 0.9);
+          context.lineWidth = 1.5;
+          context.beginPath();
+          context.arc(x, y, 3 + beat * 13, 0, Math.PI * 2);
+          context.stroke();
+        });
+        context.drawImage(lamp(color), x - 10, y - 10, 20, 20);
+      });
+      context.globalCompositeOperation = "source-over";
+    }
+
+    remove() {
+      lights.delete(this);
+    }
+  }
+
+  // Slow sparks and now and then a shooting star behind all panels.
+  function spread() {
+    if (backdrop) return;
+    const canvas = element("canvas", "backdrop");
+    canvas.setAttribute("aria-hidden", "true");
+    document.body.prepend(canvas);
+    const colors = ["#2dd4bf", "#5a8bff", "#a277ff", "#ff9a5c"];
+    const context = canvas.getContext("2d");
+    const sparks = Array.from({ length: 90 }, (_, index) => ({ x: Math.random(), y: Math.random(), size: 2 + Math.random() ** 3 * 16, speed: 0.004 + Math.random() * 0.012, phase: Math.random() * 6.3, color: colors[index % colors.length] }));
+    let star = null;
+    backdrop = (time) => {
+      const { innerWidth: width, innerHeight: height } = window;
+      if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height });
+      context.clearRect(0, 0, width, height);
+      context.globalCompositeOperation = "lighter";
+      sparks.forEach((spark) => {
+        const y = (((spark.y - time * spark.speed) % 1) + 1) % 1;
+        const x = spark.x + Math.sin(time * 0.15 + spark.phase) * 0.012;
+        context.globalAlpha = (0.16 + 0.3 * Math.abs(Math.sin(time * 0.7 + spark.phase))) * Math.sin(y * Math.PI);
+        context.drawImage(lamp(spark.color), x * width - spark.size / 2, y * height - spark.size / 2, spark.size, spark.size);
+      });
+      if (!star && Math.random() < 0.004) star = { x: Math.random() * width * 0.8, y: Math.random() * height * 0.4, begin: time };
+      if (star) {
+        const part = (time - star.begin) / 1.1;
+        const [x, y] = [star.x + part * 460, star.y + part * 190];
+        const tail = context.createLinearGradient(x, y, x - 150, y - 62);
+        tail.addColorStop(0, `rgba(214, 240, 255, ${Math.max(0, 0.7 - part * 0.7).toFixed(3)})`);
+        tail.addColorStop(1, "rgba(214, 240, 255, 0)");
+        context.globalAlpha = 1;
+        context.strokeStyle = tail;
+        context.lineWidth = 2;
+        context.beginPath();
+        context.moveTo(x, y);
+        context.lineTo(x - 150, y - 62);
+        context.stroke();
+        if (part >= 1) star = null;
+      }
+      context.globalAlpha = 1;
+      context.globalCompositeOperation = "source-over";
+    };
+    wakeLights();
+  }
+
+  document.addEventListener("visibilitychange", wakeLights);
+
+  // The edge of the panel under the pointer lights up next to the pointer.
+  let lit = null;
+  document.addEventListener("pointermove", (event) => {
+    const panel = event.target.closest?.(".panel, .stat") || null;
+    if (panel !== lit) lit?.classList.remove("lit");
+    lit = panel;
+    if (!panel || event.pointerType === "touch") return;
+    const box = panel.getBoundingClientRect();
+    panel.style.setProperty("--mx", `${Math.round(event.clientX - box.left)}px`);
+    panel.style.setProperty("--my", `${Math.round(event.clientY - box.top)}px`);
+    panel.classList.add("lit");
+  }, { passive: true });
 
   // --- numbers and times -------------------------------------------------
 
@@ -104,7 +318,7 @@ const Charts = (() => {
   // Calls draw(part) with a part that grows from 0 to 1.
   function animate(owner, milliseconds, draw) {
     cancelAnimationFrame(owner.frame);
-    if (still.matches || document.hidden) return draw(1);
+    if (motion.paused || document.hidden) return draw(1);
     const begin = performance.now();
     const step = (now) => {
       const part = Math.min((now - begin) / milliseconds, 1);
@@ -169,6 +383,7 @@ const Charts = (() => {
       this.note = element("p", "chart-note");
       this.stage.append(this.base, this.top, this.note);
       host.append(this.stage);
+      if (options.series) this.light = new Light(this.stage, this.top);
       resized.observe(this.stage);
       this.stage.chart = this;
       timed.add(this);
@@ -399,6 +614,18 @@ const Charts = (() => {
         context.fillText(text, this.left + 12, y);
       });
       if (hover !== null) this.drawHover(false);
+      this.light?.set(width, height, part < 1 || layers.length > 6 ? [] : layers.map((layer) => this.track(layer, yOf)));
+    }
+
+    // The newest unbroken piece of a line, for the light that runs along it.
+    track({ line, upper }, yOf) {
+      const { start, step, end } = this.data;
+      const points = [];
+      let index = upper.length - 1;
+      while (index >= 0 && (upper[index] === null || upper[index] === undefined)) index -= 1;
+      const newest = start + index * step;
+      for (; index >= 0 && upper[index] !== null && upper[index] !== undefined; index -= 1) points.unshift([this.xOf(start + index * step), yOf(upper[index])]);
+      return { color: line.color, points, live: end - newest <= step * 2 && Date.now() / 1000 - end < step * 3 + 60 };
     }
 
     drawLayer(context, { line, upper, lower }, yOf, total) {
@@ -628,8 +855,13 @@ const Charts = (() => {
     const height = canvas.parentElement.clientHeight * 0.36;
     if (!width || !height) return;
     const context = fit(canvas, width, height);
+    const light = canvas.parentElement.light;
     const known = values.filter((value) => value !== null);
-    if (known.length < 2) return;
+    if (known.length < 2) {
+      light?.set(width, height, []);
+      return;
+    }
+    const points = [];
     const low = Math.min(...known);
     const span = Math.max(...known) - low || 1;
     const path = new Path2D();
@@ -643,6 +875,7 @@ const Charts = (() => {
       else path.lineTo(x, y);
       first ??= x;
       last = x;
+      points.push([x, y]);
     });
     const area = new Path2D(path);
     area.lineTo(last, height);
@@ -659,6 +892,7 @@ const Charts = (() => {
     context.shadowColor = color;
     context.shadowBlur = 8;
     context.stroke(path);
+    light?.set(width, height, [{ color, points }]);
   }
 
   // Boxes with one big number each. They are kept, so numbers can count up instead of jumping.
@@ -671,8 +905,10 @@ const Charts = (() => {
         box = element("article", "stat");
         box.dataset.key = item.key;
         box.append(element("span", "stat-label"), element("strong", "stat-value"), element("small", "stat-note"), element("canvas"));
-        box.lastChild.setAttribute("aria-hidden", "true");
-        box.chart = { resize: () => sparkline(box.lastChild, box.points || [], box.color) };
+        const line = box.lastChild;
+        line.setAttribute("aria-hidden", "true");
+        new Light(box, null);
+        box.chart = { resize: () => sparkline(line, box.points || [], box.color) };
         resized.observe(box);
       }
       kept.delete(item.key);
@@ -684,6 +920,10 @@ const Charts = (() => {
       box.classList.toggle("text", number === null && !!item.text);
       if (number === null) value.textContent = item.text || "–";
       else {
+        if (box.number !== undefined && box.number !== null && box.number !== number) {
+          value.classList.remove("changed");
+          requestAnimationFrame(() => value.classList.add("changed"));
+        }
         const from = box.number ?? 0;
         const whole = Number.isInteger(number);
         if (from !== number) animate(box, 700, (part) => {
@@ -700,6 +940,8 @@ const Charts = (() => {
     });
     kept.forEach((box) => {
       resized.unobserve(box);
+      watched.unobserve(box);
+      box.light.remove();
       box.remove();
     });
   }
@@ -723,13 +965,14 @@ const Charts = (() => {
       const ring = svg("g", {}, picture);
       svg("path", { d: arc(44), class: "gauge-track", pathLength: 100 }, picture);
       const fill = svg("path", { d: arc(44), class: "gauge-fill", pathLength: 100, stroke: `url(#${name})`, "stroke-dasharray": "0 200" }, picture);
+      const shine = svg("path", { d: arc(44), class: "gauge-shine", pathLength: 100, "stroke-dasharray": "5 200" }, picture);
       const text = svg("text", { x: 60, y: 66, class: "gauge-value" }, picture);
       const caption = element("div", "gauge-caption");
       caption.append(element("strong"), element("small"));
       host.replaceChildren(picture, caption);
-      host.gauge = { picture, colors, ring, fill, text, caption, arc };
+      host.gauge = { picture, colors, ring, fill, shine, text, caption, arc };
     }
-    const { picture, colors, ring, fill, text, caption, arc } = host.gauge;
+    const { picture, colors, ring, fill, shine, text, caption, arc } = host.gauge;
     const known = Number.isFinite(value);
     const part = known ? Math.min(Math.max(value / max, 0), 1) * 100 : 0;
     const tone = levels.reduce((found, [from, shade]) => (known && value >= from ? shade : found), color);
@@ -739,6 +982,8 @@ const Charts = (() => {
     fill.style.filter = `drop-shadow(0 0 5px ${fade(tone, 0.7)})`;
     requestAnimationFrame(() => fill.setAttribute("stroke-dasharray", `${part} 200`));
     fill.style.opacity = part > 0 ? 1 : 0;
+    shine.style.setProperty("--end", -Math.max(part - 5, 0));
+    shine.style.visibility = part > 12 ? "visible" : "hidden";
     text.textContent = format(known ? (value >= 10 ? Math.round(value) : value) : null, unit);
     ring.replaceChildren();
     levels.forEach(([from, shade], index) => {
@@ -788,6 +1033,7 @@ const Charts = (() => {
     const total = items.reduce((sum, item) => sum + item.value, 0);
     host.classList.add("donut");
     const picture = svg("svg", { viewBox: "0 0 120 120", role: "img", "aria-label": items.map((item) => `${item.name} ${item.value}`).join(", ") });
+    svg("circle", { cx: 60, cy: 60, r: 56, class: "donut-orbit" }, picture);
     svg("circle", { cx: 60, cy: 60, r: 46, class: "donut-track" }, picture);
     let before = 0;
     items.filter((item) => item.value > 0).forEach((item) => {
@@ -848,6 +1094,8 @@ const Charts = (() => {
       const cell = svg("g", { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)})`, class: `hex${item.pulse ? " pulse" : ""}`, tabindex: 0, role: "button", "aria-label": `${item.name} ${item.rows.map((entry) => `${entry.name} ${entry.value}`).join(", ")}` }, picture);
       const shape = svg("polygon", { points, fill: item.color, stroke: item.edge || item.color }, cell);
       shape.style.setProperty("--delay", `${Math.min(index * 14, 500)}ms`);
+      // A wave of light crosses the map. The drawing is renewed often, so the wave follows the clock.
+      if (items.length <= 150) svg("polygon", { points, class: "hex-glint", style: `animation-delay: ${((((x + y * 0.6) / 260) % 6) - ((Date.now() / 1000) % 6)).toFixed(2)}s` }, cell);
       if (size >= 17) {
         const name = svg("text", { y: size >= 24 && item.label ? -2 : 4, class: "hex-name", "font-size": Math.min(size * 0.36, 11.5), fill: item.ink || "#ffffff" }, cell);
         name.textContent = item.short || item.name;
@@ -874,7 +1122,7 @@ const Charts = (() => {
       });
     });
     const fresh = !host.querySelector("svg");
-    host.classList.toggle("entering", fresh && !still.matches);
+    host.classList.toggle("entering", fresh && !motion.paused);
     host.replaceChildren(picture);
   }
 
@@ -965,11 +1213,11 @@ const Charts = (() => {
         context.stroke();
         if (part >= 1) shooting = null;
       }
-      if (running && !still.matches) requestAnimationFrame(paint);
+      if (running && !motion.paused) requestAnimationFrame(paint);
     };
     const again = () => {
       measure();
-      if (still.matches) paint(4000);
+      if (motion.paused) paint(4000);
     };
     window.addEventListener("resize", again);
     measure();
@@ -980,9 +1228,10 @@ const Charts = (() => {
     };
   }
 
+  motion.show();
+
   return {
-    sky, LineChart, HeatMap, stats, gauge, bars, donut, honeycomb, format, clock, fade, ramp,
-    onZoom: (callback) => { onZoom = callback; },
-    still
+    sky, spread, motion, LineChart, HeatMap, stats, gauge, bars, donut, honeycomb, format, clock, fade, ramp, showTip, hideTip,
+    onZoom: (callback) => { onZoom = callback; }
   };
 })();

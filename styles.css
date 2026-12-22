@@ -74,6 +74,18 @@ body::after {
   mask-image: radial-gradient(90% 70% at 50% 0%, #000, transparent);
 }
 
+.backdrop {
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+}
+
+.calm .backdrop,
+.calm .chart-light {
+  display: none;
+}
+
 @keyframes drift {
   from { transform: translate3d(-3%, -2%, 0) scale(1); }
   to { transform: translate3d(4%, 3%, 0) scale(1.12); }
@@ -503,7 +515,15 @@ input[type="checkbox"] {
 }
 
 .topbar h1 {
+  background: linear-gradient(90deg, #ffffff, #8ff3e4 30%, #a9c4ff 60%, #ffffff) 0 0 / 300% 100%;
+  background-clip: text;
+  color: transparent;
   white-space: nowrap;
+  animation: shimmer 16s linear infinite;
+}
+
+@keyframes shimmer {
+  to { background-position: -300% 0; }
 }
 
 .topbar-actions {
@@ -603,9 +623,53 @@ body.windows-edition [data-view-panel="graphs"] .panel {
   transition: border-color 0.2s;
 }
 
-.panel:hover {
+.panel.lit {
   border-color: rgba(94, 234, 212, 0.3);
+  background: radial-gradient(420px circle at var(--mx) var(--my), rgba(94, 234, 212, 0.085), transparent 70%), var(--panel);
 }
+
+/* The part of the edge next to the pointer. */
+.panel.lit::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: radial-gradient(240px circle at var(--mx) var(--my), #7ff5e2, rgba(90, 139, 255, 0.75) 45%, transparent 75%);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  pointer-events: none;
+}
+
+/* Light that runs around the edge. */
+@property --turn {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes around {
+  to { --turn: 360deg; }
+}
+
+.hero::after,
+.stat::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: conic-gradient(from var(--turn), transparent 62%, var(--tone, #2dd4bf) 88%, #ffffff 98%, transparent);
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  pointer-events: none;
+  animation: around 7s linear infinite;
+}
+
+.stat:nth-child(2)::after { animation-delay: -1.2s; }
+.stat:nth-child(3)::after { animation-delay: -2.4s; }
+.stat:nth-child(4)::after { animation-delay: -3.6s; }
+.stat:nth-child(5)::after { animation-delay: -4.8s; }
+.stat:nth-child(6)::after { animation-delay: -6s; }
 
 /* A line of light along the upper edge. */
 .panel::before {
@@ -656,6 +720,127 @@ body.windows-edition [data-view-panel="graphs"] .panel {
 .health-badge.warn { border-color: rgba(245, 176, 27, 0.6); background: rgba(245, 176, 27, 0.16); color: #ffe2a0; }
 .health-badge.bad { border-color: rgba(255, 107, 106, 0.6); background: rgba(255, 107, 106, 0.18); color: #ffd0cf; }
 
+/* --- the living picture --- */
+
+.hero {
+  position: relative;
+  height: clamp(300px, 46vh, 470px);
+  margin-bottom: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(94, 234, 212, 0.24);
+  border-radius: 18px;
+  background: #04060d;
+  box-shadow: 0 0 60px rgba(13, 148, 136, 0.18), 0 24px 70px rgba(0, 0, 0, 0.5);
+}
+
+.hero-stage,
+.hero-stage canvas,
+.hero-names {
+  position: absolute;
+  inset: 0;
+}
+
+.hero-stage {
+  cursor: grab;
+  touch-action: pan-y;
+}
+
+.hero-names {
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.hero-names span {
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: #dbe7fb;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  text-shadow: 0 0 6px #04060d, 0 0 3px #04060d, 0 0 14px rgba(90, 169, 255, 0.8);
+  transition: opacity 0.3s;
+}
+
+.hero-names .picked {
+  z-index: 1;
+  color: #ffffff;
+  font-size: 14px;
+}
+
+.hero-title {
+  position: absolute;
+  left: 22px;
+  right: 22px;
+  top: 18px;
+  pointer-events: none;
+  text-shadow: 0 0 10px #04060d, 0 2px 14px #04060d;
+}
+
+.hero-title h2 {
+  font-size: 22px;
+  letter-spacing: -0.01em;
+}
+
+.hero-title p {
+  color: var(--soft);
+}
+
+.hero-actions {
+  position: absolute;
+  right: 16px;
+  top: 16px;
+  display: flex;
+  gap: 8px;
+}
+
+.hero-actions .ghost-action {
+  min-height: 34px;
+  background: rgba(6, 9, 17, 0.62);
+  font-size: 12px;
+}
+
+.hero-key {
+  position: absolute;
+  left: 22px;
+  right: 22px;
+  bottom: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  color: var(--soft);
+  font-size: 12px;
+  pointer-events: none;
+  text-shadow: 0 0 6px #04060d, 0 0 10px #04060d;
+}
+
+.hero-key span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hero-key i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tone);
+  box-shadow: 0 0 10px var(--tone);
+}
+
+.hero-key .bar {
+  height: 13px;
+  width: 8px;
+  border-radius: 2px;
+}
+
+.hero-key .stream {
+  width: 20px;
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--tone));
+}
+
 /* --- big numbers --- */
 
 .stat-row,
@@ -674,8 +859,18 @@ body.windows-edition [data-view-panel="graphs"] .panel {
   padding: 14px 16px;
   overflow: hidden;
   background:
-    radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--tone) 26%, transparent), transparent 62%),
+    radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--tone) 34%, transparent), transparent 62%),
     var(--panel);
+  transition: transform 0.25s, box-shadow 0.25s;
+}
+
+.stat.lit {
+  background:
+    radial-gradient(220px circle at var(--mx) var(--my), color-mix(in srgb, var(--tone) 30%, transparent), transparent 75%),
+    radial-gradient(120% 90% at 100% 0%, color-mix(in srgb, var(--tone) 34%, transparent), transparent 62%),
+    var(--panel);
+  box-shadow: 0 14px 44px color-mix(in srgb, var(--tone) 32%, transparent);
+  transform: translateY(-3px);
 }
 
 .stat::before {
@@ -713,6 +908,14 @@ body.windows-edition [data-view-panel="graphs"] .panel {
   letter-spacing: -0.02em;
   white-space: nowrap;
   text-shadow: 0 0 26px color-mix(in srgb, var(--tone) 65%, transparent);
+}
+
+.stat-value.changed {
+  animation: flare 1.4s ease-out;
+}
+
+@keyframes flare {
+  15% { text-shadow: 0 0 12px #ffffff, 0 0 38px var(--tone), 0 0 70px var(--tone); }
 }
 
 .stat.text .stat-value {
@@ -788,6 +991,10 @@ body.windows-edition [data-view-panel="graphs"] .panel {
   position: absolute;
   left: 0;
   top: 0;
+}
+
+.chart-stage .chart-light {
+  pointer-events: none;
 }
 
 .chart-top {
@@ -989,8 +1196,35 @@ button.chart-legend-row:hover,
   transition: stroke-dasharray 0.9s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+.gauge .gauge-shine {
+  stroke: rgba(255, 255, 255, 0.85);
+  stroke-width: 5;
+  stroke-linecap: round;
+  filter: blur(1.4px);
+  animation: along 4.5s cubic-bezier(0.45, 0, 0.3, 1) infinite;
+}
+
+@keyframes along {
+  0% { stroke-dashoffset: 0; opacity: 0; }
+  15% { opacity: 1; }
+  65% { opacity: 1; }
+  80%, 100% { stroke-dashoffset: var(--end); opacity: 0; }
+}
+
 .gauge-ring {
   stroke-width: 2.5;
+}
+
+.donut .donut-orbit {
+  stroke: rgba(127, 245, 226, 0.55);
+  stroke-width: 1;
+  stroke-dasharray: 2 7 40 7;
+  transform-origin: 60px 60px;
+  animation: orbit 40s linear infinite;
+}
+
+@keyframes orbit {
+  to { transform: rotate(360deg); }
 }
 
 .gauge-value {
@@ -1081,6 +1315,20 @@ button.chart-legend-row:hover,
   background: linear-gradient(90deg, var(--colors));
   clip-path: inset(0 calc(100% - var(--part, 0%)) 0 0);
   transition: clip-path 0.8s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.led-track i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 90px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.6), transparent);
+  animation: glide 3.6s ease-in-out infinite;
+}
+
+@keyframes glide {
+  from { left: -90px; }
+  70%, to { left: 100%; }
 }
 
 /* The dark gaps between the lights. */
@@ -1190,6 +1438,19 @@ button.chart-legend-row:hover,
 
 @keyframes alarm {
   50% { filter: brightness(1.8) drop-shadow(0 0 10px rgba(255, 107, 106, 0.9)); }
+}
+
+.hex .hex-glint {
+  fill: #ffffff;
+  stroke: #ffffff;
+  opacity: 0;
+  pointer-events: none;
+  animation: glint 6s linear infinite;
+}
+
+@keyframes glint {
+  0%, 12%, 100% { opacity: 0; }
+  5% { opacity: 0.3; }
 }
 
 .hex text {
@@ -2947,11 +3208,21 @@ button.file-name:hover strong {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
-  }
+/* The button on the overview, or a system that asks for less movement (see charts.js). */
+.calm::before,
+.calm::after,
+.calm *,
+.calm *::before,
+.calm *::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+.calm .gauge-shine {
+  display: none;
+}
+
+.hero-actions [aria-pressed="true"] {
+  border-color: var(--accent);
+  background: rgba(13, 148, 136, 0.6);
 }

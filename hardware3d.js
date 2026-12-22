@@ -21,6 +21,8 @@ const state = {
   logoCanvas: null,
   contextGroups: {},
   raf: null,
+  drawnAt: 0,
+  awakeUntil: 0,
   zoom: 10.2,
   rotationY: -0.5,
   rotationX: -0.05,
@@ -293,6 +295,7 @@ function moveSelected(delta) {
 
 function resize() {
   if (!state.stage || !state.renderer) return;
+  state.drawnAt = 0;
   const rect = state.stage.getBoundingClientRect();
   const width = Math.max(Math.round(rect.width), 1);
   const height = Math.max(Math.round(rect.height), 1);
@@ -980,9 +983,19 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
+["pointermove", "pointerdown", "pointerup", "wheel", "keydown", "input", "click"].forEach((name) => window.addEventListener(name, () => {
+  state.awakeUntil = performance.now() + 300;
+}, { passive: true, capture: true }));
+
 function animate() {
   state.raf = requestAnimationFrame(animate);
-  if (!state.renderer) return;
+  // Nothing to draw while another screen is open.
+  if (!state.renderer?.domElement.offsetParent) return;
+  // A full rack takes long to draw, so a picture that stands still is drawn only now and then.
+  const now = performance.now();
+  const turning = Math.abs(state.rotationY - state.rackGroup.rotation.y) + Math.abs(state.rotationX - state.rackGroup.rotation.x) > 0.0005;
+  if (!turning && now > state.awakeUntil && now - state.drawnAt < 1000) return;
+  state.drawnAt = now;
   state.rackGroup.rotation.y += (state.rotationY - state.rackGroup.rotation.y) * 0.12;
   state.rackGroup.rotation.x += (state.rotationX - state.rackGroup.rotation.x) * 0.12;
   state.camera.lookAt(0, 0, 0);

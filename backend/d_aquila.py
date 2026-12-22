@@ -2765,7 +2765,7 @@ def set_admin_console(request: AdminLifecycleRequest, username: str = Cookie(def
     return admin_console(username)
 
 
-PAGE_FILES = {"index.html", "app.js", "charts.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "styles.css"}
+PAGE_FILES = {"index.html", "app.js", "charts.js", "cluster3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "styles.css"}
 
 
 @app.get("/", include_in_schema=False)

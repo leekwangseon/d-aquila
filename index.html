@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261222-dash3" />
+    <link rel="stylesheet" href="./styles.css?v=20261222-live6" />
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
@@ -115,6 +115,19 @@
         </header>
 
         <section class="view active" data-view-panel="overview">
+          <section class="hero" id="clusterHero" aria-labelledby="heroTitle" hidden>
+            <div class="hero-stage" id="clusterScene">
+              <div class="hero-names" id="clusterSceneNames" aria-hidden="true"></div>
+            </div>
+            <div class="hero-title">
+              <h2 id="heroTitle">라이브 클러스터</h2>
+              <p id="heroText"></p>
+            </div>
+            <div class="hero-actions">
+              <button class="ghost-action" type="button" id="scenePause" aria-pressed="false">움직임 멈춤</button>
+            </div>
+            <div class="hero-key" id="heroKey"></div>
+          </section>
           <div id="overviewStats"></div>
           <div class="dash">
             <article class="panel wide-8">
@@ -1318,11 +1331,12 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261222-dash3"></script>
-    <script src="./charts.js?v=20261222-dash3"></script>
-    <script src="./dashboards.js?v=20261222-dash3"></script>
-    <script src="./jobs.js?v=20261222-dash3"></script>
-    <script src="./files.js?v=20261222-dash3"></script>
-    <script src="./app.js?v=20261222-dash3"></script>
+    <script type="module" src="./hardware3d.js?v=20261222-live6"></script>
+    <script type="module" src="./cluster3d.js?v=20261222-live6"></script>
+    <script src="./charts.js?v=20261222-live6"></script>
+    <script src="./dashboards.js?v=20261222-live6"></script>
+    <script src="./jobs.js?v=20261222-live6"></script>
+    <script src="./files.js?v=20261222-live6"></script>
+    <script src="./app.js?v=20261222-live6"></script>
   </body>
 </html>

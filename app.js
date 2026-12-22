@@ -63,6 +63,7 @@ function showApp(auth) {
   loginScreen?.classList.add("hidden");
   stopSky?.();
   stopSky = null;
+  Charts.spread();
   appShell?.classList.remove("locked");
   setText("#userBadge", currentUser.username);
   document.querySelectorAll("[data-permission]").forEach((element) => {
