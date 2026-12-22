@@ -23,16 +23,14 @@ let loadHistory = [];
 let powerHistory = [];
 let graphHistory = [];
 let refreshTimer = null;
+let currentUser = { username: "", role: "", permissions: [] };
 
 const loginScreen = document.querySelector("#loginScreen");
 const appShell = document.querySelector("#appShell");
 const loginForm = document.querySelector("#loginForm");
 const loginMessage = document.querySelector("#loginMessage");
 const rackMap = document.querySelector("#rackMap");
-const jobTable = document.querySelector("#jobTable");
 const alertList = document.querySelector("#alerts");
-const submitDialog = document.querySelector("#submitDialog");
-const jobForm = document.querySelector("#jobForm");
 const searchInput = document.querySelector("#searchInput");
 const apiState = document.querySelector("#apiState");
 const viewTitle = document.querySelector("#viewTitle");
@@ -43,7 +41,7 @@ const viewTitles = {
   resources: "리소스 사용량",
   graphs: "그래프 보드",
   hardware: "하드웨어 랙",
-  jobs: "작업 모니터링",
+  jobs: "작업",
   nodes: "클러스터 노드",
   power: "전력/온도",
   logs: "로그 관제",
@@ -58,10 +56,32 @@ function showLogin(message = "") {
   refreshTimer = null;
 }
 
-function showApp(username = "") {
+function can(permission) {
+  return currentUser.permissions.includes(permission);
+}
+
+function showApp(auth) {
+  const isNewUser = auth.username !== currentUser.username;
+  currentUser = { username: auth.username || "", role: auth.role || "", permissions: auth.permissions || [] };
   loginScreen?.classList.add("hidden");
   appShell?.classList.remove("locked");
-  if (username) setApiState(`Live API · ${username}`, true);
+  setText("#userBadge", currentUser.username);
+  document.querySelectorAll("[data-permission]").forEach((element) => {
+    element.hidden = !can(element.dataset.permission);
+  });
+  if (isNewUser) openView(can("ops.view") ? "overview" : "jobs");
+}
+
+async function startSession(auth) {
+  showApp(auth);
+  await refreshData();
+  if (refreshTimer) clearInterval(refreshTimer);
+  refreshTimer = setInterval(refreshData, 15000);
+}
+
+function errorDetail(data, fallback) {
+  if (Array.isArray(data?.detail)) return data.detail.map((item) => `${(item.loc || []).slice(-1)[0] || ""} ${item.msg || ""}`.trim()).join(", ");
+  return data?.detail || fallback;
 }
 
 function setApiState(text, ok = true) {
@@ -69,9 +89,9 @@ function setApiState(text, ok = true) {
   apiState.classList.toggle("offline", !ok);
 }
 
-async function apiGet(path) {
+async function apiGet(path, timeoutMs = 5000) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 5000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", credentials: "same-origin", signal: controller.signal });
     if (response.status === 401) {
@@ -80,7 +100,7 @@ async function apiGet(path) {
     }
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(data.detail || `${path} returned ${response.status}`);
+      throw new Error(errorDetail(data, `${path} returned ${response.status}`));
     }
     return response.json();
   } finally {
@@ -97,7 +117,7 @@ async function apiPost(path, payload) {
   });
   const data = await response.json().catch(() => ({}));
   if (response.status === 401) showLogin("로그인이 필요합니다.");
-  if (!response.ok) throw new Error(data.detail || `${path} returned ${response.status}`);
+  if (!response.ok) throw new Error(errorDetail(data, `${path} returned ${response.status}`));
   return data;
 }
 
@@ -105,9 +125,7 @@ async function checkAuth() {
   try {
     const auth = await apiGet("/api/auth/me");
     if (auth.authenticated) {
-      showApp(auth.username);
-      await refreshData();
-      refreshTimer = setInterval(refreshData, 15000);
+      await startSession(auth);
     } else {
       showLogin(auth.auth_mode === "pam" ? "운영 노드 OS 계정으로 로그인하세요." : "로그인이 필요합니다.");
     }
@@ -122,6 +140,10 @@ async function loadOptional(path, fallback) {
   } catch (error) {
     return { ...fallback, unavailable: true, error: error.message };
   }
+}
+
+async function loadOps(path, fallback) {
+  return can("ops.view") ? loadOptional(path, fallback) : { ...fallback, unavailable: true };
 }
 
 function groupNodes(nodes) {
@@ -512,6 +534,7 @@ function jobStatusType(status) {
 }
 
 function extractCpu(job) {
+  if (Number.isFinite(job.cpus)) return job.cpus;
   const direct = Number(job.min_cpus);
   if (Number.isFinite(direct) && direct > 0) return direct;
   const values = [job.resource, job.tres].map((value) => String(value || ""));
@@ -523,6 +546,7 @@ function extractCpu(job) {
 }
 
 function extractGpu(job) {
+  if (Number.isFinite(job.gpus)) return job.gpus;
   const values = [job.tres, job.resource].map((value) => String(value || ""));
   for (const value of values) {
     const match = value.match(/(?:gres\/gpu=|gpu[:=]?|GPU\s*\/\s*)(\d+)/i) || value.match(/(\d+)\s*GPU/i);
@@ -625,131 +649,6 @@ function renderJobInsights() {
       }).join("");
     }
   }
-}
-
-function renderJobs(query = "") {
-  const normalized = query.trim().toLowerCase();
-  const filtered = jobs.filter((job) => JSON.stringify(job).toLowerCase().includes(normalized)).slice(0, 80);
-  jobTable.innerHTML = "";
-  renderJobInsights();
-
-  if (!filtered.length) {
-    jobTable.innerHTML = `
-      <tr>
-        <td class="table-empty" colspan="6">작업 데이터 없음. Slurm squeue가 연결되면 실제 작업이 표시됩니다.</td>
-      </tr>
-    `;
-    return;
-  }
-
-  filtered.forEach((job) => {
-    const row = document.createElement("tr");
-    row.innerHTML = `
-      <td>${job.id}</td>
-      <td>${job.user}</td>
-      <td>${job.partition}</td>
-      <td>${statusLabel(job.status)}</td>
-      <td>${job.resource || job.tres || "-"}</td>
-      <td>${job.time || job.time_left || "-"}</td>
-    `;
-    row.title = `${job.name || ""} ${job.reason || ""}`.trim();
-    jobTable.appendChild(row);
-  });
-}
-
-function renderJobFilters() {
-  const userFilter = document.querySelector("#jobUserFilter");
-  const stateFilter = document.querySelector("#jobStateFilter");
-  if (userFilter) {
-    const current = userFilter.value || "all";
-    const users = Array.from(new Set(jobs.map((job) => job.user).filter(Boolean))).sort();
-    userFilter.innerHTML = `<option value="all">모든 사용자</option>${users.map((user) => `<option value="${escapeHtml(user)}">${escapeHtml(user)}</option>`).join("")}`;
-    userFilter.value = users.includes(current) ? current : "all";
-  }
-  if (stateFilter && !stateFilter.value) stateFilter.value = "all";
-}
-
-function renderJobs(query = "") {
-  const normalized = query.trim().toLowerCase();
-  renderJobFilters();
-  const userFilter = document.querySelector("#jobUserFilter")?.value || "all";
-  const stateFilter = document.querySelector("#jobStateFilter")?.value || "all";
-  const filtered = jobs.filter((job) => {
-    const queryOk = !normalized || JSON.stringify(job).toLowerCase().includes(normalized);
-    const userOk = userFilter === "all" || job.user === userFilter;
-    const stateOk = stateFilter === "all" || jobStatusType(job.status) === stateFilter;
-    return queryOk && userOk && stateOk;
-  }).slice(0, 80);
-  jobTable.innerHTML = "";
-  renderJobInsights();
-
-  if (!filtered.length) {
-    jobTable.innerHTML = `
-      <tr>
-        <td class="table-empty" colspan="7">작업 데이터 없음. Slurm squeue가 연결되면 실제 작업이 표시됩니다.</td>
-      </tr>
-    `;
-    return;
-  }
-
-  filtered.forEach((job) => {
-    const row = document.createElement("tr");
-    row.innerHTML = `
-      <td>${escapeHtml(job.id)}</td>
-      <td>${escapeHtml(job.user)}</td>
-      <td>${escapeHtml(job.partition)}</td>
-      <td>${statusLabel(job.status)}</td>
-      <td>${escapeHtml(job.resource || job.tres || "-")}</td>
-      <td>${escapeHtml(job.time || job.time_left || "-")}</td>
-      <td><button class="danger-action job-cancel" type="button" data-job-id="${escapeHtml(job.id)}">취소</button></td>
-    `;
-    row.title = `${job.name || ""} ${job.reason || ""}`.trim();
-    jobTable.appendChild(row);
-  });
-}
-
-function renderJobs(query = "") {
-  const normalized = query.trim().toLowerCase();
-  renderJobFilters();
-  const userFilter = document.querySelector("#jobUserFilter")?.value || "all";
-  const stateFilter = document.querySelector("#jobStateFilter")?.value || "all";
-  const filtered = jobs.filter((job) => {
-    const queryOk = !normalized || JSON.stringify(job).toLowerCase().includes(normalized);
-    const userOk = userFilter === "all" || job.user === userFilter;
-    const stateOk = stateFilter === "all" || jobStatusType(job.status) === stateFilter;
-    return queryOk && userOk && stateOk;
-  }).slice(0, 80);
-
-  jobTable.innerHTML = "";
-  renderJobInsights();
-
-  if (!filtered.length) {
-    const emptyTitle = latestJobError ? "Slurm squeue 확인 필요" : "작업 데이터 없음";
-    const emptyDetail = latestJobError
-      ? `squeue 실행 오류: ${escapeHtml(latestJobError)}`
-      : "현재 표시할 작업이 없습니다. 실행/대기 작업이 생기면 여기에 표시됩니다.";
-    jobTable.innerHTML = `
-      <tr>
-        <td class="table-empty" colspan="7"><strong>${emptyTitle}</strong><br>${emptyDetail}</td>
-      </tr>
-    `;
-    return;
-  }
-
-  filtered.forEach((job) => {
-    const row = document.createElement("tr");
-    row.innerHTML = `
-      <td>${escapeHtml(job.id)}</td>
-      <td>${escapeHtml(job.user)}</td>
-      <td>${escapeHtml(job.partition)}</td>
-      <td>${statusLabel(job.status)}</td>
-      <td>${escapeHtml(job.resource || job.tres || "-")}</td>
-      <td>${escapeHtml(job.time || job.time_left || "-")}</td>
-      <td><button class="danger-action job-cancel" type="button" data-job-id="${escapeHtml(job.id)}">취소</button></td>
-    `;
-    row.title = `${job.name || ""} ${job.reason || ""}`.trim();
-    jobTable.appendChild(row);
-  });
 }
 
 function renderAlerts() {
@@ -1851,7 +1750,8 @@ function renderApprovals(data = {}) {
         <div class="ops-row ${item.status}">
           <div>
             <strong>${escapeHtml(item.template_name || item.template_id)}</strong>
-            <small>${escapeHtml(item.requester || "-")} · ${escapeHtml(item.status)} · ${escapeHtml(formatDateShort(item.created_at))}</small>
+            <small>${escapeHtml(item.requester || "-")} · ${escapeHtml(item.status)} · ${escapeHtml(formatDateShort(item.created_at))}${item.job_id ? ` · 작업 ${escapeHtml(item.job_id)}` : ""}</small>
+            ${approvalRequestSummary(item)}
           </div>
           ${item.status === "pending" ? `
             <button class="ghost-action approval-decision" type="button" data-approval-id="${escapeHtml(item.id)}" data-action="reject">반려</button>
@@ -1860,6 +1760,13 @@ function renderApprovals(data = {}) {
         </div>
       `).join("")
     : `<div class="empty-inline"><strong>승인 요청 없음</strong><span>템플릿 승인 요청이 들어오면 표시됩니다.</span></div>`;
+}
+
+function approvalRequestSummary(item) {
+  const request = item.parameters || {};
+  if (!request.partition) return "";
+  const size = `${request.partition} · CPU ${request.cpu} · GPU ${request.gpu} · ${request.memory} · ${request.time}${request.nodes > 1 ? ` · 노드 ${request.nodes}` : ""}${request.array ? ` · 배열 ${request.array}` : ""}`;
+  return `<details class="approval-request"><summary>${escapeHtml(size)}</summary><pre>${escapeHtml(request.script || "")}</pre></details>`;
 }
 
 function renderFacilityLayout(data = {}) {
@@ -2169,40 +2076,25 @@ function updateMetrics(summary, system) {
   renderHardwareView();
 }
 
-function updateScriptFromForm() {
-  const data = new FormData(jobForm);
-  const gpu = Number(data.get("gpu"));
-  const gpuLine = gpu > 0 ? `#SBATCH --gres=gpu:${gpu}\n` : "";
-  const body = gpu > 0 ? "nvidia-smi\nhostname\ndate" : "hostname\ndate";
-  jobForm.elements.script.value = `#!/bin/bash
-#SBATCH --job-name=${data.get("name")}
-#SBATCH --partition=${data.get("partition")}
-${gpuLine}#SBATCH --cpus-per-task=${data.get("cpu")}
-#SBATCH --mem=${data.get("memory")}
-#SBATCH --time=${data.get("time")}
-
-${body}`;
-}
-
 async function refreshData() {
   const [summary, system, nodeData, jobData, targetData, discoveryData, logData, ipmiData, auditData, policyData, promConfigData, accessData, templateData, approvalData, facilityData, alertData, adminData] = await Promise.all([
     loadOptional("/api/summary", {}),
     loadOptional("/api/system", {}),
     loadOptional("/api/nodes", { nodes: [] }),
     loadOptional("/api/jobs", { jobs: [] }),
-    loadOptional("/api/targets", { targets: [] }),
-    loadOptional("/api/discovery", {}),
-    loadOptional("/api/logs?limit=220", { logs: [], summary: {}, sources: [] }),
-    loadOptional("/api/ipmi", { targets: [], sensors: [], inlet_temperatures: [], power_readings: [], summary: {} }),
-    loadOptional("/api/audit?limit=120", { audit: [], summary: {} }),
+    loadOps("/api/targets", { targets: [] }),
+    loadOps("/api/discovery", {}),
+    loadOps("/api/logs?limit=220", { logs: [], summary: {}, sources: [] }),
+    loadOps("/api/ipmi", { targets: [], sensors: [], inlet_temperatures: [], power_readings: [], summary: {} }),
+    loadOps("/api/audit?limit=120", { audit: [], summary: {} }),
     loadOptional("/api/job-policy", { policy: {} }),
-    loadOptional("/api/prometheus/config", { prometheus: {} }),
-    loadOptional("/api/access-model", { access_model: {}, current_role: "" }),
+    loadOps("/api/prometheus/config", { prometheus: {} }),
+    loadOps("/api/access-model", { access_model: {}, current_role: "" }),
     loadOptional("/api/job-templates", { templates: [] }),
     loadOptional("/api/approvals", { approvals: [] }),
     loadOptional("/api/facility-layout", { facility_layout: {} }),
-    loadOptional("/api/alert-channels", { alert_channels: {} }),
-    loadOptional("/api/admin", { summary: {}, lifecycle: {}, firmware: [], compliance: [], automation_actions: [], power_profiles: [], warranty_inventory: [], sensor_preview: [] })
+    loadOps("/api/alert-channels", { alert_channels: {} }),
+    loadOps("/api/admin", { summary: {}, lifecycle: {}, firmware: [], compliance: [], automation_actions: [], power_profiles: [], warranty_inventory: [], sensor_preview: [] })
   ]);
 
   latestSummary = summary.unavailable ? null : summary;
@@ -2210,7 +2102,7 @@ async function refreshData() {
   const isWindowsEdition = latestSystem?.edition === "windows" || latestSummary?.edition === "windows";
   document.body.classList.toggle("windows-edition", isWindowsEdition);
   const submitButton = document.querySelector("#openSubmit");
-  if (submitButton) submitButton.hidden = isWindowsEdition;
+  if (submitButton) submitButton.hidden = isWindowsEdition || !can("jobs.submit");
   document.querySelectorAll(".brand small").forEach((item) => {
     item.textContent = isWindowsEdition ? "DASAN DATA Windows Server" : "DASAN DATA HPC";
   });
@@ -2239,6 +2131,7 @@ async function refreshData() {
   renderAccessModel(accessData);
   renderTemplates(templateData);
   renderApprovals(approvalData);
+  renderMyApprovals();
   renderFacilityLayout(facilityData);
   renderAlertChannels(alertData);
   renderAdminConsole(adminData);
@@ -2280,57 +2173,6 @@ window.addEventListener("d-aquila-hardware-layout-change", async (event) => {
     renderFacilityLayout(result);
   } catch (error) {
     console.warn("Failed to save hardware layout", error);
-  }
-});
-
-document.querySelector("#openSubmit").addEventListener("click", () => submitDialog.showModal());
-document.querySelector("#closeSubmit").addEventListener("click", () => submitDialog.close());
-document.querySelector("#previewScript").addEventListener("click", updateScriptFromForm);
-
-jobForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const data = new FormData(jobForm);
-  const payload = {
-    name: data.get("name"),
-    partition: data.get("partition"),
-    cpu: Number(data.get("cpu")),
-    gpu: Number(data.get("gpu")),
-    memory: data.get("memory"),
-    time: data.get("time"),
-    script: data.get("script")
-  };
-
-  try {
-    await apiPost("/api/jobs/submit", payload);
-    await refreshData();
-    submitDialog.close();
-  } catch (error) {
-    alert(`작업 제출 실패: ${error.message}`);
-  }
-});
-
-document.querySelector("#refreshJobs").addEventListener("click", async () => {
-  await refreshData();
-});
-
-document.querySelector("#jobUserFilter")?.addEventListener("change", () => renderJobs(searchInput.value));
-document.querySelector("#jobStateFilter")?.addEventListener("change", () => renderJobs(searchInput.value));
-
-jobTable?.addEventListener("click", async (event) => {
-  const button = event.target.closest(".job-cancel");
-  if (!button) return;
-  const jobId = button.dataset.jobId;
-  if (!jobId) return;
-  const ok = confirm(`Slurm 작업 ${jobId}을 scancel로 취소할까요?`);
-  if (!ok) return;
-  try {
-    button.disabled = true;
-    await apiPost(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, { reason: "cancelled from D-aquila" });
-    await refreshData();
-  } catch (error) {
-    alert(`작업 취소 실패: ${error.message}`);
-  } finally {
-    button.disabled = false;
   }
 });
 
@@ -2560,12 +2402,13 @@ document.querySelectorAll(".segmented button").forEach((button) => {
   });
 });
 
+function openView(view) {
+  document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === view));
+  switchView(view);
+}
+
 document.querySelectorAll(".nav-item").forEach((button) => {
-  button.addEventListener("click", () => {
-    document.querySelectorAll(".nav-item").forEach((item) => item.classList.remove("active"));
-    button.classList.add("active");
-    switchView(button.dataset.view);
-  });
+  button.addEventListener("click", () => openView(button.dataset.view));
 });
 
 searchInput.addEventListener("input", (event) => renderJobs(event.target.value));
@@ -2575,14 +2418,12 @@ loginForm?.addEventListener("submit", async (event) => {
   const data = new FormData(loginForm);
   loginMessage.textContent = "로그인 확인 중입니다.";
   try {
-    const auth = await apiPost("/api/auth/login", {
+    await apiPost("/api/auth/login", {
       username: data.get("username"),
       password: data.get("password")
     });
     loginForm.reset();
-    showApp(auth.username);
-    await refreshData();
-    refreshTimer = setInterval(refreshData, 15000);
+    await startSession(await apiGet("/api/auth/me"));
   } catch (error) {
     loginMessage.textContent = error.message.includes("PAM")
       ? "이 실행 환경에서는 OS 계정 인증을 사용할 수 없습니다. 로그인 노드에서 실행하세요."

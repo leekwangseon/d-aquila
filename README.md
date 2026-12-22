@@ -125,9 +125,10 @@ dist\release\D-aquila-Windows-Setup.exe
 ### 권한 매트릭스 기본 항목
 
 - `dashboard.view`
+- `ops.view`: 로그, 감사 로그, 전력, 관리자, 설정 화면
 - `jobs.view`
-- `jobs.submit`
-- `jobs.cancel`
+- `jobs.submit`: 본인 작업 제출과 제어
+- `jobs.cancel`: 다른 사용자의 작업 제어
 - `jobs.policy.manage`
 - `templates.manage`
 - `approvals.request`
@@ -157,8 +158,8 @@ D-aquila는 DASAN DATA HPC 환경을 위한 독립형 통합 관제 플랫폼입
 - OS 계정 기반 로그인
 - 단독 서버와 Slurm 클러스터 모두 지원
 - CPU, 메모리, 디스크, 디스크 I/O, 네트워크, 업타임 모니터링
-- Slurm 작업 목록, 사용자별 작업 필터링, 상태별 필터링
-- Slurm 작업 제출 및 `scancel` 기반 작업 취소
+- 터미널 없이 쓰는 Slurm 작업 화면: 제출, 상태, 실시간 출력, 취소·보류·재실행, 지난 작업
+- 로그인한 Linux 계정으로 작업 제출과 제어
 - 작업 제출 정책 관리
 - 사용자/그룹별 권한 모델
 - 작업 템플릿과 승인 워크플로우
@@ -181,7 +182,7 @@ D-aquila는 DASAN DATA HPC 환경을 위한 독립형 통합 관제 플랫폼입
 - Backend: Python, FastAPI, Uvicorn
 - Auth: Linux PAM 기반 OS 계정 로그인
 - Monitoring: Prometheus API, node_exporter, DCGM exporter, IPMI exporter
-- Scheduler: Slurm CLI 연동 (`sinfo`, `squeue`, `scontrol`, `sbatch`, `scancel`)
+- Scheduler: Slurm CLI 연동 (`sinfo`, `squeue`, `scontrol`, `sbatch`, `scancel`, `sacct`, `sacctmgr`)
 - Deployment: Docker, Docker Compose, Bash installer
 
 ## 기본 구조
@@ -393,19 +394,58 @@ sudo D_AQUILA_BUNDLED_PROMETHEUS=true bash scripts/install.sh
 
 Prometheus reload가 동작하려면 Prometheus lifecycle API가 활성화되어 있어야 합니다. 외부 Prometheus를 사용할 때는 `--web.enable-lifecycle` 설정을 확인하세요.
 
+## 웹에서 Slurm 작업 하기
+
+일반 사용자는 Linux 계정으로 로그인하면 바로 작업 화면을 봅니다. 터미널에서 하던 일을 여기서 할 수 있습니다.
+
+| 터미널 | D-aquila |
+| --- | --- |
+| `sbatch train.sh` | 작업 제출. 스크립트를 직접 쓰거나, 내 PC 또는 서버에서 엽니다. `#SBATCH` 값은 입력란으로 옮겨집니다. |
+| `squeue --me`, `squeue` | 내 작업, 전체 큐. 대기 중이면 이유를 함께 보여 줍니다. |
+| `scontrol show job` | 작업 이름을 누르면 자원, 노드, 시간, 작업 폴더가 나옵니다. |
+| `tail -f slurm-123.out` | 작업 상세의 출력, 에러 탭. 실행 중에는 자동으로 이어집니다. |
+| `scancel`, `scontrol hold/release/requeue` | 작업 상세의 취소, 보류, 보류 해제, 처음부터 다시 실행 |
+| `sacct` | 지난 작업. 끝난 작업의 출력과 스크립트를 다시 보고, 같은 설정으로 새로 제출합니다. |
+
+작업 배열, 선행 작업, 여러 노드, Slurm 계정, QOS는 제출 화면의 고급 설정에 있습니다. 입력란에 없는 옵션은 스크립트에 `#SBATCH`로 적으면 그대로 적용됩니다.
+
+### 누구의 권한으로 실행되나
+
+제출과 제어는 로그인한 사용자의 Linux 계정으로 실행합니다. 출력 파일과 폴더도 그 계정의 권한으로 읽습니다. 그래서 Slurm의 계정·QOS 한도와 파일 권한이 터미널에서와 똑같이 적용됩니다.
+
+- 본인 작업만 취소하거나 보류할 수 있습니다. 다른 사용자의 작업은 `jobs.cancel` 권한이 있는 admin, operator만 다룰 수 있고 감사 로그에 남습니다.
+- 승인 워크플로우로 제출된 작업은 승인한 사람이 아니라 요청한 사람의 작업이 됩니다.
+- 이 기능에는 D-aquila가 root로 실행되어야 합니다. 기본 Docker 설정이 그렇습니다.
+- 컨테이너가 마운트한 `/etc/passwd`, `/etc/group`에 있는 계정만 사용할 수 있습니다. LDAP, AD 계정은 아직 지원하지 않습니다.
+- `D_AQUILA_AUTH_MODE=disabled`이면서 root로 실행 중이면 제출을 막습니다.
+
+### 켜는 방법
+
+작업 제출은 기본으로 꺼져 있습니다. 관리자가 작업 화면의 `전체 큐`에 있는 `작업 제출 정책 관리`에서 켜거나, 설치할 때 켭니다.
+
+```bash
+sudo D_AQUILA_ENABLE_SUBMIT=true bash scripts/install.sh
+```
+
+사용자 비밀번호가 네트워크를 지나가므로, 사용자에게 열기 전에 HTTPS 리버스 프록시를 앞에 두고 `D_AQUILA_COOKIE_SECURE=true`를 설정하세요.
+
+### 알아둘 점
+
+- 출력은 `/host`로 읽기 전용 마운트된 파일 시스템에서 읽습니다. 홈 폴더를 컨테이너 시작 후에 마운트했다면 컨테이너를 다시 시작하세요.
+- `sacct`를 쓸 수 없는 클러스터에서는 D-aquila에서 제출한 작업만 지난 작업에 나옵니다. 이 기록은 `generated/submissions`에 저장됩니다.
+- 파일 업로드, 웹 터미널, Jupyter는 아직 없습니다. 실행할 코드와 데이터는 클러스터에 미리 있어야 합니다.
+
 ## Slurm 연동
 
 D-aquila는 로그인 노드의 Slurm 명령을 사용합니다.
 
-- `sinfo`
-- `squeue`
-- `scontrol show node`
-- `sbatch`
-- `scancel`
+- `sinfo`, `squeue`, `scontrol`
+- `sbatch`, `scancel`
+- `sacct`, `sacctmgr`: 작업 기록과 계정 목록. 없어도 나머지는 동작합니다.
 
 Docker 컨테이너에 포함된 Slurm client가 호스트의 Slurm controller와 버전 또는 OpenHPC/Rocky 계열 라이브러리 차이로 통신하지 못하는 경우가 있습니다. 예를 들어 컨테이너 안에서 `squeue` 실행 시 `slurm_load_jobs error: Zero Bytes were transmitted or received`가 발생할 수 있습니다.
 
-이를 위해 D-aquila는 기본적으로 컨테이너 Slurm client가 실패하면 호스트에 마운트된 실제 Slurm 명령을 `chroot /host` 방식으로 재시도합니다.
+이를 위해 D-aquila는 기본적으로 컨테이너 Slurm client가 컨트롤러와 통신하지 못하면 호스트에 마운트된 실제 Slurm 명령을 `chroot /host` 방식으로 사용합니다. 작업이 두 번 제출되지 않도록, 통신이 되는 쪽을 먼저 확인한 뒤 `sbatch`는 한 번만 실행합니다.
 
 ```text
 D_AQUILA_HOST_SLURM_FALLBACK=true
@@ -417,7 +457,7 @@ D_AQUILA_HOST_SLURM_FALLBACK=true
 export D_AQUILA_HOST_SLURM_FALLBACK=false
 ```
 
-작업 제출은 정책 설정에서 허용해야 동작합니다. 정책에서는 다음 항목을 제한할 수 있습니다.
+작업 제출은 정책 설정에서 허용해야 동작합니다. 노드와 태스크를 모두 더한 작업 전체의 요청량으로 검사하며, 스크립트의 `#SBATCH`로 요청한 GPU와 CPU도 포함합니다. 이 정책은 D-aquila에서 제출할 때만 적용됩니다. 터미널까지 막으려면 Slurm QOS를 사용하세요. 정책에서는 다음 항목을 제한할 수 있습니다.
 
 - 제출 활성화 여부
 - 허용 파티션
@@ -425,9 +465,7 @@ export D_AQUILA_HOST_SLURM_FALLBACK=false
 - 최대 GPU
 - 최대 메모리 GB
 - 최대 실행 시간 h
-- 사용자 스크립트 허용 여부
-
-작업 취소는 작업 목록의 `취소` 버튼을 통해 `scancel <job_id>`를 실행합니다.
+- 사용자 스크립트 허용 여부. 끄면 일반 사용자는 템플릿으로만 제출할 수 있습니다.
 
 ## 권한 모델
 
@@ -435,9 +473,12 @@ export D_AQUILA_HOST_SLURM_FALLBACK=false
 
 - `admin`: 권한 모델, 정책, Prometheus 설정, 시설 배치, 알림 채널 관리
 - `operator`: 작업 제출/취소, Prometheus target 반영, 승인 처리
-- `viewer`: 조회 중심 접근
+- `viewer`: 조회 중심 접근. 로그와 설정까지 볼 수 있지만 제출은 할 수 없습니다.
+- `user`: 위 목록에 없는 모든 계정. 본인 작업을 제출하고 다루며, 로그·전력·관리자·설정 화면은 보이지 않습니다.
 
 기본 설정은 `root` 또는 `wheel` 그룹을 admin으로 봅니다. 설정은 `generated/d-aquila-config.json`에 저장됩니다.
+
+이전 버전에서는 목록에 없는 계정이 `viewer`였습니다. 권한 매트릭스를 저장해 둔 서버를 업데이트하면 `jobs.submit`은 저장된 값 그대로 유지되므로, 일반 사용자에게 제출을 열려면 `jobs.submit`에 `user`를 추가하세요.
 
 ## 작업 템플릿과 승인 워크플로우
 
@@ -449,7 +490,7 @@ export D_AQUILA_HOST_SLURM_FALLBACK=false
 - admin/operator의 승인 또는 반려
 - 승인 이벤트 감사 로그 기록
 
-현재 승인 기능은 1차 운영 워크플로우입니다. 승인 후 자동 `sbatch` 제출 정책은 운영 정책에 맞춰 확장할 수 있습니다.
+승인이 필요한 템플릿은 일반 사용자가 바로 제출할 수 없습니다. 승인되면 요청한 사용자의 작업 화면에 `제출` 버튼이 나타나고, `승인 후 자동 제출`을 켜 두면 승인과 동시에 제출됩니다.
 
 ## IPMI 전력/흡기 온도
 
@@ -547,6 +588,12 @@ uvicorn backend.d_aquila:app --host 0.0.0.0 --port 8000 --reload
 http://127.0.0.1:8000
 ```
 
+테스트는 Slurm 없이 실행할 수 있습니다.
+
+```bash
+python -m unittest discover tests
+```
+
 ## 운영 주의사항
 
 - 공개 저장소에는 실제 클러스터 노드명, 사용자명, IPMI/BMC 주소, 내부 IP를 커밋하지 마세요.
@@ -557,6 +604,7 @@ http://127.0.0.1:8000
 
 ## 앞으로의 개발 후보
 
+- 파일 업로드와 편집, 웹 터미널, Jupyter
 - LDAP/AD/OIDC 인증 연동
 - 승인 후 자동 제출 정책
 - SMTP/Slack/Teams 알림 채널

@@ -36,6 +36,8 @@ services:
       D_AQUILA_SITE_LATITUDE: ${D_AQUILA_SITE_LATITUDE:-}
       D_AQUILA_SITE_LONGITUDE: ${D_AQUILA_SITE_LONGITUDE:-}
     volumes:
+      # Settings, the audit log and job records. Without this they vanish with the container.
+      - ./generated:/app/generated
       - /:/host:ro
       - /etc/passwd:/etc/passwd:ro
       - /etc/group:/etc/group:ro

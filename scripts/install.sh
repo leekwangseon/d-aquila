@@ -155,21 +155,34 @@ preflight() {
 
 install_files() {
   log "Installing files from $REPO_ROOT to $INSTALL_DIR"
-  mkdir -p "$INSTALL_DIR"
+  mkdir -p "$INSTALL_DIR/generated/prometheus/file_sd"
 
   if command -v rsync >/dev/null 2>&1; then
     rsync -a --delete \
       --exclude .git \
       --exclude .agents \
       --exclude .venv \
+      --exclude /generated \
       "$REPO_ROOT/" "$INSTALL_DIR/"
   else
     (cd "$REPO_ROOT" && tar \
         --exclude .git \
         --exclude .agents \
         --exclude .venv \
+        --exclude ./generated \
         -cf - .) | tar -C "$INSTALL_DIR" -xf -
   fi
+}
+
+# Older versions kept settings inside the container. Bring them along before it is replaced.
+keep_container_settings() {
+  local name
+  for name in d-aquila-config.json audit.log; do
+    if [ ! -f "$INSTALL_DIR/generated/$name" ]; then
+      docker cp "d-aquila:/app/generated/$name" "$INSTALL_DIR/generated/$name" >/dev/null 2>&1 || continue
+      chmod 600 "$INSTALL_DIR/generated/$name"
+    fi
+  done
 }
 
 write_env() {
@@ -209,6 +222,7 @@ main() {
   install_docker
   preflight
   install_files
+  keep_container_settings
   write_env
   setup_exporters
   start_app

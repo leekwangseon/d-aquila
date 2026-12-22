@@ -8,12 +8,12 @@ import platform
 import re
 import secrets
 import subprocess
-import tempfile
 import time
 import urllib.parse
 import urllib.request
 import shutil
 import socket
+import threading
 import urllib.error
 from datetime import date, datetime
 from email.message import EmailMessage
@@ -24,9 +24,11 @@ from typing import Any
 import psutil
 from fastapi import Cookie, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+from backend import slurm_jobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,6 +54,19 @@ SESSION_COOKIE = "d_aquila_session"
 SESSIONS: dict[str, dict[str, Any]] = {}
 RUNTIME_CONFIG: dict[str, Any] = {}
 SITE_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
+APPROVAL_LOCK = threading.Lock()
+# Pages about the servers themselves. People who only run jobs do not need them.
+OPS_PATHS = {
+    "/api/access-model",
+    "/api/admin",
+    "/api/alert-channels",
+    "/api/audit",
+    "/api/discovery",
+    "/api/ipmi",
+    "/api/logs",
+    "/api/prometheus/config",
+    "/api/targets",
+}
 
 
 app = FastAPI(title="D-aquila API", version="0.1.0")
@@ -68,8 +83,11 @@ async def auth_middleware(request: Request, call_next):
     path = request.url.path
     public_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me"}
     if path.startswith("/api/") and path not in public_paths:
-        if not session_user(request.cookies.get(SESSION_COOKIE)):
+        user = session_user(request.cookies.get(SESSION_COOKIE))
+        if not user:
             return JSONResponse({"detail": "Login required"}, status_code=401)
+        if path in OPS_PATHS and not has_permission(user, "ops.view"):
+            return JSONResponse({"detail": "운영 담당자만 볼 수 있습니다."}, status_code=403)
     response = await call_next(request)
     if not path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -84,7 +102,17 @@ class SubmitRequest(BaseModel):
     gpu: int = Field(ge=0, le=16)
     memory: str = Field(min_length=1, max_length=32)
     time: str = Field(min_length=1, max_length=32)
-    script: str = Field(min_length=1, max_length=20000)
+    script: str = Field(min_length=1, max_length=slurm_jobs.MAX_SCRIPT_BYTES)
+    gpu_type: str = Field(default="", max_length=60)
+    nodes: int | None = Field(default=None, ge=1, le=10000)
+    ntasks: int | None = Field(default=None, ge=1, le=1000000)
+    array: str = Field(default="", max_length=200)
+    account: str = Field(default="", max_length=120)
+    qos: str = Field(default="", max_length=120)
+    dependency: str = Field(default="", max_length=400)
+    workdir: str = Field(default="", max_length=1000)
+    output: str = Field(default="", max_length=1000)
+    template_id: str = Field(default="", max_length=80)
 
 
 class LoginRequest(BaseModel):
@@ -93,6 +121,11 @@ class LoginRequest(BaseModel):
 
 
 class JobCancelRequest(BaseModel):
+    reason: str = Field(default="", max_length=240)
+
+
+class JobActionRequest(BaseModel):
+    action: str = Field(min_length=1, max_length=20)
     reason: str = Field(default="", max_length=240)
 
 
@@ -189,13 +222,14 @@ def default_policy() -> dict[str, Any]:
 
 def default_permission_matrix() -> dict[str, list[str]]:
     return {
-        "dashboard.view": ["admin", "operator", "viewer"],
-        "jobs.view": ["admin", "operator", "viewer"],
-        "jobs.submit": ["admin", "operator"],
+        "dashboard.view": ["admin", "operator", "viewer", "user"],
+        "ops.view": ["admin", "operator", "viewer"],
+        "jobs.view": ["admin", "operator", "viewer", "user"],
+        "jobs.submit": ["admin", "operator", "user"],
         "jobs.cancel": ["admin", "operator"],
         "jobs.policy.manage": ["admin"],
         "templates.manage": ["admin", "operator"],
-        "approvals.request": ["admin", "operator", "viewer"],
+        "approvals.request": ["admin", "operator", "viewer", "user"],
         "approvals.decide": ["admin", "operator"],
         "prometheus.manage": ["admin", "operator"],
         "facility.manage": ["admin", "operator"],
@@ -336,8 +370,18 @@ def load_runtime_config() -> dict[str, Any]:
     }
 
 
+def keep_private(path: Path) -> None:
+    # Settings hold mail and webhook secrets, and other people have accounts on this server.
+    path.touch(mode=0o600, exist_ok=True)
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
 def save_runtime_config() -> None:
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)
+    keep_private(CONFIG_PATH)
     CONFIG_PATH.write_text(json.dumps(RUNTIME_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -354,6 +398,7 @@ def audit(action: str, user: str | None = None, detail: dict[str, Any] | None = 
         "status": status,
         "detail": detail or {},
     }
+    keep_private(AUDIT_LOG_PATH)
     with AUDIT_LOG_PATH.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -387,7 +432,7 @@ def user_role(username: str | None) -> str:
         return "viewer"
     if AUTH_MODE == "disabled":
         return "admin"
-    return "viewer"
+    return "user"
 
 
 def require_role(username: str | None, allowed: set[str]) -> None:
@@ -398,7 +443,14 @@ def require_role(username: str | None, allowed: set[str]) -> None:
 
 def permission_matrix() -> dict[str, list[str]]:
     model = RUNTIME_CONFIG.get("access_model") or default_access_model()
-    matrix = {**default_permission_matrix(), **(model.get("permissions") or {})}
+    stored = model.get("permissions") or {}
+    matrix = {**default_permission_matrix(), **stored}
+    if stored and not any("user" in roles for roles in stored.values()):
+        # Saved before the "user" role existed. Such accounts were viewers, so they keep
+        # what viewers may do, and submitting stays as the administrator left it.
+        for key in ("dashboard.view", "jobs.view", "approvals.request"):
+            if "viewer" in matrix[key]:
+                matrix[key] = [*matrix[key], "user"]
     return {
         key: sorted(set(str(role).strip() for role in roles if str(role).strip()))
         for key, roles in matrix.items()
@@ -625,10 +677,12 @@ def me(d_aquila_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)
         "username": username,
         "auth_mode": AUTH_MODE,
         "role": user_role(username),
+        "permissions": [key for key in permission_matrix() if has_permission(username, key)] if username else [],
     }
 
 
-SLURM_COMMANDS = {"sinfo", "squeue", "scontrol", "sbatch", "scancel"}
+# Read-only commands for the monitoring pages. Jobs go through slurm_jobs, as the signed-in user.
+SLURM_COMMANDS = {"sinfo", "squeue", "scontrol"}
 
 
 def hidden_subprocess_kwargs() -> dict[str, Any]:
@@ -1241,73 +1295,95 @@ def log_summary(logs: list[dict[str, Any]], sources: list[dict[str, str]]) -> di
     }
 
 
-def parse_memory_gb(value: str) -> float:
-    text = str(value or "").strip().lower()
-    match = re.match(r"^(\d+(?:\.\d+)?)([kmgtp]?)b?$", text)
-    if not match:
-        return 0.0
-    number = float(match.group(1))
-    unit = match.group(2)
-    factors = {"": 1 / 1024, "k": 1 / (1024 * 1024), "m": 1 / 1024, "g": 1, "t": 1024, "p": 1024 * 1024}
-    return number * factors.get(unit, 1)
-
-
-def parse_time_hours(value: str) -> float:
-    text = str(value or "").strip()
-    days = 0
-    if "-" in text:
-        day_text, text = text.split("-", 1)
-        if day_text.isdigit():
-            days = int(day_text)
-    parts = [int(part) for part in text.split(":") if part.isdigit()]
-    if len(parts) == 3:
-        hours, minutes, seconds = parts
-    elif len(parts) == 2:
-        hours, minutes, seconds = 0, parts[0], parts[1]
-    elif len(parts) == 1:
-        hours, minutes, seconds = 0, parts[0], 0
-    else:
-        hours, minutes, seconds = 0, 0, 0
-    return days * 24 + hours + minutes / 60 + seconds / 3600
-
-
-def enforce_submit_policy(request: SubmitRequest) -> None:
+def enforce_submit_policy(request: SubmitRequest, total: dict[str, float]) -> None:
+    """Compare what the whole job asks for, over all nodes and tasks, with the policy."""
     policy = RUNTIME_CONFIG.get("job_policy") or default_policy()
     if not policy.get("enabled", ENABLE_SUBMIT):
-        raise HTTPException(
-            status_code=403,
-            detail="Job submission is disabled in D-aquila policy.",
-        )
+        raise HTTPException(status_code=403, detail="관리자가 작업 제출을 꺼 두었습니다.")
     allowed = [item.strip() for item in policy.get("allowed_partitions", []) if item.strip()]
-    if allowed and request.partition not in allowed:
-        raise HTTPException(status_code=403, detail=f"Partition '{request.partition}' is not allowed by policy.")
-    if request.cpu > int(policy.get("max_cpu", 64)):
-        raise HTTPException(status_code=403, detail=f"CPU request exceeds policy limit: {policy.get('max_cpu')}")
-    if request.gpu > int(policy.get("max_gpu", 8)):
-        raise HTTPException(status_code=403, detail=f"GPU request exceeds policy limit: {policy.get('max_gpu')}")
-    if parse_memory_gb(request.memory) > float(policy.get("max_memory_gb", 256)):
-        raise HTTPException(status_code=403, detail=f"Memory request exceeds policy limit: {policy.get('max_memory_gb')}G")
-    if parse_time_hours(request.time) > float(policy.get("max_time_hours", 24)):
-        raise HTTPException(status_code=403, detail=f"Time request exceeds policy limit: {policy.get('max_time_hours')}h")
+    blocked = [name for name in request.partition.split(",") if allowed and name not in allowed]
+    if blocked:
+        raise HTTPException(status_code=403, detail=f"'{blocked[0]}' 파티션은 제출이 허용되지 않았습니다. 허용: {', '.join(allowed)}")
+    limits = [
+        ("cpu", "max_cpu", 64, "CPU", "개"),
+        ("gpu", "max_gpu", 8, "GPU", "개"),
+        ("memory_gb", "max_memory_gb", 256, "메모리", "GB"),
+        ("hours", "max_time_hours", 24, "제한 시간", "시간"),
+    ]
+    for key, setting, default, label, unit in limits:
+        limit = float(policy.get(setting, default))
+        if total[key] > limit:
+            raise HTTPException(
+                status_code=403,
+                detail=f"{label} 한도를 넘었습니다. 작업 하나에 최대 {limit:g}{unit}, 지금 요청은 {total[key]:g}{unit}입니다.",
+            )
 
 
-def run_sbatch_request(request: SubmitRequest, user: str | None, audit_action: str = "job.submit") -> dict[str, Any]:
-    enforce_submit_policy(request)
-    with tempfile.NamedTemporaryFile("w", suffix=".sbatch", prefix="d-aquila-", delete=False) as handle:
-        handle.write(request.script)
-        script_path = handle.name
+def apply_template_rules(request: SubmitRequest, user: str | None) -> SubmitRequest:
+    """Apply the rules that hold when a job is submitted without an approval."""
+    if has_permission(user, "templates.manage"):
+        return request
+    policy = RUNTIME_CONFIG.get("job_policy") or default_policy()
+    template = next((item for item in RUNTIME_CONFIG.get("job_templates", []) if item.get("id") == request.template_id), None)
+    if template and template.get("requires_approval"):
+        raise HTTPException(status_code=403, detail="승인이 필요한 템플릿입니다. 승인 요청을 보내 주세요.")
+    if policy.get("allow_custom_script", True):
+        return request
+    if not template:
+        raise HTTPException(status_code=403, detail="직접 작성한 스크립트는 제출할 수 없습니다. 템플릿을 골라 주세요.")
+    return request.model_copy(update={"script": template.get("script") or ""})
+
+
+def slurm_account(user: str | None) -> slurm_jobs.Account:
+    """Return the Linux account that this person's Slurm commands run as."""
+    if IS_WINDOWS:
+        raise HTTPException(status_code=404, detail="Slurm is not used in D-aquila Windows Edition.")
+    if AUTH_MODE != "disabled":
+        return slurm_jobs.lookup_account(str(user))
+    account = slurm_jobs.process_account()
+    if account.uid == 0:
+        raise HTTPException(status_code=403, detail="로그인 인증이 꺼져 있어 누구의 작업인지 알 수 없습니다. 인증을 켜야 사용할 수 있습니다.")
+    return account
+
+
+def slurm_viewer(user: str | None) -> slurm_jobs.Account | None:
+    """Return the account to read the queue with. Operators, and servers that cannot switch, use the server account."""
+    if AUTH_MODE == "disabled" or has_permission(user, "jobs.cancel"):
+        return None
+    account = slurm_jobs.lookup_account(str(user))
+    return account if slurm_jobs.can_run_as(account) else None
+
+
+def run_sbatch_request(request: SubmitRequest, user: str | None, audit_action: str = "job.submit", approved_by: str | None = None) -> dict[str, Any]:
+    """Submit as `user`. The job belongs to that Linux account, just like one submitted in a terminal."""
+    account = slurm_account(user)
+    fields = request.model_dump()
+    plan = slurm_jobs.plan_submission(fields)
+    enforce_submit_policy(request, plan["total"])
+    detail = {"name": request.name, "partition": request.partition, **plan["total"]}
+    if approved_by:
+        detail["approved_by"] = approved_by
     try:
-        output = run_command(["sbatch", script_path])
-    finally:
-        try:
-            os.unlink(script_path)
-        except OSError:
-            pass
-    match = re.search(r"Submitted batch job (\S+)", output)
-    result = {"submitted": True, "job_id": match.group(1) if match else None, "output": output.strip()}
-    audit(audit_action, user, {"name": request.name, "partition": request.partition, "cpu": request.cpu, "gpu": request.gpu, "job_id": result["job_id"]}, "ok")
-    notify_event("job.submit", {"user": user, "name": request.name, "partition": request.partition, "job_id": result["job_id"]})
+        result = slurm_jobs.submit(account, plan, fields)
+    except HTTPException as exc:
+        audit(audit_action, account.name, {**detail, "error": exc.detail}, "error")
+        raise
+    audit(audit_action, account.name, {**detail, "job_id": result["job_id"]}, "ok")
+    notify_event("job.submit", {"user": account.name, "name": request.name, "partition": request.partition, "job_id": result["job_id"]})
     return result
+
+
+def submit_approved(approval: dict[str, Any]) -> None:
+    """Submit an approved request for the person who asked, not for the person who approved it."""
+    template = next((item for item in RUNTIME_CONFIG.get("job_templates", []) if item.get("id") == approval.get("template_id")), None)
+    if not template:
+        raise HTTPException(status_code=404, detail="승인된 템플릿이 삭제되어 제출할 수 없습니다.")
+    request = submit_request_from_template(template, approval.get("parameters") or {})
+    result = run_sbatch_request(request, approval.get("requester"), "approval.submit", approved_by=approval.get("reviewer"))
+    approval["status"] = "submitted"
+    approval["job_id"] = result["job_id"]
+    approval["submitted_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    approval.pop("auto_submit_error", None)
 
 
 def submit_request_from_template(template: dict[str, Any], parameters: dict[str, Any] | None = None) -> SubmitRequest:
@@ -1316,12 +1392,18 @@ def submit_request_from_template(template: dict[str, Any], parameters: dict[str,
         "name": params.get("name") or template.get("name") or template.get("id") or "d-aquila-job",
         "partition": params.get("partition") or template.get("partition") or "batch",
         "cpu": int(params.get("cpu") or template.get("cpu") or 1),
-        "gpu": int(params.get("gpu") or template.get("gpu") or 0),
+        "gpu": int(params["gpu"] if params.get("gpu") is not None else template.get("gpu") or 0),
         "memory": str(params.get("memory") or template.get("memory") or "1G"),
         "time": str(params.get("time") or template.get("time") or "01:00:00"),
         "script": str(params.get("script") or template.get("script") or "#!/bin/bash\nhostname\n"),
     }
-    return SubmitRequest(**payload)
+    for key in ("gpu_type", "nodes", "ntasks", "array", "account", "qos", "dependency", "workdir", "output"):
+        if params.get(key):
+            payload[key] = params[key]
+    try:
+        return SubmitRequest(**payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="요청한 작업 값이 올바르지 않습니다.") from exc
 
 
 def parse_target_lines(items: list[str]) -> list[str]:
@@ -1814,45 +1896,105 @@ def partitions() -> dict[str, Any]:
 
 
 @app.get("/api/jobs")
-def jobs(user: str | None = None, state: str | None = None) -> dict[str, Any]:
+def jobs(user: str | None = None, state: str | None = None, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     if IS_WINDOWS:
         return {"jobs": [], "edition": "windows", "message": "Slurm is not used in D-aquila Windows Edition."}
-    fmt = "%i|%j|%t|%u|%g|%P|%q|%D|%R|%c|%b|%l|%L|%Q"
-    output = run_command(["squeue", "-h", "-o", fmt])
+    viewer = session_user(username)
+    require_permission(viewer, "jobs.view")
+    own_name = slurm_jobs.process_account().name if AUTH_MODE == "disabled" else viewer
     rows = []
-    state_map = {"R": "running", "PD": "pending", "CG": "completing", "CD": "completed", "F": "failed"}
-    for line in output.splitlines():
-        parts = line.split("|")
-        if len(parts) < 14:
-            continue
-        tres = parts[10] if parts[10] != "N/A" else ""
-        cpu = parts[9]
-        resource = f"{cpu} CPU"
-        if tres:
-            resource = f"{tres} / {resource}"
-        row = {
-            "id": parts[0].strip(),
-            "name": parts[1].strip(),
-            "status": state_map.get(parts[2].strip(), parts[2].strip()),
-            "user": parts[3].strip(),
-            "group": parts[4].strip(),
-            "partition": parts[5].strip(),
-            "qos": parts[6].strip(),
-            "nodes": parts[7].strip(),
-            "reason": parts[8].strip().strip("()"),
-            "min_cpus": cpu.strip(),
-            "tres": tres.strip(),
-            "resource": resource,
-            "limit": parts[11].strip(),
-            "time": parts[12].strip(),
-            "priority": parts[13].strip(),
-        }
+    for row in slurm_jobs.queue(slurm_viewer(viewer)):
         if user and row["user"] != user:
             continue
         if state and row["status"] != state:
             continue
-        rows.append(row)
+        rows.append({**row, "mine": row["user"] == own_name})
     return {"jobs": rows}
+
+
+@app.get("/api/jobs/history")
+def job_history(days: int = 7, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "jobs.view")
+    return slurm_jobs.history(slurm_account(user), max(1, min(days, 365)))
+
+
+@app.get("/api/submit-options")
+def submit_options(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Return everything the submit form needs, including why submitting is not possible."""
+    user = session_user(username)
+    account = slurm_account(user)
+    policy = RUNTIME_CONFIG.get("job_policy") or default_policy()
+    blocked = ""
+    if not policy.get("enabled", ENABLE_SUBMIT):
+        blocked = "관리자가 작업 제출을 꺼 두었습니다. 작업 화면의 제출 정책에서 켤 수 있습니다."
+    elif not has_permission(user, "jobs.submit"):
+        blocked = "이 계정에는 작업 제출 권한이 없습니다. 관리자에게 요청하세요."
+    elif not slurm_jobs.can_run_as(account):
+        blocked = f"D-aquila가 root 권한으로 실행되지 않아 '{account.name}' 계정으로 제출할 수 없습니다."
+    allowed = [item.strip() for item in policy.get("allowed_partitions", []) if item.strip()]
+    partitions_found = slurm_jobs.partition_choices(slurm_viewer(user))
+    return {
+        "username": account.name,
+        "home": account.home,
+        "blocked": blocked,
+        "custom_script": bool(policy.get("allow_custom_script", True)) or has_permission(user, "templates.manage"),
+        "needs_approval": not has_permission(user, "templates.manage"),
+        "limits": {key: policy.get(key) for key in ("max_cpu", "max_gpu", "max_memory_gb", "max_time_hours")},
+        "partitions": [row for row in partitions_found if not allowed or row["name"] in allowed],
+        "templates": RUNTIME_CONFIG.get("job_templates") or default_templates(),
+        **slurm_jobs.association_choices(account),
+    }
+
+
+@app.get("/api/files")
+def browse_files(path: str = "", username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    return slurm_jobs.list_folder(file_account(session_user(username)), path)
+
+
+@app.get("/api/files/script")
+def open_script_file(path: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    return slurm_jobs.read_script_file(file_account(session_user(username)), path)
+
+
+def file_account(user: str | None) -> slurm_jobs.Account:
+    require_permission(user, "jobs.submit")
+    account = slurm_account(user)
+    if account.uid == 0:
+        # As root, "whatever this user may read" would be the whole server.
+        raise HTTPException(status_code=403, detail="root 계정으로는 파일을 열 수 없습니다. 일반 계정으로 로그인하세요.")
+    return account
+
+
+@app.get("/api/jobs/{job_id}")
+def job_detail(job_id: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "jobs.view")
+    account = slurm_account(user)
+    job = slurm_jobs.find_job(job_id, account)
+    mine = job["user"] == account.name
+    allowed = has_permission(user, "jobs.submit") if mine else has_permission(user, "jobs.cancel")
+    return {"job": {**job, "mine": mine}, "actions": slurm_jobs.job_actions(job) if allowed else []}
+
+
+@app.get("/api/jobs/{job_id}/output")
+def job_output(job_id: str, stream: str = "stdout", offset: int = -1, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "jobs.view")
+    if stream not in {"stdout", "stderr"}:
+        raise HTTPException(status_code=400, detail="stream must be stdout or stderr")
+    account = slurm_account(user)
+    job = slurm_jobs.find_job(job_id, account)
+    if account.uid == 0 and job["user"] != account.name:
+        raise HTTPException(status_code=403, detail="root 계정으로는 다른 사용자의 출력을 열 수 없습니다.")
+    return {"status": job["status"], **slurm_jobs.read_output(job, stream, account, offset)}
+
+
+@app.get("/api/jobs/{job_id}/script")
+def job_script(job_id: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "jobs.view")
+    return slurm_jobs.job_script(job_id, slurm_account(user))
 
 
 @app.get("/api/nodes")
@@ -1931,19 +2073,36 @@ def nodes() -> dict[str, Any]:
 def submit_job(request: SubmitRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
     require_permission(user, "jobs.submit")
-    return run_sbatch_request(request, user)
+    return run_sbatch_request(apply_template_rules(request, user), user)
+
+
+def control_job(job_id: str, action: str, reason: str, user: str | None) -> dict[str, Any]:
+    """Control one's own job as oneself. Only operators may control the jobs of others."""
+    account = slurm_account(user)
+    owner = slurm_jobs.job_owner(job_id)
+    detail = {"job_id": job_id, "owner": owner, "reason": reason}
+    if owner == account.name:
+        require_permission(user, "jobs.submit")
+        runner: slurm_jobs.Account | None = account
+    elif has_permission(user, "jobs.cancel"):
+        runner = None
+    else:
+        audit(f"job.{action}", user, detail, "denied")
+        raise HTTPException(status_code=403, detail=f"{owner} 사용자의 작업입니다. 본인 작업만 다룰 수 있습니다.")
+    slurm_jobs.control(job_id, action, runner)
+    audit(f"job.{action}", user, detail, "ok")
+    notify_event(f"job.{action}", {"user": user, **detail})
+    return {"ok": True, "job_id": job_id, "action": action}
+
+
+@app.post("/api/jobs/{job_id}/action")
+def job_action(job_id: str, request: JobActionRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    return control_job(job_id, request.action, request.reason, session_user(username))
 
 
 @app.post("/api/jobs/{job_id}/cancel")
 def cancel_job(job_id: str, request: JobCancelRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
-    user = session_user(username)
-    require_permission(user, "jobs.cancel")
-    if not re.match(r"^[A-Za-z0-9_.-]+$", job_id):
-        raise HTTPException(status_code=400, detail="Invalid job id")
-    output = run_command(["scancel", job_id])
-    audit("job.cancel", user, {"job_id": job_id, "reason": request.reason}, "ok")
-    notify_event("job.cancel", {"user": user, "job_id": job_id, "reason": request.reason})
-    return {"cancelled": True, "job_id": job_id, "output": output.strip()}
+    return {"cancelled": True, **control_job(job_id, "cancel", request.reason, session_user(username))}
 
 
 @app.get("/api/job-policy")
@@ -2054,8 +2213,12 @@ def save_job_template(request: JobTemplateRequest, username: str = Cookie(defaul
 
 
 @app.get("/api/approvals")
-def get_approvals() -> dict[str, Any]:
-    return {"approvals": RUNTIME_CONFIG.get("approvals") or []}
+def get_approvals(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    rows = RUNTIME_CONFIG.get("approvals") or []
+    if not has_permission(user, "ops.view"):
+        rows = [item for item in rows if item.get("requester") == user]
+    return {"approvals": rows}
 
 
 @app.post("/api/approvals")
@@ -2091,29 +2254,37 @@ def decide_approval(approval_id: str, request: ApprovalDecisionRequest, username
     approval = next((item for item in approvals if item.get("id") == approval_id), None)
     if not approval:
         raise HTTPException(status_code=404, detail="Approval not found")
-    if approval.get("status") != "pending":
-        raise HTTPException(status_code=409, detail="Approval is already decided")
-    approval["status"] = "approved" if request.action == "approve" else "rejected"
-    approval["reviewer"] = user
-    approval["comment"] = request.comment
-    approval["decided_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
-    if request.action == "approve" and (RUNTIME_CONFIG.get("job_policy") or default_policy()).get("auto_submit_approved"):
-        template = next((item for item in RUNTIME_CONFIG.get("job_templates", []) if item.get("id") == approval.get("template_id")), None)
-        if template:
+    with APPROVAL_LOCK:
+        if approval.get("status") != "pending":
+            raise HTTPException(status_code=409, detail="Approval is already decided")
+        approval["status"] = "approved" if request.action == "approve" else "rejected"
+        approval["reviewer"] = user
+        approval["comment"] = request.comment
+        approval["decided_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        if request.action == "approve" and (RUNTIME_CONFIG.get("job_policy") or default_policy()).get("auto_submit_approved"):
             try:
-                submit_request = submit_request_from_template(template, approval.get("parameters") or {})
-                submit_result = run_sbatch_request(submit_request, user, "approval.auto_submit")
-                approval["status"] = "submitted"
-                approval["job_id"] = submit_result.get("job_id")
-                approval["submit_output"] = submit_result.get("output")
-                approval["submitted_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
-                notify_event("approval.auto_submit", {**approval, "job_id": submit_result.get("job_id")})
-            except Exception as exc:
-                approval["auto_submit_error"] = str(exc)
-                audit("approval.auto_submit", user, {"approval_id": approval_id, "error": str(exc)}, "error")
-    save_runtime_config()
+                submit_approved(approval)
+                notify_event("approval.auto_submit", approval)
+            except HTTPException as exc:
+                # Still approved, so the requester can submit it after fixing the cause.
+                approval["auto_submit_error"] = str(exc.detail)
+        save_runtime_config()
     audit("approval.decision", user, {"approval_id": approval_id, "action": request.action}, "ok")
     notify_event("approval.decision", approval)
+    return {"approval": approval}
+
+
+@app.post("/api/approvals/{approval_id}/submit")
+def submit_approval(approval_id: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    approval = next((item for item in RUNTIME_CONFIG.get("approvals") or [] if item.get("id") == approval_id), None)
+    if not approval or approval.get("requester") != user:
+        raise HTTPException(status_code=404, detail="승인 요청을 찾을 수 없습니다.")
+    with APPROVAL_LOCK:
+        if approval.get("status") != "approved":
+            raise HTTPException(status_code=409, detail="승인된 요청만 제출할 수 있습니다.")
+        submit_approved(approval)
+        save_runtime_config()
     return {"approval": approval}
 
 
@@ -2134,8 +2305,12 @@ def set_facility_layout(request: FacilityLayoutRequest, username: str = Cookie(d
 
 
 @app.get("/api/alert-channels")
-def get_alert_channels() -> dict[str, Any]:
-    return {"alert_channels": RUNTIME_CONFIG.get("alert_channels") or {}}
+def get_alert_channels(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    channels = dict(RUNTIME_CONFIG.get("alert_channels") or {})
+    if not has_permission(session_user(username), "alerts.manage"):
+        for key in ("webhook_url", "slack_webhook_url", "teams_webhook_url", "smtp_username", "smtp_password"):
+            channels[key] = ""
+    return {"alert_channels": channels}
 
 
 @app.post("/api/alert-channels")
@@ -2279,4 +2454,21 @@ def set_admin_console(request: AdminLifecycleRequest, username: str = Cookie(def
     return admin_console(username)
 
 
-app.mount("/", StaticFiles(directory=ROOT, html=True), name="static")
+PAGE_FILES = {"index.html", "app.js", "jobs.js", "hardware3d.js", "styles.css"}
+
+
+@app.get("/", include_in_schema=False)
+def index_page() -> FileResponse:
+    return FileResponse(ROOT / "index.html")
+
+
+@app.get("/{name}", include_in_schema=False)
+def page_file(name: str) -> FileResponse:
+    # Everything else in the project folder stays private: settings, logs, job records.
+    if name not in PAGE_FILES:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(ROOT / name)
+
+
+for folder in ("assets", "vendor"):
+    app.mount(f"/{folder}", StaticFiles(directory=ROOT / folder, check_dir=False), name=folder)

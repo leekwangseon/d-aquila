@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20260624-platform1" />
+    <link rel="stylesheet" href="./styles.css?v=20261222-slurm1" />
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
@@ -43,15 +43,15 @@
             <span class="icon">O</span>
             <span>개요</span>
           </button>
-          <button class="nav-item" type="button" data-view="resources">
+          <button class="nav-item" type="button" data-view="resources" data-permission="ops.view">
             <span class="icon">R</span>
             <span>리소스</span>
           </button>
-          <button class="nav-item" type="button" data-view="graphs">
+          <button class="nav-item" type="button" data-view="graphs" data-permission="ops.view">
             <span class="icon">G</span>
             <span>그래프</span>
           </button>
-          <button class="nav-item" type="button" data-view="hardware">
+          <button class="nav-item" type="button" data-view="hardware" data-permission="ops.view">
             <span class="icon">H</span>
             <span>하드웨어</span>
           </button>
@@ -63,19 +63,19 @@
             <span class="icon">N</span>
             <span>노드</span>
           </button>
-          <button class="nav-item" type="button" data-view="power">
+          <button class="nav-item" type="button" data-view="power" data-permission="ops.view">
             <span class="icon">P</span>
             <span>전력/온도</span>
           </button>
-          <button class="nav-item" type="button" data-view="logs">
+          <button class="nav-item" type="button" data-view="logs" data-permission="ops.view">
             <span class="icon">L</span>
             <span>로그</span>
           </button>
-          <button class="nav-item" type="button" data-view="admin">
+          <button class="nav-item" type="button" data-view="admin" data-permission="ops.view">
             <span class="icon">A</span>
             <span>관리자</span>
           </button>
-          <button class="nav-item" type="button" data-view="settings">
+          <button class="nav-item" type="button" data-view="settings" data-permission="ops.view">
             <span class="icon">S</span>
             <span>설정</span>
           </button>
@@ -105,6 +105,7 @@
               <span>+</span>
               작업 제출
             </button>
+            <span class="user-badge" id="userBadge"></span>
             <button class="ghost-action" id="logoutButton" type="button">로그아웃</button>
           </div>
         </header>
@@ -524,6 +525,60 @@
         </section>
 
         <section class="view" data-view-panel="jobs">
+          <div class="tab-row" role="tablist" aria-label="작업 보기">
+            <button type="button" role="tab" class="active" aria-selected="true" data-job-tab="mine">내 작업</button>
+            <button type="button" role="tab" aria-selected="false" data-job-tab="queue">전체 큐</button>
+          </div>
+
+          <div data-job-panel="mine">
+            <div class="ops-list my-approvals" id="myApprovals" hidden></div>
+            <section class="panel">
+              <div class="panel-header compact">
+                <div>
+                  <h2>진행 중인 작업</h2>
+                  <p id="myJobSummary">불러오는 중</p>
+                </div>
+                <div class="job-toolbar">
+                  <button class="ghost-action" type="button" data-refresh-jobs>새로고침</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>작업</th><th>상태</th><th>파티션</th><th>자원</th><th>경과 / 제한</th><th>제출</th></tr>
+                  </thead>
+                  <tbody id="myJobTable"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-header compact">
+                <div>
+                  <h2>지난 작업</h2>
+                  <p id="pastJobNote">끝난 작업의 출력과 스크립트를 다시 볼 수 있습니다.</p>
+                </div>
+                <div class="job-toolbar">
+                  <select id="pastJobDays" aria-label="지난 작업 기간">
+                    <option value="1">오늘과 어제</option>
+                    <option value="7" selected>최근 7일</option>
+                    <option value="30">최근 30일</option>
+                    <option value="180">최근 6개월</option>
+                  </select>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>작업</th><th>결과</th><th>파티션</th><th>자원</th><th>실행 시간</th><th>종료</th></tr>
+                  </thead>
+                  <tbody id="pastJobTable"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <div data-job-panel="queue" hidden>
           <section class="status-grid job-status-grid">
             <article class="metric">
               <span class="metric-label">전체 작업</span>
@@ -596,25 +651,24 @@
                 </select>
                 <select id="jobStateFilter" aria-label="작업 상태 필터">
                   <option value="all">모든 상태</option>
-                  <option value="running">RUNNING</option>
-                  <option value="pending">PENDING</option>
-                  <option value="completing">COMPLETING</option>
-                  <option value="failed">FAILED</option>
+                  <option value="running">실행 중</option>
+                  <option value="pending">대기 중</option>
+                  <option value="completing">마무리 중</option>
                 </select>
-                <button class="ghost-action" id="refreshJobs" type="button">새로고침</button>
+                <button class="ghost-action" type="button" data-refresh-jobs>새로고침</button>
               </div>
             </div>
             <div class="table-wrap">
               <table>
                 <thead>
                   <tr>
-                    <th>Job ID</th>
+                    <th>작업</th>
                     <th>사용자</th>
-                    <th>파티션</th>
                     <th>상태</th>
+                    <th>파티션</th>
                     <th>자원</th>
-                    <th>남은 시간</th>
-                    <th>제어</th>
+                    <th>경과 / 제한</th>
+                    <th>제출</th>
                   </tr>
                 </thead>
                 <tbody id="jobTable"></tbody>
@@ -622,11 +676,11 @@
             </div>
           </section>
 
-          <section class="panel job-policy-panel">
+          <section class="panel job-policy-panel" data-permission="jobs.policy.manage">
             <div class="panel-header compact">
               <div>
                 <h2>작업 제출 정책 관리</h2>
-                <p>Slurm 제출 전에 D-aquila가 허용 파티션과 최대 자원 요청량을 검증합니다.</p>
+                <p>작업 하나가 요청할 수 있는 파티션과 최대 자원입니다. 노드와 태스크를 모두 더한 값으로 검사합니다.</p>
               </div>
               <span class="badge soft" id="policyStatusBadge">Policy</span>
             </div>
@@ -642,6 +696,7 @@
               <button class="primary-action" type="submit">정책 저장</button>
             </form>
           </section>
+          </div>
         </section>
 
         <section class="view" data-view-panel="nodes">
@@ -1162,7 +1217,7 @@
               <div class="panel-header compact">
                 <div>
                   <h2>사용자/그룹별 권한 모델</h2>
-                  <p>OS 계정과 그룹 기준으로 admin, operator, viewer 권한을 나눕니다.</p>
+                  <p>OS 계정과 그룹 기준으로 admin, operator, viewer를 나눕니다. 여기에 없는 계정은 user이며 본인 작업만 다룹니다.</p>
                 </div>
                 <span class="badge soft" id="currentRoleBadge">Role</span>
               </div>
@@ -1278,53 +1333,125 @@
       </main>
     </div>
 
-    <dialog class="submit-dialog" id="submitDialog">
-      <form method="dialog" class="submit-form" id="jobForm">
+    <dialog class="submit-dialog" id="submitDialog" aria-labelledby="submitTitle">
+      <form class="submit-form" id="jobForm">
         <div class="dialog-header">
+          <h2 id="submitTitle">작업 제출</h2>
+          <button class="icon-button" type="button" data-close-dialog aria-label="닫기">×</button>
+        </div>
+
+        <div class="submit-columns">
           <div>
-            <p class="eyebrow">Slurm submission</p>
-            <h2>작업 제출</h2>
+            <div class="form-grid">
+              <label class="form-wide">템플릿<select name="template_id"><option value="">직접 작성</option></select></label>
+              <label class="form-wide">작업 이름<input name="name" value="my-job" maxlength="120" required /></label>
+              <label class="form-wide">
+                파티션
+                <select name="partition" required></select>
+                <small id="partitionHelp"></small>
+              </label>
+              <label>CPU 코어<input name="cpu" type="number" min="1" max="1024" value="1" required /></label>
+              <label>GPU 개수<input name="gpu" type="number" min="0" max="16" value="0" /></label>
+              <label id="gpuTypeField" hidden>GPU 종류<select name="gpu_type"><option value="">아무 GPU</option></select></label>
+              <label>메모리 (노드당)<input name="memory" value="4G" placeholder="16G" required /></label>
+              <label>제한 시간<input name="time" value="01:00:00" placeholder="02:00:00" required /></label>
+              <div class="form-wide field">
+                <label for="workdirInput">작업 폴더</label>
+                <div class="input-row">
+                  <input id="workdirInput" name="workdir" maxlength="1000" />
+                  <button class="ghost-action" type="button" id="browseWorkdir">찾기</button>
+                </div>
+                <small>비워 두면 홈 폴더에서 실행됩니다.</small>
+              </div>
+            </div>
+
+            <details class="advanced-fields" id="advancedFields">
+              <summary>고급 설정</summary>
+              <div class="form-grid">
+                <label>노드 수<input name="nodes" type="number" min="1" placeholder="1" /></label>
+                <label>태스크 수<input name="ntasks" type="number" min="1" placeholder="1" /></label>
+                <label>작업 배열<input name="array" placeholder="0-9%2" /></label>
+                <label>선행 작업<input name="dependency" placeholder="afterok:12345" /></label>
+                <label>Slurm 계정<input name="account" list="accountChoices" placeholder="기본값" /></label>
+                <label>QOS<input name="qos" list="qosChoices" placeholder="기본값" /></label>
+                <label class="form-wide">출력 파일<input name="output" placeholder="slurm-%j.out" /></label>
+              </div>
+              <datalist id="accountChoices"></datalist>
+              <datalist id="qosChoices"></datalist>
+            </details>
           </div>
-          <button class="icon-button" value="cancel" type="button" id="closeSubmit" title="닫기">x</button>
-        </div>
 
-        <div class="form-grid">
-          <label>작업 이름<input name="name" value="example-job" required /></label>
-          <label>
-            파티션
-            <select name="partition">
-              <option>cpu</option>
-              <option>gpu</option>
-              <option>batch</option>
-            </select>
-          </label>
-          <label>CPU 코어<input name="cpu" type="number" min="1" max="1024" value="1" /></label>
-          <label>GPU 개수<input name="gpu" type="number" min="0" max="16" value="0" /></label>
-          <label>메모리<input name="memory" value="1G" /></label>
-          <label>제한 시간<input name="time" value="00:10:00" /></label>
-        </div>
-
-        <label class="script-field">
-          Slurm 스크립트
-          <textarea name="script" rows="9">#!/bin/bash
-#SBATCH --job-name=example-job
-#SBATCH --partition=cpu
-#SBATCH --cpus-per-task=1
-#SBATCH --mem=1G
-#SBATCH --time=00:10:00
+          <div class="script-column">
+            <label class="script-field">
+              실행할 스크립트
+              <textarea name="script" rows="18" spellcheck="false" required>#!/bin/bash -l
 
 hostname
 date</textarea>
-        </label>
+            </label>
+            <div class="script-tools" id="scriptTools">
+              <label class="ghost-action file-button">내 PC에서 열기<input type="file" id="openLocalScript" accept=".sh,.sbatch,.slurm,.txt,.bash" /></label>
+              <button class="ghost-action" type="button" id="openServerScript">서버에서 열기</button>
+            </div>
+            <p class="form-note" id="scriptNote" role="status"></p>
+          </div>
+        </div>
 
-        <div class="dialog-actions">
-          <button class="ghost-action" type="button" id="previewScript">스크립트 갱신</button>
-          <button class="primary-action" value="submit" type="submit">제출</button>
+        <div class="submit-footer">
+          <p class="form-note" id="submitNotice" role="status"></p>
+          <p class="form-error" id="submitError" role="alert"></p>
+          <div class="dialog-actions">
+            <button class="ghost-action" type="button" data-close-dialog>닫기</button>
+            <button class="primary-action" type="submit" id="submitJob">제출</button>
+          </div>
         </div>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20260624-platform1"></script>
-    <script src="./app.js?v=20260624-platform1"></script>
+    <dialog class="submit-dialog job-dialog" id="jobDialog" aria-labelledby="jobDialogTitle">
+      <div class="submit-form">
+        <div class="dialog-header">
+          <div>
+            <h2 id="jobDialogTitle"></h2>
+            <p id="jobDialogId"></p>
+          </div>
+          <button class="icon-button" type="button" data-close-dialog aria-label="닫기">×</button>
+        </div>
+        <div class="job-headline">
+          <div class="job-state" id="jobDialogState"></div>
+          <div class="job-actions" id="jobDialogActions"></div>
+        </div>
+        <p class="form-error" id="jobDialogError" role="alert"></p>
+        <dl class="job-facts" id="jobDialogFacts"></dl>
+        <div class="job-tasks" id="jobDialogTasks"></div>
+        <div class="tab-row" role="tablist" aria-label="작업 내용">
+          <button type="button" role="tab" data-output-tab="stdout">출력</button>
+          <button type="button" role="tab" data-output-tab="stderr">에러</button>
+          <button type="button" role="tab" data-output-tab="script">스크립트</button>
+        </div>
+        <p class="form-note output-path" id="jobOutputPath"></p>
+        <pre class="job-output" id="jobOutput" tabindex="0"></pre>
+      </div>
+    </dialog>
+
+    <dialog class="submit-dialog picker-dialog" id="pickerDialog" aria-labelledby="pickerTitle">
+      <div class="submit-form">
+        <div class="dialog-header">
+          <h2 id="pickerTitle"></h2>
+          <button class="icon-button" type="button" data-close-dialog aria-label="닫기">×</button>
+        </div>
+        <p class="form-note output-path" id="pickerPath"></p>
+        <p class="form-error" id="pickerError" role="alert"></p>
+        <div class="picker-list" id="pickerList"></div>
+        <div class="dialog-actions">
+          <button class="ghost-action" type="button" data-close-dialog>닫기</button>
+          <button class="primary-action" type="button" id="pickerChoose">이 폴더 선택</button>
+        </div>
+      </div>
+    </dialog>
+
+    <script type="module" src="./hardware3d.js?v=20261222-slurm1"></script>
+    <script src="./jobs.js?v=20261222-slurm1"></script>
+    <script src="./app.js?v=20261222-slurm1"></script>
   </body>
 </html>

@@ -20,6 +20,7 @@ Write-Host "[D-aquila Windows] Installing PyInstaller." -ForegroundColor Cyan
 $addData = @(
   "index.html;.",
   "app.js;.",
+  "jobs.js;.",
   "styles.css;.",
   "hardware3d.js;.",
   "assets;assets",
