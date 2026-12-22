@@ -49,6 +49,8 @@ let myJobIds = new Set();
 let pastJobs = null;
 let submitOptions = null;
 let openJob = null;
+let jupyterTimer = null;
+let submitMode = "job";
 let outputTimer = null;
 
 function jobStateLabel(status) {
@@ -280,6 +282,8 @@ function cleanOutput(text) {
 
 async function showJob(jobId) {
   clearTimeout(outputTimer);
+  clearTimeout(jupyterTimer);
+  document.querySelector("#jupyterPanel").hidden = true;
   openJob = { id: jobId, tab: "stdout", raw: "", offset: -1, job: null };
   const dialog = document.querySelector("#jobDialog");
   setText("#jobDialogTitle", jobId);
@@ -302,6 +306,11 @@ async function refreshJobDetail() {
     if (openJob !== current) return;
     current.job = data.job;
     renderJobDetail(data);
+    if (data.job.jupyter && ACTIVE_STATES.includes(data.job.status)) {
+      if (!current.jupyter) followJupyter();
+    } else {
+      document.querySelector("#jupyterPanel").hidden = true;
+    }
   } catch (error) {
     if (openJob === current) setText("#jobDialogError", error.message);
   }
@@ -342,6 +351,27 @@ function renderJobDetail({ job, actions }) {
     : "";
 }
 
+// Ask whether JupyterLab answers yet. The button appears once it does.
+async function followJupyter() {
+  const current = openJob;
+  current.jupyter = true;
+  const link = document.querySelector("#jupyterLink");
+  let answer;
+  try {
+    answer = await apiGet(`/api/jupyter/${encodeURIComponent(current.id)}`, 30000);
+  } catch (error) {
+    answer = { state: "unreachable", detail: error.message };
+  }
+  if (openJob !== current || !ACTIVE_STATES.includes(current.job?.status)) return;
+  const ready = answer.state === "ready";
+  document.querySelector("#jupyterPanel").hidden = false;
+  setText("#jupyterState", ready ? "JupyterLab이 준비되었습니다. 다 쓰면 작업을 취소해 자원을 돌려주세요." : answer.detail);
+  link.hidden = !ready;
+  if (ready) link.href = answer.url;
+  else link.removeAttribute("href");
+  jupyterTimer = setTimeout(followJupyter, ready ? 20000 : 3000);
+}
+
 function selectOutputTab(tab) {
   if (!openJob) return;
   clearTimeout(outputTimer);
@@ -373,7 +403,9 @@ async function followOutput() {
   if (!current || tab === "script") return;
   const stillHere = () => openJob === current && current.tab === tab;
   if (current.job?.is_array) {
-    setText("#jobOutputPath", "작업 배열입니다. 위에서 번호를 고르면 그 작업의 출력이 열립니다.");
+    setText("#jobOutputPath", current.job.tasks
+      ? "작업 배열입니다. 위에서 번호를 고르면 그 작업의 출력이 열립니다."
+      : "작업 배열입니다. 실행이 시작되면 번호마다 출력을 볼 수 있습니다.");
     if (ACTIVE_STATES.includes(current.job.status)) {
       outputTimer = setTimeout(async () => {
         await refreshJobDetail();
@@ -552,8 +584,25 @@ function needsApproval() {
   return !!submitOptions?.needs_approval && !!selectedTemplate()?.requires_approval;
 }
 
+// The same dialog submits a script or starts JupyterLab. Only the fields of the current one can be filled in.
+function setSubmitMode(mode) {
+  submitMode = mode;
+  setText("#submitTitle", mode === "jupyter" ? "Jupyter 열기" : "작업 제출");
+  submitForm().querySelectorAll("[data-submit-mode]").forEach((part) => {
+    part.hidden = part.dataset.submitMode !== mode;
+    part.querySelectorAll("input, select, textarea").forEach((field) => { field.disabled = part.hidden; });
+  });
+}
+
 function renderSubmitMode() {
   const form = submitForm();
+  if (submitMode === "jupyter") {
+    const reason = submitOptions?.blocked || submitOptions?.jupyter_blocked || "";
+    document.querySelector("#submitJob").textContent = "시작";
+    document.querySelector("#submitJob").disabled = !!reason || !submitOptions;
+    setText("#submitNotice", reason);
+    return;
+  }
   const blocked = submitOptions?.blocked || "";
   const locked = !!submitOptions && !submitOptions.custom_script;
   form.elements.script.readOnly = locked;
@@ -566,11 +615,12 @@ function renderSubmitMode() {
       : needsApproval() ? "담당자가 승인한 뒤에 실행되는 템플릿입니다." : ""));
 }
 
-async function openSubmitForm(prefill = null) {
+async function openSubmitForm(prefill = null, mode = "job") {
   const dialog = document.querySelector("#submitDialog");
   const form = submitForm();
   setText("#submitError", "");
   setText("#scriptNote", "");
+  setSubmitMode(mode);
   if (!dialog.open) dialog.showModal();
   submitOptions = null;
   renderSubmitMode();
@@ -590,8 +640,20 @@ async function openSubmitForm(prefill = null) {
   document.querySelector("#accountChoices").innerHTML = submitOptions.accounts.map((item) => `<option value="${escapeHtml(item)}"></option>`).join("");
   document.querySelector("#qosChoices").innerHTML = submitOptions.qos.map((item) => `<option value="${escapeHtml(item)}"></option>`).join("");
   form.elements.workdir.placeholder = submitOptions.home;
-  if (prefill) fillSubmitForm(prefill);
+  if (mode === "jupyter") fillJupyterForm(prefill?.request || submitOptions.last_jupyter);
+  else if (prefill) fillSubmitForm(prefill);
   renderSubmitMode();
+}
+
+function fillJupyterForm(request) {
+  if (!request) return;
+  const form = submitForm();
+  ["cpu", "gpu", "memory", "time", "account", "qos", "workdir", "setup"].forEach((field) => {
+    form.elements[field].value = request[field] ?? "";
+  });
+  form.elements.install.checked = !!request.install;
+  form.dataset.gpuType = request.gpu_type || "";
+  if (!selectPartition(request.partition)) renderPartitionHelp();
 }
 
 function fillSubmitForm({ request, script }) {
@@ -634,17 +696,24 @@ function submitPayload() {
   };
 }
 
+function jupyterPayload() {
+  const { partition, cpu, gpu, gpu_type, memory, time, account, qos, workdir } = submitPayload();
+  const form = submitForm();
+  return { partition, cpu, gpu, gpu_type, memory, time, account, qos, workdir, setup: form.elements.setup.value, install: form.elements.install.checked };
+}
+
 async function sendSubmitForm(event) {
   event.preventDefault();
-  moveDirectivesToForm();
+  const notebook = submitMode === "jupyter";
+  if (!notebook) moveDirectivesToForm();
   const button = document.querySelector("#submitJob");
-  const payload = submitPayload();
-  const approval = needsApproval();
+  const payload = notebook ? jupyterPayload() : submitPayload();
+  const approval = !notebook && needsApproval();
   setText("#submitError", "");
   button.disabled = true;
   button.textContent = "보내는 중";
   try {
-    const result = approval
+    const result = notebook ? await apiPost("/api/jupyter", payload) : approval
       ? await apiPost("/api/approvals", { template_id: payload.template_id, parameters: payload })
       : await apiPost("/api/jobs/submit", payload);
     document.querySelector("#submitDialog").close();
@@ -665,6 +734,10 @@ async function resubmitJob() {
   try {
     const data = await apiGet(`/api/jobs/${encodeURIComponent(current.id)}/script`, 30000);
     document.querySelector("#jobDialog").close();
+    if (data.request?.kind === "jupyter") {
+      await openSubmitForm({ request: data.request }, "jupyter");
+      return;
+    }
     await openSubmitForm({ request: data.request, script: data.script });
     if (!data.request && current.job?.workdir) submitForm().elements.workdir.value = submitForm().elements.workdir.value || current.job.workdir;
   } catch (error) {
@@ -770,10 +843,12 @@ document.querySelector("#jobDialog").addEventListener("click", (event) => {
 });
 document.querySelector("#jobDialog").addEventListener("close", () => {
   clearTimeout(outputTimer);
+  clearTimeout(jupyterTimer);
   openJob = null;
 });
 
 document.querySelector("#openSubmit").addEventListener("click", () => openSubmitForm());
+document.querySelector("#openJupyter").addEventListener("click", () => openSubmitForm(null, "jupyter"));
 document.querySelector("#jobForm").addEventListener("submit", sendSubmitForm);
 document.querySelector("#jobForm").elements.partition.addEventListener("change", renderPartitionHelp);
 document.querySelector("#jobForm").elements.script.addEventListener("change", moveDirectivesToForm);

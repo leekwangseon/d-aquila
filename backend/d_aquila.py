@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import json
 import math
 import os
@@ -22,13 +23,14 @@ import smtplib
 from typing import Any
 
 import psutil
-from fastapi import Cookie, FastAPI, HTTPException, Request, Response
+from fastapi import Cookie, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, file_transfer, host_mounts, slurm_jobs
+from backend import accounts, file_transfer, host_mounts, jupyter, login_guard, request_origin, slurm_jobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,6 +53,7 @@ SITE_LONGITUDE = os.getenv("D_AQUILA_SITE_LONGITUDE", "")
 SITE_AUTO = os.getenv("D_AQUILA_SITE_AUTO", "true").lower() in {"1", "true", "yes", "on"}
 SESSION_COOKIE = "d_aquila_session"
 SESSIONS: dict[str, dict[str, Any]] = {}
+LOGIN_GUARD = login_guard.LoginGuard()
 RUNTIME_CONFIG: dict[str, Any] = {}
 SITE_CACHE: dict[str, Any] = {"expires_at": 0.0, "value": None}
 APPROVAL_LOCK = threading.Lock()
@@ -87,6 +90,9 @@ app.add_middleware(
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
+    changes = request.method not in {"GET", "HEAD", "OPTIONS"}
+    if changes and AUTH_MODE != "disabled" and not request_origin.same_origin(request.headers):
+        return JSONResponse({"detail": request_origin.REFUSAL, "message": request_origin.REFUSAL}, status_code=403)
     public_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me"}
     if path.startswith("/api/") and path not in public_paths:
         user = session_user(request.cookies.get(SESSION_COOKIE))
@@ -95,7 +101,7 @@ async def auth_middleware(request: Request, call_next):
         if path in OPS_PATHS and not has_permission(user, "ops.view"):
             return JSONResponse({"detail": "운영 담당자만 볼 수 있습니다."}, status_code=403)
     response = await call_next(request)
-    if not path.startswith("/api/"):
+    if not path.startswith(("/api/", "/jupyter/")):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
     return response
@@ -119,6 +125,20 @@ class SubmitRequest(BaseModel):
     workdir: str = Field(default="", max_length=1000)
     output: str = Field(default="", max_length=1000)
     template_id: str = Field(default="", max_length=80)
+
+
+class JupyterRequest(BaseModel):
+    partition: str = Field(min_length=1, max_length=80)
+    cpu: int = Field(ge=1, le=1024)
+    gpu: int = Field(ge=0, le=16)
+    memory: str = Field(min_length=1, max_length=32)
+    time: str = Field(min_length=1, max_length=32)
+    gpu_type: str = Field(default="", max_length=60)
+    account: str = Field(default="", max_length=120)
+    qos: str = Field(default="", max_length=120)
+    workdir: str = Field(default="", max_length=1000)
+    setup: str = Field(default="", max_length=4000)
+    install: bool = False
 
 
 class LoginRequest(BaseModel):
@@ -615,7 +635,17 @@ def authenticate_os_user(username: str, password: str, peer: str = "") -> str:
 @app.post("/api/auth/login")
 def login(request: LoginRequest, response: Response, connection: Request) -> dict[str, Any]:
     peer = connection.client.host if connection.client else ""
-    username = authenticate_os_user(request.username, request.password, peer)
+    # Count by the real account, because Hana, hana and hana@example.com may all be the same person.
+    account = accounts.find(request.username) if AUTH_MODE == "pam" else None
+    try:
+        with LOGIN_GUARD.attempt(account.name if account else request.username.lower(), peer):
+            username = authenticate_os_user(request.username, request.password, peer)
+    except HTTPException as exc:
+        # People sometimes type their password into the name field, so unknown names are not written down.
+        # Neither are blocked attempts, because someone who keeps trying would fill the log.
+        if exc.status_code != 429:
+            audit("auth.login", account.name if account else "(unknown)", {"from": peer, "error": exc.detail}, "denied")
+        raise
     token = secrets.token_urlsafe(32)
     SESSIONS[token] = {
         "username": username,
@@ -629,7 +659,7 @@ def login(request: LoginRequest, response: Response, connection: Request) -> dic
         secure=os.getenv("D_AQUILA_COOKIE_SECURE", "false").lower() in {"1", "true", "yes", "on"},
         max_age=AUTH_SESSION_SECONDS,
     )
-    audit("auth.login", username, {"auth_mode": AUTH_MODE})
+    audit("auth.login", username, {"auth_mode": AUTH_MODE, "from": peer})
     return {"authenticated": True, "username": username, "auth_mode": AUTH_MODE}
 
 
@@ -1330,10 +1360,16 @@ def slurm_viewer(user: str | None) -> accounts.Account | None:
     return account if slurm_jobs.can_run_as(account) else None
 
 
-def run_sbatch_request(request: SubmitRequest, user: str | None, audit_action: str = "job.submit", approved_by: str | None = None) -> dict[str, Any]:
+def run_sbatch_request(
+    request: SubmitRequest,
+    user: str | None,
+    audit_action: str = "job.submit",
+    approved_by: str | None = None,
+    remember: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Submit as `user`. The job belongs to that Linux account, just like one submitted in a terminal."""
     account = slurm_account(user)
-    fields = request.model_dump()
+    fields = {**request.model_dump(), **(remember or {})}
     plan = slurm_jobs.plan_submission(fields)
     enforce_submit_policy(request, plan["total"])
     detail = {"name": request.name, "partition": request.partition, **plan["total"]}
@@ -1884,13 +1920,16 @@ def jobs(user: str | None = None, state: str | None = None, username: str = Cook
     viewer = session_user(username)
     require_permission(viewer, "jobs.view")
     own_name = accounts.process_account().name if AUTH_MODE == "disabled" else viewer
+    own_account = accounts.find(str(own_name))
+    notebooks = slurm_jobs.jupyter_jobs(own_account) if own_account else set()
     rows = []
     for row in slurm_jobs.queue(slurm_viewer(viewer)):
         if user and row["user"] != user:
             continue
         if state and row["status"] != state:
             continue
-        rows.append({**row, "mine": row["user"] == own_name})
+        mine = row["user"] == own_name
+        rows.append({**row, "mine": mine, "jupyter": mine and row["id"] in notebooks})
     return {"jobs": rows}
 
 
@@ -1922,6 +1961,8 @@ def submit_options(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -
         "blocked": blocked,
         "custom_script": bool(policy.get("allow_custom_script", True)) or has_permission(user, "templates.manage"),
         "needs_approval": not has_permission(user, "templates.manage"),
+        "jupyter_blocked": jupyter_blocked(user),
+        "last_jupyter": slurm_jobs.last_jupyter_request(account),
         "limits": {key: policy.get(key) for key in ("max_cpu", "max_gpu", "max_memory_gb", "max_time_hours")},
         "partitions": [row for row in partitions_found if not allowed or row["name"] in allowed],
         "templates": RUNTIME_CONFIG.get("job_templates") or default_templates(),
@@ -2038,7 +2079,8 @@ def job_detail(job_id: str, username: str = Cookie(default=None, alias=SESSION_C
     job = slurm_jobs.find_job(job_id, account)
     mine = job["user"] == account.name
     allowed = has_permission(user, "jobs.submit") if mine else has_permission(user, "jobs.cancel")
-    return {"job": {**job, "mine": mine}, "actions": slurm_jobs.job_actions(job) if allowed else []}
+    notebook = mine and job["id"] in slurm_jobs.jupyter_jobs(account)
+    return {"job": {**job, "mine": mine, "jupyter": notebook}, "actions": slurm_jobs.job_actions(job) if allowed else []}
 
 
 @app.get("/api/jobs/{job_id}/output")
@@ -2138,6 +2180,86 @@ def submit_job(request: SubmitRequest, username: str = Cookie(default=None, alia
     user = session_user(username)
     require_permission(user, "jobs.submit")
     return run_sbatch_request(apply_template_rules(request, user), user)
+
+
+def jupyter_blocked(user: str | None) -> str:
+    """Return why this person may not open JupyterLab, or an empty string."""
+    policy = RUNTIME_CONFIG.get("job_policy") or default_policy()
+    if not jupyter.ENABLED:
+        return "관리자가 Jupyter를 꺼 두었습니다."
+    if not policy.get("allow_custom_script", True) and not has_permission(user, "templates.manage"):
+        return "정해진 템플릿만 제출할 수 있는 클러스터라 Jupyter를 열 수 없습니다."
+    return ""
+
+
+def jupyter_account(user: str | None) -> accounts.Account:
+    if not user:
+        raise HTTPException(status_code=401, detail="Login required")
+    account = file_account(user)
+    if not jupyter.ENABLED:
+        raise HTTPException(status_code=403, detail="관리자가 Jupyter를 꺼 두었습니다.")
+    return account
+
+
+@app.post("/api/jupyter")
+def start_jupyter(request: JupyterRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Submit a job that runs JupyterLab. It follows the same limits as any other job."""
+    user = session_user(username)
+    jupyter_account(user)
+    blocked = jupyter_blocked(user)
+    if blocked:
+        raise HTTPException(status_code=403, detail=blocked)
+    choices = request.model_dump(exclude={"setup", "install"})
+    job = SubmitRequest(
+        **choices, name="jupyter", nodes=1, ntasks=1, output="jupyter-%j.log", script=jupyter.job_script(request.setup, request.install)
+    )
+    return run_sbatch_request(job, user, "jupyter.start", remember={"kind": "jupyter", "setup": request.setup, "install": request.install})
+
+
+@app.get("/api/jupyter/{job_id}")
+async def jupyter_status(job_id: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    account = await run_in_threadpool(jupyter_account, session_user(username))
+    return await jupyter.status(account, job_id)
+
+
+def jupyter_message(request: Request, status: int, detail: str) -> Response:
+    if "text/html" not in request.headers.get("accept", ""):
+        return JSONResponse({"detail": detail, "message": detail}, status_code=status)
+    page = (
+        "<!doctype html><html lang=\"ko\"><meta charset=\"utf-8\"><title>Jupyter</title>"
+        "<body style=\"font-family:sans-serif;max-width:36rem;margin:20vh auto;padding:0 1rem;line-height:1.6\">"
+        f"<h1 style=\"font-size:1.3rem\">Jupyter를 열 수 없습니다</h1><p>{html.escape(detail)}</p><p><a href=\"/\">D-aquila로 돌아가기</a></p>"
+    )
+    return HTMLResponse(page, status_code=status)
+
+
+@app.api_route("/jupyter/{job_id}/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], include_in_schema=False)
+async def jupyter_http(job_id: str, request: Request) -> Response:
+    user = session_user(request.cookies.get(SESSION_COOKIE))
+    if not user:
+        return jupyter_message(request, 401, "로그인이 풀렸습니다. D-aquila에서 다시 로그인하세요.")
+    try:
+        account = await run_in_threadpool(jupyter_account, user)
+        return await jupyter.pass_request(request, await jupyter.find_target(account, job_id))
+    except jupyter.NotReady as exc:
+        return jupyter_message(request, 503, exc.detail)
+    except HTTPException as exc:
+        return jupyter_message(request, exc.status_code, str(exc.detail))
+
+
+@app.websocket("/jupyter/{job_id}/{path:path}")
+async def jupyter_websocket(websocket: WebSocket, job_id: str) -> None:
+    token = websocket.cookies.get(SESSION_COOKIE)
+    user = session_user(token)
+    if not user or not request_origin.same_origin(websocket.headers):
+        await websocket.close(code=1008)
+        return
+    try:
+        target = await jupyter.find_target(await run_in_threadpool(jupyter_account, user), job_id)
+    except (jupyter.NotReady, HTTPException):
+        await websocket.close(code=1011)
+        return
+    await jupyter.pass_websocket(websocket, target, lambda: session_user(token) == user)
 
 
 def control_job(job_id: str, action: str, reason: str, user: str | None) -> dict[str, Any]:

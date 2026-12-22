@@ -4323,6 +4323,63 @@ tr:hover td {
   background: var(--panel-2);
 }
 
+.jupyter-column {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding-top: 18px;
+  line-height: 1.6;
+}
+
+.jupyter-column[hidden],
+.jupyter-panel[hidden],
+.jupyter-panel [hidden] {
+  display: none;
+}
+
+.jupyter-column p {
+  margin: 0 0 8px;
+}
+
+.jupyter-column small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.jupyter-column .setup-field {
+  margin-top: 10px;
+}
+
+.jupyter-column textarea {
+  min-height: 110px;
+  font-size: 13px;
+}
+
+.jupyter-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+.jupyter-panel p {
+  flex: 1 1 260px;
+  margin: 0;
+  line-height: 1.5;
+}
+
+.jupyter-panel a {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 .script-tools {
   display: flex;
   flex-wrap: wrap;

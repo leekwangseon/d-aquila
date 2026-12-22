@@ -674,6 +674,18 @@ def find_submission(account: Account, base_id: str) -> dict[str, Any] | None:
     return next((item for item in load_submissions(account) if item.get("job_id") == base_id), None)
 
 
+def jupyter_jobs(account: Account) -> set[str]:
+    """Return the ids of the jobs that run JupyterLab for this user."""
+    return {str(item.get("job_id")) for item in load_submissions(account) if (item.get("request") or {}).get("kind") == "jupyter"}
+
+
+def last_jupyter_request(account: Account) -> dict[str, Any] | None:
+    """Return what this user chose the last time they opened JupyterLab."""
+    requests = (item.get("request") or {} for item in load_submissions(account))
+    last = next((item for item in requests if item.get("kind") == "jupyter"), None)
+    return {key: value for key, value in last.items() if key != "script"} if last else None
+
+
 def remember_states(account: Account, rows: list[dict[str, Any]]) -> None:
     """Keep the last state Slurm reported, because Slurm forgets finished jobs after a few minutes."""
     seen = {row["base_id"]: row for row in rows if row["id"] == row["base_id"]}
@@ -900,16 +912,21 @@ def history(account: Account, days: int) -> dict[str, Any]:
     return {"jobs": finished[:500], "total": len(finished), "source": source, "note": note, "days": days}
 
 
+def _waiting_array(row: dict[str, Any]) -> dict[str, Any]:
+    """Mark the row of tasks that have not started, such as 12_[3-9]. Slurm makes up an output file for it."""
+    return {**row, "stdout": "", "stderr": "", "is_array": True} if "[" in row["id"] else row
+
+
 def _pick_job(rows: list[dict[str, Any]], job_id: str, base: str) -> dict[str, Any]:
     """Choose the asked-for row. A whole job array becomes one entry that lists its tasks."""
     if len(rows) == 1:
-        return rows[0]
+        return _waiting_array(rows[0])
     numbered = sorted(rows, key=lambda row: int((re.findall(r"_\[?(\d+)", row["id"]) or ["0"])[0]))
     tasks = [{"id": row["id"], "status": row["status"]} for row in numbered[:1000]]
     if job_id != base:
         exact = next((row for row in rows if row["id"] == job_id), None)
         if exact:
-            return {**exact, "tasks": tasks}
+            return {**_waiting_array(exact), "tasks": tasks}
     states = [row["status"] for row in rows]
     status = next((state for state in ("running", "pending") if state in states), states[0])
     first = next(row for row in rows if row["status"] == status)
@@ -948,7 +965,7 @@ def job_actions(job: dict[str, Any]) -> list[str]:
     status = job["status"]
     if job["source"] != "controller" or status in FINISHED_STATES:
         return []
-    if job.get("is_array"):
+    if job.get("is_array") and status != "pending":
         return ["cancel"]
     if status == "pending":
         return ["release" if "held" in job["reason"].lower() else "hold", "cancel"]

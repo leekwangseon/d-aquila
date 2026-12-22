@@ -161,6 +161,7 @@ D-aquila는 DASAN DATA HPC 환경을 위한 독립형 통합 관제 플랫폼입
 - CPU, 메모리, 디스크, 디스크 I/O, 네트워크, 업타임 모니터링
 - 터미널 없이 쓰는 Slurm 작업 화면: 제출, 상태, 실시간 출력, 취소·보류·재실행, 지난 작업
 - 로그인한 Linux 계정으로 작업 제출과 제어
+- 계산 노드에서 JupyterLab을 실행해 브라우저로 열기 (노트북, 터미널)
 - 작업 제출 정책 관리
 - 사용자/그룹별 권한 모델
 - 작업 템플릿과 승인 워크플로우
@@ -199,7 +200,15 @@ D-aquila는 로그인 노드 또는 마스터 노드에 설치하는 것을 기�
 
 ## 설치
 
-로그인 노드 또는 관리 노드에서 root 권한으로 실행합니다.
+로그인 노드 또는 관리 노드에서 root 권한으로 실행합니다. Ubuntu와 Rocky Linux에서 같은 명령을 씁니다. 다음 환경에서 설치, 로그인, 작업, 파일, Jupyter를 확인했습니다.
+
+| 운영체제 | Slurm |
+| --- | --- |
+| Ubuntu 24.04 | 23.11 |
+| Rocky Linux 9 (SELinux 켜짐) | 22.05 |
+| Rocky Linux 8 | 20.11 |
+
+Docker가 없으면 `install.sh`가 설치하고, 설치만 되고 꺼져 있으면 켭니다. Podman은 지원하지 않습니다. `podman-docker` 패키지가 있으면 `docker` 명령이 Podman을 실행하므로, 지운 뒤 설치하세요.
 
 ```bash
 git clone https://github.com/leekwangseon/d-aquila.git
@@ -211,6 +220,12 @@ sudo bash scripts/install.sh
 
 ```text
 http://<서버 IP>:8000
+```
+
+Rocky Linux는 방화벽이 기본으로 켜져 있어 다른 PC에서 열리지 않을 수 있습니다. `install.sh`는 방화벽을 바꾸지 않고 필요한 명령만 알려 줍니다.
+
+```bash
+sudo firewall-cmd --permanent --add-port=8000/tcp && sudo firewall-cmd --reload
 ```
 
 ## 설치 모드
@@ -318,6 +333,13 @@ getent passwd <계정>
 - `pam_faillock`을 쓰는 서버에서는 D-aquila에서 틀린 횟수도 함께 셉니다.
 - `pam_mkhomedir`나 `pam_oddjob_mkhomedir`를 쓰는 서버에서는 첫 로그인 때 홈 폴더를 만듭니다.
 - LDAP 그룹도 권한 모델의 `admin_groups`, `operator_groups`, `viewer_groups`에 쓸 수 있습니다. 그룹이 바뀌면 1분 안에 반영됩니다.
+
+비밀번호를 여러 번 틀리면 잠시 막습니다.
+
+- 한 주소에서 같은 계정으로 10분 안에 5번 틀리면 막힙니다. 다른 PC에서는 그 계정으로 로그인할 수 있습니다. 주소를 바꿔 가며 틀리면 계정마다 20번, 계정을 바꿔 가며 틀리면 주소마다 50번에서 막힙니다.
+- 횟수와 시간은 `D_AQUILA_LOGIN_MAX_FAILURES`(기본 5)와 `D_AQUILA_LOGIN_BLOCK_MINUTES`(기본 10)로 바꿉니다. 계정별, 주소별 한도도 같은 비율로 바뀝니다.
+- 바로 풀려면 `docker restart d-aquila`를 실행합니다. 이때 모든 사용자의 로그인이 풀립니다.
+- 실패한 로그인은 계정, 접속 주소와 함께 감사 로그에 남습니다. 서버에 없는 계정 이름은 비밀번호를 잘못 적은 것일 수 있어 적지 않습니다.
 
 PAM 서비스는 `/etc/pam.d/d-aquila`, `sshd`, `login` 가운데 먼저 있는 것을 씁니다. `ssh` 로그인에 OTP 같은 추가 인증을 쓰는 서버에서는 비밀번호만으로 로그인할 수 없으므로, D-aquila용 규칙을 따로 만들어야 합니다. 다음은 추가 인증 없이 비밀번호만 확인하는 예입니다. 보안 정책에 맞는지 먼저 확인하세요.
 
@@ -443,6 +465,7 @@ Prometheus reload가 동작하려면 Prometheus lifecycle API가 활성화되어
 | `tail -f slurm-123.out` | 작업 상세의 출력, 에러 탭. 실행 중에는 자동으로 이어집니다. |
 | `scancel`, `scontrol hold/release/requeue` | 작업 상세의 취소, 보류, 보류 해제, 처음부터 다시 실행 |
 | `scp`, `ls`, `vi`, `mv`, `rm` | 파일 화면. 파일과 폴더를 올리고, 파일을 받고, 텍스트 파일을 고치고, 이름을 바꾸거나 지웁니다. |
+| `srun --pty bash`, `jupyter lab` | Jupyter 열기. 계산 노드의 JupyterLab을 새 탭에서 엽니다. 그 안에 터미널이 있습니다. |
 | `sacct` | 지난 작업. 끝난 작업의 출력과 스크립트를 다시 보고, 같은 설정으로 새로 제출합니다. |
 
 작업 배열, 선행 작업, 여러 노드, Slurm 계정, QOS는 제출 화면의 고급 설정에 있습니다. 입력란에 없는 옵션은 스크립트에 `#SBATCH`로 적으면 그대로 적용됩니다.
@@ -477,7 +500,21 @@ services:
 
 `:rslave`는 `/data` 아래에 나중에 연결되는 폴더도 보이게 합니다. autofs가 연결하는 저장소는 이렇게 적어 두어야 항상 쓸 수 있습니다. 적지 않으면 컨테이너가 뜰 때 이미 연결돼 있었는지에 따라 읽기만 될 수 있습니다.
 
-nginx를 앞에 두었다면 업로드가 막히지 않도록 `client_max_body_size 10g;`와 `proxy_request_buffering off;`를 설정하세요. nginx의 기본 한도는 1MB입니다.
+### Jupyter
+
+작업 화면의 `Jupyter 열기`에서 자원과 시간을 정하면 Slurm 작업으로 JupyterLab이 실행됩니다. 준비되면 `JupyterLab 열기` 단추가 나옵니다. 제한 시간이 지나거나 작업을 취소하면 꺼집니다.
+
+- JupyterLab은 로그인한 사용자의 계정으로 실행되고 본인만 열 수 있습니다. 작업 제출 정책의 한도도 똑같이 적용됩니다. 사용자 스크립트를 막은 클러스터에서는 일반 사용자가 Jupyter를 열 수 없습니다.
+- 계산 노드에 설치된 JupyterLab을 먼저 찾습니다. 없으면 사용자의 홈 폴더(`~/.d-aquila/jupyter-env`, 약 240MB)에 설치합니다. 이때 계산 노드가 인터넷에 연결되어 있어야 합니다. 원하지 않으면 선택을 끄세요.
+- 쓰던 conda 환경이나 모듈은 `준비 명령`에 적습니다. 모든 사용자에게 필요한 명령은 관리자가 설치할 때 `D_AQUILA_JUPYTER_SETUP`으로 정합니다.
+- 계산 노드에 `openssl`과 `bash`가 있어야 합니다. 직접 설치하게 하려면 `python3`와 가상 환경 기능(Ubuntu는 `python3-venv`)도 필요합니다.
+- 계산 노드에 방화벽이 있으면 D-aquila가 설치된 서버에서 오는 20000-29999 포트를 열어야 합니다. 범위는 `D_AQUILA_JUPYTER_PORTS`로 바꿉니다. D-aquila와 계산 노드 사이는 작업마다 새로 만든 인증서로 암호화합니다.
+
+```bash
+sudo D_AQUILA_JUPYTER_SETUP="module load python" D_AQUILA_JUPYTER_PORTS=21000-21999 bash scripts/install.sh
+```
+
+Jupyter를 끄려면 `D_AQUILA_ENABLE_JUPYTER=false`로 설치합니다.
 
 ### 켜는 방법
 
@@ -489,11 +526,37 @@ sudo D_AQUILA_ENABLE_SUBMIT=true bash scripts/install.sh
 
 사용자 비밀번호가 네트워크를 지나가므로, 사용자에게 열기 전에 HTTPS 리버스 프록시를 앞에 두고 `sudo D_AQUILA_COOKIE_SECURE=true bash scripts/install.sh`로 설치하세요. 이 값을 켜면 HTTPS로 접속할 때만 로그인이 유지됩니다.
 
+nginx를 앞에 둔다면 다음처럼 설정합니다. 이 설정이 없으면 1MB가 넘는 파일을 올릴 수 없고, Jupyter의 노트북과 터미널이 연결되지 않으며, 로그인 실패를 모두 같은 주소로 셉니다.
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_read_timeout 1d;
+    proxy_request_buffering off;
+    client_max_body_size 10g;
+}
+```
+
+`$connection_upgrade`는 `http` 블록에 한 번 정의합니다.
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+```
+
 ### 알아둘 점
 
 - 출력은 `/host`로 연결한 서버의 파일 시스템에서 읽습니다. 컨테이너가 뜬 뒤에 마운트한 홈 폴더도 보입니다. 보이지 않으면 [autofs로 연결되는 홈 폴더](#autofs로-연결되는-홈-폴더)의 확인 명령을 실행해 보세요.
 - `sacct`를 쓸 수 없는 클러스터에서는 D-aquila에서 제출한 작업만 지난 작업에 나옵니다. 이 기록은 `generated/submissions`에 저장됩니다.
-- 웹 터미널과 Jupyter는 아직 없습니다. 폴더를 한 번에 받는 기능도 없으므로, 작업에서 `tar`로 묶은 뒤 받으세요.
+- 폴더를 한 번에 받는 기능은 없으므로, 작업에서 `tar`로 묶은 뒤 받으세요.
+- 로그인 노드의 터미널은 없습니다. 터미널은 Jupyter 안에서 쓰며, 작업이 실행되는 계산 노드에서 열립니다.
 
 ## Slurm 연동
 
@@ -576,7 +639,7 @@ IPMI exporter가 Prometheus에 연결되어 있으면 전력/온도 탭에서 �
 
 감사 로그는 다음 작업을 기록합니다.
 
-- 로그인
+- 로그인과 로그인 실패
 - 로그아웃
 - 작업 제출
 - 작업 취소
@@ -664,7 +727,7 @@ python -m unittest discover tests
 
 ## 앞으로의 개발 후보
 
-- 웹 터미널, Jupyter, 이어 올리기
+- 이어 올리기, 자원 사용 효율 표시, VS Code 같은 다른 웹 도구
 - Keycloak 같은 OIDC 로그인, 추가 인증(OTP)
 - 승인 후 자동 제출 정책
 - SMTP/Slack/Teams 알림 채널

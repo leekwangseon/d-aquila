@@ -107,5 +107,28 @@ class Submissions(unittest.TestCase):
         self.assertTrue(slurm.normalize_script("id").startswith("#!/bin/bash -l\nid"))
 
 
+class Arrays(unittest.TestCase):
+    def row(self, job_id, status):
+        return {"id": job_id, "base_id": "12", "status": status, "source": "controller", "reason": "", "requeue": True, "stdout": "/home/a/x.out", "stderr": ""}
+
+    def test_array_that_has_not_started(self):
+        job = slurm._pick_job([self.row("12_[1-6%2]", "pending")], "12", "12")
+        self.assertTrue(job["is_array"])
+        self.assertEqual(job["stdout"], "")
+        self.assertEqual(slurm.job_actions(job), ["hold", "cancel"])
+
+    def test_array_with_running_tasks(self):
+        rows = [self.row("12_[3-6%2]", "pending"), self.row("12_1", "running"), self.row("12_2", "running")]
+        job = slurm._pick_job(rows, "12", "12")
+        self.assertEqual((job["id"], job["status"], len(job["tasks"])), ("12", "running", 3))
+        self.assertEqual(slurm.job_actions(job), ["cancel"])
+        self.assertTrue(slurm._pick_job(rows, "12_[3-6%2]", "12")["is_array"])
+        self.assertEqual(slurm._pick_job(rows, "12_1", "12")["stdout"], "/home/a/x.out")
+
+    def test_single_job(self):
+        job = slurm._pick_job([self.row("12", "running")], "12", "12")
+        self.assertNotIn("is_array", job)
+
+
 if __name__ == "__main__":
     unittest.main()

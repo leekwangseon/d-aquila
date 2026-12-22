@@ -7,6 +7,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 INSTALL_DIR="${D_AQUILA_INSTALL_DIR:-/opt/d-aquila}"
 OLD_ENV=""
 
+# Written to the settings only when this run sets them. The program has its own defaults.
+OPTIONAL_SETTINGS="D_AQUILA_LOGIN_MAX_FAILURES D_AQUILA_LOGIN_BLOCK_MINUTES D_AQUILA_ENABLE_JUPYTER D_AQUILA_JUPYTER_SETUP D_AQUILA_JUPYTER_PORTS"
+
 # An update keeps the settings of the previous install, unless this run sets them.
 # The install mode and the bundled Prometheus are decided anew every time.
 load_previous_settings() {
@@ -84,8 +87,20 @@ choose_exporter_mode() {
   fi
 }
 
+# Unlike Ubuntu, Rocky Linux does not start Docker after installing it.
+start_docker() {
+  docker info >/dev/null 2>&1 && return
+  systemctl enable --now docker >/dev/null 2>&1 || true
+  docker info >/dev/null 2>&1 || die "Docker is installed but does not run. See: systemctl status docker"
+}
+
 install_docker() {
   if command -v docker >/dev/null 2>&1; then
+    # Podman answers to the name "docker" where the package podman-docker is installed.
+    if docker --version 2>/dev/null | grep -qi podman; then
+      die "The docker command on this server is Podman. D-aquila needs Docker Engine: remove podman-docker (dnf remove podman-docker), then rerun this script."
+    fi
+    start_docker
     return
   fi
 
@@ -104,7 +119,7 @@ install_docker() {
     die "Unsupported Linux distribution. Install Docker, then rerun this script."
   fi
 
-  systemctl enable --now docker || true
+  start_docker
 }
 
 compose_cmd() {
@@ -149,7 +164,13 @@ detect_prometheus() {
 }
 
 preflight() {
+  local name
   log "Running preflight checks."
+  for name in $OPTIONAL_SETTINGS; do
+    case "${!name:-}" in
+      *\'*|*$'\n'*) die "$name must be one line without single quotes." ;;
+    esac
+  done
   command -v curl >/dev/null 2>&1 || die "curl is required."
 
   if [ ! -f "$REPO_ROOT/docker-compose.yml" ] || [ ! -f "$REPO_ROOT/Dockerfile" ]; then
@@ -223,7 +244,7 @@ keep_container_settings() {
 }
 
 write_env() {
-  local line name
+  local line name value
   cat > "$INSTALL_DIR/.env" <<EOF
 D_AQUILA_PROMETHEUS_URL=$PROMETHEUS_URL
 D_AQUILA_ENABLE_SUBMIT=$ENABLE_SUBMIT
@@ -237,6 +258,10 @@ D_AQUILA_MAX_UPLOAD_GB=${D_AQUILA_MAX_UPLOAD_GB:-10}
 D_AQUILA_EXPORTER_MODE=$EXPORTER_MODE
 D_AQUILA_BUNDLED_PROMETHEUS=$BUNDLED_PROMETHEUS
 EOF
+  for name in $OPTIONAL_SETTINGS; do
+    value="${!name:-}"
+    [ -z "$value" ] || printf "%s='%s'\n" "$name" "$value" >> "$INSTALL_DIR/.env"
+  done
   # Lines an administrator added by hand, such as D_AQUILA_SITE_NAME.
   while IFS= read -r line; do
     name="${line%%=*}"
@@ -280,6 +305,16 @@ sys.exit(0 if "user" in roles else 3)
   fi
 }
 
+# Rocky Linux closes every port but SSH by default. Opening one is up to the administrator.
+check_firewall() {
+  # Behind an HTTPS proxy the port stays closed on purpose.
+  [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ] || return 0
+  command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1 || return 0
+  firewall-cmd --query-port=8000/tcp >/dev/null 2>&1 && return 0
+  log "NOTE: the firewall of this server keeps other computers away from port 8000. To let them in:"
+  log "      sudo firewall-cmd --permanent --add-port=8000/tcp && sudo firewall-cmd --reload"
+}
+
 main() {
   need_root
   choose_exporter_mode "${1:-}"
@@ -291,6 +326,7 @@ main() {
   setup_exporters
   start_app
   check_user_permission
+  check_firewall
   log "Installation complete."
   log "Open http://<login-node>:8000"
   log "Exporter report: $INSTALL_DIR/generated/exporters/install-report.txt"
