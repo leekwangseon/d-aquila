@@ -463,6 +463,16 @@ class LookTests(unittest.TestCase):
         self.assertEqual([item.title for item in found.bad], ["n1 꺼짐", "n2 GPU 91°C"])
         self.assertEqual([item.title for item in self.look(self.gone, self.gone).bad], ["Slurm 응답 없음", "Prometheus 응답 없음"])
 
+    def test_a_node_that_never_started_does_not_hide_the_others(self):
+        # What Slurm says about a node that was added and is still switched off.
+        new = "NodeName=n2 CPUAlloc=0 CPUTot=8 CPULoad=N/A Gres=gpu:4 NodeAddr=n2 NodeHostName=n2 RealMemory=6000 FreeMem=N/A State=DOWN* Partitions=gpu BootTime=None"
+        old = "NodeName=n1 CPUAlloc=8 CPUTot=8 CPULoad=7.95 Gres=(null) NodeAddr=n1 NodeHostName=n1 RealMemory=6000 FreeMem=512 State=DOWN* Partitions=cpu Reason=broken fan"
+        with mock.patch.object(d_aquila, "run_command", return_value=f"{old}\n{new}\n"):
+            rows = d_aquila.slurm_node_rows()
+            self.assertEqual([(row["name"], row["cpu_load"], row["cpu_total"], row["gpu_total"]) for row in rows], [("n1", 7.95, 8, 0), ("n2", None, 8, 4)])
+            with mock.patch.object(d_aquila, "prometheus", side_effect=self.gone), mock.patch.object(d_aquila, "read_nvidia_smi", return_value={"summary": {"count": 0}}):
+                self.assertEqual([item.title for item in d_aquila.look_at_cluster().bad], ["n1 꺼짐", "n2 꺼짐"])
+
 
 if __name__ == "__main__":
     unittest.main()

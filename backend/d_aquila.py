@@ -1145,6 +1145,14 @@ def parse_kv_line(line: str) -> dict[str, str]:
     return parsed
 
 
+def measured(value: str | None) -> float | None:
+    """A number that a node told Slurm. One that has not started since Slurm did says N/A, and must not hide the others."""
+    try:
+        return float(value or "")
+    except ValueError:
+        return None
+
+
 def parse_tres(tres: str, key: str) -> int:
     if not tres:
         return 0
@@ -2468,7 +2476,7 @@ def slurm_node_rows(exporter_usage: dict[str, dict[str, float]] | None = None) -
                 "gres": item.get("Gres", ""),
                 "cpu_alloc": int(item.get("CPUAlloc", "0") or 0),
                 "cpu_total": int(item.get("CPUTot", "0") or 0),
-                "cpu_load": float(item.get("CPULoad", "0") or 0),
+                "cpu_load": measured(item.get("CPULoad")),
                 "cpu_usage_percent": usage.get("cpu_usage_percent"),
                 "memory_usage_percent": usage.get("memory_usage_percent"),
                 "mem_total_mb": int(item.get("RealMemory", "0") or 0),

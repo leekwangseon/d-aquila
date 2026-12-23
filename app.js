@@ -203,7 +203,8 @@ async function loadOps(path, fallback) {
 function nodeHealthType(node) {
   // A node that Slurm switched off to save power is resting, not broken.
   const state = String(node.state || "").toLowerCase().replace(/power(ed|ing)?_down/g, "");
-  if (state.includes("down") || state.includes("not_responding")) return "down";
+  // Slurm before 21.08 marks a node that does not answer with a star.
+  if (state.includes("down") || state.includes("not_responding") || state.endsWith("*")) return "down";
   if (state.includes("drain") || state.includes("fail")) return "warn";
   if (state.includes("alloc") || state.includes("mix") || state.includes("completing")) return "busy";
   return "idle";
