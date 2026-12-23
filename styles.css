@@ -168,6 +168,18 @@ button:disabled {
   transform: translateY(-1px);
 }
 
+a.primary-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  text-decoration: none;
+}
+
+a.primary-action .icon {
+  width: 16px;
+  height: 16px;
+}
+
 .ghost-action {
   padding: 0 14px;
   border: 1px solid var(--line-strong);
@@ -612,7 +624,10 @@ input[type="checkbox"] {
 .wide-9 { grid-column: span 9; }
 .wide-12 { grid-column: 1 / -1; }
 
-body.windows-edition .slurm-only {
+body.windows-edition .slurm-only,
+body.monitor-mode .full-only,
+body:not(.monitor-mode) .monitor-only,
+body.reads-prometheus .collecting-only {
   display: none;
 }
 
@@ -2814,6 +2829,11 @@ label.toggle-row {
   margin-top: 5px;
 }
 
+.login-link {
+  color: var(--accent);
+  font-size: 14px;
+}
+
 .login-card input {
   min-height: 46px;
 }
@@ -3120,6 +3140,10 @@ dialog::backdrop {
 .form-note:empty,
 .form-error:empty {
   display: none;
+}
+
+#installedAdmins {
+  margin: 0 0 14px;
 }
 
 .submit-footer {

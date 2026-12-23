@@ -207,7 +207,7 @@ function renderJobFilters() {
 }
 
 async function loadPastJobs() {
-  if (document.body.classList.contains("windows-edition")) return;
+  if (document.body.classList.contains("windows-edition") || onlyWatches()) return;
   pastJobs = pastJobs || { jobs: [], loading: true };
   const days = document.querySelector("#pastJobDays")?.value || "7";
   try {
@@ -299,8 +299,19 @@ async function showJob(jobId) {
   document.querySelector("#jobDialogTasks").innerHTML = "";
   setText("#jobDialogError", "");
   if (!dialog.open) dialog.showModal();
+  if (onlyWatches()) {
+    await followJob();
+    return;
+  }
   await refreshJobDetail();
   selectOutputTab("stdout");
+}
+
+// Where D-aquila only watches there is no output to follow, so the facts alone stay up to date.
+async function followJob() {
+  const current = openJob;
+  await refreshJobDetail();
+  if (openJob === current && ACTIVE_STATES.includes(current?.job?.status)) outputTimer = setTimeout(followJob, 10000);
 }
 
 async function refreshJobDetail() {

@@ -24,13 +24,14 @@ from typing import Any
 import psutil
 from fastapi import Cookie, FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.concurrency import run_in_threadpool
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, language, login_guard, messages, metrics_history, network, request_origin, slurm_jobs
 from backend.language import Language
+from backend.mode import MODE, web_address
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,12 +47,15 @@ AUTH_MODE = os.getenv("D_AQUILA_AUTH_MODE", "pam").lower()
 IS_WINDOWS = platform.system().lower() == "windows"
 if IS_WINDOWS and AUTH_MODE == "pam":
     AUTH_MODE = "disabled"
+if MODE.monitor and AUTH_MODE == "disabled" and not MODE.local_only:
+    raise SystemExit("Without a login, D-aquila may only listen on 127.0.0.1. Set D_AQUILA_BIND=127.0.0.1 or D_AQUILA_AUTH_MODE=pam.")
 AUTH_SESSION_SECONDS = int(os.getenv("D_AQUILA_AUTH_SESSION_SECONDS", "28800"))
 SITE_NAME = os.getenv("D_AQUILA_SITE_NAME", "")
 SITE_FACILITY = os.getenv("D_AQUILA_SITE_FACILITY", "")
 SITE_LATITUDE = os.getenv("D_AQUILA_SITE_LATITUDE", "")
 SITE_LONGITUDE = os.getenv("D_AQUILA_SITE_LONGITUDE", "")
-SITE_AUTO = os.getenv("D_AQUILA_SITE_AUTO", "true").lower() in {"1", "true", "yes", "on"}
+# Asks a service on the internet. Where D-aquila only watches, it does so only when somebody wants that.
+SITE_AUTO = os.getenv("D_AQUILA_SITE_AUTO", "false" if MODE.monitor else "true").lower() in {"1", "true", "yes", "on"}
 SESSION_COOKIE = "d_aquila_session"
 SESSIONS: dict[str, dict[str, Any]] = {}
 LOGIN_GUARD = login_guard.LoginGuard()
@@ -75,7 +79,8 @@ OPS_PATHS = {
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    keep_added_targets()
+    if MODE.collects:
+        keep_added_targets()
     if not IS_WINDOWS:
         host_mounts.start_watching(accounts.host_root())
     metrics_history.start(HISTORY, collect_metrics)
@@ -85,27 +90,33 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="D-aquila API", version="0.1.0", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if MODE.monitor and AUTH_MODE == "disabled":
+    # Nobody has to log in, so the way here is all that keeps others out. A page on the internet can give its own
+    # name the address 127.0.0.1 and would then be let in by the browser of whoever reads it.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+
+
+def refuse_reader(path: str, token: str | None) -> JSONResponse | None:
+    user = session_user(token)
+    if not user:
+        return JSONResponse({"detail": "로그인이 필요합니다."}, status_code=401)
+    if path in OPS_PATHS and not has_permission(user, "ops.view"):
+        return JSONResponse({"detail": "운영 담당자만 볼 수 있습니다."}, status_code=403)
+    return None
 
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
     changes = request.method not in {"GET", "HEAD", "OPTIONS"}
-    if changes and AUTH_MODE != "disabled" and not request_origin.same_origin(request.headers):
+    if changes and not request_origin.same_origin(request.headers):
         return JSONResponse({"detail": request_origin.REFUSAL, "message": request_origin.REFUSAL}, status_code=403)
     public_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me"}
     if path.startswith("/api/") and path not in public_paths:
-        user = session_user(request.cookies.get(SESSION_COOKIE))
-        if not user:
-            return JSONResponse({"detail": "로그인이 필요합니다."}, status_code=401)
-        if path in OPS_PATHS and not has_permission(user, "ops.view"):
-            return JSONResponse({"detail": "운영 담당자만 볼 수 있습니다."}, status_code=403)
+        # Asks the server for the groups of this person. An LDAP server that is slow must not hold up everybody else.
+        refusal = await run_in_threadpool(refuse_reader, path, request.cookies.get(SESSION_COOKIE))
+        if refusal:
+            return refusal
     response = await call_next(request)
     if not path.startswith(("/api/", "/jupyter/")):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -196,6 +207,10 @@ class PrometheusConfigRequest(BaseModel):
     node_targets: list[str] = Field(default_factory=list)
     dcgm_targets: list[str] = Field(default_factory=list)
     ipmi_targets: list[str] = Field(default_factory=list)
+
+
+class OndemandRequest(BaseModel):
+    url: str = Field(default="", max_length=300)
 
 
 class AccessModelRequest(BaseModel):
@@ -472,6 +487,7 @@ def load_runtime_config() -> dict[str, Any]:
             "facility_layout": default_facility_layout(),
             "alert_channels": default_alert_channels(),
             "admin_lifecycle": default_admin_lifecycle(),
+            "ondemand_url": None,
         }
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -488,6 +504,7 @@ def load_runtime_config() -> dict[str, Any]:
         "facility_layout": {**default_facility_layout(), **(data.get("facility_layout") or {})},
         "alert_channels": complete_alert_channels(data.get("alert_channels") or {}),
         "admin_lifecycle": complete_admin_lifecycle(data.get("admin_lifecycle") or {}),
+        "ondemand_url": data.get("ondemand_url"),
     }
 
 
@@ -503,11 +520,21 @@ def keep_private(path: Path) -> None:
 def save_runtime_config() -> None:
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)
     keep_private(CONFIG_PATH)
-    CONFIG_PATH.write_text(json.dumps(RUNTIME_CONFIG, ensure_ascii=False, indent=2), encoding="utf-8")
+    # A policy that nobody changed is not written down. D_AQUILA_ENABLE_SUBMIT would otherwise only count until the first setting is saved.
+    kept = {key: value for key, value in RUNTIME_CONFIG.items() if key != "job_policy" or value != default_policy()}
+    CONFIG_PATH.write_text(json.dumps(kept, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def prometheus_base_url() -> str:
-    return str((RUNTIME_CONFIG.get("prometheus") or {}).get("url") or PROMETHEUS_URL).rstrip("/")
+    # Without the form for it on the settings screen, an address saved there earlier could never be changed again.
+    chosen = (RUNTIME_CONFIG.get("prometheus") or {}).get("url") if MODE.collects else ""
+    return str(chosen or PROMETHEUS_URL).rstrip("/")
+
+
+def ondemand_url() -> str:
+    """Where jobs are submitted instead. The settings screen has the last word, also when somebody emptied the field there."""
+    chosen = RUNTIME_CONFIG.get("ondemand_url")
+    return MODE.ondemand_url if chosen is None else str(chosen)
 
 
 def audit(action: str, user: str | None = None, detail: dict[str, Any] | None = None, status: str = "ok") -> None:
@@ -540,7 +567,7 @@ def user_groups(username: str | None) -> set[str]:
 def user_role(username: str | None) -> str:
     model = RUNTIME_CONFIG.get("access_model") or default_access_model()
     groups = user_groups(username)
-    if username in model.get("admin_users", []) or groups.intersection(model.get("admin_groups", [])):
+    if username in {*model.get("admin_users", []), *MODE.admin_users} or groups.intersection([*model.get("admin_groups", []), *MODE.admin_groups]):
         return "admin"
     if username in model.get("operator_users", []) or groups.intersection(model.get("operator_groups", [])):
         return "operator"
@@ -560,11 +587,19 @@ def permission_matrix() -> dict[str, list[str]]:
     }
 
 
-def has_permission(username: str | None, permission: str) -> bool:
+def role_allows(username: str | None, permission: str) -> bool:
     role = user_role(username)
     if role == "admin":
         return True
     return role in permission_matrix().get(permission, [])
+
+
+def has_permission(username: str | None, permission: str) -> bool:
+    return permission not in MODE.off and role_allows(username, permission)
+
+
+def may_enter(username: str) -> bool:
+    return not MODE.admins_only or user_role(username) != "user"
 
 
 def require_permission(username: str | None, permission: str) -> None:
@@ -703,7 +738,8 @@ def session_user(token: str | None) -> str | None:
     if float(session["expires_at"]) < time.time():
         SESSIONS.pop(token, None)
         return None
-    return str(session["username"])
+    username = str(session["username"])
+    return username if may_enter(username) else None
 
 
 def require_user(d_aquila_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> str:
@@ -719,7 +755,8 @@ def authenticate_os_user(username: str, password: str, peer: str = "") -> str:
         return username
     if AUTH_MODE != "pam":
         raise HTTPException(status_code=503, detail=f"지원하지 않는 인증 방식입니다: {AUTH_MODE}")
-    return accounts.sign_in(username, password, peer)
+    # Where D-aquila only watches, it does not make home folders either.
+    return accounts.sign_in(username, password, peer, make_home=not MODE.monitor)
 
 
 @app.post("/api/auth/login")
@@ -730,6 +767,8 @@ def login(request: LoginRequest, response: Response, connection: Request) -> dic
     try:
         with LOGIN_GUARD.attempt(account.name if account else request.username.lower(), peer):
             username = authenticate_os_user(request.username, request.password, peer)
+            if not may_enter(username):
+                raise HTTPException(status_code=403, detail="이 D-aquila는 관리자만 볼 수 있습니다. 볼 일이 있으면 관리자에게 요청하세요.")
     except HTTPException as exc:
         # People sometimes type their password into the name field, so unknown names are not written down.
         # Neither are blocked attempts, because someone who keeps trying would fill the log.
@@ -770,6 +809,10 @@ def me(d_aquila_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)
         "authenticated": bool(username),
         "username": username,
         "auth_mode": AUTH_MODE,
+        "mode": MODE.name,
+        "collects": MODE.collects,
+        "admins_only": MODE.admins_only and AUTH_MODE != "disabled",
+        "ondemand_url": ondemand_url(),
         "role": user_role(username),
         "permissions": [key for key in permission_matrix() if has_permission(username, key)] if username else [],
     }
@@ -1185,7 +1228,8 @@ def read_journal_logs(limit: int) -> tuple[list[dict[str, Any]], list[dict[str, 
     seen: set[tuple[str, str, str]] = set()
 
     for source_name, command in commands:
-        output, error = run_command_optional(command, timeout=4)
+        # The server's own journalctl knows where this server keeps its journal, and how it is written.
+        output, error = run_command_optional(accounts.server_command(command), timeout=4)
         sources.append({"name": source_name, "type": "journalctl", "status": "limited" if error else "ok", "detail": error or "journalctl"})
         if error:
             continue
@@ -1391,7 +1435,7 @@ def check_notify_email(address: str) -> None:
 
 def slurm_viewer(user: str | None) -> accounts.Account | None:
     """Return the account to read the queue with. Operators, and servers that cannot switch, use the server account."""
-    if AUTH_MODE == "disabled" or has_permission(user, "jobs.cancel"):
+    if AUTH_MODE == "disabled" or role_allows(user, "jobs.cancel"):
         return None
     account = accounts.lookup_account(str(user))
     return account if slurm_jobs.can_run_as(account) else None
@@ -1556,8 +1600,9 @@ def read_audit(limit: int) -> list[dict[str, Any]]:
 def health() -> dict[str, Any]:
     return {
         "ok": True,
+        "mode": MODE.name,
         "prometheus_url": prometheus_base_url(),
-        "submit_enabled": ENABLE_SUBMIT,
+        "submit_enabled": ENABLE_SUBMIT and not MODE.monitor,
     }
 
 
@@ -1594,13 +1639,12 @@ def discovery() -> dict[str, Any]:
                 "gpu_count": gpu.get("summary", {}).get("count", 0),
             },
         }
-    commands = {name: slurm_jobs.command_path(name) for name in ("sinfo", "squeue", "scontrol", "sbatch", "scancel")}
-    slurm_config_paths = [path for path in ["/etc/slurm", "/etc/slurm-llnl"] if Path(path).exists()]
-    munge_sockets = [
-        path
-        for path in ["/run/munge/munge.socket.2", "/var/run/munge/munge.socket.2"]
-        if Path(path).exists()
-    ]
+    commands = {name: slurm_jobs.command_path(name) for name in ("sinfo", "squeue", "scontrol", *(() if MODE.monitor else ("sbatch", "scancel")))}
+    # Looked for on the server itself. A link there may point to a place that has another name in here, so links count as they are.
+    slurm_config_paths, munge_sockets = (
+        [path for path in paths if os.path.lexists(accounts.host_root() + path)]
+        for paths in (["/etc/slurm", "/etc/slurm-llnl"], ["/run/munge/munge.socket.2", "/var/run/munge/munge.socket.2"])
+    )
 
     prometheus_ready = False
     prometheus_targets: dict[str, int] = {}
@@ -1627,7 +1671,7 @@ def discovery() -> dict[str, Any]:
             "ready": prometheus_ready,
             "targets_by_job": prometheus_targets,
         },
-        "submit_enabled": bool((RUNTIME_CONFIG.get("job_policy") or {}).get("enabled", ENABLE_SUBMIT)),
+        "submit_enabled": not MODE.monitor and bool((RUNTIME_CONFIG.get("job_policy") or {}).get("enabled", ENABLE_SUBMIT)),
         "job_policy": RUNTIME_CONFIG.get("job_policy") or default_policy(),
         "auth": {
             "mode": AUTH_MODE,
@@ -1957,7 +2001,7 @@ WATCHER = alerts.Watcher(
     lambda: RUNTIME_CONFIG.get("alert_channels") or {},
     message_writer,
 )
-if not IS_WINDOWS:
+if not IS_WINDOWS and not MODE.monitor:
     WATCHER.job_queue, WATCHER.job_history, WATCHER.job_exit = all_jobs, finished_tasks, job_exit_code
 
 
@@ -2175,7 +2219,7 @@ def jobs(user: str | None = None, state: str | None = None, username: str = Cook
     require_permission(viewer, "jobs.view")
     own_name = accounts.process_account().name if AUTH_MODE == "disabled" else viewer
     own_account = accounts.find(str(own_name))
-    notebooks = slurm_jobs.jupyter_jobs(own_account) if own_account else set()
+    notebooks = slurm_jobs.jupyter_jobs(own_account) if own_account and not MODE.monitor else set()
     rows = []
     for row in slurm_jobs.queue(slurm_viewer(viewer)):
         if user and row["user"] != user:
@@ -2331,6 +2375,9 @@ def file_account(user: str | None) -> accounts.Account:
 def job_detail(job_id: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
     require_permission(user, "jobs.view")
+    if MODE.monitor:
+        # Asked the same way as the queue, so that whoever sees a job there can open it.
+        return {"job": {**slurm_jobs.find_job(job_id, slurm_viewer(user)), "mine": False, "jupyter": False}, "actions": []}
     account = slurm_account(user)
     job = slurm_jobs.find_job(job_id, account)
     mine = job["user"] == account.name
@@ -2612,10 +2659,31 @@ def apply_prometheus_config(username: str = Cookie(default=None, alias=SESSION_C
     return {"reload": reload_result}
 
 
+@app.post("/api/ondemand")
+def set_ondemand_url(request: OndemandRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    address = request.url.strip()
+    if address and not web_address(address):
+        raise HTTPException(status_code=400, detail="http:// 또는 https://로 시작하는 주소를 적으세요.")
+    # The address of the installation is no choice of its own. It then follows the installation.
+    RUNTIME_CONFIG["ondemand_url"] = None if address == MODE.ondemand_url else address
+    save_runtime_config()
+    audit("ondemand.update", user, {"url": address})
+    return {"ondemand_url": ondemand_url()}
+
+
+def shown_access_model() -> dict[str, Any]:
+    """The table without the permissions that nobody can have here, and who is an administrator because the installation says so."""
+    model = RUNTIME_CONFIG.get("access_model") or default_access_model()
+    permissions = {key: roles for key, roles in (model.get("permissions") or {}).items() if key not in MODE.off}
+    return {**model, "permissions": permissions, "installed_admins": {"users": sorted(MODE.admin_users), "groups": sorted(MODE.admin_groups)}}
+
+
 @app.get("/api/access-model")
 def get_access_model(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
-    return {"access_model": RUNTIME_CONFIG.get("access_model") or default_access_model(), "current_role": user_role(user)}
+    return {"access_model": shown_access_model(), "current_role": user_role(user)}
 
 
 @app.post("/api/access-model")
@@ -2631,11 +2699,14 @@ def set_access_model(request: AccessModelRequest, username: str = Cookie(default
             }
         else:
             model[key] = sorted(set(item.strip() for item in value if item.strip()))
-    model["permissions"] = {**default_permission_matrix(), **(model.get("permissions") or {})}
+    # The screen did not show those that are off, so they stay as they were.
+    saved = (RUNTIME_CONFIG.get("access_model") or {}).get("permissions") or {}
+    hidden = {key: roles for key, roles in saved.items() if key in MODE.off}
+    model["permissions"] = {**default_permission_matrix(), **(model.get("permissions") or {}), **hidden}
     RUNTIME_CONFIG["access_model"] = model
     save_runtime_config()
     audit("access.update", user, model, "ok")
-    return {"access_model": model}
+    return {"access_model": shown_access_model()}
 
 
 @app.get("/api/job-templates")
@@ -3030,6 +3101,11 @@ def set_hardware_layout(request: RackLayoutRequest, username: str = Cookie(defau
     return hardware_view(servers)
 
 
+def alert_events() -> dict[str, str]:
+    """What can be told. Jobs and approvals only happen where D-aquila has them."""
+    return alerts.PROBLEMS if MODE.monitor else alerts.EVENTS
+
+
 def alert_settings(user: str | None) -> dict[str, Any]:
     channels = dict(RUNTIME_CONFIG.get("alert_channels") or {})
     # The password goes in, but never out again.
@@ -3037,14 +3113,16 @@ def alert_settings(user: str | None) -> dict[str, Any]:
     if not has_permission(user, "alerts.manage"):
         for key in ("webhook_url", "slack_webhook_url", "teams_webhook_url", "smtp_username"):
             channels[key] = ""
-    return {"alert_channels": channels, "events": alerts.EVENTS, "problem_events": list(alerts.PROBLEMS), "status": WATCHER.status()}
+    channels["enabled_events"] = [event for event in channels.get("enabled_events") or [] if event in alert_events()]
+    return {"alert_channels": channels, "events": alert_events(), "problem_events": list(alerts.PROBLEMS), "status": WATCHER.status()}
 
 
 def read_alert_form(request: AlertChannelsRequest) -> dict[str, Any]:
     stored = RUNTIME_CONFIG.get("alert_channels") or {}
     channels = {key: value.strip() if isinstance(value, str) and key != "smtp_password" else value for key, value in request.model_dump().items()}
     channels["email_recipients"] = sorted(set(item.strip() for item in channels["email_recipients"] if item.strip()))
-    channels["enabled_events"] = sorted(set(item.strip() for item in channels["enabled_events"] if item.strip()))
+    hidden = set(stored.get("enabled_events") or []) & (set(alerts.EVENTS) - set(alert_events()))
+    channels["enabled_events"] = sorted({item.strip() for item in channels["enabled_events"] if item.strip()} | hidden)
     channels["known_problems"] = sorted(alerts.PROBLEMS)
     wrong = next((item for item in channels["email_recipients"] if not messages.valid_address(item)), None)
     if wrong:
@@ -3195,7 +3273,7 @@ def admin_console(username: str = Cookie(default=None, alias=SESSION_COOKIE)) ->
         "lifecycle": lifecycle,
         "firmware": baseline_items,
         "compliance": compliance,
-        "automation_actions": lifecycle.get("automation_actions", []),
+        "automation_actions": [item for item in lifecycle.get("automation_actions", []) if not MODE.monitor or item.get("trigger") != "approval.approved"],
         "power_profiles": lifecycle.get("power_profiles", []),
         "warranty_inventory": service_inventory,
         "sensor_preview": ipmi_rows[:12],
@@ -3241,3 +3319,35 @@ def page_file(name: str) -> FileResponse:
 
 for folder in ("assets", "vendor"):
     app.mount(f"/{folder}", StaticFiles(directory=ROOT / folder, check_dir=False), name=folder)
+
+
+# All there is where D-aquila only watches. A new part stays out of there until somebody puts it on this list.
+WATCHING = {
+    "GET": {
+        "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/admin", "/api/alert-channels", "/api/audit",
+        "/api/discovery", "/api/facility-layout", "/api/hardware", "/api/history", "/api/history/nodes", "/api/ipmi", "/api/jobs",
+        "/api/jobs/{job_id}", "/api/logs", "/api/nodes", "/api/partitions", "/api/summary", "/api/system", "/api/targets",
+    },
+    # These change D-aquila's own settings, and nothing else.
+    "POST": {
+        "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin", "/api/alert-channels", "/api/alert-channels/test",
+        "/api/facility-layout", "/api/hardware/layout", "/api/ondemand",
+    },
+}
+COLLECTING = {
+    "GET": {"/api/prometheus/config"},
+    "POST": {"/api/prometheus/config", "/api/prometheus/test", "/api/prometheus/apply"},
+}
+
+
+def only_watches(route: Any) -> bool:
+    if route.path in {"/assets", "/vendor"}:
+        return True
+    methods = set(getattr(route, "methods", None) or ()) - {"HEAD"}
+    return bool(methods) and all(
+        route.path in WATCHING.get(method, ()) or (MODE.collects and route.path in COLLECTING.get(method, ())) for method in methods
+    )
+
+
+if MODE.monitor:
+    app.router.routes[:] = [route for route in app.router.routes if only_watches(route)]

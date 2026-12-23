@@ -143,6 +143,8 @@ dist\release\D-aquila-Windows-Setup.exe
 
 D-aquila는 DASAN DATA HPC 환경을 위한 독립형 통합 관제 플랫폼입니다. Slurm 작업, CPU/GPU 자원, 노드 상태, Prometheus target, 전력, 온도, 로그, 하드웨어 랙 구성을 한 화면에서 조망하는 것을 목표로 합니다.
 
+처음 설치하면 보기만 하는 [관제 전용](#관제-전용과-전체-설치)이 기본입니다. 작업 제출은 Open OnDemand 같은 전용 도구에 맡기고, 원하면 작업 제출, 파일, Jupyter까지 D-aquila에서 하는 전체 설치를 고를 수 있습니다.
+
 `D`는 DASAN DATA를 뜻하고, `aquila`는 독수리를 뜻합니다. 클러스터와 서버 전체 상황을 하늘에서 내려다보듯 조망한다는 의미를 담고 있습니다.
 
 ## 주요 기능
@@ -152,25 +154,28 @@ D-aquila는 DASAN DATA HPC 환경을 위한 독립형 통합 관제 플랫폼입
 - CPU, 메모리, 디스크, 디스크 I/O, 네트워크, 업타임 모니터링
 - 노드와 작업이 실시간으로 움직이는 입체 클러스터 화면
 - 15분부터 90일까지 기간을 골라 보는 그래프, 게이지, 노드 지도, 노드별 추이
-- 터미널 없이 쓰는 Slurm 작업 화면: 제출, 상태, 실시간 출력, 취소·보류·재실행, 지난 작업
-- 로그인한 Linux 계정으로 작업 제출과 제어
-- 계산 노드에서 JupyterLab을 실행해 브라우저로 열기 (노트북, 터미널)
-- 작업 제출 정책 관리
+- Slurm 노드 상태, 작업 큐, CPU/GPU 할당률, GPU 풀 요약
+- Open OnDemand로 가는 작업 제출 버튼
 - 사용자/그룹별 권한 모델
-- 작업 템플릿과 승인 워크플로우
-- Slurm 노드 상태, CPU/GPU 할당률, GPU 풀 요약
 - Prometheus target 상태 확인
-- Prometheus 설정 웹 마법사
-- Prometheus 설정 파일 자동 반영 및 리로드
 - node_exporter, NVIDIA DCGM exporter, IPMI exporter 기반 관제
 - GPU 온도, GPU 전력, 로컬 센서 온도, IPMI 전력/흡기 온도 상세
 - 시스템 로그, 보안 로그, 하드웨어 로그, 감사 로그
 - 서버를 자동으로 찾아 그리는 3D 랙. 관리자는 끌어서 배치를 바꾸고 이름을 붙임
 - 전산실과 랙 정보 관리
 - 장애 시작과 해결을 이메일, Slack, Teams, Webhook으로 알림
-- 작업이 실패하면 제출한 사람에게 이메일로 알림
 - 버튼 하나로 바꾸는 한국어와 영어 화면
 - Docker Compose 기반 원클릭 설치
+
+전체 설치에는 다음도 있습니다.
+
+- 터미널 없이 쓰는 Slurm 작업 화면: 제출, 상태, 실시간 출력, 취소·보류·재실행, 지난 작업
+- 로그인한 Linux 계정으로 작업 제출과 제어, 작업 제출 정책 관리
+- 웹에서 파일 올리기, 받기, 고치기
+- 계산 노드에서 JupyterLab을 실행해 브라우저로 열기 (노트북, 터미널)
+- 작업 템플릿과 승인 워크플로우
+- 작업이 실패하면 제출한 사람에게 이메일로 알림
+- Prometheus 설정 웹 마법사, 설정 파일 자동 반영 및 리로드
 
 ## 소프트웨어 스택
 
@@ -179,14 +184,14 @@ D-aquila는 DASAN DATA HPC 환경을 위한 독립형 통합 관제 플랫폼입
 - Backend: Python, FastAPI, Uvicorn
 - Auth: Linux PAM 기반 OS 계정 로그인
 - Monitoring: Prometheus API, node_exporter, DCGM exporter, IPMI exporter
-- Scheduler: Slurm CLI 연동 (`sinfo`, `squeue`, `scontrol`, `sbatch`, `scancel`, `sacct`, `sacctmgr`)
+- Scheduler: Slurm CLI 연동 (`sinfo`, `squeue`, `scontrol`, `sacct`. 전체 설치에서는 `sbatch`, `scancel`, `sacctmgr`도)
 - Deployment: Docker, Docker Compose, Bash installer
 
 ## 기본 구조
 
 D-aquila는 로그인 노드 또는 마스터 노드에 설치하는 것을 기본으로 합니다.
 
-- 로그인/마스터 노드: D-aquila 웹 UI, API, Prometheus, Slurm 명령 실행
+- 로그인/마스터 노드: D-aquila 웹 UI와 API, Prometheus, Slurm 명령
 - CPU 계산 노드: node_exporter
 - GPU 계산 노드: node_exporter + DCGM exporter
 - IPMI/BMC: IPMI exporter target으로 수집
@@ -195,7 +200,7 @@ D-aquila는 로그인 노드 또는 마스터 노드에 설치하는 것을 기�
 
 ## 설치
 
-로그인 노드 또는 관리 노드에서 root 권한으로 실행합니다. Ubuntu와 Rocky Linux에서 같은 명령을 씁니다. 다음 환경에서 설치, 로그인, 작업, 파일, Jupyter를 확인했습니다.
+로그인 노드 또는 관리 노드에서 root 권한으로 실행합니다. Ubuntu와 Rocky Linux에서 같은 명령을 씁니다. 다음 환경에서 관제 전용과 전체 설치를 모두 확인했습니다.
 
 | 운영체제 | Slurm |
 | --- | --- |
@@ -214,15 +219,34 @@ cd d-aquila
 sudo bash scripts/install.sh
 ```
 
-설치 후 브라우저에서 접속합니다.
+설치 프로그램은 서버를 바꾸기 전에 모두 묻습니다. `Enter`만 누르면 관제 전용으로, 관리자만 SSH 터널로 여는 가장 안전한 설정이 됩니다. 서버에 Prometheus가 없으면 하나 켤지도 묻습니다.
 
 ```text
-http://<서버 IP>:8000
+What is D-aquila for here? / D-aquila를 어떻게 쓰나요?
+  1) monitor  Only watch. Nothing on this server or in Slurm is changed. / 관제만 합니다. 서버와 Slurm을 바꾸지 않습니다.
+  2) full     Submit jobs, open files and start Jupyter as well. / 작업 제출, 파일, Jupyter까지 웹에서 합니다.
+
+Select / 선택 [1]:
+
+Who shall open D-aquila? / D-aquila를 누가 여나요?
+  1) tunnel    Administrators, through an SSH tunnel to this server. / 관리자만, 이 서버로 SSH 터널을 만들어 엽니다.
+  2) admins    Administrators, from every computer that reaches this server. / 관리자만, 이 서버에 닿는 모든 PC에서 엽니다.
+  3) everyone  Everybody with an account here, from every such computer. / 이 서버에 계정이 있는 모두가 그런 PC에서 엽니다.
+
+Select / 선택 [1]:
 ```
+
+SSH 터널로 열 때는 내 PC에서 다음을 실행해 둔 채 브라우저에서 `http://localhost:8000`을 엽니다.
+
+```bash
+ssh -L 8000:127.0.0.1:8000 <계정>@<서버>
+```
+
+그 밖에는 `http://<서버 IP>:8000`을 엽니다.
 
 처음 화면은 영어입니다. 위쪽 막대나 로그인 화면의 `한국어` 버튼을 누르면 한국어로 바뀌고, 이 문서의 메뉴 이름은 한국어 화면을 기준으로 적었습니다. ([화면 언어](#화면-언어))
 
-Rocky Linux는 방화벽이 기본으로 켜져 있어 다른 PC에서 열리지 않을 수 있습니다. `install.sh`는 방화벽을 바꾸지 않고 필요한 명령만 알려 줍니다.
+Rocky Linux는 방화벽이 기본으로 켜져 있어 다른 PC에서 열리지 않을 수 있습니다. `install.sh`는 방화벽을 바꾸지 않고 필요한 명령만 알려 줍니다. SSH 터널로 열 때는 필요 없습니다.
 
 ```bash
 sudo firewall-cmd --permanent --add-port=8000/tcp && sudo firewall-cmd --reload
@@ -241,17 +265,80 @@ D-aquila는 컨테이너 안에서 돌지만, Docker 자체는 서버의 네트�
 
 이미 Docker를 쓰고 있는 서버에서는 Docker를 바꾸지 않습니다.
 
-## 설치 모드
+## 관제 전용과 전체 설치
 
-`install.sh`를 실행하면 설치 모드를 선택합니다.
+| | 관제 전용 (`monitor`) | 전체 (`full`) |
+| --- | --- | --- |
+| 하는 일 | 노드, 작업 큐, 그래프, 전력, 온도, 로그, 3D 랙, 장애 알림 | 여기에 작업 제출과 취소, 파일, Jupyter, 승인 워크플로우 |
+| 들어올 수 있는 사람 | 관리자 | 서버 계정이 있는 모두 |
+| 열 수 있는 곳 | 이 서버 (다른 PC에서는 SSH 터널) | 이 서버에 닿는 모든 PC |
+| 서버에 쓰는 곳 | 설치 폴더 | 설치 폴더, 홈 폴더, `/run/faillock` |
+| Slurm 명령 | `sinfo`, `squeue`, `sacct`, `scontrol show` | 제출과 제어 명령도 |
+| Prometheus | 있는 것을 읽기만 함 | 없으면 함께 켜고, 노드 목록을 관리 |
+
+들어올 수 있는 사람, 열 수 있는 곳, Prometheus는 기본값이며 아래 설정으로 바꿉니다.
+
+처음 설치할 때 묻습니다. 묻지 않고 설치하려면 앞에 적습니다.
+
+```bash
+sudo D_AQUILA_MODE=monitor bash scripts/install.sh
+```
+
+나중에 바꿀 때도 같습니다. 작업 기록, 설정, 랙 배치는 그대로 남고, 실행 중인 작업에는 영향이 없습니다.
+
+```bash
+sudo D_AQUILA_MODE=full bash scripts/install.sh
+```
+
+**이 선택이 생기기 전에 설치한 서버는 업데이트해도 전체 설치 그대로입니다.**
+
+### 관제 전용의 설정
+
+모두 `sudo 이름=값 bash scripts/install.sh`처럼 앞에 붙이고, 업데이트할 때는 다시 적지 않아도 유지됩니다.
+
+| 이름 | 기본값 | 뜻 |
+| --- | --- | --- |
+| `D_AQUILA_BIND` | `127.0.0.1` | 접속을 받을 이 서버의 IP 주소. `0.0.0.0`이면 모든 주소에서 받습니다. |
+| `D_AQUILA_LOGIN` | `admins` | `everyone`이면 서버 계정이 있는 모두가 들어옵니다. 로그와 설정 화면은 여전히 역할을 받은 사람에게만 보입니다. |
+| `D_AQUILA_ADMIN_USERS` | | 관리자로 볼 계정. 쉼표로 구분합니다. |
+| `D_AQUILA_ADMIN_GROUPS` | `sudo` | 관리자로 볼 그룹. `root`와 `wheel`은 적지 않아도 관리자입니다. |
+| `D_AQUILA_AUTH_MODE` | `pam` | `disabled`면 로그인하지 않습니다. `127.0.0.1`에서만 받을 때 쓸 수 있고, 이 서버에 접속할 수 있는 사람은 누구나 로그까지 봅니다. |
+| `D_AQUILA_PROMETHEUS_URL` | `http://localhost:9090` | 읽을 Prometheus |
+| `D_AQUILA_COLLECT` | `false` | `true`면 D-aquila가 Prometheus를 직접 켜고 노드 목록을 관리합니다. 켠 Prometheus에는 이 서버에서만 접속할 수 있습니다. |
+| `D_AQUILA_ONDEMAND_URL` | | Open OnDemand 주소 |
+
+들어올 수 있는 사람은 관리자와, 관리자가 설정 화면의 권한 모델에 적은 사람입니다. `sudo`로 설치한 사람이 관리자 그룹에 없으면 `D_AQUILA_ADMIN_USERS`에 넣고 알려 줍니다.
+
+### 작업 제출은 Open OnDemand에서
+
+Open OnDemand 주소를 정하면 위쪽에 `작업 제출` 버튼이 나오고, 누르면 새 탭에서 그 주소가 열립니다. 설치할 때 정하거나 설정 화면의 Open OnDemand에서 바꿉니다.
+
+```bash
+sudo D_AQUILA_ONDEMAND_URL=https://ondemand.example.com bash scripts/install.sh
+```
+
+Open OnDemand는 D-aquila에 들어 있지 않으므로 [공식 문서](https://osc.github.io/ood-documentation/latest/)를 보고 따로 설치하세요. 지원하는 운영체제가 정해져 있습니다. 로그인도 따로 합니다.
+
+### 서버를 바꾸지 않습니다
+
+- 제출, 취소, 파일, Jupyter 기능은 화면에서만 숨기는 것이 아니라 서버 프로그램에서 빠집니다. 관리자도 쓸 수 없습니다.
+- 서버의 파일 시스템은 읽기 전용으로 연결하고, 설치 폴더의 `generated`에만 씁니다. 로그인해도 홈 폴더를 만들지 않습니다.
+- 비밀번호를 틀린 횟수를 세는 서버(`pam_faillock`)에서는 횟수를 적는 `/run/faillock`도 연결합니다. 여기에 쓸 수 없으면 서버가 로그인을 거부하기 때문입니다. 설치 프로그램이 알아서 정합니다.
+- 컨테이너가 뜬 뒤에 서버에 새로 마운트한 폴더는 컨테이너 안에서 읽기 전용이 되지 않습니다. `docker restart d-aquila`를 실행하면 읽기 전용이 됩니다. Docker가 25보다 오래됐거나 커널이 5.12보다 오래된 서버(Rocky Linux 8)에서는 따로 마운트된 폴더가 모두 그렇습니다. 어느 경우든 D-aquila에는 그곳에 쓰는 기능이 없습니다.
+- 설치가 끝난 뒤에는 인터넷에 연결하지 않습니다. 메일 서버나 Webhook 주소를 적기 전에는 장애 알림도 보내지 않습니다.
+- 설치 폴더의 `docker-compose.override.yml`은 전체 설치에서만 읽습니다.
+
+## 노드에 exporter 설치
+
+D-aquila가 직접 수집할 때(전체 설치, 또는 `D_AQUILA_COLLECT=true`), `install.sh`는 노드에 exporter를 어떻게 설치할지도 묻습니다.
 
 ```text
-D-aquila install mode
-  1) plan             Detect nodes and generate Prometheus targets only
-  2) generate-scripts Generate reusable remote exporter scripts
-  3) deploy           SSH deploy exporters to detected nodes
+How shall the exporters get onto the nodes? / 노드에 exporter를 어떻게 설치하나요?
+  1) plan              Only list the nodes. Nothing is changed on them. / 노드 목록만 만듭니다. 노드는 바꾸지 않습니다.
+  2) generate-scripts  Also write scripts to run on the nodes. / 노드에서 실행할 스크립트도 만듭니다.
+  3) deploy            Install them on every node over SSH. / SSH로 모든 노드에 설치합니다.
 
-Select mode [1]:
+Select / 선택 [1]:
 ```
 
 ### 1. plan
@@ -322,7 +409,7 @@ git pull
 sudo bash scripts/install.sh
 ```
 
-처음 설치할 때 지정한 값과 설치 폴더의 `.env`에 직접 추가한 값은 그대로 유지됩니다. 바꾸려면 새 값을 앞에 붙여 다시 실행하세요.
+관제 전용인지 전체인지, 처음 설치할 때 지정한 값, 설치 폴더의 `.env`에 직접 추가한 값은 그대로 유지됩니다. 바꾸려면 새 값을 앞에 붙여 다시 실행하세요.
 
 ```bash
 sudo D_AQUILA_HOME_DIR=/data/home bash scripts/install.sh
@@ -353,7 +440,7 @@ getent passwd <계정>
 - 비밀번호를 바꾸거나 계정을 잠그면 다음 로그인부터 바로 반영됩니다. 이미 로그인한 사람은 `D_AQUILA_AUTH_SESSION_SECONDS`가 지날 때까지 유지됩니다.
 - 만료된 계정, 접근이 허용되지 않은 계정, 로그인 셸이 `nologin`이나 `false`인 계정은 비밀번호가 맞아도 거부합니다.
 - `pam_faillock`을 쓰는 서버에서는 D-aquila에서 틀린 횟수도 함께 셉니다.
-- `pam_mkhomedir`나 `pam_oddjob_mkhomedir`를 쓰는 서버에서는 첫 로그인 때 홈 폴더를 만듭니다.
+- `pam_mkhomedir`나 `pam_oddjob_mkhomedir`를 쓰는 서버에서는 첫 로그인 때 홈 폴더를 만듭니다. 관제 전용에서는 만들지 않습니다.
 - LDAP 그룹도 권한 모델의 `admin_groups`, `operator_groups`, `viewer_groups`에 쓸 수 있습니다. 그룹이 바뀌면 1분 안에 반영됩니다.
 
 비밀번호를 여러 번 틀리면 잠시 막습니다.
@@ -363,7 +450,7 @@ getent passwd <계정>
 - 바로 풀려면 `docker restart d-aquila`를 실행합니다. 이때 모든 사용자의 로그인이 풀립니다.
 - 실패한 로그인은 계정, 접속 주소와 함께 감사 로그에 남습니다. 서버에 없는 계정 이름은 비밀번호를 잘못 적은 것일 수 있어 적지 않습니다.
 
-PAM 서비스는 `/etc/pam.d/d-aquila`, `sshd`, `login` 가운데 먼저 있는 것을 씁니다. `ssh` 로그인에 OTP 같은 추가 인증을 쓰는 서버에서는 비밀번호만으로 로그인할 수 없으므로, D-aquila용 규칙을 따로 만들어야 합니다. 다음은 추가 인증 없이 비밀번호만 확인하는 예입니다. 보안 정책에 맞는지 먼저 확인하세요.
+PAM 서비스는 `/etc/pam.d/d-aquila`, `sshd`, `login` 가운데 먼저 있는 것을 씁니다. `ssh` 로그인에 OTP 같은 추가 인증을 쓰는 서버에서는 비밀번호만으로 로그인할 수 없으므로, D-aquila용 규칙을 따로 만들어야 합니다. `sshd` 규칙에 로그인할 때마다 실행되는 프로그램(`pam_exec`)이 있으면 D-aquila에 로그인할 때도 실행되며, 원하지 않으면 역시 규칙을 따로 만드세요. 다음은 추가 인증 없이 비밀번호만 확인하는 예입니다. 보안 정책에 맞는지 먼저 확인하세요.
 
 ```text
 # /etc/pam.d/d-aquila (Rocky, RHEL)
@@ -393,7 +480,7 @@ D_AQUILA_AUTH_SHADOW_FALLBACK=false
 
 ### autofs로 연결되는 홈 폴더
 
-접속할 때 연결되는 홈 폴더(`autofs`, systemd automount)도 됩니다. 연결은 서버가 하고 컨테이너는 그 결과를 전달받습니다. 홈 폴더가 `/home`이 아니면 autofs가 관리하는 폴더를 `D_AQUILA_HOME_DIR`로 지정하세요.
+전체 설치에서 파일과 작업 출력을 볼 때 해당합니다. 접속할 때 연결되는 홈 폴더(`autofs`, systemd automount)도 됩니다. 연결은 서버가 하고 컨테이너는 그 결과를 전달받습니다. 홈 폴더가 `/home`이 아니면 autofs가 관리하는 폴더를 `D_AQUILA_HOME_DIR`로 지정하세요.
 
 - 서버에서 autofs를 다시 시작하면 D-aquila도 몇 초 안에 스스로 다시 시작해 새로 연결합니다. 이때 로그인이 풀리므로 다시 로그인해야 합니다. 실행 중인 Slurm 작업에는 영향이 없습니다.
 - 파일 서버가 응답하지 않아도 로그인하고 작업을 볼 수 있습니다. 다만 첫 로그인 때 홈 폴더를 만드는 서버에서는 로그인이 15초쯤 걸릴 수 있습니다.
@@ -413,11 +500,11 @@ export D_AQUILA_AUTH_MODE=disabled
 
 ## Docker 인증 주의사항
 
-로그인 확인과 작업 실행은 `/host`로 연결한 서버의 파일 시스템 안에서 이루어집니다. 컨테이너는 root로 실행되고 `/etc/shadow`를 포함한 서버 전체를 읽을 수 있습니다. 운영 보안 정책에 맞는지 반드시 검토하세요. 쓰기가 가능하게 연결하는 곳은 홈 폴더와, 로그인 실패 횟수를 적는 `/run/faillock`입니다. 컨테이너가 뜬 뒤에 서버에서 새로 연결된 저장소도 쓰기가 될 수 있습니다. 어느 경우든 사용자는 자기 계정의 권한만큼만 쓸 수 있습니다.
+로그인 확인과 작업 실행은 `/host`로 연결한 서버의 파일 시스템 안에서 이루어집니다. 컨테이너는 root로 실행되고 `/etc/shadow`를 포함한 서버 전체를 읽을 수 있습니다. 운영 보안 정책에 맞는지 반드시 검토하세요. 전체 설치에서 쓰기가 가능하게 연결하는 곳은 홈 폴더와, 로그인 실패 횟수를 적는 `/run/faillock`입니다. 컨테이너가 뜬 뒤에 서버에서 새로 연결된 저장소도 쓰기가 될 수 있습니다. 어느 경우든 사용자는 자기 계정의 권한만큼만 쓸 수 있습니다. 관제 전용에는 쓰는 기능이 없습니다. ([서버를 바꾸지 않습니다](#서버를-바꾸지-않습니다))
 
 ## 사이트 위치
 
-운영 개요의 물리 위치 카드는 기본적으로 공인 IP 기반 위치 서비스를 통해 자동 추정합니다. 자동 추정은 데이터센터나 ISP 위치로 표시될 수 있으므로, 정확한 전산실 위치가 필요하면 환경 변수로 수동 보정할 수 있습니다.
+전체 설치에서는 운영 개요의 물리 위치 카드를 공인 IP 기반 위치 서비스로 자동 추정합니다. 관제 전용은 인터넷에 묻지 않으므로 기본으로 꺼져 있습니다. 자동 추정은 데이터센터나 ISP 위치로 표시될 수 있으므로, 정확한 전산실 위치가 필요하면 환경 변수로 수동 보정할 수 있습니다.
 
 ```bash
 export D_AQUILA_SITE_AUTO=true
@@ -433,7 +520,7 @@ export D_AQUILA_SITE_AUTO=false
 
 ```bash
 export D_AQUILA_SITE_NAME="Seoul, Korea"
-export D_AQUILA_SITE_FACILITY="BioAI Cluster Center"
+export D_AQUILA_SITE_FACILITY="Main Server Room"
 export D_AQUILA_SITE_LATITUDE="37.5665"
 export D_AQUILA_SITE_LONGITUDE="126.9780"
 ```
@@ -445,6 +532,8 @@ export D_AQUILA_SITE_LONGITUDE="126.9780"
 ```text
 http://localhost:9090
 ```
+
+관제 전용에서는 있는 Prometheus를 읽기만 합니다. 설정을 바꾸거나 다시 읽게 하지 않고, 아래의 bundled Prometheus와 설정 마법사도 `D_AQUILA_COLLECT=true`일 때만 있습니다.
 
 이미 운영 중인 Prometheus가 `localhost:9090`에 있으면 D-aquila가 이를 자동 감지해서 사용합니다. 이 경우 bundled Prometheus는 시작하지 않습니다. Docker로 실행 중인 Prometheus가 호스트 `9090` 포트에 매핑되어 있어도 동일하게 감지됩니다.
 
@@ -520,7 +609,7 @@ PC가 느리면 입체 그림이 끊기지 않도록 다음 순서로 알아서 
 
 ## 웹에서 Slurm 작업 하기
 
-일반 사용자는 Linux 계정으로 로그인하면 바로 작업 화면을 봅니다. 터미널에서 하던 일을 여기서 할 수 있습니다.
+[전체 설치](#관제-전용과-전체-설치)에서만 쓸 수 있습니다. 일반 사용자는 Linux 계정으로 로그인하면 바로 작업 화면을 봅니다. 터미널에서 하던 일을 여기서 할 수 있습니다.
 
 | 터미널 | D-aquila |
 | --- | --- |
@@ -583,10 +672,10 @@ Jupyter를 끄려면 `D_AQUILA_ENABLE_JUPYTER=false`로 설치합니다.
 
 ### 켜는 방법
 
-작업 제출은 기본으로 꺼져 있습니다. 관리자가 작업 화면의 `전체 큐`에 있는 `작업 제출 정책 관리`에서 켜거나, 설치할 때 켭니다.
+작업 제출은 전체 설치에서도 기본으로 꺼져 있습니다. 관리자가 작업 화면의 `전체 큐`에 있는 `작업 제출 정책 관리`에서 켜거나, 설치할 때 켭니다.
 
 ```bash
-sudo D_AQUILA_ENABLE_SUBMIT=true bash scripts/install.sh
+sudo D_AQUILA_MODE=full D_AQUILA_ENABLE_SUBMIT=true bash scripts/install.sh
 ```
 
 사용자 비밀번호가 네트워크를 지나가므로, 사용자에게 열기 전에 HTTPS 리버스 프록시를 앞에 두고 `sudo D_AQUILA_COOKIE_SECURE=true bash scripts/install.sh`로 설치하세요. 이 값을 켜면 HTTPS로 접속할 때만 로그인이 유지됩니다.
@@ -625,7 +714,7 @@ map $http_upgrade $connection_upgrade {
 
 ## Slurm 연동
 
-D-aquila는 설치된 서버(로그인 노드 또는 마스터 노드)의 Slurm 명령을 사용합니다. 클러스터와 버전이 같아서 새 Slurm에서도 그대로 동작합니다.
+D-aquila는 설치된 서버(로그인 노드 또는 마스터 노드)의 Slurm 명령을 사용합니다. 클러스터와 버전이 같아서 새 Slurm에서도 그대로 동작합니다. 관제 전용에서는 묻는 명령(`sinfo`, `squeue`, `sacct`, `scontrol show`)만 쓰고, 컨테이너에 든 Slurm client는 쓰지 않습니다.
 
 - `sinfo`, `squeue`, `scontrol`
 - `sbatch`, `scancel`
@@ -660,13 +749,13 @@ export D_AQUILA_HOST_SLURM_FALLBACK=false
 
 볼 수는 있지만 바꿀 권한이 없는 설정은 읽기만 되고, 저장 버튼이 나오지 않습니다.
 
-기본 설정은 `root` 또는 `wheel` 그룹을 admin으로 봅니다. 설정은 `generated/d-aquila-config.json`에 저장됩니다.
+기본 설정은 `root` 또는 `wheel` 그룹을 admin으로 봅니다. 관제 전용에서는 `sudo` 그룹도 admin이고, 역할이 없는 `user`는 들어올 수 없습니다. 설치할 때 정한 관리자(`D_AQUILA_ADMIN_USERS`, `D_AQUILA_ADMIN_GROUPS`)는 설정 화면에서 지울 수 없습니다. 설정은 `generated/d-aquila-config.json`에 저장됩니다.
 
 이전 버전에서는 목록에 없는 계정이 `viewer`였습니다. 권한 매트릭스를 저장해 둔 서버를 업데이트하면 `jobs.submit`은 저장된 값 그대로 유지되므로, 일반 사용자에게 제출을 열려면 `jobs.submit`에 `user`를 추가하세요.
 
 ## 작업 템플릿과 승인 워크플로우
 
-반복 작업을 템플릿으로 저장하고, 사용자는 템플릿 기반 승인 요청을 만들 수 있습니다.
+전체 설치에서 쓸 수 있습니다. 반복 작업을 템플릿으로 저장하고, 사용자는 템플릿 기반 승인 요청을 만들 수 있습니다.
 
 - CPU/GPU/메모리/시간/파티션/스크립트 템플릿 저장
 - 승인 필요 여부 설정
@@ -777,7 +866,7 @@ IPMI exporter가 Prometheus에 연결되어 있으면 전력/온도 탭에서 �
 | `disk.full` | 저장 공간을 90% 이상 썼거나 저장소가 응답하지 않을 때. 88% 아래로 내려가면 해결로 봅니다. |
 | `target.down` | Prometheus나 수집 프로그램(exporter)이 멈췄을 때 |
 
-이 밖에 `approval.request`, `approval.decision`, `approval.auto_submit`, `job.submit`, `job.cancel`도 골라서 받을 수 있습니다. 처음에는 장애 여섯 가지와 승인 요청만 켜져 있습니다.
+전체 설치에서는 `approval.request`, `approval.decision`, `approval.auto_submit`, `job.submit`, `job.cancel`도 골라서 받을 수 있습니다. 처음에는 장애 여섯 가지와 승인 요청만 켜져 있습니다.
 
 메일이 너무 많이 오지 않게 다음 규칙을 지킵니다.
 
@@ -800,7 +889,7 @@ D-aquila가 설치된 서버 자체가 꺼지거나 네트워크가 끊기면 �
 
 ### 작업 실패 알림
 
-작업을 제출할 때 "실패하면 메일로 알려 주기"를 켜면 본인이 적은 주소로 알려 줍니다. 관리자가 메일 서버를 설정해야 쓸 수 있습니다.
+전체 설치에서 작업을 제출할 때 "실패하면 메일로 알려 주기"를 켜면 본인이 적은 주소로 알려 줍니다. 관리자가 메일 서버를 설정해야 쓸 수 있습니다.
 
 - 실패, 제한 시간 초과, 메모리 부족, 노드 장애, 다른 작업에 밀려 중단된 경우에 보냅니다. 성공하거나 취소한 작업은 보내지 않습니다.
 - 같은 때 실패한 작업은 한 통으로 묶습니다. 작업 배열은 처음 실패했을 때와 모두 끝났을 때, 많아야 두 통입니다.
@@ -831,6 +920,12 @@ export D_AQUILA_AUTH_MODE=disabled
 uvicorn backend.d_aquila:app --host 0.0.0.0 --port 8000 --reload
 ```
 
+이렇게 켜면 전체 설치와 같습니다. 관제 전용으로 켜려면 다음과 같이 합니다.
+
+```bash
+D_AQUILA_MODE=monitor python -m backend.serve
+```
+
 접속 주소:
 
 ```text
@@ -855,7 +950,5 @@ python -m unittest discover tests
 
 ## 앞으로의 개발 후보
 
-- 이어 올리기, 자원 사용 효율 표시, VS Code 같은 다른 웹 도구
+- 작업과 사용자별 자원 사용 효율 표시
 - Keycloak 같은 OIDC 로그인, 추가 인증(OTP)
-- 승인 후 자동 제출 정책
-- 사용자/그룹별 세부 권한 매트릭스

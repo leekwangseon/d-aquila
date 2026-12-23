@@ -1,0 +1,245 @@
+"""What an installation for monitoring only leaves out, and whom it lets in. No server and no Slurm are needed."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+from backend import d_aquila, mode
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Settings(unittest.TestCase):
+    def test_without_a_choice_everything_is_as_before(self):
+        self.assertEqual(mode.read({}), mode.Mode())
+        self.assertEqual(mode.read({"D_AQUILA_MODE": "", "D_AQUILA_BIND": "", "D_AQUILA_LOGIN": ""}), mode.Mode())
+        self.assertFalse(mode.Mode().monitor or mode.Mode().local_only or mode.Mode().admins_only or mode.Mode().off)
+
+    def test_monitoring_is_for_administrators_on_the_server_itself(self):
+        chosen = mode.read({"D_AQUILA_MODE": "monitor"})
+        self.assertTrue(chosen.monitor and chosen.local_only and chosen.admins_only)
+        self.assertEqual((chosen.bind, chosen.collects, chosen.admin_groups), ("127.0.0.1", False, {"sudo"}))
+        self.assertIn("prometheus.manage", chosen.off)
+        self.assertLessEqual(chosen.off, set(d_aquila.default_permission_matrix()))
+
+    def test_more_can_be_opened_one_by_one(self):
+        chosen = mode.read({"D_AQUILA_MODE": "Monitor", "D_AQUILA_BIND": "10.0.0.5", "D_AQUILA_LOGIN": "everyone", "D_AQUILA_COLLECT": "true"})
+        self.assertFalse(chosen.local_only or chosen.admins_only)
+        self.assertEqual(chosen.off, mode.WORK)
+
+    def test_administrators_are_named_with_commas(self):
+        chosen = mode.read({"D_AQUILA_MODE": "monitor", "D_AQUILA_ADMIN_USERS": "hana, bora,", "D_AQUILA_ADMIN_GROUPS": "hpc-admins"})
+        self.assertEqual((chosen.admin_users, chosen.admin_groups), ({"hana", "bora"}, {"hpc-admins"}))
+
+    def test_a_guess_is_never_made(self):
+        for name, value in (("MODE", "both"), ("BIND", "hub.example.org"), ("BIND", "10.0.0.5:8000"), ("LOGIN", "nobody"), ("ONDEMAND_URL", "ondemand.example.org"), ("ONDEMAND_URL", "javascript:alert(1)")):
+            with self.subTest(name=name, value=value), self.assertRaises(SystemExit) as refused:
+                mode.read({f"D_AQUILA_{name}": value})
+            self.assertIn(value.lower(), str(refused.exception))
+
+
+# Runs in a program of its own, because the mode is read once, when D-aquila starts.
+WATCHING = '''
+import json, sys
+from unittest import mock
+from backend import accounts, d_aquila, slurm_jobs
+from fastapi.testclient import TestClient
+
+GROUPS = {"root": ["root"], "hana": ["hana", "sudo"], "olaf": ["olaf"], "alice": ["alice"]}
+
+def find(name):
+    return accounts.Account(name, 1000, 1000, (1000,), "/home/" + name, "/bin/bash", tuple(GROUPS[name])) if name in GROUPS else None
+
+def sign_in(name, password, peer="", make_home=True):
+    assert not make_home
+    if password != "right":
+        raise d_aquila.HTTPException(status_code=401, detail="wrong")
+    return name
+
+mock.patch.object(accounts, "find", find).start()
+mock.patch.object(accounts, "sign_in", sign_in).start()
+client = TestClient(d_aquila.app, base_url="http://localhost:8000")
+answer = {}
+'''
+
+
+class Watching(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.settings = Path(folder.name) / "d-aquila-config.json"
+        self.audit = Path(folder.name) / "audit.log"
+
+    def start(self, program: str, **settings: str) -> subprocess.CompletedProcess[str]:
+        paths = f"""
+            from pathlib import Path
+            from backend import d_aquila
+            d_aquila.GENERATED_DIR, d_aquila.CONFIG_PATH, d_aquila.AUDIT_LOG_PATH = Path({str(self.settings.parent)!r}), Path({str(self.settings)!r}), Path({str(self.audit)!r})
+            d_aquila.RUNTIME_CONFIG.clear()
+            d_aquila.RUNTIME_CONFIG.update(d_aquila.load_runtime_config())
+        """
+        environment = {name: value for name, value in os.environ.items() if not name.startswith("D_AQUILA_")}
+        return subprocess.run(
+            [sys.executable, "-c", f"{textwrap.dedent(paths)}\n{WATCHING}\n{textwrap.dedent(program)}\nprint(json.dumps(answer))"],
+            capture_output=True, encoding="utf-8", timeout=60, cwd=ROOT, env={**environment, "D_AQUILA_MODE": "monitor", **settings},
+        )
+
+    def ask(self, program: str, **settings: str) -> dict:
+        done = self.start(program, **settings)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout.splitlines()[-1])
+
+    def test_only_what_is_on_the_list_is_there(self):
+        """The list and the program have to agree in both directions, so that nothing is forgotten and nothing is left over."""
+        program = """
+            there = [(method, route.path) for route in d_aquila.app.router.routes for method in sorted(getattr(route, "methods", None) or ["FOLDER"])]
+            answer["there"] = sorted(there)
+        """
+        listed = sorted((method, path) for method, paths in d_aquila.WATCHING.items() for path in paths)
+        folders = [("FOLDER", "/assets"), ("FOLDER", "/vendor")]
+        self.assertEqual([tuple(part) for part in self.ask(program)["there"]], sorted(listed + folders))
+        collecting = sorted((method, path) for method, paths in d_aquila.COLLECTING.items() for path in paths)
+        self.assertEqual([tuple(part) for part in self.ask(program, D_AQUILA_COLLECT="true")["there"]], sorted(listed + folders + collecting))
+
+    def test_nothing_that_works_on_jobs_or_files_is_on_the_list(self):
+        for path in d_aquila.WATCHING["POST"] | d_aquila.COLLECTING["POST"]:
+            self.assertNotRegex(path, r"job|files|jupyter|approvals|submit")
+        for path in d_aquila.WATCHING["GET"]:
+            self.assertNotRegex(path, r"files|jupyter|approvals|submit|script|output|docs|openapi")
+
+    def test_slurm_is_only_asked(self):
+        answer = self.ask("""
+            run = mock.patch.object(slurm_jobs.subprocess, "run").start()
+            for command in (["sbatch"], ["scancel", "1"], ["scontrol", "hold", "1"], ["scontrol", "update", "job=1"], ["scontrol", "write", "batch_script", "1"], ["sacctmgr", "show", "user"], ["scontrol"]):
+                try:
+                    slurm_jobs._execute("local", command, None)
+                except d_aquila.HTTPException as exc:
+                    answer[" ".join(command)] = exc.status_code
+            answer["ran"] = run.call_count
+            for command in (["sinfo", "--version"], ["squeue"], ["sacct"], ["scontrol", "show", "node", "-o"]):
+                slurm_jobs._execute("local", command, None)
+            answer["asked"] = run.call_count
+        """)
+        self.assertEqual((answer.pop("ran"), answer.pop("asked")), (0, 4))
+        self.assertEqual((len(answer), set(answer.values())), (7, {403}))
+
+    def test_administrators_come_in_and_others_do_not(self):
+        answer = self.ask("""
+            d_aquila.RUNTIME_CONFIG["access_model"]["operator_users"] = ["olaf"]
+            for name in GROUPS:
+                answer[name] = client.post("/api/auth/login", json={"username": name, "password": "right"}).status_code
+            answer["often"] = [client.post("/api/auth/login", json={"username": "alice", "password": "right"}).status_code for _ in range(12)][-1]
+            client.post("/api/auth/login", json={"username": "olaf", "password": "right"})
+            answer["me"] = client.get("/api/auth/me").json()
+            answer["queue"] = client.get("/api/access-model").status_code
+            d_aquila.RUNTIME_CONFIG["access_model"]["operator_users"] = []
+            answer["later"] = client.get("/api/access-model").status_code
+        """)
+        self.assertEqual([answer[name] for name in ("root", "hana", "olaf", "alice")], [200, 200, 200, 403])
+        self.assertEqual(answer["often"], 403)  # The password was right each time, so nobody is locked out.
+        self.assertEqual((answer["queue"], answer["later"]), (200, 401))  # Whoever loses the role is out at once.
+        self.assertEqual((answer["me"]["mode"], answer["me"]["role"], answer["me"]["collects"]), ("monitor", "operator", False))
+        self.assertFalse({"jobs.submit", "jobs.cancel", "files.manage", "prometheus.manage"} & set(answer["me"]["permissions"]))
+        self.assertIn("ops.view", answer["me"]["permissions"])
+        self.assertIn('"denied"', self.audit.read_text(encoding="utf-8"))
+
+    def test_everybody_may_come_in_where_that_was_chosen(self):
+        answer = self.ask("""
+            answer["alice"] = client.post("/api/auth/login", json={"username": "alice", "password": "right"}).status_code
+            answer["me"] = client.get("/api/auth/me").json()
+            answer["logs"] = client.get("/api/logs").status_code
+        """, D_AQUILA_LOGIN="everyone")
+        self.assertEqual((answer["alice"], answer["logs"], answer["me"]["role"]), (200, 403, "user"))
+
+    def test_the_settings_do_not_stand_in_the_way_of_the_other_mode(self):
+        self.settings.write_text(json.dumps({"prometheus": {"url": "http://other.example.org:9090", "node_targets": []}, "access_model": {"permissions": {"jobs.submit": ["admin"]}}}), encoding="utf-8")
+        answer = self.ask("""
+            client.post("/api/auth/login", json={"username": "root", "password": "right"})
+            shown = client.get("/api/access-model").json()["access_model"]
+            answer["shown"] = sorted(shown["permissions"])
+            answer["admins"] = shown.pop("installed_admins")
+            answer["saved"] = client.post("/api/access-model", json=shown).status_code
+            answer["prometheus"] = client.get("/api/health").json()["prometheus_url"]
+        """, D_AQUILA_ADMIN_USERS="hana")
+        self.assertNotIn("jobs.submit", answer["shown"])
+        self.assertIn("jobs.view", answer["shown"])
+        self.assertEqual((answer["admins"], answer["saved"]), ({"users": ["hana"], "groups": ["sudo"]}, 200))
+        self.assertEqual(answer["prometheus"], "http://localhost:9090")  # The form for another one is not there.
+        saved = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertEqual(saved["access_model"]["permissions"]["jobs.submit"], ["admin"])
+        self.assertEqual(saved["prometheus"]["url"], "http://other.example.org:9090")
+        self.assertNotIn("job_policy", saved)  # D_AQUILA_ENABLE_SUBMIT still decides once jobs are switched on.
+
+    def test_the_way_to_open_ondemand(self):
+        answer = self.ask("""
+            client.post("/api/auth/login", json={"username": "root", "password": "right"})
+            address = lambda: client.get("/api/auth/me").json()["ondemand_url"]
+            save = lambda text: client.post("/api/ondemand", json={"url": text}).status_code
+            answer["steps"] = [address(), save("ondemand"), address(), save(" https://b.example.org/ "), address(), save(""), address(), save("https://a.example.org"), address()]
+        """, D_AQUILA_ONDEMAND_URL="https://a.example.org")
+        self.assertEqual(answer["steps"], ["https://a.example.org", 400, "https://a.example.org", 200, "https://b.example.org/", 200, "", 200, "https://a.example.org"])
+        self.assertIsNone(json.loads(self.settings.read_text(encoding="utf-8"))["ondemand_url"])
+
+    def test_without_a_login_only_this_server_is_served(self):
+        answer = self.ask("""
+            answer["here"] = [client.get("/api/auth/me", headers={"host": host}).status_code for host in ("localhost:8000", "127.0.0.1:8000")]
+            answer["elsewhere"] = client.get("/api/auth/me", headers={"host": "evil.example.org:8000"}).status_code
+            answer["foreign page"] = client.post("/api/access-model", json={}, headers={"origin": "https://evil.example.org"}).status_code
+        """, D_AQUILA_AUTH_MODE="disabled")
+        self.assertEqual(answer, {"here": [200, 200], "elsewhere": 400, "foreign page": 403})
+        refused = self.start("", D_AQUILA_AUTH_MODE="disabled", D_AQUILA_BIND="0.0.0.0")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("may only listen on 127.0.0.1", refused.stderr)
+
+    def test_alerts_speak_of_problems_only(self):
+        self.settings.write_text(json.dumps({"alert_channels": {"enabled_events": ["node.down", "job.submit"], "known_problems": ["node.down"]}}), encoding="utf-8")
+        answer = self.ask("""
+            from backend import alerts
+            client.post("/api/auth/login", json={"username": "root", "password": "right"})
+            shown = client.get("/api/alert-channels").json()
+            answer["kinds"] = sorted(shown["events"]) == sorted(alerts.PROBLEMS)
+            form = {key: value for key, value in shown["alert_channels"].items() if key in d_aquila.AlertChannelsRequest.model_fields}
+            answer["saved"] = client.post("/api/alert-channels", json=form).status_code
+            answer["jobs"] = d_aquila.WATCHER.job_queue is None
+        """)
+        self.assertEqual(answer, {"kinds": True, "saved": 200, "jobs": True})
+        self.assertIn("job.submit", json.loads(self.settings.read_text(encoding="utf-8"))["alert_channels"]["enabled_events"])
+
+
+class Containers(unittest.TestCase):
+    """What the container for monitoring may touch, and that its settings do not drift away from those of the other one."""
+
+    def read(self, name: str) -> tuple[list[str], dict[str, str]]:
+        text = (ROOT / name).read_text(encoding="utf-8")
+        service = text.split("\n  d-aquila:\n")[1].split("\nvolumes:")[0]
+        return re.findall(r"^      - (.+)$", service.split("volumes:\n")[1], re.M), dict(re.findall(r"^      (D_AQUILA_\w+): (.+)$", service, re.M))
+
+    def test_monitoring_writes_nowhere_but_into_its_own_folder(self):
+        self.assertEqual(self.read("docker-compose.monitor.yml")[0], ["./generated:/app/generated", "/:/host:ro"])
+
+    def test_both_know_the_same_settings(self):
+        monitor, full = self.read("docker-compose.monitor.yml")[1], self.read("docker-compose.yml")[1]
+        self.assertEqual(set(monitor) - set(full), {"D_AQUILA_COLLECT"})
+        self.assertEqual(
+            {name for name in monitor.keys() & full.keys() if monitor[name] != full[name]},
+            {"D_AQUILA_MODE", "D_AQUILA_BIND", "D_AQUILA_LOGIN", "D_AQUILA_SITE_AUTO"},
+        )
+
+    def test_the_program_reads_what_the_containers_set(self):
+        program = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "backend").glob("*.py"))
+        for name in ("docker-compose.monitor.yml", "docker-compose.yml"):
+            for setting in self.read(name)[1]:
+                self.assertIn(f'"{setting}"', program)
+
+
+if __name__ == "__main__":
+    unittest.main()

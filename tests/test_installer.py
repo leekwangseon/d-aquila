@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -16,9 +17,15 @@ PROMETHEUS = '{"status":"success","data":{"resultType":"scalar","result":[1,"1"]
 
 
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
-class Installer(unittest.TestCase):
-    def run_part(self, commands: str, answers: dict[str, str] | None = None, ports: tuple[int, ...] = (), **settings: str) -> str:
-        """Run a part of the installer on a server where these addresses answer and these ports are taken."""
+class Parts(unittest.TestCase):
+    def run_part(
+        self, commands: str, answers: dict[str, str] | None = None, ports: tuple[int, ...] = (), typed: str | None = None, before: str = "", fails: bool = False,
+        **settings: str,
+    ) -> str:
+        """Run a part of the installer on a server where these addresses answer and these ports are taken.
+
+        "typed" is what somebody at a terminal answers, "before" is what the previous install wrote down.
+        """
         web = "".join(f"*'{address}/'*) echo '{answer}' ;; " for address, answer in (answers or {}).items())
         taken = "|".join(f"*':{port}'" for port in ports) or "nothing"
         program = (SCRIPTS / "install.sh").read_text(encoding="utf-8").replace('\nmain "$@"\n', "\n")
@@ -26,13 +33,28 @@ class Installer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             part = Path(folder) / "part.sh"
             part.write_text(script, encoding="utf-8")
-            done = subprocess.run(
-                ["bash", str(part)], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30,
-                env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "D_AQUILA_INSTALL_DIR": folder, **settings},
-            )
+            if before:
+                (Path(folder) / ".env").write_text(before, encoding="utf-8")
+            keyboard, terminal = os.openpty() if typed is not None else (None, subprocess.DEVNULL)
+            if typed is not None:
+                os.write(keyboard, typed.encode())
+            try:
+                done = subprocess.run(
+                    ["bash", str(part)], stdin=terminal, capture_output=True, encoding="utf-8", timeout=30,
+                    env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "D_AQUILA_INSTALL_DIR": folder, **settings},
+                )
+            finally:
+                if typed is not None:
+                    os.close(keyboard)
+                    os.close(terminal)
+        if fails:
+            self.assertEqual(done.returncode, 1, done.stdout)
+            return done.stdout + done.stderr
         self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
         return done.stdout
 
+
+class Installer(Parts):
     def prometheus(self, **situation) -> tuple[str, str, str]:
         lines = self.run_part('detect_prometheus; tell_notes; echo "$BUNDLED_PROMETHEUS $PROMETHEUS_URL $(prometheus_port)"', **situation).splitlines()
         return tuple(lines[-1].split())
@@ -192,6 +214,180 @@ set +e; (set -e; install_docker; tell_notes) 2>&1; echo "code $?"; cat "$STEPS"'
         code, steps, said = self.docker("docker dnf", version="podman version 6.1.4", runs="runs")
         self.assertEqual((code, steps), (1, ["runs"]))
         self.assertIn("remove podman-docker", said)
+
+
+class Modes(Parts):
+    """Only watching or everything, who may open it, and from where. All of it is asked before anything is changed."""
+
+    RUNNING = {"localhost:9090": PROMETHEUS}
+    QUESTIONS = 'check_settings; choose_mode; choose_access; check_admin; choose_collecting; choose_exporter_mode "$WAY"'
+    STATE = 'echo; echo "$MODE bind=$BIND login=$LOGIN collect=$COLLECT way=$EXPORTER_MODE"'
+    FULL = "D_AQUILA_PROMETHEUS_URL=http://localhost:9090\nD_AQUILA_ENABLE_SUBMIT=true\nD_AQUILA_HOME_DIR=/data/home\nD_AQUILA_SITE_NAME='Seoul, Korea'\n"
+
+    def choose(self, own: str = "", way: str = "", groups: str = "hana", **situation) -> tuple[str, str]:
+        """What is decided, and all that was said. "own" is what Docker knows about a Prometheus of an earlier installation."""
+        stubs = f'''docker() {{ [ -n "{own}" ] && echo "{own}"; }}
+id() {{ echo "{groups}"; }}
+REPO_ROOT="{SCRIPTS.parent}"; WAY="{way}"
+'''
+        said = self.run_part(f"{stubs}{self.QUESTIONS}; tell_notes; {self.STATE}", **{"answers": self.RUNNING, **situation})
+        return said.splitlines()[-1], said
+
+    def test_a_new_server_is_only_watched(self):
+        chosen, said = self.choose()
+        self.assertEqual(chosen, "monitor bind=127.0.0.1 login=admins collect=false way=")
+        self.assertIn("D_AQUILA_MODE=full", said)
+
+    def test_whoever_had_everything_keeps_it(self):
+        chosen, said = self.choose(before=self.FULL)
+        self.assertEqual(chosen, "full bind= login= collect=true way=plan")
+        self.assertNotIn("NOTE", said)
+
+    def test_asking_for_jobs_asks_for_everything(self):
+        self.assertEqual(self.choose(D_AQUILA_ENABLE_SUBMIT="true")[0], "full bind= login= collect=true way=plan")
+        chosen, said = self.choose(before="D_AQUILA_MODE=monitor\n", D_AQUILA_ENABLE_SUBMIT="true")
+        self.assertEqual(chosen.split()[0], "monitor")
+        self.assertIn("sudo D_AQUILA_MODE=full D_AQUILA_ENABLE_SUBMIT=true bash scripts/install.sh", said)
+        self.assertNotIn("NOTE", self.choose(before="D_AQUILA_MODE=monitor\nD_AQUILA_ENABLE_SUBMIT=true\n")[1])  # Left from before, for later.
+
+    def test_an_update_keeps_the_answers(self):
+        before = "D_AQUILA_MODE=monitor\nD_AQUILA_BIND=10.0.0.5\nD_AQUILA_LOGIN=everyone\nD_AQUILA_COLLECT=true\n"
+        self.assertEqual(self.choose(before=before)[0], "monitor bind=10.0.0.5 login=everyone collect=true way=plan")
+        self.assertEqual(self.choose(before=before, D_AQUILA_LOGIN="admins", D_AQUILA_COLLECT="false")[0], "monitor bind=10.0.0.5 login=admins collect=false way=")
+
+    def test_another_mode_starts_anew(self):
+        chosen, said = self.choose(before=f"{self.FULL}D_AQUILA_BIND=10.0.0.5\n", D_AQUILA_MODE="monitor")
+        self.assertEqual(chosen, "monitor bind=127.0.0.1 login=admins collect=false way=")
+        self.assertIn("sudo D_AQUILA_MODE=full bash scripts/install.sh", said)
+        self.assertEqual((said.count("NOTE:"), said.count("참고:")), (1, 1))
+        back = "D_AQUILA_MODE=monitor\nD_AQUILA_BIND=127.0.0.1\nD_AQUILA_LOGIN=admins\nD_AQUILA_COLLECT=false\n"
+        self.assertEqual(self.choose(before=back, D_AQUILA_MODE="full")[0], "full bind= login= collect=true way=plan")
+
+    def test_the_questions(self):
+        for typed, chosen in (
+            ("\n\n", "monitor bind=127.0.0.1 login=admins collect=false way="),
+            ("1\n2\n", "monitor bind=0.0.0.0 login=admins collect=false way="),
+            ("monitor\neveryone\n", "monitor bind=0.0.0.0 login=everyone collect=false way="),
+            ("maybe\n2\n3\n", "full bind= login= collect=true way=deploy"),
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(self.choose(typed=typed)[0], chosen)
+        self.assertEqual(self.choose(typed="\n", D_AQUILA_MODE="monitor", D_AQUILA_BIND="10.0.0.5")[0], "monitor bind=10.0.0.5 login=admins collect=false way=")
+
+    def test_a_server_without_prometheus_is_offered_one(self):
+        self.assertEqual(self.choose(typed="\n\n\n\n", answers={})[0], "monitor bind=127.0.0.1 login=admins collect=true way=plan")
+        self.assertEqual(self.choose(typed="\n\nno\n", answers={})[0], "monitor bind=127.0.0.1 login=admins collect=false way=")
+        self.assertEqual(self.choose(answers={})[0], "monitor bind=127.0.0.1 login=admins collect=false way=")  # Nobody was there to say yes.
+
+    def test_the_prometheus_of_an_earlier_installation_is_looked_after(self):
+        listening = "true --config.file=/etc/prometheus/prometheus.yml --web.listen-address=0.0.0.0:{} --web.enable-lifecycle"
+        for own, collects in ((listening.format(9090), "true"), (listening.format(9091), "false"), (listening.format(9090).replace("true", "false", 1), "false")):
+            with self.subTest(own=own):
+                self.assertIn(f"collect={collects}", self.choose(own=own)[0])
+
+    def test_it_listens_where_the_mode_wants_it(self):
+        """An update leaves it alone. Another mode starts it again, and then only this server reaches it, or every computer again."""
+        def bundled(before: str, **settings: str) -> str:
+            own = "true --web.listen-address=0.0.0.0:9090"
+            commands = f'docker() {{ echo "{own}"; }}; id() {{ echo wheel; }}; REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus > /dev/null; NOTES=(); echo "$BUNDLED_PROMETHEUS"'
+            return self.run_part(commands, answers=self.RUNNING, before=before, **settings).splitlines()[-1]
+
+        self.assertEqual(bundled(self.FULL), "false")
+        self.assertEqual(bundled(self.FULL, D_AQUILA_MODE="monitor"), "true")
+        self.assertEqual(bundled("D_AQUILA_MODE=monitor\nD_AQUILA_COLLECT=true\n"), "true")
+        self.assertEqual(bundled("D_AQUILA_MODE=monitor\nD_AQUILA_COLLECT=true\n", D_AQUILA_MODE="full"), "true")
+
+    def test_what_makes_no_sense_stops_it_before_anything_is_changed(self):
+        for settings, reason in (
+            ({"D_AQUILA_MODE": "both"}, "must be monitor or full, not both"),
+            ({"D_AQUILA_LOGIN": "nobody"}, "must be admins or everyone, not nobody"),
+            ({"D_AQUILA_BIND": "hub.example.org"}, "must be an IP address of this server"),
+            ({"D_AQUILA_BIND": "0.0.0.0", "D_AQUILA_AUTH_MODE": "disabled"}, "may only listen on 127.0.0.1"),
+            ({"way": "deploy"}, "installs nothing on the nodes (deploy)"),
+            ({"way": "everything"}, "Unknown way to set up the exporters"),
+            ({"typed": "\x04"}, "Nothing was changed."),
+            ({"D_AQUILA_BUNDLED_PROMETHEUS": "maybe"}, "must be true, false, or auto"),
+        ):
+            with self.subTest(settings=settings):
+                self.assertIn(reason, self.choose(fails=True, **settings)[1])
+
+    def test_without_a_login_nobody_is_asked_who_may_come(self):
+        self.assertEqual(self.choose(typed="1\n", D_AQUILA_AUTH_MODE="disabled")[0], "monitor bind=127.0.0.1 login=admins collect=false way=")
+
+    def test_whoever_installs_it_can_sign_in(self):
+        ask = f'id() {{ echo "$GROUPS_OF_HANA"; }}; REPO_ROOT="{SCRIPTS.parent}"; choose_mode; choose_access; check_admin; tell_notes; echo "admins=$D_AQUILA_ADMIN_USERS"'
+
+        def admins(groups: str, **settings: str) -> str:
+            return self.run_part(ask, **{"SUDO_USER": "hana", "GROUPS_OF_HANA": groups, "D_AQUILA_ADMIN_USERS": "", **settings}).splitlines()[-1]
+
+        self.assertEqual(admins("hana users"), "admins=hana")
+        for groups in ("hana wheel", "hana sudo", "root"):
+            self.assertEqual(admins(groups), "admins=")
+        self.assertEqual(admins("hana users", D_AQUILA_ADMIN_USERS="bora"), "admins=bora")
+        self.assertEqual(admins("hana users", before="D_AQUILA_MODE=monitor\nD_AQUILA_ADMIN_USERS='bora'\n"), "admins=")
+        self.assertEqual(admins("hana sudo", D_AQUILA_ADMIN_GROUPS="hpc,ops"), "admins=hana")
+        self.assertEqual(admins("hana ops", D_AQUILA_ADMIN_GROUPS="hpc,ops"), "admins=")
+        self.assertEqual(admins("hana users", D_AQUILA_LOGIN="everyone"), "admins=")
+        self.assertEqual(admins("hana users", SUDO_USER="root"), "admins=")
+
+    def written(self, before: str = "", counts: bool = False, **settings: str) -> dict[str, str]:
+        """The settings file that comes out, on a server that counts wrong passwords or does not."""
+        commands = f'''docker() {{ return 1; }}; id() {{ echo wheel; }}; findmnt() {{ echo shared; }}
+grep() {{ if [[ "$*" == *pam_faillock* ]]; then {"true" if counts else "false"}; else command grep "$@"; fi; }}
+REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write_env > /dev/null; echo ----; cat "$INSTALL_DIR/.env"; echo ----'''
+        text = self.run_part(commands, answers=self.RUNNING, before=before, **settings).split("----\n")[1]
+        lines = [line.split("=", 1) for line in text.splitlines()]
+        self.assertEqual(len(lines), len(dict(lines)), text)
+        return dict(lines)
+
+    def test_the_settings_file_of_monitoring(self):
+        written = self.written(D_AQUILA_ONDEMAND_URL="https://ondemand.example.org")
+        self.assertEqual(written, {
+            "COMPOSE_FILE": "docker-compose.monitor.yml", "D_AQUILA_MODE": "monitor", "D_AQUILA_BIND": "127.0.0.1", "D_AQUILA_LOGIN": "admins",
+            "D_AQUILA_COLLECT": "false", "D_AQUILA_PROMETHEUS_URL": "http://localhost:9090", "D_AQUILA_PROMETHEUS_PORT": "9090", "D_AQUILA_PROMETHEUS_BIND": "127.0.0.1",
+            "D_AQUILA_BUNDLED_PROMETHEUS": "false", "D_AQUILA_COMMAND_TIMEOUT": "10", "D_AQUILA_AUTH_MODE": "pam", "D_AQUILA_AUTH_SESSION_SECONDS": "28800",
+            "D_AQUILA_COOKIE_SECURE": "false", "D_AQUILA_ONDEMAND_URL": "'https://ondemand.example.org'",
+        })
+
+    def test_servers_that_count_wrong_passwords(self):
+        self.assertEqual(self.written(counts=True)["COMPOSE_FILE"], "docker-compose.monitor.yml:docker-compose.faillock.yml")
+        self.assertEqual(self.written(counts=True, D_AQUILA_AUTH_MODE="disabled")["COMPOSE_FILE"], "docker-compose.monitor.yml")
+        self.assertNotIn("COMPOSE_FILE", self.written(counts=True, D_AQUILA_MODE="full"))
+
+    def test_the_way_there_and_back_loses_nothing(self):
+        def text(settings: dict[str, str]) -> str:
+            return "".join(f"{name}={value}\n" for name, value in settings.items())
+
+        full = self.written(before=self.FULL)
+        self.assertEqual((full["D_AQUILA_MODE"], full["D_AQUILA_HOME_DIR"], full["D_AQUILA_ENABLE_SUBMIT"]), ("full", "/data/home", "true"))
+        self.assertFalse({"COMPOSE_FILE", "D_AQUILA_BIND", "D_AQUILA_LOGIN", "D_AQUILA_COLLECT", "D_AQUILA_PROMETHEUS_BIND"} & set(full))
+        monitor = self.written(before=text(full), D_AQUILA_MODE="monitor")
+        self.assertEqual((monitor["D_AQUILA_MODE"], monitor["D_AQUILA_BIND"], monitor["D_AQUILA_HOME_DIR"]), ("monitor", "127.0.0.1", "/data/home"))
+        self.assertEqual(self.written(before=text(monitor)), monitor)
+        self.assertEqual(self.written(before=text(monitor), D_AQUILA_MODE="full"), full)
+
+    def test_a_missing_prometheus_is_told_and_not_replaced(self):
+        said = self.run_part('MODE=monitor COLLECT=false; detect_prometheus; tell_notes; echo "$BUNDLED_PROMETHEUS $PROMETHEUS_URL"')
+        self.assertEqual(said.splitlines()[-1], "false http://localhost:9090")
+        self.assertIn("sudo D_AQUILA_COLLECT=true bash scripts/install.sh", said)
+
+    def test_how_to_open_it(self):
+        def words(bind: str) -> str:
+            return self.run_part(f'BIND="{bind}"; say_how_to_open')
+
+        self.assertIn("ssh -L 8000:127.0.0.1:8000 <account>@<this server>", words("127.0.0.1"))
+        self.assertIn("ssh -L 8000:[::1]:8000", words("::1"))
+        self.assertIn("Open http://<login-node>:8000", words(""))
+        self.assertIn("Open http://10.0.0.5:8000", words("10.0.0.5"))
+        self.assertIn("Open http://[2001:db8::5]:8000", words("2001:db8::5"))
+
+    def test_who_may_sign_in(self):
+        def words(settings: str) -> str:
+            return self.run_part(f"BIND=127.0.0.1 LOGIN=admins {settings}; say_how_to_open").splitlines()[-2]
+
+        self.assertTrue(words("MODE=monitor").endswith(": root, group wheel, group sudo"))
+        self.assertTrue(words("MODE=monitor D_AQUILA_ADMIN_GROUPS=hpc,ops D_AQUILA_ADMIN_USERS=hana").endswith(": root, group wheel, group hpc, group ops, hana"))
+        self.assertTrue(words("MODE=full").endswith(": root, group wheel"))
 
 
 # ssh passes on whatever it can read, unless it is told not to.

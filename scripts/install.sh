@@ -11,27 +11,34 @@ OLD_ENV=""
 export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
 
 # Written to the settings only when this run sets them. The program has its own defaults.
-OPTIONAL_SETTINGS="D_AQUILA_LOGIN_MAX_FAILURES D_AQUILA_LOGIN_BLOCK_MINUTES D_AQUILA_ENABLE_JUPYTER D_AQUILA_JUPYTER_SETUP D_AQUILA_JUPYTER_PORTS"
+OPTIONAL_SETTINGS="D_AQUILA_LOGIN_MAX_FAILURES D_AQUILA_LOGIN_BLOCK_MINUTES D_AQUILA_ADMIN_USERS D_AQUILA_ADMIN_GROUPS D_AQUILA_ONDEMAND_URL
+  D_AQUILA_ENABLE_JUPYTER D_AQUILA_JUPYTER_SETUP D_AQUILA_JUPYTER_PORTS"
+
+# What the previous install wrote down for a setting.
+previous() {
+  local line value=""
+  while IFS= read -r line; do
+    if [ "${line%%=*}" = "$1" ]; then
+      value="${line#*=}"
+    fi
+  done <<< "$OLD_ENV"
+  case "$value" in
+    \"*\"|\'*\') value="${value:1:${#value}-2}" ;;
+  esac
+  printf '%s' "$value"
+}
 
 # An update keeps the settings of the previous install, unless this run sets them.
-# The install mode and the bundled Prometheus are decided anew every time.
+# How the exporters are installed, and the bundled Prometheus, are decided anew every time.
 load_previous_settings() {
-  local line name value
+  local name
+  SUBMIT_NOW="${D_AQUILA_ENABLE_SUBMIT:-}"  # What this run asks for.
   [ -f "$INSTALL_DIR/.env" ] || return 0
   OLD_ENV="$(tr -d '\r' < "$INSTALL_DIR/.env")"
-  while IFS= read -r line; do
-    name="${line%%=*}"
-    value="${line#*=}"
-    case "$name" in
-      D_AQUILA_PROMETHEUS_URL|D_AQUILA_ENABLE_SUBMIT|D_AQUILA_COMMAND_TIMEOUT|D_AQUILA_AUTH_MODE|\
-      D_AQUILA_AUTH_SESSION_SECONDS|D_AQUILA_COOKIE_SECURE|D_AQUILA_HOME_DIR|D_AQUILA_MAX_UPLOAD_GB) ;;
-      *) continue ;;
-    esac
-    case "$value" in
-      \"*\"|\'*\') value="${value:1:${#value}-2}" ;;
-    esac
-    [ -n "${!name:-}" ] || printf -v "$name" '%s' "$value"
-  done <<< "$OLD_ENV"
+  for name in D_AQUILA_PROMETHEUS_URL D_AQUILA_ENABLE_SUBMIT D_AQUILA_COMMAND_TIMEOUT D_AQUILA_AUTH_MODE \
+    D_AQUILA_AUTH_SESSION_SECONDS D_AQUILA_COOKIE_SECURE D_AQUILA_HOME_DIR D_AQUILA_MAX_UPLOAD_GB; do
+    [ -n "${!name:-}" ] || printf -v "$name" '%s' "$(previous "$name")"
+  done
 }
 load_previous_settings
 
@@ -40,6 +47,13 @@ PROMETHEUS_URL="${PROMETHEUS_URL%/}"
 ENABLE_SUBMIT="${D_AQUILA_ENABLE_SUBMIT:-false}"
 EXPORTER_MODE="${D_AQUILA_EXPORTER_MODE:-}"
 BUNDLED_PROMETHEUS="${D_AQUILA_BUNDLED_PROMETHEUS:-auto}"
+PROMETHEUS_BIND="${D_AQUILA_PROMETHEUS_BIND:-}"
+MODE=""
+OLD_MODE=""
+BIND="${D_AQUILA_BIND:-}"
+LOGIN="${D_AQUILA_LOGIN:-}"
+COLLECT="${D_AQUILA_COLLECT:-}"
+CHOICE=""
 
 log() {
   printf '[%s] %s\n' "$APP_NAME" "$*"
@@ -78,39 +92,190 @@ need_root() {
   fi
 }
 
+# Asks a question. Each answer starts with the word that ends up in CHOICE. The first one is the default,
+# also where there is no terminal and nobody could answer.
+choose() {
+  local question="$1" answer number option
+  shift
+  CHOICE="${1%% *}"
+  [ -t 0 ] || return 0
+  printf '\n%s\n' "$question"
+  number=0
+  for option in "$@"; do
+    number=$((number + 1))
+    printf '  %s) %s\n' "$number" "$option"
+  done
+  while printf '\nSelect / 선택 [1]: ' && read -r answer; do
+    number=0
+    for option in "$@"; do
+      number=$((number + 1))
+      case "${answer:-1}" in
+        "$number"|"${option%% *}")
+          CHOICE="${option%% *}"
+          return 0
+          ;;
+      esac
+    done
+  done
+  printf '\n'
+  die "No answer. Nothing was changed."
+}
+
+# Only watching, or jobs, files and Jupyter as well.
+choose_mode() {
+  if [ -n "$OLD_ENV" ]; then
+    OLD_MODE="$(previous D_AQUILA_MODE)"
+    OLD_MODE="${OLD_MODE:-full}"  # Before there was a choice, everybody got everything.
+  fi
+  MODE="${D_AQUILA_MODE:-$OLD_MODE}"
+  case "$MODE:${ENABLE_SUBMIT,,}" in
+    :1|:true|:yes|:on) MODE="full" ;;  # Whoever asks for submitting jobs has chosen.
+  esac
+  if [ -z "$MODE" ]; then
+    choose "What is D-aquila for here? / D-aquila를 어떻게 쓰나요?" \
+      "monitor  Only watch. Nothing on this server or in Slurm is changed. / 관제만 합니다. 서버와 Slurm을 바꾸지 않습니다." \
+      "full     Submit jobs, open files and start Jupyter as well. / 작업 제출, 파일, Jupyter까지 웹에서 합니다."
+    MODE="$CHOICE"
+    [ -t 0 ] || log "No interactive terminal detected. D-aquila will only watch. For jobs, files and Jupyter: D_AQUILA_MODE=full"
+  fi
+  case "$MODE" in
+    monitor|full) ;;
+    *) die "D_AQUILA_MODE must be monitor or full, not $MODE." ;;
+  esac
+
+  case "$MODE:${SUBMIT_NOW,,}" in
+    monitor:1|monitor:true|monitor:yes|monitor:on)
+      note "D_AQUILA_ENABLE_SUBMIT changes nothing, because D-aquila only watches here. To submit jobs with it:" \
+        "여기의 D-aquila는 관제만 하므로 D_AQUILA_ENABLE_SUBMIT은 효과가 없습니다. 작업을 제출하려면:" \
+        "sudo D_AQUILA_MODE=full D_AQUILA_ENABLE_SUBMIT=true bash scripts/install.sh"
+      ;;
+  esac
+
+  # The other mode has its own defaults.
+  if [ "$MODE" = "$OLD_MODE" ]; then
+    BIND="${BIND:-$(previous D_AQUILA_BIND)}"
+    LOGIN="${LOGIN:-$(previous D_AQUILA_LOGIN)}"
+    COLLECT="${COLLECT:-$(previous D_AQUILA_COLLECT)}"
+    PROMETHEUS_BIND="${PROMETHEUS_BIND:-$(previous D_AQUILA_PROMETHEUS_BIND)}"
+  elif [ "$OLD_MODE" = "full" ]; then
+    note "D-aquila only watches now. Submitting jobs, files and Jupyter are switched off. Their settings and records are kept, and running jobs go on. To have them back:" \
+      "이제 D-aquila는 관제만 합니다. 작업 제출, 파일, Jupyter는 꺼졌습니다. 설정과 기록은 그대로 있고, 실행 중인 작업도 계속됩니다. 다시 켜려면:" \
+      "sudo D_AQUILA_MODE=full bash scripts/install.sh"
+    [ ! -f "$INSTALL_DIR/docker-compose.override.yml" ] || \
+      note "$INSTALL_DIR/docker-compose.override.yml is not read while D-aquila only watches. It is still there for later." \
+        "D-aquila가 관제만 하는 동안에는 $INSTALL_DIR/docker-compose.override.yml 을 읽지 않습니다. 파일은 나중을 위해 그대로 둡니다."
+  fi
+}
+
+# Does D-aquila answer nobody but programs on this server?
+local_only() {
+  case "$BIND" in
+    127.*|::1) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Who may open D-aquila, and from where. Where it has jobs and files, these are for everybody with an account.
+choose_access() {
+  local login_off=""
+  [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ] || login_off="yes"
+  if [ "$MODE" = "monitor" ]; then
+    if [ -z "$BIND$LOGIN$login_off" ]; then
+      choose "Who shall open D-aquila? / D-aquila를 누가 여나요?" \
+        "tunnel    Administrators, through an SSH tunnel to this server. / 관리자만, 이 서버로 SSH 터널을 만들어 엽니다." \
+        "admins    Administrators, from every computer that reaches this server. / 관리자만, 이 서버에 닿는 모든 PC에서 엽니다." \
+        "everyone  Everybody with an account here, from every such computer. / 이 서버에 계정이 있는 모두가 그런 PC에서 엽니다."
+      case "$CHOICE" in
+        admins) BIND="0.0.0.0" ;;
+        everyone) BIND="0.0.0.0" LOGIN="everyone" ;;
+      esac
+    fi
+    BIND="${BIND:-127.0.0.1}"
+    LOGIN="${LOGIN:-admins}"
+  fi
+  case "$LOGIN" in
+    ""|admins|everyone) ;;
+    *) die "D_AQUILA_LOGIN must be admins or everyone, not $LOGIN." ;;
+  esac
+  if [[ -n "$BIND" && ! "$BIND" =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9a-fA-F:.]*:[0-9a-fA-F:.]*)$ ]]; then
+    die "D_AQUILA_BIND must be an IP address of this server, not $BIND."
+  fi
+  if [ "$MODE" = "monitor" ] && [ -n "$login_off" ] && ! local_only; then
+    die "Without a login, D-aquila may only listen on 127.0.0.1. Leave D_AQUILA_BIND out, or set D_AQUILA_AUTH_MODE=pam."
+  fi
+}
+
+# The groups whose members are administrators of D-aquila.
+admin_groups() {
+  local groups="${D_AQUILA_ADMIN_GROUPS:-$(previous D_AQUILA_ADMIN_GROUPS)}"
+  [ "$MODE" = "full" ] || groups="${groups:-sudo}"
+  echo "wheel ${groups//,/ }"
+}
+
+admin_users() {
+  local users="${D_AQUILA_ADMIN_USERS:-$(previous D_AQUILA_ADMIN_USERS)}"
+  echo "${users//,/ }"
+}
+
+# Whoever installs D-aquila shall be able to sign in, also when no group makes an administrator of them.
+check_admin() {
+  local name have
+  [ "$LOGIN" = "admins" ] && [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ] || return 0
+  [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ] || return 0
+  [ -z "$(admin_users)" ] || return 0
+  have=" $(id -nG "$SUDO_USER" 2>/dev/null || true) "
+  for name in root $(admin_groups); do
+    [[ "$have" != *" $name "* ]] || return 0
+  done
+  D_AQUILA_ADMIN_USERS="$SUDO_USER"
+  note "$SUDO_USER is in no group of administrators, but installs D-aquila and may therefore sign in. Name the others on the settings screen, or like this:" \
+    "$SUDO_USER 계정은 관리자 그룹에 없지만, 설치하는 사람이므로 들어올 수 있게 했습니다. 다른 관리자는 설정 화면에서 추가하거나 다음처럼 적으세요." \
+    "sudo D_AQUILA_ADMIN_USERS=$SUDO_USER,<name> bash scripts/install.sh"
+}
+
+# Where D-aquila only watches, it reads the Prometheus that is there and leaves it alone. It starts its own, and looks after
+# the lists of nodes, only when somebody wants that.
+choose_collecting() {
+  if [ "$MODE" = "full" ]; then
+    COLLECT="true"
+    return
+  fi
+  if [ -z "$COLLECT" ]; then
+    if [ "$BUNDLED_PROMETHEUS" = "true" ] || own_prometheus; then
+      COLLECT="true"
+    elif [ -t 0 ] && command -v curl >/dev/null 2>&1 && ! find_prometheus; then
+      choose "No Prometheus answers at $PROMETHEUS_URL. The graphs of nodes and GPUs come from one. Start one here? / $PROMETHEUS_URL 에 Prometheus가 없습니다. 노드와 GPU 그래프는 Prometheus에서 옵니다. 여기에 하나 켤까요?" \
+        "yes  Start one that only this server reaches, and let D-aquila look after it. / 이 서버에서만 닿는 것을 켜고 D-aquila가 관리합니다." \
+        "no   Go on without. / 없이 설치합니다."
+      [ "$CHOICE" = "no" ] || COLLECT="true"
+    fi
+  fi
+  case "${COLLECT,,}" in
+    1|true|yes|on) COLLECT="true" ;;
+    *) COLLECT="false" ;;
+  esac
+}
+
 choose_exporter_mode() {
-  local requested="${1:-}"
-
-  if [ -n "$requested" ]; then
-    EXPORTER_MODE="$requested"
-  fi
-
-  if [ -n "$EXPORTER_MODE" ]; then
+  EXPORTER_MODE="${1:-$EXPORTER_MODE}"
+  case "$EXPORTER_MODE" in
+    ""|plan|generate-scripts|deploy) ;;
+    *) die "Unknown way to set up the exporters: $EXPORTER_MODE. Use plan, generate-scripts, or deploy." ;;
+  esac
+  if [ "$COLLECT" != "true" ]; then
     case "$EXPORTER_MODE" in
-      plan|generate-scripts|deploy) return ;;
-      *) die "Unknown install mode: $EXPORTER_MODE. Use plan, generate-scripts, or deploy." ;;
+      ""|plan) EXPORTER_MODE="" ;;
+      *) die "Where D-aquila only watches, it installs nothing on the nodes ($EXPORTER_MODE). If it shall collect by itself, add D_AQUILA_COLLECT=true." ;;
     esac
+    return
   fi
-
-  if [ -t 0 ]; then
-    printf '\n'
-    printf 'D-aquila install mode\n'
-    printf '  1) plan             Detect nodes and generate Prometheus targets only\n'
-    printf '  2) generate-scripts Generate reusable remote exporter scripts\n'
-    printf '  3) deploy           SSH deploy exporters to detected nodes\n'
-    printf '\n'
-    printf 'Select mode [1]: '
-    read -r answer
-    case "${answer:-1}" in
-      1|plan) EXPORTER_MODE="plan" ;;
-      2|generate-scripts|scripts) EXPORTER_MODE="generate-scripts" ;;
-      3|deploy) EXPORTER_MODE="deploy" ;;
-      *) die "Unknown install mode selection: $answer" ;;
-    esac
-  else
-    EXPORTER_MODE="plan"
-    log "No interactive terminal detected. Using safe default install mode: plan"
-  fi
+  [ -z "$EXPORTER_MODE" ] || return 0
+  choose "How shall the exporters get onto the nodes? / 노드에 exporter를 어떻게 설치하나요?" \
+    "plan              Only list the nodes. Nothing is changed on them. / 노드 목록만 만듭니다. 노드는 바꾸지 않습니다." \
+    "generate-scripts  Also write scripts to run on the nodes. / 노드에서 실행할 스크립트도 만듭니다." \
+    "deploy            Install them on every node over SSH. / SSH로 모든 노드에 설치합니다."
+  EXPORTER_MODE="$CHOICE"
+  [ -t 0 ] || log "No interactive terminal detected. Using the safe way to set up the exporters: plan"
 }
 
 # Do two IPv4 ranges such as 172.17.0.0/16 share an address? A single address is a range too.
@@ -302,21 +467,45 @@ port_in_use() {
   [ -n "$(ss -ltnH "sport = :$1" 2>/dev/null)" ]
 }
 
-detect_prometheus() {
-  local url port taken
-  case "$BUNDLED_PROMETHEUS" in
-    true|false|auto) ;;
-    *) die "D_AQUILA_BUNDLED_PROMETHEUS must be true, false, or auto." ;;
-  esac
-
+find_prometheus() {
+  local url
   for url in "$PROMETHEUS_URL" "http://localhost:9090" "http://127.0.0.1:9090"; do
     if is_prometheus "$url"; then
       PROMETHEUS_URL="$url"
-      BUNDLED_PROMETHEUS="false"
-      log "Detected existing Prometheus at $PROMETHEUS_URL. Bundled Prometheus will not be started."
-      return
+      return 0
     fi
   done
+  return 1
+}
+
+# Is the Prometheus on this port the bundled one of an earlier installation?
+own_prometheus() {
+  docker inspect -f '{{.State.Running}} {{join .Args " "}}' d-aquila-prometheus 2>/dev/null |
+    grep -qE -- "^true .*--web\.listen-address=[^ ]*:$(prometheus_port)( |\$)"
+}
+
+detect_prometheus() {
+  local port taken
+  if find_prometheus; then
+    if [[ "$MODE $OLD_MODE" == *monitor* ]] && [ "$COLLECT" = "true" ] && [ "$BUNDLED_PROMETHEUS" != "false" ] && own_prometheus; then
+      # The two modes let it listen in different places. Docker Compose starts it again only where that has to change.
+      BUNDLED_PROMETHEUS="true"
+      log "The bundled Prometheus is running at $PROMETHEUS_URL."
+      return
+    fi
+    BUNDLED_PROMETHEUS="false"
+    log "Detected existing Prometheus at $PROMETHEUS_URL. Bundled Prometheus will not be started."
+    return
+  fi
+
+  if [ "$COLLECT" = "false" ]; then
+    BUNDLED_PROMETHEUS="false"
+    note "no Prometheus answers at $PROMETHEUS_URL. The graphs of nodes and GPUs stay empty until one does. If there is one elsewhere, name it. Or let D-aquila start its own:" \
+      "$PROMETHEUS_URL 에서 응답하는 Prometheus가 없습니다. 응답할 때까지 노드와 GPU 그래프가 비어 있습니다. 다른 곳에 있으면 주소를 적고, 없으면 D-aquila가 직접 켜게 하세요." \
+      "sudo D_AQUILA_PROMETHEUS_URL=http://<server>:9090 bash scripts/install.sh" \
+      "sudo D_AQUILA_COLLECT=true bash scripts/install.sh"
+    return
+  fi
 
   if [ "$BUNDLED_PROMETHEUS" = "false" ]; then
     log "Bundled Prometheus is disabled. Using configured URL: $PROMETHEUS_URL"
@@ -346,22 +535,30 @@ detect_prometheus() {
   log "Bundled Prometheus will be started at $PROMETHEUS_URL"
 }
 
-preflight() {
+check_settings() {
   local name
-  log "Running preflight checks."
   for name in $OPTIONAL_SETTINGS; do
     case "${!name:-}" in
       *\'*|*$'\n'*) die "$name must be one line without single quotes." ;;
     esac
   done
-  command -v curl >/dev/null 2>&1 || die "curl is required."
-
-  if [ ! -f "$REPO_ROOT/docker-compose.yml" ] || [ ! -f "$REPO_ROOT/Dockerfile" ]; then
+  case "$BUNDLED_PROMETHEUS" in
+    true|false|auto) ;;
+    *) die "D_AQUILA_BUNDLED_PROMETHEUS must be true, false, or auto." ;;
+  esac
+  if [ ! -f "$REPO_ROOT/docker-compose.yml" ] || [ ! -f "$REPO_ROOT/docker-compose.monitor.yml" ] || [ ! -f "$REPO_ROOT/Dockerfile" ]; then
     die "Could not find d-aquila project root. Run this script from a complete git clone."
   fi
+}
+
+preflight() {
+  log "Running preflight checks."
+  command -v curl >/dev/null 2>&1 || die "curl is required."
 
   if command -v squeue >/dev/null 2>&1; then
     log "Detected Slurm client on host."
+  elif [ "$MODE" = "monitor" ]; then
+    log "Slurm client not found on host. D-aquila uses the commands of this server. Without them it shows no jobs."
   else
     log "Slurm client not found on host. The container image includes slurm-client, but host Slurm config must be mounted."
   fi
@@ -427,30 +624,56 @@ keep_container_settings() {
   done
 }
 
+# What Docker Compose reads instead of docker-compose.yml where D-aquila only watches.
+monitor_files() {
+  printf 'docker-compose.monitor.yml'
+  if [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ] && grep -qsE '^[^#]*pam_faillock' /etc/pam.d/*; then
+    printf ':docker-compose.faillock.yml'
+  fi
+}
+
 write_env() {
   local line name value
   cat > "$INSTALL_DIR/.env" <<EOF
+D_AQUILA_MODE=$MODE
 D_AQUILA_PROMETHEUS_URL=$PROMETHEUS_URL
 D_AQUILA_PROMETHEUS_PORT=$(prometheus_port)
-D_AQUILA_ENABLE_SUBMIT=$ENABLE_SUBMIT
 D_AQUILA_COMMAND_TIMEOUT=${D_AQUILA_COMMAND_TIMEOUT:-10}
 D_AQUILA_AUTH_MODE=${D_AQUILA_AUTH_MODE:-pam}
 D_AQUILA_AUTH_SESSION_SECONDS=${D_AQUILA_AUTH_SESSION_SECONDS:-28800}
 D_AQUILA_COOKIE_SECURE=${D_AQUILA_COOKIE_SECURE:-false}
+D_AQUILA_BUNDLED_PROMETHEUS=$BUNDLED_PROMETHEUS
+EOF
+  if [ "$MODE" = "monitor" ]; then
+    cat >> "$INSTALL_DIR/.env" <<EOF
+COMPOSE_FILE=$(monitor_files)
+D_AQUILA_COLLECT=$COLLECT
+EOF
+    PROMETHEUS_BIND="${PROMETHEUS_BIND:-127.0.0.1}"
+  else
+    cat >> "$INSTALL_DIR/.env" <<EOF
+D_AQUILA_ENABLE_SUBMIT=$ENABLE_SUBMIT
 D_AQUILA_HOME_DIR=${D_AQUILA_HOME_DIR:-/home}
 D_AQUILA_HOME_PROPAGATION=$(home_propagation)
 D_AQUILA_MAX_UPLOAD_GB=${D_AQUILA_MAX_UPLOAD_GB:-10}
-D_AQUILA_EXPORTER_MODE=$EXPORTER_MODE
-D_AQUILA_BUNDLED_PROMETHEUS=$BUNDLED_PROMETHEUS
 EOF
+  fi
+  [ -z "$BIND" ] || printf 'D_AQUILA_BIND=%s\n' "$BIND" >> "$INSTALL_DIR/.env"
+  [ -z "$LOGIN" ] || printf 'D_AQUILA_LOGIN=%s\n' "$LOGIN" >> "$INSTALL_DIR/.env"
+  [ -z "$PROMETHEUS_BIND" ] || printf 'D_AQUILA_PROMETHEUS_BIND=%s\n' "$PROMETHEUS_BIND" >> "$INSTALL_DIR/.env"
+  [ -z "$EXPORTER_MODE" ] || printf 'D_AQUILA_EXPORTER_MODE=%s\n' "$EXPORTER_MODE" >> "$INSTALL_DIR/.env"
   for name in $OPTIONAL_SETTINGS; do
     value="${!name:-}"
     [ -z "$value" ] || printf "%s='%s'\n" "$name" "$value" >> "$INSTALL_DIR/.env"
   done
-  # Lines an administrator added by hand, such as D_AQUILA_SITE_NAME.
+  # Lines an administrator added by hand, such as D_AQUILA_SITE_NAME, and what the other mode will need again.
   while IFS= read -r line; do
     name="${line%%=*}"
     [ -n "$line" ] || continue
+    case "$MODE:$name" in
+      "$OLD_MODE":*) ;;
+      *:COMPOSE_FILE|*:D_AQUILA_BIND|*:D_AQUILA_LOGIN|*:D_AQUILA_COLLECT|*:D_AQUILA_PROMETHEUS_BIND) continue ;;
+    esac
     grep -q "^$name=" "$INSTALL_DIR/.env" || printf '%s\n' "$line" >> "$INSTALL_DIR/.env"
   done <<< "$OLD_ENV"
 }
@@ -474,10 +697,26 @@ start_app() {
   fi
 }
 
+# Where D-aquila listens. An IPv6 address needs brackets when a port follows.
+bound_to() {
+  case "$BIND" in
+    *:*) echo "[$BIND]:8000" ;;
+    *) echo "$BIND:8000" ;;
+  esac
+}
+
+# The address at which D-aquila answers this server itself.
+own_address() {
+  case "$BIND" in
+    ""|0.0.0.0|::|127.0.0.1|::1) echo "http://localhost:8000" ;;
+    *) echo "http://$(bound_to)" ;;
+  esac
+}
+
 # Do D-aquila and Slurm answer? Otherwise empty screens would be the first sign that something is wrong.
 check_answers() {
   local tries=60 answer
-  until answer="$(curl -fsS --noproxy '*' -m 5 http://localhost:8000/api/health 2>/dev/null)"; do
+  until answer="$(curl -fsS --noproxy '*' -m 5 "$(own_address)/api/health" 2>/dev/null)"; do
     tries=$((tries - 1))
     if [ "$tries" -eq 0 ]; then
       note "D-aquila does not answer. Its log says why:" "D-aquila가 응답하지 않습니다. 이유는 로그에 있습니다." "docker logs --tail 50 d-aquila"
@@ -513,7 +752,7 @@ except HTTPException as exc:
 # Permissions saved by an older version stay as they were, so say it when that shuts people out.
 check_user_permission() {
   local code=0
-  [ -f "$INSTALL_DIR/generated/d-aquila-config.json" ] || return 0
+  [ "$MODE" = "full" ] && [ -f "$INSTALL_DIR/generated/d-aquila-config.json" ] || return 0
   docker exec d-aquila python -c '
 import json, sys
 model = json.load(open("/app/generated/d-aquila-config.json")).get("access_model") or {}
@@ -529,7 +768,7 @@ sys.exit(0 if "user" in roles else 3)
 # Rocky Linux closes every port but SSH by default. Opening one is up to the administrator.
 check_firewall() {
   # Behind an HTTPS proxy the port stays closed on purpose.
-  [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ] || return 0
+  [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ] && ! local_only || return 0
   command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1 || return 0
   firewall-cmd --query-port=8000/tcp >/dev/null 2>&1 && return 0
   note "the firewall of this server keeps other computers away from port 8000. To let them in:" \
@@ -537,23 +776,57 @@ check_firewall() {
     "sudo firewall-cmd --permanent --add-port=8000/tcp && sudo firewall-cmd --reload"
 }
 
+# How to open D-aquila, and as whom.
+say_how_to_open() {
+  local name who="root" ko="root"
+  if local_only; then
+    log "D-aquila answers on this server only. Run this on your own computer, then open http://localhost:8000 there:"
+    log "D-aquila는 이 서버에서만 열립니다. 내 PC에서 다음을 실행한 뒤 http://localhost:8000 을 여세요."
+    log "      ssh -L 8000:$(bound_to) <account>@<this server>"
+  else
+    case "$BIND" in
+      ""|0.0.0.0|::) log "Open http://<login-node>:8000" ;;
+      *) log "Open $(own_address)" ;;
+    esac
+  fi
+  if [ "${D_AQUILA_AUTH_MODE:-pam}" = "disabled" ]; then
+    log "Nobody has to sign in. Everybody with an account on this server can open D-aquila, its logs included."
+    log "로그인이 없습니다. 이 서버에 계정이 있는 사람은 누구나 D-aquila를 열어 로그까지 볼 수 있습니다."
+  elif [ "$LOGIN" = "admins" ]; then
+    for name in $(admin_groups); do
+      who="$who, group $name" ko="$ko, $name 그룹"
+    done
+    for name in $(admin_users); do
+      who="$who, $name" ko="$ko, $name"
+    done
+    log "Sign in as an administrator of this server: $who"
+    log "이 서버의 관리자 계정으로 로그인하세요: $ko"
+  fi
+}
+
 main() {
   need_root
+  # Everything is asked before anything is changed.
+  check_settings
+  choose_mode
+  choose_access
+  check_admin
+  choose_collecting
   choose_exporter_mode "${1:-}"
   install_docker
   preflight
   install_files
   keep_container_settings
   write_env
-  setup_exporters
+  [ "$COLLECT" != "true" ] || setup_exporters
   start_app
   check_answers
   check_user_permission
   check_firewall
   tell_notes
   log "Installation complete."
-  log "Open http://<login-node>:8000"
-  log "Exporter report: $INSTALL_DIR/generated/exporters/install-report.txt"
+  say_how_to_open
+  [ "$COLLECT" != "true" ] || log "Exporter report: $INSTALL_DIR/generated/exporters/install-report.txt"
 }
 
 main "$@"

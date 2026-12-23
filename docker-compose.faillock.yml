@@ -1,0 +1,6 @@
+# Goes with docker-compose.monitor.yml on servers that count wrong passwords (pam_faillock). The server itself checks the
+# logins of D-aquila, and lets nobody in when it cannot write into this folder. The installer sees whether it is needed.
+services:
+  d-aquila:
+    volumes:
+      - /run/faillock:/host/run/faillock

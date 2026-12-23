@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from backend.accounts import HOST_ROOT, Account, host_root, process_account
+from backend.mode import MODE
 
 
 HOST_FALLBACK = os.getenv("D_AQUILA_HOST_SLURM_FALLBACK", "true").lower() in {"1", "true", "yes", "on"}
@@ -119,6 +120,11 @@ def _clean_environment(account: Account | None, command: str) -> dict[str, str]:
     return env
 
 
+def only_asks(args: list[str]) -> bool:
+    """Tell the commands that read something from those that change something."""
+    return args[0] in {"sinfo", "squeue", "sacct"} or args[:2] == ["scontrol", "show"]
+
+
 def _execute(
     client: str,
     args: list[str],
@@ -126,6 +132,9 @@ def _execute(
     input_text: str | None = None,
     timeout: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    if MODE.monitor and not only_asks(args):
+        # The parts that would do this are not there. This holds even if one of them were forgotten.
+        raise HTTPException(status_code=403, detail=f"관제 전용으로 설치된 D-aquila는 이 명령을 실행하지 않습니다: {args[0]}")
     target = _switch_target(account)
     options: dict[str, Any] = {}
     if client == "host":
@@ -172,7 +181,8 @@ def active_client() -> str:
     candidates = []
     if _host_binary("sinfo"):
         candidates.append("host")
-    if shutil.which("sinfo"):
+    # A container that only watches does not get the key and the settings that its own client would need.
+    if shutil.which("sinfo") and not (MODE.monitor and host_root()):
         candidates.append("local")
     if not candidates:
         raise HTTPException(status_code=503, detail="이 서버에서 Slurm 명령을 찾을 수 없습니다.")
@@ -944,7 +954,7 @@ def _pick_job(rows: list[dict[str, Any]], job_id: str, base: str) -> dict[str, A
     return {**first, "id": base, "raw_id": base, "stdout": "", "stderr": "", "tasks": tasks, "is_array": True}
 
 
-def find_job(job_id: str, account: Account) -> dict[str, Any]:
+def find_job(job_id: str, account: Account | None) -> dict[str, Any]:
     """Find one job: first in the controller, then in accounting, then in D-aquila's own record."""
     exact, base = split_job_id(job_id)
     query = base if "[" in exact else exact
@@ -957,7 +967,7 @@ def find_job(job_id: str, account: Account) -> dict[str, Any]:
         problem = exc
         if exc.status_code not in {400}:
             raise
-    record = find_submission(account, base)
+    record = find_submission(account, base) if account else None
     try:
         rows = accounting_jobs(account, [f"--jobs={query}"])
     except HTTPException:

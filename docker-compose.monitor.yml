@@ -1,0 +1,44 @@
+# D-aquila where it only watches. It can read the server's files and write nowhere but into its own folder.
+# The installer chooses between this file and docker-compose.yml, and writes its choice to .env as COMPOSE_FILE.
+services:
+  # Started only where D-aquila shall collect by itself (D_AQUILA_COLLECT=true).
+  prometheus:
+    extends:
+      file: docker-compose.yml
+      service: prometheus
+
+  d-aquila:
+    build: .
+    image: d-aquila:0.1
+    container_name: d-aquila
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      D_AQUILA_MODE: monitor
+      D_AQUILA_BIND: ${D_AQUILA_BIND:-127.0.0.1}
+      D_AQUILA_LOGIN: ${D_AQUILA_LOGIN:-admins}
+      D_AQUILA_ADMIN_USERS: ${D_AQUILA_ADMIN_USERS:-}
+      D_AQUILA_ADMIN_GROUPS: ${D_AQUILA_ADMIN_GROUPS:-}
+      D_AQUILA_COLLECT: ${D_AQUILA_COLLECT:-false}
+      D_AQUILA_ONDEMAND_URL: ${D_AQUILA_ONDEMAND_URL:-}
+      D_AQUILA_PROMETHEUS_URL: ${D_AQUILA_PROMETHEUS_URL:-http://localhost:9090}
+      D_AQUILA_COMMAND_TIMEOUT: ${D_AQUILA_COMMAND_TIMEOUT:-10}
+      D_AQUILA_DISK_PATH: ${D_AQUILA_DISK_PATH:-/host}
+      D_AQUILA_AUTH_MODE: ${D_AQUILA_AUTH_MODE:-pam}
+      D_AQUILA_AUTH_SHADOW_FALLBACK: ${D_AQUILA_AUTH_SHADOW_FALLBACK:-true}
+      D_AQUILA_AUTH_SESSION_SECONDS: ${D_AQUILA_AUTH_SESSION_SECONDS:-28800}
+      D_AQUILA_COOKIE_SECURE: ${D_AQUILA_COOKIE_SECURE:-false}
+      D_AQUILA_LOGIN_MAX_FAILURES: ${D_AQUILA_LOGIN_MAX_FAILURES:-5}
+      D_AQUILA_LOGIN_BLOCK_MINUTES: ${D_AQUILA_LOGIN_BLOCK_MINUTES:-10}
+      D_AQUILA_SITE_AUTO: ${D_AQUILA_SITE_AUTO:-false}
+      D_AQUILA_SITE_NAME: ${D_AQUILA_SITE_NAME:-}
+      D_AQUILA_SITE_FACILITY: ${D_AQUILA_SITE_FACILITY:-}
+      D_AQUILA_SITE_LATITUDE: ${D_AQUILA_SITE_LATITUDE:-}
+      D_AQUILA_SITE_LONGITUDE: ${D_AQUILA_SITE_LONGITUDE:-}
+    volumes:
+      # Settings, the audit log and the recorded numbers. Without this they vanish with the container.
+      - ./generated:/app/generated
+      - /:/host:ro
+
+volumes:
+  d-aquila-prometheus-data:

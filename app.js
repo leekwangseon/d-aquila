@@ -1,4 +1,4 @@
-const API_BASE = location.protocol.startsWith("http") ? location.origin : "http://127.0.0.1:8000";
+const API_BASE = location.origin;
 
 let jobs = [];
 let latestNodes = [];
@@ -20,6 +20,8 @@ let latestAdminConsole = null;
 let refreshTimer = null;
 let stopSky = null;
 let currentUser = { username: "", role: "", permissions: [] };
+// What this installation is: "monitor" only watches, "full" has jobs, files and Jupyter as well.
+let installed = { mode: "full", collects: true, admins_only: false, ondemand_url: "" };
 
 const loginScreen = document.querySelector("#loginScreen");
 const appShell = document.querySelector("#appShell");
@@ -56,8 +58,30 @@ function can(permission) {
   return currentUser.permissions.includes(permission);
 }
 
+function onlyWatches() {
+  return installed.mode === "monitor";
+}
+
+function learnInstallation(auth) {
+  installed = { mode: auth.mode, collects: auth.collects, admins_only: auth.admins_only, ondemand_url: auth.ondemand_url };
+  document.body.classList.toggle("monitor-mode", onlyWatches());
+  document.body.classList.toggle("reads-prometheus", !installed.collects);
+  const link = document.querySelector("#loginOndemand");
+  link.hidden = !onlyWatches() || !installed.ondemand_url;
+  link.href = installed.ondemand_url;
+}
+
+// Jobs are submitted here, or there where the administrator says, or not at all.
+function showSubmitButtons(submitsHere) {
+  document.querySelector("#openSubmit").hidden = !submitsHere;
+  const link = document.querySelector("#openOndemand");
+  link.hidden = submitsHere || !installed.ondemand_url;
+  link.href = installed.ondemand_url;
+}
+
 function showApp(auth) {
   const isNewUser = auth.username !== currentUser.username;
+  learnInstallation(auth);
   currentUser = { username: auth.username || "", role: auth.role || "", permissions: auth.permissions || [] };
   loginScreen?.classList.add("hidden");
   stopSky?.();
@@ -68,12 +92,14 @@ function showApp(auth) {
   document.querySelectorAll("[data-permission]").forEach((element) => {
     element.hidden = !can(element.dataset.permission);
   });
+  showSubmitButtons(can("jobs.submit"));
   // Settings that a person may see but not change.
   document.querySelectorAll("fieldset[data-manage]").forEach((fields) => { fields.disabled = !can(fields.dataset.manage); });
   // Do not show one person's folder to the next one who logs in here.
   if (isNewUser) filesData = null;
   if (isNewUser) resetRacks();
   if (isNewUser) document.querySelectorAll(SETTINGS_FORMS).forEach((form) => { form.reset(); delete form.dataset.changed; });
+  if (isNewUser) selectJobTab(onlyWatches() ? "queue" : "mine");
   if (isNewUser) openView(startView());
 }
 
@@ -82,7 +108,7 @@ function startView() {
   const view = sessionStorage.getItem("openAgain");
   sessionStorage.removeItem("openAgain");
   if (view && document.querySelector(`.nav-item[data-view="${CSS.escape(view)}"]:not([hidden])`)) return view;
-  return can("ops.view") ? "overview" : "jobs";
+  return can("ops.view") || onlyWatches() ? "overview" : "jobs";
 }
 
 document.querySelectorAll(".language").forEach((button) => button.addEventListener("click", () => {
@@ -155,7 +181,8 @@ async function checkAuth() {
     if (auth.authenticated) {
       await startSession(auth);
     } else {
-      showLogin(auth.auth_mode === "pam" ? t("운영 노드 OS 계정으로 로그인하세요.") : t("로그인이 필요합니다."));
+      learnInstallation(auth);
+      showLogin(auth.auth_mode !== "pam" ? t("로그인이 필요합니다.") : installed.admins_only ? t("관리자 계정으로 로그인하세요.") : t("운영 노드 OS 계정으로 로그인하세요."));
     }
   } catch (error) {
     showLogin(t("인증 상태를 확인할 수 없습니다."));
@@ -170,8 +197,12 @@ async function loadOptional(path, fallback) {
   }
 }
 
+async function loadWhere(there, path, fallback) {
+  return there ? loadOptional(path, fallback) : { ...fallback, unavailable: true };
+}
+
 async function loadOps(path, fallback) {
-  return can("ops.view") ? loadOptional(path, fallback) : { ...fallback, unavailable: true };
+  return loadWhere(can("ops.view"), path, fallback);
 }
 
 function nodeHealthType(node) {
@@ -464,7 +495,7 @@ function renderSettings(discovery) {
   const targetCounts = discovery?.prometheus?.targets_by_job || {};
 
   setText("#settingsSlurmMetric", slurmClientOk && slurmConfigOk ? "OK" : t("주의"));
-  setText("#settingsSlurmDetail", t`명령 ${commandValues.filter(Boolean).length}/5 · 설정 ${(discovery?.slurm_config_paths || []).length}개`);
+  setText("#settingsSlurmDetail", t`명령 ${commandValues.filter(Boolean).length}/${commandValues.length} · 설정 ${(discovery?.slurm_config_paths || []).length}개`);
   setText("#settingsMungeMetric", okText(mungeOk));
   setText("#settingsMungeDetail", mungeOk ? t`소켓 ${discovery.munge_sockets.length}개` : t("소켓 없음"));
   setText("#settingsPromMetric", promReady ? "OK" : t("미연결"));
@@ -475,11 +506,12 @@ function renderSettings(discovery) {
 
   const checks = [
     [slurmClientOk ? "ok" : "warn", t("Slurm 클라이언트"), slurmClientOk ? t("sinfo, squeue, scontrol 명령을 사용할 수 있습니다.") : t("필수 Slurm 명령 일부가 감지되지 않았습니다.")],
-    [slurmConfigOk ? "ok" : "warn", t("Slurm 설정"), slurmConfigOk ? discovery.slurm_config_paths.join(", ") : t("/etc/slurm 또는 /etc/slurm-llnl 마운트를 확인하세요.")],
-    [mungeOk ? "ok" : "warn", t("Munge 소켓"), mungeOk ? discovery.munge_sockets.join(", ") : t("/run/munge 또는 /var/run/munge 마운트를 확인하세요.")],
+    [slurmConfigOk ? "ok" : "warn", t("Slurm 설정"), slurmConfigOk ? discovery.slurm_config_paths.join(", ") : t("서버에 /etc/slurm이나 /etc/slurm-llnl이 없습니다. Slurm 명령이 되면 괜찮습니다.")],
+    [mungeOk ? "ok" : "warn", t("Munge 소켓"), mungeOk ? discovery.munge_sockets.join(", ") : t("서버에 Munge 소켓이 없습니다. munge 서비스가 켜져 있는지 확인하세요.")],
     [promReady ? "ok" : "warn", "Prometheus", promReady ? t`${discovery.prometheus.url} 응답 확인` : t`${discovery?.prometheus?.url || "Prometheus"} 연결 실패`],
     [pamOk ? "ok" : "warn", t("OS 계정 로그인"), auth.mode === "disabled" ? t("개발 모드: 인증이 비활성화되어 있습니다.") : auth.pam_available ? t`서버의 PAM 설정(${auth.pam_service})으로 확인합니다. 서버에 연결된 LDAP, AD 계정도 로그인할 수 있습니다.` : auth.shadow_fallback_available ? t("서버의 PAM을 쓸 수 없어 로컬 계정만 로그인할 수 있습니다. 서버에 python3가 있는지 확인하세요.") : t("서버의 PAM을 쓸 수 없습니다. 서버에 python3가 있는지, 컨테이너에 /host가 연결됐는지 확인하세요.")],
-    [submitEnabled ? "warn" : "ok", t("작업 제출", "feature"), submitEnabled ? t("작업 제출이 켜져 있습니다. 정책 제한을 확인하세요.") : t("작업 제출은 비활성화되어 있습니다.")]
+    onlyWatches() ? ["ok", t("관제 전용"), t("작업 제출, 파일, Jupyter 없이 설치되었습니다. 서버와 Slurm을 바꾸지 않습니다.")]
+      : [submitEnabled ? "warn" : "ok", t("작업 제출", "feature"), submitEnabled ? t("작업 제출이 켜져 있습니다. 정책 제한을 확인하세요.") : t("작업 제출은 비활성화되어 있습니다.")]
   ];
   const checkList = document.querySelector("#connectionChecks");
   if (checkList) checkList.innerHTML = checks.map(([level, title, detail]) => checkRow(level, title, detail)).join("");
@@ -510,6 +542,8 @@ function renderSettings(discovery) {
   const runtime = document.querySelector("#settingsRuntime");
   if (runtime) {
     const rows = [
+      [t("설치 방식"), onlyWatches() ? t("관제 전용") : t("전체", "mode")],
+      [t("들어올 수 있는 사람"), auth.mode === "disabled" ? t("닿을 수 있는 모두 (로그인 없음)") : installed.admins_only ? t("관리자만") : t("서버 계정이 있는 모두")],
       [t("인증 방식"), auth.mode || "-"],
       [t("PAM 사용"), auth.pam_available ? t("가능") : t("불가능")],
       [t("로그인 유지 시간"), auth.session_seconds ? t`${auth.session_seconds}초` : "-"],
@@ -526,11 +560,11 @@ function renderSettings(discovery) {
   }
 
   const actions = [];
-  if (!slurmClientOk) actions.push({ level: "warn", title: t("Slurm 클라이언트 확인"), detail: t("컨테이너에 slurm-client가 설치됐는지, 명령 PATH가 맞는지 확인하세요.") });
-  if (!slurmConfigOk) actions.push({ level: "warn", title: t("Slurm 설정 마운트"), detail: t("/etc/slurm 또는 /etc/slurm-llnl을 읽기 전용으로 마운트하세요.") });
-  if (!mungeOk) actions.push({ level: "warn", title: t("Munge 소켓 마운트"), detail: t("Slurm 명령 인증을 위해 /run/munge/munge.socket.2가 필요할 수 있습니다.") });
+  if (!slurmClientOk) actions.push({ level: "warn", title: t("Slurm 클라이언트 확인"), detail: t("서버에 Slurm 명령이 설치됐는지 확인하세요. 클러스터와 버전이 맞아야 합니다.") });
+  if (!slurmConfigOk) actions.push({ level: "warn", title: t("Slurm 설정 확인"), detail: t("서버에 /etc/slurm이나 /etc/slurm-llnl이 없습니다. Slurm 명령이 되면 괜찮습니다.") });
+  if (!mungeOk) actions.push({ level: "warn", title: t("Munge 확인"), detail: t("서버에 Munge 소켓이 없습니다. munge 서비스가 켜져 있는지 확인하세요.") });
   if (!promReady) actions.push({ level: "warn", title: t("Prometheus 주소 확인"), detail: t("D_AQUILA_PROMETHEUS_URL 또는 localhost:9090 접근성을 확인하세요.") });
-  if (!pamOk) actions.push({ level: "warn", title: t("PAM 인증 확인"), detail: t("pamela 패키지, PAM 모듈, /etc/shadow 마운트 정책을 점검하세요.") });
+  if (!pamOk) actions.push({ level: "warn", title: t("PAM 인증 확인"), detail: t("서버의 PAM을 쓸 수 없습니다. 서버에 python3가 있는지, 컨테이너에 /host가 연결됐는지 확인하세요.") });
   if (submitEnabled) actions.push({ level: "busy", title: t("작업 제출 정책 확인"), detail: t("허용 파티션, 최대 CPU/GPU/메모리/시간 제한을 정하세요.") });
   if (!actions.length) actions.push({ level: "ok", title: t("주요 조치 없음"), detail: t("핵심 연결 진단이 안정적으로 보입니다.") });
   const actionList = document.querySelector("#settingsActions");
@@ -642,7 +676,7 @@ function renderAuditLogs(data = {}) {
 }
 
 // The screens refresh every 15 seconds. What someone is typing into a settings form has to survive that.
-const SETTINGS_FORMS = "#policyForm, #prometheusWizardForm, #accessModelForm, #facilityForm, #adminLifecycleForm, #alertChannelForm";
+const SETTINGS_FORMS = "#policyForm, #ondemandForm, #prometheusWizardForm, #accessModelForm, #facilityForm, #adminLifecycleForm, #alertChannelForm";
 
 document.addEventListener("input", (event) => {
   const form = event.target.closest?.(SETTINGS_FORMS);
@@ -676,6 +710,9 @@ function renderAccessModel(data = {}) {
   setCsv("#accessAdminGroups", model.admin_groups);
   setCsv("#accessOperatorGroups", model.operator_groups);
   setCsv("#accessViewerGroups", model.viewer_groups);
+  const { users = [], groups = [] } = model.installed_admins || {};
+  const names = [...users, ...groups.map((name) => t`${name} 그룹`)].join(", ");
+  setText("#installedAdmins", names && t`설치할 때 정한 관리자: ${names}. 여기서 지울 수 없고, 바꾸려면 설치 폴더의 .env를 고친 뒤 install.sh를 다시 실행하세요.`);
   const permissions = document.querySelector("#accessPermissions");
   if (mayFill(permissions)) {
     permissions.value = JSON.stringify(model.permissions || {}, null, 2);
@@ -930,11 +967,11 @@ async function refreshData() {
     loadOps("/api/logs?limit=220", { logs: [], summary: {}, sources: [] }),
     loadOps("/api/ipmi", { targets: [], sensors: [], inlet_temperatures: [], power_readings: [], summary: {} }),
     loadOps("/api/audit?limit=120", { audit: [], summary: {} }),
-    loadOptional("/api/job-policy", { policy: {} }),
-    loadOps("/api/prometheus/config", { prometheus: {} }),
+    loadWhere(!onlyWatches(), "/api/job-policy", { policy: {} }),
+    loadWhere(installed.collects && can("ops.view"), "/api/prometheus/config", { prometheus: {} }),
     loadOps("/api/access-model", { access_model: {}, current_role: "" }),
-    loadOptional("/api/job-templates", { templates: [] }),
-    loadOptional("/api/approvals", { approvals: [] }),
+    loadWhere(!onlyWatches(), "/api/job-templates", { templates: [] }),
+    loadWhere(!onlyWatches(), "/api/approvals", { approvals: [] }),
     loadOptional("/api/facility-layout", { facility_layout: {} }),
     loadOps("/api/alert-channels", { alert_channels: {} }),
     loadOps("/api/admin", { summary: {}, lifecycle: {}, firmware: [], compliance: [], automation_actions: [], power_profiles: [], warranty_inventory: [], sensor_preview: [] })
@@ -944,8 +981,8 @@ async function refreshData() {
   latestSystem = system.unavailable ? null : system;
   const isWindowsEdition = latestSystem?.edition === "windows" || latestSummary?.edition === "windows";
   document.body.classList.toggle("windows-edition", isWindowsEdition);
-  const submitButton = document.querySelector("#openSubmit");
-  if (submitButton) submitButton.hidden = isWindowsEdition || !can("jobs.submit");
+  const sentElsewhere = installed.ondemand_url && policyData.policy?.enabled === false;
+  showSubmitButtons(!isWindowsEdition && can("jobs.submit") && !sentElsewhere);
   document.querySelector('[data-view="files"]').hidden = isWindowsEdition || !can("jobs.submit");
   document.querySelectorAll(".brand small").forEach((item) => {
     item.textContent = isWindowsEdition ? "DASAN DATA Windows Server" : "DASAN DATA HPC";
@@ -973,6 +1010,7 @@ async function refreshData() {
     () => BIG_LISTS[currentView]?.(),
     renderAlerts,
     () => renderSettings(latestDiscovery),
+    fillOndemandForm,
     () => renderIpmiDetails(latestIpmi),
     () => {
       renderJobPolicy(policyData.policy || latestDiscovery?.job_policy || {});
@@ -1061,6 +1099,26 @@ function showPrometheusWizardResult(result) {
     </div>
   `;
 }
+
+function fillOndemandForm() {
+  const input = document.querySelector("#ondemandUrl");
+  if (mayFill(input)) input.value = installed.ondemand_url;
+}
+
+document.querySelector("#ondemandForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const target = document.querySelector("#ondemandResult");
+  try {
+    const { ondemand_url: address } = await apiPost("/api/ondemand", { url: document.querySelector("#ondemandUrl").value });
+    installed.ondemand_url = address;
+    formSaved("#ondemandForm");
+    fillOndemandForm();
+    showSubmitButtons(!document.querySelector("#openSubmit").hidden);
+    target.innerHTML = resultRow("ok", t("저장했습니다"), address ? t("위쪽의 '작업 제출' 버튼이 이 주소를 엽니다.") : t("위쪽의 '작업 제출' 버튼을 없앴습니다."));
+  } catch (error) {
+    target.innerHTML = resultRow("bad", t("저장하지 못했습니다"), error.message);
+  }
+});
 
 document.querySelector("#testPrometheusWizard")?.addEventListener("click", async () => {
   try {

@@ -10,7 +10,7 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --web.enable-lifecycle
-      - --web.listen-address=0.0.0.0:${D_AQUILA_PROMETHEUS_PORT:-9090}
+      - --web.listen-address=${D_AQUILA_PROMETHEUS_BIND:-0.0.0.0}:${D_AQUILA_PROMETHEUS_PORT:-9090}
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./generated/prometheus/file_sd:/etc/prometheus/file_sd:ro
@@ -23,6 +23,12 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
+      D_AQUILA_MODE: full
+      D_AQUILA_BIND: ${D_AQUILA_BIND:-0.0.0.0}
+      D_AQUILA_LOGIN: ${D_AQUILA_LOGIN:-everyone}
+      D_AQUILA_ADMIN_USERS: ${D_AQUILA_ADMIN_USERS:-}
+      D_AQUILA_ADMIN_GROUPS: ${D_AQUILA_ADMIN_GROUPS:-}
+      D_AQUILA_ONDEMAND_URL: ${D_AQUILA_ONDEMAND_URL:-}
       D_AQUILA_PROMETHEUS_URL: ${D_AQUILA_PROMETHEUS_URL:-http://localhost:9090}
       D_AQUILA_ENABLE_SUBMIT: ${D_AQUILA_ENABLE_SUBMIT:-false}
       D_AQUILA_COMMAND_TIMEOUT: ${D_AQUILA_COMMAND_TIMEOUT:-10}
@@ -55,9 +61,6 @@ services:
       - /etc/passwd:/etc/passwd:ro
       - /etc/group:/etc/group:ro
       - /sys:/sys:ro
-      - /var/log:/var/log:ro
-      - /run/log/journal:/run/log/journal:ro
-      - /var/log/journal:/var/log/journal:ro
       - /etc/slurm:/etc/slurm:ro
       - /etc/slurm-llnl:/etc/slurm-llnl:ro
       - /run/munge:/run/munge:ro

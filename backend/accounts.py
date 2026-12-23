@@ -70,13 +70,16 @@ def host_root() -> str:
     return ""
 
 
-def on_server(command: list[str], request: bytes = b"", timeout: int = LOOKUP_TIMEOUT) -> subprocess.CompletedProcess[bytes]:
+def server_command(command: list[str]) -> list[str]:
+    """Make a command run with the server's own programs and files."""
     root = host_root()
-    if root:
-        command = [shutil.which("chroot") or "/usr/sbin/chroot", root, *command]
+    return [shutil.which("chroot") or "/usr/sbin/chroot", root, *command] if root else command
+
+
+def on_server(command: list[str], request: bytes = b"", timeout: int = LOOKUP_TIMEOUT) -> subprocess.CompletedProcess[bytes]:
     try:
         return subprocess.run(
-            command,
+            server_command(command),
             check=False,
             capture_output=True,
             input=request,
@@ -236,7 +239,7 @@ def _check_shadow(name: str, password: str) -> str:
     return "ok" if checked and hmac.compare_digest(checked, stored) else "wrong"
 
 
-def sign_in(name: str, password: str, peer: str = "") -> str:
+def sign_in(name: str, password: str, peer: str = "", make_home: bool = True) -> str:
     """Check a password and return the account's real name. Raises when the login is refused."""
     if not NAME.fullmatch(name) or "\0" in password:
         raise HTTPException(status_code=401, detail=REFUSALS["wrong"][1])
@@ -249,7 +252,7 @@ def sign_in(name: str, password: str, peer: str = "") -> str:
             "user": account.name if account else name,
             "password": password,
             "peer": peer,
-            "home": account.home if has_shell else "",
+            "home": account.home if has_shell and make_home else "",
         }
         # Unknown names are asked about as well, so the answer takes as long and the server logs the attempt.
         result = _run_login_helper(_checker["python"], request, LOGIN_TIMEOUT)["result"]
