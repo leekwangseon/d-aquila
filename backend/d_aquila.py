@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import http.client
 import json
 import math
 import os
@@ -16,10 +17,11 @@ import shutil
 import socket
 import threading
 import urllib.error
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import psutil
 from fastapi import Cookie, FastAPI, HTTPException, Request, Response, WebSocket
@@ -29,7 +31,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, language, login_guard, messages, metrics_history, network, request_origin, slurm_jobs
+from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, language, login_guard, messages, metrics_history, network, request_origin, slurm_jobs, upkeep
 from backend.language import Language
 from backend.mode import MODE, web_address
 
@@ -65,6 +67,8 @@ APPROVAL_LOCK = threading.Lock()
 # Pages about the servers themselves. People who only run jobs do not need them.
 OPS_PATHS = {
     "/api/access-model",
+    "/api/accounts",
+    "/api/accounts/check",
     "/api/admin",
     "/api/alert-channels",
     "/api/audit",
@@ -202,15 +206,19 @@ class JobPolicyRequest(BaseModel):
     auto_submit_approved: bool = False
 
 
-class PrometheusConfigRequest(BaseModel):
-    url: str = Field(min_length=1, max_length=300)
+class WatchedServersRequest(BaseModel):
     node_targets: list[str] = Field(default_factory=list)
     dcgm_targets: list[str] = Field(default_factory=list)
     ipmi_targets: list[str] = Field(default_factory=list)
 
 
-class OndemandRequest(BaseModel):
+class AddressRequest(BaseModel):
     url: str = Field(default="", max_length=300)
+
+
+class SiteRequest(BaseModel):
+    name: str = Field(default="", max_length=80)
+    facility: str = Field(default="", max_length=80)
 
 
 class AccessModelRequest(BaseModel):
@@ -224,6 +232,8 @@ class AccessModelRequest(BaseModel):
 
 
 class JobTemplateRequest(BaseModel):
+    # Which one to change. Empty: a new one, or the one of the same name.
+    id: str = Field(default="", max_length=80)
     name: str = Field(min_length=1, max_length=120)
     partition: str = Field(min_length=1, max_length=80)
     cpu: int = Field(ge=1, le=4096)
@@ -244,13 +254,6 @@ class ApprovalDecisionRequest(BaseModel):
     comment: str = Field(default="", max_length=500)
 
 
-class FacilityLayoutRequest(BaseModel):
-    rooms: list[dict[str, Any]] = Field(default_factory=list)
-    racks: list[dict[str, Any]] = Field(default_factory=list)
-    devices: list[dict[str, Any]] = Field(default_factory=list)
-    pdu: dict[str, Any] = Field(default_factory=dict)
-
-
 class AlertChannelsRequest(BaseModel):
     webhook_url: str = Field(default="", max_length=500)
     slack_webhook_url: str = Field(default="", max_length=500)
@@ -267,12 +270,27 @@ class AlertChannelsRequest(BaseModel):
     language: Language = "ko"
 
 
-class AdminLifecycleRequest(BaseModel):
-    firmware_baseline: dict[str, Any] = Field(default_factory=dict)
-    warranty_inventory: list[dict[str, Any]] = Field(default_factory=list)
-    power_profiles: list[dict[str, Any]] = Field(default_factory=list)
-    compliance_rules: list[dict[str, Any]] = Field(default_factory=list)
-    automation_actions: list[dict[str, Any]] = Field(default_factory=list)
+class CheckRequest(BaseModel):
+    id: Literal[upkeep.CHECKS]
+    on: bool
+
+
+class VersionRequest(BaseModel):
+    kind: Literal[upkeep.VERSIONS]
+    model: str = Field(default="", max_length=120)
+    # Empty: the version that most servers have.
+    version: str = Field(default="", max_length=120)
+
+
+class WarrantyRow(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    tag: str = Field(default="", max_length=80)
+    until: date | Literal[""] = ""
+
+
+class WarrantyRequest(BaseModel):
+    servers: list[WarrantyRow] = Field(default_factory=list, max_length=20000)
+    others: list[WarrantyRow] = Field(default_factory=list, max_length=2000)
 
 
 def default_policy() -> dict[str, Any]:
@@ -391,62 +409,8 @@ def default_alert_channels() -> dict[str, Any]:
     }
 
 
-def default_admin_lifecycle() -> dict[str, Any]:
-    return {
-        "firmware_baseline": {
-            "bios": "",
-            "bmc": "",
-            "nvidia_driver": "",
-            "cuda": "",
-            "kernel": "",
-            "note": "원하는 버전을 적으면 관리자 화면에 기준으로 표시됩니다.",
-        },
-        "warranty_inventory": [],
-        "power_profiles": [
-            {"name": "균형", "cap_watts": 0, "description": "평소에 쓰는 프로파일"},
-            {"name": "성능", "cap_watts": 0, "description": "처리량을 가장 먼저 생각"},
-            {"name": "절전", "cap_watts": 0, "description": "전력과 온도를 낮게 유지"},
-        ],
-        "compliance_rules": [
-            {"id": "prometheus-targets-up", "name": "모든 수집 대상이 응답해야 함", "enabled": True},
-            {"id": "ipmi-visible", "name": "IPMI 센서 값이 들어와야 함", "enabled": True},
-            {"id": "audit-enabled", "name": "감사 로그를 남겨야 함", "enabled": True},
-        ],
-        "automation_actions": [
-            {"name": "수집 대상 중단 확인", "trigger": "target.down", "action": "notify"},
-            {"name": "온도 경고", "trigger": "temperature.high", "action": "notify"},
-            {"name": "승인 후 자동 제출", "trigger": "approval.approved", "action": "submit_if_policy_allows"},
-        ],
-    }
-
-
-# D-aquila gave these names in English before it had two languages, and saved them along with the other settings.
-FORMER_NAMES = {
-    "Set desired versions to compare hardware compliance.": "원하는 버전을 적으면 관리자 화면에 기준으로 표시됩니다.",
-    "Balanced": "균형",
-    "Default operating profile": "평소에 쓰는 프로파일",
-    "Performance": "성능",
-    "Prefer maximum throughput": "처리량을 가장 먼저 생각",
-    "Eco": "절전",
-    "Prefer lower power and temperature": "전력과 온도를 낮게 유지",
-    "Exporter targets must be up": "모든 수집 대상이 응답해야 함",
-    "IPMI telemetry should be visible": "IPMI 센서 값이 들어와야 함",
-    "Audit log must be retained": "감사 로그를 남겨야 함",
-    "Target down triage": "수집 대상 중단 확인",
-    "Thermal warning": "온도 경고",
-    "Approval auto-submit": "승인 후 자동 제출",
-}
-
-
-def complete_admin_lifecycle(stored: dict[str, Any]) -> dict[str, Any]:
-    def renamed(value: Any) -> Any:
-        if isinstance(value, dict):
-            return {key: renamed(item) for key, item in value.items()}
-        if isinstance(value, list):
-            return [renamed(item) for item in value]
-        return FORMER_NAMES.get(value, value) if isinstance(value, str) else value
-
-    return {**default_admin_lifecycle(), **renamed(stored)}
+def default_upkeep() -> dict[str, Any]:
+    return {"firmware_baseline": {}, "warranty_inventory": [], "compliance_rules": []}
 
 
 def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
@@ -486,8 +450,10 @@ def load_runtime_config() -> dict[str, Any]:
             "approvals": [],
             "facility_layout": default_facility_layout(),
             "alert_channels": default_alert_channels(),
-            "admin_lifecycle": default_admin_lifecycle(),
+            "admin_lifecycle": default_upkeep(),
             "ondemand_url": None,
+            "prometheus_read_url": "",
+            "site": {},
         }
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -499,12 +465,14 @@ def load_runtime_config() -> dict[str, Any]:
         "prometheus": chosen_prometheus(data.get("prometheus") or {}),
         "job_policy": {**default_policy(), **(data.get("job_policy") or {})},
         "access_model": access_model,
-        "job_templates": data.get("job_templates") or default_templates(),
+        "job_templates": default_templates() if data.get("job_templates") is None else data["job_templates"],
         "approvals": data.get("approvals") or [],
         "facility_layout": {**default_facility_layout(), **(data.get("facility_layout") or {})},
         "alert_channels": complete_alert_channels(data.get("alert_channels") or {}),
-        "admin_lifecycle": complete_admin_lifecycle(data.get("admin_lifecycle") or {}),
+        "admin_lifecycle": {**default_upkeep(), **(data.get("admin_lifecycle") or {})},
         "ondemand_url": data.get("ondemand_url"),
+        "prometheus_read_url": data.get("prometheus_read_url") or "",
+        "site": data.get("site") or {},
     }
 
 
@@ -526,8 +494,8 @@ def save_runtime_config() -> None:
 
 
 def prometheus_base_url() -> str:
-    # Without the form for it on the settings screen, an address saved there earlier could never be changed again.
-    chosen = (RUNTIME_CONFIG.get("prometheus") or {}).get("url") if MODE.collects else ""
+    # Each has its own address. The one of D-aquila's own Prometheus says nothing about the one that somebody else runs.
+    chosen = (RUNTIME_CONFIG.get("prometheus") or {}).get("url") if MODE.collects else RUNTIME_CONFIG.get("prometheus_read_url")
     return str(chosen or PROMETHEUS_URL).rstrip("/")
 
 
@@ -612,7 +580,9 @@ def slug(value: str) -> str:
     return clean or secrets.token_hex(4)
 
 
+# What Prometheus asks on every server, and the port where that usually answers.
 EXPORTERS = {"node_targets": "node-exporter", "dcgm_targets": "dcgm-exporter", "ipmi_targets": "ipmi-exporter"}
+PORTS = {"node_targets": 9100, "dcgm_targets": 9400, "ipmi_targets": 9290}
 
 
 def target_file(job: str) -> Path:
@@ -631,35 +601,39 @@ def watched_targets() -> dict[str, list[str]]:
     return lists
 
 
-def write_targets(lists: dict[str, list[str]]) -> dict[str, str]:
+def lists_are_read(now: dict[str, list[str]]) -> bool:
+    """Whether the Prometheus that answers goes by the lists of D-aquila. One that was here before goes by its own."""
+    lists = [target_file(job) for key, job in EXPORTERS.items() if now[key]]
+    try:
+        if not lists or time.time() - max(path.stat().st_mtime for path in lists) < 120:
+            return True  # It may not have looked yet.
+        asked = prometheus("/api/v1/targets", {"state": "active"}).get("activeTargets") or []
+    except (OSError, HTTPException):
+        return True
+    names = tuple("/".join(path.parts[-3:]) for path in lists)
+    return any(str((target.get("discoveredLabels") or {}).get("__meta_filepath") or "").endswith(names) for target in asked)
+
+
+def write_targets(lists: dict[str, list[str]]) -> None:
     """Write these lists. The others stay as they are."""
-    written = {}
     for key, targets in lists.items():
         job = EXPORTERS[key]
         path = target_file(job)
         path.parent.mkdir(parents=True, exist_ok=True)
         targets = parse_target_lines(targets)
         path.write_text(json.dumps([{"labels": {"job": job}, "targets": targets}] if targets else [], indent=2), encoding="utf-8")
-        written[job] = str(path)
-    return written
+
+
+def usual_port(key: str, targets: list[str]) -> int:
+    """The installer may have been told another one than usual. Then the servers in the list have it."""
+    ports = Counter(int(target.rsplit(":", 1)[1]) for target in targets if re.search(r":\d+$", target))
+    return ports.most_common(1)[0][0] if ports else PORTS[key]
 
 
 def keep_added_targets() -> None:
     """An update writes the nodes of Slurm into the lists again. What an administrator added on the screen comes back here."""
     now, saved = watched_targets(), RUNTIME_CONFIG.get("prometheus") or {}
     write_targets({key: now[key] + saved[key] for key in EXPORTERS if set(saved.get(key) or []) - set(now[key])})
-
-
-def reload_prometheus() -> dict[str, Any]:
-    url = f"{prometheus_base_url()}/-/reload"
-    req = urllib.request.Request(url, data=b"", method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=COMMAND_TIMEOUT) as response:
-            return {"ok": 200 <= response.status < 300, "status": response.status}
-    except urllib.error.HTTPError as exc:
-        return {"ok": False, "status": exc.code, "detail": exc.reason}
-    except Exception as exc:
-        return {"ok": False, "detail": str(exc)}
 
 
 EVENT_QUEUE: queue.Queue[tuple[str, dict[str, Any], dict[str, Any]]] = queue.Queue(maxsize=500)
@@ -977,12 +951,15 @@ def local_ip() -> str | None:
 
 
 def configured_site_location() -> dict[str, str]:
+    """The settings screen has the last word, where somebody wrote something there."""
+    chosen = RUNTIME_CONFIG.get("site") or {}
+    name, facility = chosen.get("name") or SITE_NAME, chosen.get("facility") or SITE_FACILITY
     return {
-        "name": SITE_NAME,
-        "facility": SITE_FACILITY,
+        "name": name,
+        "facility": facility,
         "latitude": SITE_LATITUDE,
         "longitude": SITE_LONGITUDE,
-        "source": "configured" if any([SITE_NAME, SITE_FACILITY, SITE_LATITUDE, SITE_LONGITUDE]) else "",
+        "source": "configured" if any([name, facility, SITE_LATITUDE, SITE_LONGITUDE]) else "",
     }
 
 
@@ -1517,14 +1494,33 @@ def parse_target_lines(items: list[str]) -> list[str]:
     return sorted(set(targets))
 
 
+def typed_targets(items: list[str], port: int) -> list[str]:
+    """What somebody wrote on the screen, the way Prometheus wants it: a server, and the port where it answers."""
+    targets = parse_target_lines(items)
+    wrong = next((target for target in targets if not re.fullmatch(r"([A-Za-z0-9_.-]+|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?", target)), None)
+    if wrong:
+        raise HTTPException(status_code=400, detail=f"서버 이름이나 IP 주소만 적으세요: {wrong}")
+    return sorted({target if re.search(r":\d+$", target) else f"{target}:{port}" for target in targets})
+
+
 def prometheus_test(url: str) -> dict[str, Any]:
+    """Whether a Prometheus answers there, and if not, why, for the person who typed the address."""
     clean = url.rstrip("/")
     try:
         with urllib.request.urlopen(f"{clean}/api/v1/status/runtimeinfo", timeout=COMMAND_TIMEOUT) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except Exception as exc:
-        return {"ok": False, "detail": str(exc)}
-    return {"ok": payload.get("status") == "success", "detail": payload.get("status", "unknown")}
+            found = json.loads(response.read().decode("utf-8")).get("status") == "success"
+    except urllib.error.HTTPError as exc:
+        return {"ok": False, "detail": f"이 주소에 있는 것은 Prometheus가 아니거나, 로그인을 요구합니다. (HTTP {exc.code})"}
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        if isinstance(reason, socket.gaierror):
+            return {"ok": False, "detail": "이런 이름의 서버를 찾을 수 없습니다. 주소를 확인하세요."}
+        if isinstance(reason, ConnectionRefusedError):
+            return {"ok": False, "detail": "서버는 있지만 이 포트에서 답하는 것이 없습니다. 포트 번호와 Prometheus가 켜져 있는지 확인하세요."}
+        return {"ok": False, "detail": f"답이 없습니다. 주소와 방화벽을 확인하세요. ({reason})"}
+    except (ValueError, AttributeError, http.client.HTTPException):
+        found = False
+    return {"ok": found, "detail": "" if found else "이 주소에 있는 것은 Prometheus가 아닙니다."}
 
 
 def prom_vector(query: str) -> list[dict[str, Any]]:
@@ -1646,7 +1642,7 @@ def discovery() -> dict[str, Any]:
         for paths in (["/etc/slurm", "/etc/slurm-llnl"], ["/run/munge/munge.socket.2", "/var/run/munge/munge.socket.2"])
     )
 
-    prometheus_ready = False
+    prometheus_ready, prometheus_problem = False, ""
     prometheus_targets: dict[str, int] = {}
     try:
         data = prometheus("/api/v1/targets")
@@ -1655,7 +1651,7 @@ def discovery() -> dict[str, Any]:
             job = target.get("labels", {}).get("job", "unknown")
             prometheus_targets[job] = prometheus_targets.get(job, 0) + 1
     except HTTPException:
-        prometheus_ready = False
+        prometheus_problem = prometheus_test(prometheus_base_url())["detail"]
 
     try:
         pam_service = accounts.pam_service() if AUTH_MODE == "pam" else ""
@@ -1669,6 +1665,7 @@ def discovery() -> dict[str, Any]:
         "prometheus": {
             "url": prometheus_base_url(),
             "ready": prometheus_ready,
+            "problem": prometheus_problem,
             "targets_by_job": prometheus_targets,
         },
         "submit_enabled": not MODE.monitor and bool((RUNTIME_CONFIG.get("job_policy") or {}).get("enabled", ENABLE_SUBMIT)),
@@ -1992,7 +1989,7 @@ def job_exit_code(job_id: str) -> str:
 
 
 def message_writer() -> alerts.Writer:
-    return alerts.Writer(SITE_NAME or socket.gethostname(), None if IS_WINDOWS else alerts.server_zone(accounts.host_root()))
+    return alerts.Writer(configured_site_location()["name"] or socket.gethostname(), None if IS_WINDOWS else alerts.server_zone(accounts.host_root()))
 
 
 WATCHER = alerts.Watcher(
@@ -2246,7 +2243,11 @@ def submit_options(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -
     policy = RUNTIME_CONFIG.get("job_policy") or default_policy()
     blocked = ""
     if not policy.get("enabled", ENABLE_SUBMIT):
-        blocked = "관리자가 작업 제출을 꺼 두었습니다. 작업 화면의 제출 정책에서 켤 수 있습니다."
+        blocked = (
+            "작업 제출이 꺼져 있습니다. 관리/설정의 '작업 제출'에서 켤 수 있습니다."
+            if has_permission(user, "jobs.policy.manage")
+            else "관리자가 작업 제출을 꺼 두었습니다. 필요하면 관리자에게 요청하세요."
+        )
     elif not has_permission(user, "jobs.submit"):
         blocked = "이 계정에는 작업 제출 권한이 없습니다. 관리자에게 요청하세요."
     elif not slurm_jobs.can_run_as(account):
@@ -2265,7 +2266,7 @@ def submit_options(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -
         "last_email": slurm_jobs.last_notify_email(account),
         "limits": {key: policy.get(key) for key in ("max_cpu", "max_gpu", "max_memory_gb", "max_time_hours")},
         "partitions": [row for row in partitions_found if not allowed or row["name"] in allowed],
-        "templates": RUNTIME_CONFIG.get("job_templates") or default_templates(),
+        "templates": RUNTIME_CONFIG.get("job_templates") or [],
         **slurm_jobs.association_choices(account),
     }
 
@@ -2477,6 +2478,7 @@ def slurm_node_rows(exporter_usage: dict[str, dict[str, float]] | None = None) -
                 "reason": item.get("Reason", ""),
                 "boot_time": item.get("BootTime", ""),
                 "slurmd_start_time": item.get("SlurmdStartTime", ""),
+                "version": item.get("Version", ""),
             }
         )
     return rows
@@ -2620,47 +2622,70 @@ def set_job_policy(request: JobPolicyRequest, username: str = Cookie(default=Non
 
 @app.get("/api/prometheus/config")
 def get_prometheus_config() -> dict[str, Any]:
-    return {"prometheus": {"url": prometheus_base_url(), **watched_targets()}}
+    now = watched_targets()
+    return {"prometheus": now, "ports": {key: usual_port(key, now[key]) for key in EXPORTERS}, "read": lists_are_read(now)}
 
 
 @app.post("/api/prometheus/config")
-def set_prometheus_config(request: PrometheusConfigRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+def set_prometheus_config(request: WatchedServersRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Which servers D-aquila's own Prometheus asks. It reads the lists again by itself within half a minute."""
     user = session_user(username)
     require_permission(user, "prometheus.manage")
-    lists = {key: parse_target_lines(getattr(request, key)) for key in EXPORTERS}
-    config = {"url": request.url.rstrip("/"), **lists}
     now, saved = watched_targets(), RUNTIME_CONFIG.get("prometheus") or {}
+    lists = {key: typed_targets(getattr(request, key), usual_port(key, now[key])) for key in EXPORTERS}
     # Only what was added is remembered. The nodes of Slurm come from the installer, and change with the next update.
     added = {key: sorted((set(saved.get(key) or []) | set(lists[key]) - set(now[key])) & set(lists[key])) for key in EXPORTERS}
-    RUNTIME_CONFIG["prometheus"] = chosen_prometheus({"url": config["url"], **added})
-    written = write_targets({key: lists[key] for key in EXPORTERS if lists[key] != now[key]})
+    RUNTIME_CONFIG["prometheus"] = chosen_prometheus({"url": prometheus_base_url(), **added})
+    write_targets({key: lists[key] for key in EXPORTERS if lists[key] != now[key]})
     save_runtime_config()
-    result = prometheus_test(config["url"])
-    audit("prometheus.update", user, {**config, "written": written, "test": result}, "ok" if result["ok"] else "warn")
-    return {"prometheus": config, "written": written, "test": result}
+    audit("prometheus.update", user, {key: len(targets) for key, targets in lists.items()})
+    return get_prometheus_config()
 
 
-@app.post("/api/prometheus/test")
-def test_prometheus_config(request: PrometheusConfigRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+@app.post("/api/prometheus/address")
+def set_prometheus_address(request: AddressRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Ask another Prometheus from now on. One that does not answer is refused, so that a slip does not end the watching."""
     user = session_user(username)
-    require_permission(user, "prometheus.manage")
-    result = prometheus_test(request.url)
-    audit("prometheus.test", user, {"url": request.url, "result": result}, "ok" if result["ok"] else "warn")
-    return {"test": result}
+    if not has_permission(user, "prometheus.manage"):
+        require_permission(user, "admin.manage")
+    address = request.url.strip().rstrip("/") or PROMETHEUS_URL
+    if not web_address(address):
+        raise HTTPException(status_code=400, detail="http:// 또는 https://로 시작하는 주소를 적으세요.")
+    result = prometheus_test(address)
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["detail"])
+    # The address of the installation is no choice of its own. It then follows the installation.
+    if MODE.collects:
+        saved = RUNTIME_CONFIG.get("prometheus") or {}
+        RUNTIME_CONFIG["prometheus"] = chosen_prometheus({**{key: saved.get(key) or [] for key in EXPORTERS}, "url": address})
+    else:
+        RUNTIME_CONFIG["prometheus_read_url"] = "" if address == PROMETHEUS_URL else address
+    save_runtime_config()
+    audit("prometheus.address", user, {"url": address})
+    return {"url": prometheus_base_url()}
 
 
-@app.post("/api/prometheus/apply")
-def apply_prometheus_config(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+@app.post("/api/site")
+def set_site(request: SiteRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The name of this cluster and where it stands, for the overview and for the mails."""
     user = session_user(username)
-    require_permission(user, "prometheus.manage")
-    reload_result = reload_prometheus()
-    status = "ok" if reload_result.get("ok") else "warn"
-    audit("prometheus.apply", user, {"reload": reload_result}, status)
-    return {"reload": reload_result}
+    require_permission(user, "facility.manage")
+    chosen = {"name": " ".join(request.name.split()), "facility": " ".join(request.facility.split())}
+    # What the installation says is no choice of its own. It then follows the installation.
+    RUNTIME_CONFIG["site"] = {key: value for key, value in chosen.items() if value and value != {"name": SITE_NAME, "facility": SITE_FACILITY}[key]}
+    save_runtime_config()
+    audit("site.update", user, chosen)
+    return {"site": written_site()}
+
+
+def written_site() -> dict[str, str]:
+    """The name and the place that somebody wrote down, here or for the installation. Not what was guessed from the network."""
+    site = configured_site_location()
+    return {key: site[key] for key in ("name", "facility")}
 
 
 @app.post("/api/ondemand")
-def set_ondemand_url(request: OndemandRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+def set_ondemand_url(request: AddressRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
     require_permission(user, "admin.manage")
     address = request.url.strip()
@@ -2677,13 +2702,32 @@ def shown_access_model() -> dict[str, Any]:
     """The table without the permissions that nobody can have here, and who is an administrator because the installation says so."""
     model = RUNTIME_CONFIG.get("access_model") or default_access_model()
     permissions = {key: roles for key, roles in (model.get("permissions") or {}).items() if key not in MODE.off}
-    return {**model, "permissions": permissions, "installed_admins": {"users": sorted(MODE.admin_users), "groups": sorted(MODE.admin_groups)}}
+    return {**model, "permissions": permissions, "admins_only": MODE.admins_only, "installed_admins": {"users": sorted(MODE.admin_users), "groups": sorted(MODE.admin_groups)}}
 
 
 @app.get("/api/access-model")
 def get_access_model(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
     return {"access_model": shown_access_model(), "current_role": user_role(user)}
+
+
+@app.get("/api/accounts")
+def list_accounts(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Names of this server to choose from, for whoever gives out the roles."""
+    require_permission(session_user(username), "access.manage")
+    return {"users": [], "groups": []} if AUTH_MODE == "disabled" else accounts.choices()
+
+
+@app.get("/api/accounts/check")
+def check_account(kind: Literal["user", "group"], name: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Whether the server knows this name. A slip would otherwise give a role to nobody."""
+    require_permission(session_user(username), "access.manage")
+    if AUTH_MODE == "disabled" or not accounts.NAME.fullmatch(name):
+        return {"name": ""}
+    if kind == "group":
+        return {"name": accounts.find_group(name)}
+    account = accounts.find(name, fresh=True)
+    return {"name": account.name if account else ""}
 
 
 @app.post("/api/access-model")
@@ -2703,7 +2747,11 @@ def set_access_model(request: AccessModelRequest, username: str = Cookie(default
     saved = (RUNTIME_CONFIG.get("access_model") or {}).get("permissions") or {}
     hidden = {key: roles for key, roles in saved.items() if key in MODE.off}
     model["permissions"] = {**default_permission_matrix(), **(model.get("permissions") or {}), **hidden}
+    before = RUNTIME_CONFIG.get("access_model")
     RUNTIME_CONFIG["access_model"] = model
+    if not has_permission(user, "access.manage"):
+        RUNTIME_CONFIG["access_model"] = before
+        raise HTTPException(status_code=400, detail="이대로 저장하면 본인이 이 화면을 쓸 수 없게 됩니다. 다른 관리자가 대신 바꿔야 합니다.")
     save_runtime_config()
     audit("access.update", user, model, "ok")
     return {"access_model": shown_access_model()}
@@ -2711,21 +2759,40 @@ def set_access_model(request: AccessModelRequest, username: str = Cookie(default
 
 @app.get("/api/job-templates")
 def get_job_templates() -> dict[str, Any]:
-    return {"templates": RUNTIME_CONFIG.get("job_templates") or default_templates()}
+    return {"templates": RUNTIME_CONFIG.get("job_templates") or []}
 
 
 @app.post("/api/job-templates")
 def save_job_template(request: JobTemplateRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
     require_permission(user, "templates.manage")
-    template = request.model_dump() if hasattr(request, "model_dump") else request.dict()
-    template["id"] = slug(template["name"])
-    templates = [item for item in RUNTIME_CONFIG.get("job_templates", []) if item.get("id") != template["id"]]
-    templates.append(template)
-    RUNTIME_CONFIG["job_templates"] = sorted(templates, key=lambda item: item.get("name", ""))
+    # Otherwise whoever picks the template would hear it when they submit.
+    slurm_jobs.check_size(request.memory, request.time)
+    template, templates = request.model_dump(), RUNTIME_CONFIG.get("job_templates") or []
+    known = {item.get("id") for item in templates}
+    if template["id"] not in known:
+        # Names in Korean leave little for an id, so two of them may lead to the same one.
+        same = next((item["id"] for item in templates if item.get("name") == template["name"]), None)
+        new = slug(template["name"])
+        template["id"] = same or (new if new not in known else f"{new}-{secrets.token_hex(3)}")
+    RUNTIME_CONFIG["job_templates"] = sorted([*(item for item in templates if item.get("id") != template["id"]), template], key=lambda item: item.get("name", ""))
     save_runtime_config()
     audit("template.save", user, {"template_id": template["id"], "name": template["name"]}, "ok")
     return {"template": template, "templates": RUNTIME_CONFIG["job_templates"]}
+
+
+@app.post("/api/job-templates/{template_id}/delete")
+def delete_job_template(template_id: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "templates.manage")
+    templates = RUNTIME_CONFIG.get("job_templates") or []
+    template = next((item for item in templates if item.get("id") == template_id), None)
+    if not template:
+        raise HTTPException(status_code=404, detail="템플릿을 찾을 수 없습니다.")
+    RUNTIME_CONFIG["job_templates"] = [item for item in templates if item is not template]
+    save_runtime_config()
+    audit("template.delete", user, {"template_id": template_id, "name": template.get("name")})
+    return {"templates": RUNTIME_CONFIG["job_templates"]}
 
 
 @app.get("/api/approvals")
@@ -2805,27 +2872,6 @@ def submit_approval(approval_id: str, username: str = Cookie(default=None, alias
     return {"approval": approval}
 
 
-@app.get("/api/facility-layout")
-def get_facility_layout() -> dict[str, Any]:
-    return {"facility_layout": RUNTIME_CONFIG.get("facility_layout") or default_facility_layout()}
-
-
-@app.post("/api/facility-layout")
-def set_facility_layout(request: FacilityLayoutRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
-    user = session_user(username)
-    require_permission(user, "facility.manage")
-    layout = request.model_dump() if hasattr(request, "model_dump") else request.dict()
-    saved = RUNTIME_CONFIG.get("facility_layout") or {}
-    if not has_permission(user, "racks.arrange"):
-        layout["devices"] = saved.get("devices") or []
-    layout["labels"] = saved.get("labels") or {}
-    RUNTIME_CONFIG["facility_layout"] = layout
-    save_runtime_config()
-    forget_shared_racks()
-    audit("facility.update", user, {"rooms": len(layout.get("rooms", [])), "racks": len(layout.get("racks", [])), "devices": len(layout.get("devices", []))}, "ok")
-    return {"facility_layout": layout}
-
-
 # ---------------------------------------------------------------------------
 # The rack view: what the servers are, how busy they are and where they stand. See hardware.py.
 # ---------------------------------------------------------------------------
@@ -2835,8 +2881,36 @@ HARDWARE_FACTS_SECONDS = 300
 GPU_LABELS = "max by (instance, Hostname, gpu, modelName) "
 
 
+def exporter_versions(names: dict[str, str]) -> dict[str, dict[str, str]]:
+    """What runs on the servers, as their exporters tell it right now."""
+    found: dict[str, dict[str, str]] = {}
+    for kind, query, labels in (
+        ("kernel", "node_uname_info", ("release",)),
+        ("os", "node_os_info", ("pretty_name", "name")),
+        ("bios", "node_dmi_info", ("bios_version",)),
+        ("bmc", "ipmi_bmc_info", ("firmware_revision",)),
+        ("nvidia_driver", "group by (instance, Hostname, DCGM_FI_DRIVER_VERSION) (DCGM_FI_DEV_GPU_TEMP)", ("DCGM_FI_DRIVER_VERSION",)),
+    ):
+        for row in prom_vector(query):
+            metric = row.get("metric", {})
+            version = next((text for text in (hardware.clean(metric.get(label)) for label in labels) if text), "")
+            if version:
+                found.setdefault(server_of(metric, names), {})[kind] = version
+    return found
+
+
+def server_of(labels: dict[str, Any], names: dict[str, str]) -> str:
+    """The server that an exporter speaks of. One for the board management often stands under a name such as "gpu01-bmc"."""
+    host = host_of_instance(labels)
+    if names.get(host):
+        return names[host]
+    if labels.get("Hostname"):
+        return str(labels["Hostname"]).split(".")[0]
+    return host if re.fullmatch(r"[\d.]+", host) else re.sub(r"[-_.](ipmi|bmc|idrac|ilo|xcc|mgmt|oob)$", "", host.split(".")[0], flags=re.I)
+
+
 def hardware_facts(names: dict[str, str]) -> dict[str, dict[str, Any]]:
-    """Model and disks of the servers. What was found stays known while Prometheus does not answer."""
+    """Model, disks and versions of the servers. What was found stays known while Prometheus does not answer."""
     if time.monotonic() - HARDWARE_FACTS["at"] < HARDWARE_FACTS_SECONDS and HARDWARE_FACTS["at"]:
         return HARDWARE_FACTS["servers"]
     servers = HARDWARE_FACTS["servers"]
@@ -2845,7 +2919,7 @@ def hardware_facts(names: dict[str, str]) -> dict[str, dict[str, Any]]:
         for row in prom_vector("last_over_time(node_dmi_info[1d])"):
             name = names.get(host_of_instance(row.get("metric", {})))
             if name:
-                servers.setdefault(name, {}).update(hardware.labels_model(row["metric"]))
+                servers.setdefault(name, {}).update(hardware.labels_model(row["metric"]), serial=hardware.clean(row["metric"].get("product_serial")))
         disks: dict[str, set[str]] = {}
         for row in prom_vector("group by (instance, device) (last_over_time(node_disk_info[1d]))"):
             name = names.get(host_of_instance(row.get("metric", {})))
@@ -2853,9 +2927,12 @@ def hardware_facts(names: dict[str, str]) -> dict[str, dict[str, Any]]:
                 disks.setdefault(name, set()).add(str(row["metric"].get("device") or ""))
         for name, devices in disks.items():
             servers.setdefault(name, {})["disks"] = hardware.count_disks(devices)
+        for name, versions in exporter_versions(names).items():
+            servers.setdefault(name, {})["versions"] = versions
     own = hardware.own_windows_model() if IS_WINDOWS else hardware.own_model()
     mine = servers.setdefault(socket.gethostname().split(".")[0], {})
     mine.update(own if own["model"] else {})
+    mine["serial"] = mine.get("serial") or ("" if IS_WINDOWS else hardware.own_serial())
     mine.setdefault("disks", hardware.own_disks())
     if not IS_WINDOWS:
         try:
@@ -2894,10 +2971,8 @@ def hardware_power(names: dict[str, str]) -> dict[str, float]:
     """Power of whole servers. The exporter names the board management, often "gpu01-bmc"."""
     found = {}
     for row in prom_series_value("max by (instance) (ipmi_dcmi_power_consumption_watts)"):
-        host = host_of_instance(row["metric"])
-        name = names.get(host) or re.sub(r"[-_.](ipmi|bmc|idrac|ilo|xcc|mgmt|oob)$", "", host.split(".")[0] if not re.fullmatch(r"[\d.]+", host) else host, flags=re.I)
         if row["value"]:
-            found[name] = round(row["value"])
+            found[server_of(row["metric"], names)] = round(row["value"])
     return found
 
 
@@ -2996,6 +3071,8 @@ def hardware_servers() -> list[dict[str, Any]]:
                 "watts": whole_power or round(gpu_power) or None,
                 "watts_from": "server" if whole_power else "gpu" if gpu_power else "",
                 "boot_time": row.get("boot_time") or "",
+                "serial": fact.get("serial") or "",
+                "versions": {**(fact.get("versions") or {}), **({"slurm": row["version"]} if row.get("version") else {})},
                 "group": {"name": by_name[0], "from": "name"} if by_name else {"name": switch, "from": "switch"} if switch else None,
                 "seat": by_name[1] if by_name else None,
             }
@@ -3026,7 +3103,8 @@ def hardware_view(servers: list[dict[str, Any]] | None = None) -> dict[str, Any]
         rack["watts_from"] = "server" if measured and len(measured) == len(inside) and all(server["watts_from"] == "server" for server in inside) else "part" if measured else ""
     for server in servers:
         server["label"] = labels.get(server["name"], server["name"])
-    hidden = {"group", "seat"}
+    # Everybody may see the racks. Serial numbers and versions are for those who look after the servers.
+    hidden = {"group", "seat", "serial", "versions"}
     return {
         "servers": [{key: value for key, value in server.items() if key not in hidden} for server in servers],
         "racks": shown,
@@ -3082,7 +3160,7 @@ def set_hardware_layout(request: RackLayoutRequest, username: str = Cookie(defau
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if request.racks is not None:
-        # Rooms and other fields of a rack come from the settings screen and stay.
+        # Rooms and other fields of a rack, which earlier versions had on a screen of their own, stay.
         before = {str(rack.get("id")): rack for rack in layout.get("racks") or [] if isinstance(rack, dict)}
         racks = [{**before.get(rack["id"], {}), "id": rack["id"], "name": rack["name"], "units": rack["units"], "pdu_watts": rack["watts_max"]} for rack in kept]
         layout = {**layout, "racks": racks}
@@ -3102,8 +3180,20 @@ def set_hardware_layout(request: RackLayoutRequest, username: str = Cookie(defau
 
 
 def alert_events() -> dict[str, str]:
-    """What can be told. Jobs and approvals only happen where D-aquila has them."""
+    """What can be told here. Jobs and approvals only happen where D-aquila has them, and Windows has neither Slurm nor Prometheus."""
+    if IS_WINDOWS:
+        return {kind: alerts.PROBLEMS[kind] for kind in ("gpu.hot", "disk.full")}
     return alerts.PROBLEMS if MODE.monitor else alerts.EVENTS
+
+
+def alert_problems() -> list[str]:
+    return [kind for kind in alerts.PROBLEMS if kind in alert_events()]
+
+
+def alarms_in_use() -> list[str]:
+    """The ways in which somebody hears of a problem."""
+    channels = RUNTIME_CONFIG.get("alert_channels") or {}
+    return messages.channels_in_use(channels) if set(channels.get("enabled_events") or []) & set(alert_problems()) else []
 
 
 def alert_settings(user: str | None) -> dict[str, Any]:
@@ -3114,7 +3204,7 @@ def alert_settings(user: str | None) -> dict[str, Any]:
         for key in ("webhook_url", "slack_webhook_url", "teams_webhook_url", "smtp_username"):
             channels[key] = ""
     channels["enabled_events"] = [event for event in channels.get("enabled_events") or [] if event in alert_events()]
-    return {"alert_channels": channels, "events": alert_events(), "problem_events": list(alerts.PROBLEMS), "status": WATCHER.status()}
+    return {"alert_channels": channels, "in_use": alarms_in_use(), "events": alert_events(), "problem_events": alert_problems(), "status": WATCHER.status()}
 
 
 def read_alert_form(request: AlertChannelsRequest) -> dict[str, Any]:
@@ -3127,8 +3217,9 @@ def read_alert_form(request: AlertChannelsRequest) -> dict[str, Any]:
     wrong = next((item for item in channels["email_recipients"] if not messages.valid_address(item)), None)
     if wrong:
         raise HTTPException(status_code=400, detail=f"메일 주소가 올바르지 않습니다: {wrong}")
-    # The screen does not know the stored password, so an empty field means "as before".
-    if channels["smtp_username"] and not channels["smtp_password"]:
+    # The screen does not know the stored password, so an empty field means "as before". It is not for another mail server.
+    same_account = all(channels[key] == (stored.get(key) or "") for key in ("smtp_host", "smtp_username"))
+    if channels["smtp_username"] and not channels["smtp_password"] and same_account:
         channels["smtp_password"] = stored.get("smtp_password") or ""
     return channels
 
@@ -3142,10 +3233,10 @@ def get_alert_channels(username: str = Cookie(default=None, alias=SESSION_COOKIE
 def set_alert_channels(request: AlertChannelsRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
     require_permission(user, "alerts.manage")
-    channels = read_alert_form(request)
+    before, channels = RUNTIME_CONFIG.get("alert_channels") or {}, read_alert_form(request)
     RUNTIME_CONFIG["alert_channels"] = channels
     save_runtime_config()
-    WATCHER.retry.forget_waits()
+    WATCHER.retry.start_over([name for name in messages.CHANNELS if not messages.same_way(name, before, channels)])
     audit("alerts.update", user, {"enabled_events": channels["enabled_events"], "webhook": bool(channels.get("webhook_url")), "slack": bool(channels.get("slack_webhook_url")), "teams": bool(channels.get("teams_webhook_url")), "smtp": bool(channels.get("smtp_host"))}, "ok")
     return alert_settings(user)
 
@@ -3176,6 +3267,8 @@ def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(de
             messages.send(name, channels, writer.say("시험 알림"), text, "alert.test", {"message": "D-aquila alert channel test", "user": user})
         except messages.SendError as exc:
             error = str(exc)
+        if messages.same_way(name, channels, RUNTIME_CONFIG.get("alert_channels") or {}):
+            WATCHER.retry.record(name, time.time(), error)
         target = ", ".join(channels["email_recipients"]) if name == "mail" else ""
         results.append({"channel": name, "label": messages.CHANNELS[name], "ok": not error, "detail": error or target})
     failed = [item["label"] for item in results if not item["ok"]]
@@ -3183,125 +3276,108 @@ def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(de
     return {"sent": not failed, "results": results}
 
 
-@app.get("/api/admin")
-def admin_console(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
-    user = session_user(username)
-    require_permission(user, "dashboard.view")
-    lifecycle = RUNTIME_CONFIG.get("admin_lifecycle") or default_admin_lifecycle()
-    node_rows = []
-    target_rows = []
-    ipmi_rows = []
-    log_summary: dict[str, Any] = {}
-    try:
-        node_rows = nodes().get("nodes", [])
-    except Exception:
-        node_rows = []
-    try:
-        target_rows = targets().get("targets", [])
-    except Exception:
-        target_rows = []
-    try:
-        ipmi_rows = ipmi_details().get("sensors", [])
-    except Exception:
-        ipmi_rows = []
-    try:
-        log_summary = logs(limit=120).get("summary", {})
-    except Exception:
-        log_summary = {}
+# ---------------------------------------------------------------------------
+# Looking after the cluster: checks, versions and warranties. See upkeep.py.
+# ---------------------------------------------------------------------------
 
-    total_nodes = len(node_rows)
-    gpu_nodes = sum(1 for node in node_rows if float(node.get("gpu_total") or 0) > 0)
-    down_nodes = sum(1 for node in node_rows if alerts.node_condition(str(node.get("state") or "")) == "down")
-    drained_nodes = sum(1 for node in node_rows if "drain" in str(node.get("state") or "").lower())
-    target_down = sum(1 for target in target_rows if target.get("health") != "up")
-    ipmi_visible = sum(1 for target in target_rows if "ipmi" in str(target.get("job") or "").lower() and target.get("health") == "up")
-    hardware_events = int(log_summary.get("hardware") or 0)
-    security_events = int(log_summary.get("security") or 0)
 
-    compliance = []
-    for rule in lifecycle.get("compliance_rules", []):
-        rule_id = rule.get("id")
-        enabled = rule.get("enabled", True)
-        status = "disabled"
-        detail = "꺼 둔 규칙"
-        if enabled and rule_id == "prometheus-targets-up":
-            status = "ok" if target_down == 0 else "warn"
-            detail = f"응답 없는 수집 대상 {target_down}개"
-        elif enabled and rule_id == "ipmi-visible":
-            status = "ok" if ipmi_visible > 0 else "warn"
-            detail = f"응답하는 IPMI 수집 대상 {ipmi_visible}개"
-        elif enabled and rule_id == "audit-enabled":
-            status = "ok" if AUDIT_LOG_PATH.exists() else "warn"
-            detail = str(AUDIT_LOG_PATH)
-        elif enabled:
-            status = "observe"
-            detail = "직접 만든 규칙"
-        compliance.append({**rule, "status": status, "detail": detail})
+def upkeep_settings() -> dict[str, Any]:
+    return RUNTIME_CONFIG.setdefault("admin_lifecycle", default_upkeep())
 
-    firmware = lifecycle.get("firmware_baseline") or {}
-    baseline_items = [
-        {"name": "BIOS", "desired": firmware.get("bios") or "", "source": "직접 정한 기준"},
-        {"name": "BMC/iDRAC", "desired": firmware.get("bmc") or "", "source": "직접 정한 기준"},
-        {"name": "NVIDIA Driver", "desired": firmware.get("nvidia_driver") or "", "source": "직접 정한 기준"},
-        {"name": "CUDA", "desired": firmware.get("cuda") or "", "source": "직접 정한 기준"},
-        {"name": "Kernel", "desired": firmware.get("kernel") or platform.release(), "source": "이 서버의 커널"},
+
+def upkeep_servers() -> list[dict[str, Any]]:
+    labels = rack_layout()[3]
+    return [{**server, "label": labels.get(server["name"], server["name"])} for server in hardware_servers()]
+
+
+def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]], warranty: dict[str, Any]) -> list[dict[str, Any]]:
+    rules = upkeep_settings()["compliance_rules"]
+
+    def check(name: str, looked_at: int, wrong: list[str], **more: Any) -> dict[str, Any]:
+        return upkeep.check(name, upkeep.is_on(rules, name), looked_at, wrong, **more)
+
+    in_use, channels = alarms_in_use(), RUNTIME_CONFIG.get("alert_channels") or {}
+    failed = [name for name, last in WATCHER.status()["last"].items() if name in in_use and not last["ok"]]
+    dated = upkeep.ending(warranty)
+    last = read_audit(1)
+    found = [
+        check("warranty-valid", len(dated), [row["label"] for row in dated if row["days"] <= upkeep.SOON], next=dated[0]["until"] if dated else ""),
+        check("alerts-ready", len(in_use), failed, people=len(messages.recipients(channels)) if "mail" in in_use else 0),
+        # A new installation has no entry yet, and nothing is wrong with that. A disk that became read-only is.
+        check("audit-enabled", 1, [] if os.access(AUDIT_LOG_PATH if AUDIT_LOG_PATH.exists() else AUDIT_LOG_PATH.parent, os.W_OK) else [AUDIT_LOG_PATH.name], last=last[0].get("time") if last else ""),
     ]
-
-    service_inventory = lifecycle.get("warranty_inventory") or []
-    warranty_expiring = 0
-    today = date.today()
-    for item in service_inventory:
+    if not IS_WINDOWS:
+        used = WATCHER.problems.seen  # Where one of them never answered, it is not away: it is still to be set up.
         try:
-            expires = date.fromisoformat(str(item.get("expires") or ""))
-        except ValueError:
-            continue
-        if 0 <= (expires - today).days <= 90:
-            warranty_expiring += 1
+            asked, no_values = targets()["targets"], ""
+        except HTTPException:
+            asked, no_values = [], "prometheus" if "prometheus" in used else ""
+        names = (hardware_names() if asked else None) or {}
+        labels = {server["name"]: server["label"] for server in servers}
 
-    return {
-        "summary": {
-            "managed_nodes": total_nodes,
-            "gpu_nodes": gpu_nodes,
-            "down_nodes": down_nodes,
-            "drained_nodes": drained_nodes,
-            "target_down": target_down,
-            "ipmi_targets_up": ipmi_visible,
-            "hardware_events": hardware_events,
-            "security_events": security_events,
-            "warranty_expiring_90d": warranty_expiring,
-        },
-        "lifecycle": lifecycle,
-        "firmware": baseline_items,
-        "compliance": compliance,
-        "automation_actions": [item for item in lifecycle.get("automation_actions", []) if not MODE.monitor or item.get("trigger") != "approval.approved"],
-        "power_profiles": lifecycle.get("power_profiles", []),
-        "warranty_inventory": service_inventory,
-        "sensor_preview": ipmi_rows[:12],
-    }
+        def silent(rows: list[dict[str, Any]]) -> list[str]:
+            return sorted({labels.get(name, name) for name in (server_of(row, names) for row in rows if row["health"] != "up")}, key=hardware.natural)
+
+        # The sensors have a check of their own, for whoever has none.
+        sensors = [row for row in asked if "ipmi" in row["job"].lower()]
+        programs = [row for row in asked if row not in sensors]
+        in_slurm = [server for server in servers if server["kind"] == "slurm"]
+        compared = max((sum(len(version["servers"]) for version in row["versions"]) for row in versions), default=0)
+        found += [
+            check("nodes-up", len(in_slurm), [server["label"] for server in in_slurm if server["condition"] in {"down", "warn"}], away="slurm" if "slurm" in used and not in_slurm else ""),
+            check("prometheus-targets-up", len(programs), silent(programs), away=no_values),
+            check("ipmi-visible", len(sensors), silent(sensors), away=no_values),
+            # One server alone has nothing to differ from.
+            check("versions-match", compared if compared > 1 else 0, upkeep.different(versions), away="" if compared > 1 else no_values),
+        ]
+    order = {name: place for place, name in enumerate(upkeep.WINDOWS_CHECKS if IS_WINDOWS else upkeep.CHECKS)}
+    return sorted(found, key=lambda row: order[row["id"]])
 
 
-@app.post("/api/admin")
-def set_admin_console(request: AdminLifecycleRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+@app.get("/api/admin")
+def upkeep_view(fresh: bool = False) -> dict[str, Any]:
+    if fresh:
+        HARDWARE_FACTS["at"] = 0.0
+    settings, servers = upkeep_settings(), upkeep_servers()
+    versions = [] if IS_WINDOWS else upkeep.compare(servers, settings["firmware_baseline"])
+    warranty = upkeep.warranties(servers, settings["warranty_inventory"], date.today())
+    return {"checks": upkeep_checks(servers, versions, warranty), "versions": versions, "warranty": {**warranty, "soon": upkeep.SOON}, "site": written_site()}
+
+
+def save_upkeep(user: str | None, action: str, detail: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    RUNTIME_CONFIG["admin_lifecycle"] = {**upkeep_settings(), **changes}
+    save_runtime_config()
+    audit(action, user, detail)
+    return upkeep_view()
+
+
+@app.post("/api/admin/check")
+def switch_check(request: CheckRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
     require_permission(user, "admin.manage")
-    lifecycle = request.model_dump() if hasattr(request, "model_dump") else request.dict()
-    RUNTIME_CONFIG["admin_lifecycle"] = lifecycle
-    save_runtime_config()
-    audit(
-        "admin.lifecycle.update",
-        user,
-        {
-            "warranty": len(lifecycle.get("warranty_inventory", [])),
-            "profiles": len(lifecycle.get("power_profiles", [])),
-            "rules": len(lifecycle.get("compliance_rules", [])),
-            "actions": len(lifecycle.get("automation_actions", [])),
-        },
-        "ok",
-    )
-    return admin_console(username)
+    rules = upkeep.switch(upkeep_settings()["compliance_rules"], request.id, request.on)
+    return save_upkeep(user, "admin.check", {"check": request.id, "on": request.on}, compliance_rules=rules)
 
 
-PAGE_FILES = {"index.html", "app.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "racks.js", "scene-kit.js", "space3d.js", "styles.css"}
+@app.post("/api/admin/version")
+def choose_version(request: VersionRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Say which version is the right one."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    wanted = upkeep.choose_version(upkeep_settings()["firmware_baseline"], request.kind, request.model, request.version)
+    return save_upkeep(user, "admin.version", request.model_dump(), firmware_baseline=wanted)
+
+
+@app.post("/api/admin/warranty")
+def set_warranties(request: WarrantyRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    servers, others = ([{"name": " ".join(row.name.split()), "tag": row.tag.strip(), "until": str(row.until)} for row in rows] for rows in (request.servers, request.others))
+    inventory = upkeep.keep_warranties(upkeep_settings()["warranty_inventory"], servers, others)
+    return save_upkeep(user, "admin.warranty", {"dates": sum(1 for row in inventory if row["expires"])}, warranty_inventory=inventory)
+
+
+PAGE_FILES = {"index.html", "app.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "racks.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
 
 
 @app.get("/", include_in_schema=False)
@@ -3324,19 +3400,19 @@ for folder in ("assets", "vendor"):
 # All there is where D-aquila only watches. A new part stays out of there until somebody puts it on this list.
 WATCHING = {
     "GET": {
-        "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/admin", "/api/alert-channels", "/api/audit",
-        "/api/discovery", "/api/facility-layout", "/api/hardware", "/api/history", "/api/history/nodes", "/api/ipmi", "/api/jobs",
-        "/api/jobs/{job_id}", "/api/logs", "/api/nodes", "/api/partitions", "/api/summary", "/api/system", "/api/targets",
+        "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/accounts", "/api/accounts/check", "/api/admin",
+        "/api/alert-channels", "/api/audit", "/api/discovery", "/api/hardware", "/api/history", "/api/history/nodes", "/api/ipmi",
+        "/api/jobs", "/api/jobs/{job_id}", "/api/logs", "/api/nodes", "/api/partitions", "/api/summary", "/api/system", "/api/targets",
     },
     # These change D-aquila's own settings, and nothing else.
     "POST": {
-        "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin", "/api/alert-channels", "/api/alert-channels/test",
-        "/api/facility-layout", "/api/hardware/layout", "/api/ondemand",
+        "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
+        "/api/alert-channels", "/api/alert-channels/test", "/api/hardware/layout", "/api/ondemand", "/api/prometheus/address", "/api/site",
     },
 }
 COLLECTING = {
     "GET": {"/api/prometheus/config"},
-    "POST": {"/api/prometheus/config", "/api/prometheus/test", "/api/prometheus/apply"},
+    "POST": {"/api/prometheus/config"},
 }
 
 

@@ -1,0 +1,205 @@
+"""Checks of the screen for administrators: what needs attention, versions and warranties. They need neither root nor Slurm."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+from unittest import mock
+
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from backend import d_aquila, upkeep
+
+
+def server(name, model="R760", **values):
+    return {"name": name, "label": name, "vendor": "Dell Inc.", "model": model, "serial": "", "virtual": False, "kind": "slurm", "condition": "idle", "versions": {}, **values}
+
+
+class Versions(unittest.TestCase):
+    def test_the_most_common_version_is_the_right_one(self):
+        servers = [server(f"n{number}", versions={"kernel": "5.14.0-503" if number < 4 else "5.14.0-427"}) for number in range(1, 5)]
+        row, = upkeep.compare(servers, {})
+        self.assertEqual((row["kind"], row["model"], row["chosen"], row["right"]), ("kernel", "", "", "5.14.0-503"))
+        self.assertEqual(row["versions"], [{"version": "5.14.0-503", "servers": ["n1", "n2", "n3"]}, {"version": "5.14.0-427", "servers": ["n4"]}])
+        self.assertEqual(upkeep.different([row]), ["n4"])
+
+    def test_the_newer_one_is_right_when_two_are_as_common(self):
+        row, = upkeep.compare([server("a", versions={"slurm": "26.05.6"}), server("b", versions={"slurm": "26.05.10"})], {})
+        self.assertEqual(row["right"], "26.05.10")
+
+    def test_an_administrator_can_choose_another_one(self):
+        servers = [server(name, versions={"nvidia_driver": version}) for name, version in (("a", "550"), ("b", "550"), ("c", "570"))]
+        wanted = upkeep.choose_version({"kernel": "x"}, "nvidia_driver", "", "570")
+        self.assertEqual(wanted, {"kernel": "x", "nvidia_driver": "570"})
+        rows = upkeep.compare(servers, wanted)
+        self.assertEqual((rows[0]["chosen"], rows[0]["right"], upkeep.different(rows)), ("570", "570", ["a", "b"]))
+        # Nobody has it yet: then everybody is still to do.
+        self.assertEqual(upkeep.different(upkeep.compare(servers, {"nvidia_driver": "580"})), ["a", "b", "c"])
+        self.assertEqual(upkeep.compare(servers, upkeep.choose_version(wanted, "nvidia_driver", "", ""))[0]["right"], "550")
+
+    def test_firmware_is_only_compared_between_servers_of_the_same_model(self):
+        servers = [server("a", versions={"bios": "2.1"}), server("b", versions={"bios": "2.1"}), server("c", "XE9680", versions={"bios": "1.6"}), server("d", "", versions={"bios": "9"})]
+        rows = upkeep.compare(servers, {})
+        self.assertEqual([(row["kind"], row["model"], row["right"]) for row in rows], [("bios", "R760", "2.1"), ("bios", "XE9680", "1.6")])
+        self.assertEqual(upkeep.different(rows), [])
+        wanted = upkeep.choose_version({}, "bios", "XE9680", "1.7")
+        self.assertEqual(upkeep.choose_version(wanted, "bmc", "XE9680", "7.10"), {"models": {"XE9680": {"bios": "1.7", "bmc": "7.10"}}})
+        self.assertEqual(upkeep.different(upkeep.compare(servers, wanted)), ["c"])
+
+
+class Warranties(unittest.TestCase):
+    TODAY = date(2026, 12, 23)
+
+    def view(self, servers, saved):
+        return upkeep.warranties(servers, saved, self.TODAY)
+
+    def test_every_server_and_whatever_else_was_written_down(self):
+        saved = [
+            {"node": "n1", "service_tag": "ABC", "expires": "2027-01-10", "vendor": "Dell"},
+            {"service_tag": "SW-1", "expires": "someday"},
+            {"asset": "leaf1", "expires": "2026-12-01"},
+            "nonsense", {},
+        ]
+        view = self.view([server("n1"), server("n2", serial="XYZ"), server("vm", virtual=True)], saved)
+        self.assertEqual([(row["name"], row["model"], row["tag"], row["serial"], row["until"], row["days"]) for row in view["servers"]],
+                         [("n1", "Dell Inc. R760", "ABC", "", "2027-01-10", 18), ("n2", "Dell Inc. R760", "", "XYZ", "", None)])
+        self.assertEqual([(row["name"], row["until"], row["days"]) for row in view["others"]], [("SW-1", "", None), ("leaf1", "2026-12-01", -22)])
+        self.assertEqual([row["label"] for row in upkeep.ending(view)], ["leaf1", "n1"])
+
+    def test_what_the_screen_does_not_show_stays(self):
+        saved = [{"node": "n1", "service_tag": "ABC", "expires": "2027-01-10", "vendor": "Dell", "contract": "7x24"}, {"asset": "leaf1", "expires": "2026-12-01"}]
+        rows = upkeep.keep_warranties(saved, [{"name": "n1", "tag": "", "until": ""}, {"name": "n2", "tag": "", "until": "2028-01-01"}, {"name": "n3", "tag": "", "until": ""}], [])
+        self.assertEqual(rows, [{"vendor": "Dell", "contract": "7x24", "node": "n1", "service_tag": "", "expires": ""}, {"node": "n2", "service_tag": "", "expires": "2028-01-01"}])
+
+
+class Checks(unittest.TestCase):
+    def test_states(self):
+        self.assertEqual([upkeep.check("x", *values)["state"] for values in ((True, 0, []), (True, 2, []), (True, 2, ["a"]), (False, 2, ["a"]))], ["todo", "ok", "warn", "off"])
+
+    def test_a_program_that_is_away(self):
+        found = {name: upkeep.check(name, True, 0, [], away="prometheus")["state"] for name in ("prometheus-targets-up", "ipmi-visible")}
+        self.assertEqual(found, {"prometheus-targets-up": "warn", "ipmi-visible": "unknown"})
+        self.assertEqual(upkeep.check("ipmi-visible", False, 0, [], away="prometheus")["state"], "off")
+
+    def test_switching_keeps_other_rules(self):
+        rules = [{"id": "own-rule", "name": "Mine", "enabled": True}, {"id": "nodes-up", "enabled": True}, "nonsense"]
+        rules = upkeep.switch(rules, "nodes-up", False)
+        self.assertEqual(rules, [{"id": "own-rule", "name": "Mine", "enabled": True}, "nonsense", {"id": "nodes-up", "enabled": False}])
+        self.assertEqual([upkeep.is_on(rules, name) for name in ("nodes-up", "ipmi-visible")], [False, True])
+
+
+class Screen(unittest.TestCase):
+    """The same through the addresses that the page asks."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.servers = [
+            server("gpu01", versions={"kernel": "a"}), server("gpu02", versions={"kernel": "a"}), server("gpu03", versions={"kernel": "b"}, condition="down"),
+            server("store", kind="watched", condition="watched"),
+        ]
+        self.asked = [{"job": "node", "instance": "gpu01:9100", "health": "up"}, {"job": "node", "instance": "10.0.0.3:9100", "health": "down"}, {"job": "ipmi", "instance": "gpu01-bmc:9290", "health": "down"}]
+        self.written = []
+        self.config = {
+            "facility_layout": d_aquila.default_facility_layout(), "access_model": d_aquila.default_access_model(),
+            "alert_channels": d_aquila.default_alert_channels(), "admin_lifecycle": d_aquila.default_upkeep(),
+        }
+        for patch in (
+            mock.patch.object(d_aquila, "RUNTIME_CONFIG", self.config), mock.patch.object(d_aquila, "AUDIT_LOG_PATH", Path(folder.name) / "audit.log"),
+            mock.patch.object(d_aquila, "session_user", side_effect=lambda cookie: cookie), mock.patch.object(d_aquila, "user_role", side_effect=lambda user: user),
+            mock.patch.object(d_aquila, "save_runtime_config", side_effect=lambda: self.written.append(1)), mock.patch.object(d_aquila, "hardware_servers", side_effect=lambda: [dict(row) for row in self.servers]),
+            mock.patch.object(d_aquila, "targets", side_effect=lambda: {"targets": self.asked}), mock.patch.object(d_aquila, "hardware_names", return_value={"10.0.0.3": "gpu03"}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def ask(self, role="admin", path="/api/admin", **values):
+        answer = TestClient(d_aquila.app, cookies={d_aquila.SESSION_COOKIE: role}).request("POST" if values else "GET", path, **values)
+        return answer.json() if answer.status_code == 200 else answer.status_code
+
+    def checks(self, view):
+        return {row["id"]: (row["state"], row["wrong"]) for row in view["checks"]}
+
+    def test_what_needs_attention(self):
+        view = self.ask()
+        self.assertEqual([row["id"] for row in view["checks"]], list(upkeep.CHECKS))
+        self.assertEqual(self.checks(view), {
+            "nodes-up": ("warn", ["gpu03"]), "prometheus-targets-up": ("warn", ["gpu03"]), "ipmi-visible": ("warn", ["gpu01"]), "versions-match": ("warn", ["gpu03"]),
+            "warranty-valid": ("todo", []), "alerts-ready": ("todo", []), "audit-enabled": ("ok", []),
+        })
+
+    def test_a_silent_program_is_not_one_that_was_never_there(self):
+        self.servers.clear()
+        four = ("nodes-up", "prometheus-targets-up", "ipmi-visible", "versions-match")
+        with mock.patch.object(d_aquila.WATCHER.problems, "seen", set()) as used, mock.patch.object(d_aquila, "targets", side_effect=HTTPException(503, "x")):
+            self.assertEqual([self.checks(self.ask())[name][0] for name in four], ["todo"] * 4)
+            used.update({"slurm", "prometheus"})
+            view = self.ask()
+            self.assertEqual([self.checks(view)[name][0] for name in four], ["warn", "warn", "unknown", "unknown"])
+            self.assertEqual([row["away"] for row in view["checks"]][:4], ["slurm", "prometheus", "prometheus", "prometheus"])
+
+    def test_a_check_that_nobody_wants_is_switched_off(self):
+        view = self.ask(path="/api/admin/check", json={"id": "ipmi-visible", "on": False})
+        self.assertEqual(self.checks(view)["ipmi-visible"][0], "off")
+        self.assertEqual(self.checks(self.ask())["ipmi-visible"][0], "off")
+        self.assertEqual(self.ask(path="/api/admin/check", json={"id": "something", "on": False}), 422)
+
+    def test_the_change_log(self):
+        def seen():
+            return next((row["state"], row["wrong"], bool(row["last"])) for row in self.ask()["checks"] if row["id"] == "audit-enabled")
+
+        self.assertEqual(seen(), ("ok", [], False))
+        self.ask(path="/api/admin/check", json={"id": "ipmi-visible", "on": False})
+        self.assertEqual(seen(), ("ok", [], True))
+        with mock.patch.object(d_aquila.os, "access", return_value=False):
+            self.assertEqual(seen(), ("warn", ["audit.log"], True))
+
+    def test_choosing_a_version(self):
+        view = self.ask(path="/api/admin/version", json={"kind": "kernel", "version": "b"})
+        self.assertEqual(self.checks(view)["versions-match"], ("warn", ["gpu01", "gpu02"]))
+        view = self.ask(path="/api/admin/version", json={"kind": "kernel", "version": ""})
+        self.assertEqual(self.checks(view)["versions-match"], ("warn", ["gpu03"]))
+
+    def test_writing_down_a_warranty(self):
+        soon, later = (str(date.today() + timedelta(days=days)) for days in (30, 900))
+        view = self.ask(path="/api/admin/warranty", json={"servers": [{"name": "gpu01", "tag": "ABC", "until": soon}, {"name": "gpu02", "until": later}], "others": [{"name": "leaf1", "until": later}]})
+        self.assertEqual(self.checks(view)["warranty-valid"], ("warn", ["gpu01"]))
+        self.assertEqual([row["until"] for row in view["warranty"]["servers"]], [soon, later, "", ""])
+        self.assertEqual([row["name"] for row in view["warranty"]["others"]], ["leaf1"])
+        self.assertEqual(self.ask(path="/api/admin/warranty", json={"servers": [{"name": "gpu01", "until": "tomorrow"}]}), 422)
+
+    def test_alarms_count_only_when_somebody_gets_them(self):
+        ready = {**d_aquila.default_alert_channels(), "smtp_host": "mail.example.org", "email_recipients": ["ops@example.org"], "smtp_from": "d-aquila@example.org"}
+        self.config["alert_channels"] = ready
+        self.assertEqual(self.checks(self.ask())["alerts-ready"], ("ok", []))
+        with mock.patch.dict(d_aquila.WATCHER.retry.last, {"mail": {"time": 1.0, "ok": False, "detail": "x"}}, clear=True):
+            self.assertEqual(self.checks(self.ask())["alerts-ready"], ("warn", ["mail"]))
+        self.config["alert_channels"] = {**ready, "enabled_events": ["job.submit"]}
+        self.assertEqual(self.checks(self.ask())["alerts-ready"][0], "todo")
+
+    def test_without_slurm_and_prometheus_there_is_only_something_to_do(self):
+        self.servers = [server("alone", kind="self", versions={"kernel": "a"})]
+        with mock.patch.object(d_aquila, "targets", side_effect=HTTPException(status_code=503, detail="away")):
+            self.assertEqual({state for name, (state, _) in self.checks(self.ask()).items() if name != "audit-enabled"}, {"todo"})
+
+    def test_a_windows_server_has_its_own_short_list(self):
+        with mock.patch.object(d_aquila, "IS_WINDOWS", True):
+            view, alarms = self.ask(), self.ask(path="/api/alert-channels")
+        self.assertEqual([row["id"] for row in view["checks"]], ["warranty-valid", "alerts-ready", "audit-enabled"])
+        self.assertEqual(view["versions"], [])
+        self.assertEqual((alarms["problem_events"], sorted(alarms["events"])), (["gpu.hot", "disk.full"], ["disk.full", "gpu.hot"]))
+
+    def test_only_administrators_change_something(self):
+        for role in ("operator", "viewer"):
+            self.assertIsInstance(self.ask(role), dict)
+            for path, body in (("check", {"id": "nodes-up", "on": False}), ("version", {"kind": "kernel", "version": "b"}), ("warranty", {})):
+                self.assertEqual(self.ask(role, f"/api/admin/{path}", json=body), 403, path)
+        self.assertEqual(self.ask("user"), 403)
+        self.assertEqual(self.written, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

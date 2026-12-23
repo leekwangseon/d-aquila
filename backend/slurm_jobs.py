@@ -368,6 +368,16 @@ def parse_memory_mb(value: str) -> float | None:
     return int(match.group(1)) * {"k": 1 / 1024, "": 1, "m": 1, "g": 1024, "t": 1024 * 1024}[match.group(2)]
 
 
+def check_size(memory: str, time: str) -> tuple[float, float]:
+    """The memory in MB and the time in minutes. Zero would mean a whole node and no end, so it is refused."""
+    memory_mb, minutes = parse_memory_mb(memory), parse_minutes(time)
+    if memory_mb is None:
+        raise HTTPException(status_code=400, detail="메모리는 16G, 512M처럼 0보다 큰 값으로 입력하세요.")
+    if minutes is None:
+        raise HTTPException(status_code=400, detail="제한 시간은 02:00:00(2시간)이나 1-00:00:00(1일)처럼 입력하세요.")
+    return memory_mb, minutes
+
+
 def parse_when(value: str) -> str | None:
     """Turn a Slurm time stamp into one that every browser can read."""
     text = str(value or "").strip()
@@ -552,12 +562,7 @@ def plan_submission(fields: dict[str, Any]) -> dict[str, Any]:
         if any(ord(char) < 32 for char in str(fields.get(name) or "")):
             raise HTTPException(status_code=400, detail=f"{label}에 쓸 수 없는 문자가 있습니다.")
 
-    memory_mb = parse_memory_mb(fields["memory"])
-    if memory_mb is None:
-        raise HTTPException(status_code=400, detail="메모리는 16G, 512M처럼 0보다 큰 값으로 입력하세요.")
-    minutes = parse_minutes(fields["time"])
-    if minutes is None:
-        raise HTTPException(status_code=400, detail="제한 시간은 02:00:00(2시간)이나 1-00:00:00(1일)처럼 입력하세요.")
+    memory_mb, minutes = check_size(fields["memory"], fields["time"])
 
     script = normalize_script(fields["script"])
     options = script_directives(script)

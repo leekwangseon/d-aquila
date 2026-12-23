@@ -19,6 +19,7 @@ from typing import Any
 TIMEOUT = 30
 CHANNELS = {"mail": "이메일", "webhook": "Webhook", "slack": "Slack", "teams": "Teams"}
 URL_SETTINGS = {"webhook": "webhook_url", "slack": "slack_webhook_url", "teams": "teams_webhook_url"}
+MAIL_SETTINGS = ("smtp_host", "smtp_port", "smtp_username", "smtp_password", "smtp_from", "smtp_tls", "smtp_verify", "email_recipients")
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
 
 
@@ -48,6 +49,11 @@ def channels_in_use(settings: dict[str, Any]) -> list[str]:
     return ready + [name for name, key in URL_SETTINGS.items() if str(settings.get(key) or "").strip()]
 
 
+def same_way(name: str, one: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether a message goes out in the same way with both settings, so that how it went for one tells about the other."""
+    return all((one.get(key) or "") == (other.get(key) or "") for key in (MAIL_SETTINGS if name == "mail" else (URL_SETTINGS[name],)))
+
+
 def _said(answer: Any) -> str:
     text = answer.decode("utf-8", "replace") if isinstance(answer, bytes) else str(answer)
     return " ".join(text.split())[:200]
@@ -61,23 +67,23 @@ def explain_mail_error(exc: Exception, host: str, port: int) -> str:
         refused = "; ".join(f"{name}: {_said(answer[1])}" for name, answer in exc.recipients.items())
         return f"메일 서버가 받는 사람을 거절했습니다. ({refused[:300]})"
     if isinstance(exc, smtplib.SMTPSenderRefused):
-        return f"메일 서버가 보내는 주소 {exc.sender}를 거절했습니다. ({_said(exc.smtp_error)})"
+        return f"메일 서버가 보내는 주소({exc.sender})를 거절했습니다. ({_said(exc.smtp_error)})"
     if isinstance(exc, smtplib.SMTPNotSupportedError):
         if "STARTTLS" in str(exc):
-            return "메일 서버가 이 포트에서 TLS를 지원하지 않습니다. 포트를 확인하거나, 믿을 수 있는 사내망이라면 TLS를 끄세요."
+            return "메일 서버가 이 포트에서 암호화(TLS)를 지원하지 않습니다. 포트를 확인하거나, 믿을 수 있는 사내망이라면 '보내는 주소와 암호화'에서 '암호화해서 보내기'를 끄세요."
         return f"메일 서버가 이 방식을 지원하지 않습니다. 로그인이 필요 없는 서버라면 계정을 비우세요. ({_said(exc)})"
     if isinstance(exc, ssl.SSLCertVerificationError):
-        return f"메일 서버의 인증서를 확인할 수 없습니다. 사내 서버라서 괜찮다면 '인증서 확인'을 끄세요. ({_said(exc.verify_message)})"
+        return f"메일 서버의 인증서를 확인할 수 없습니다. 사내 서버라서 괜찮다면 '보내는 주소와 암호화'에서 '메일 서버의 인증서 확인'을 끄세요. ({_said(exc.verify_message)})"
     if isinstance(exc, ssl.SSLError):
         return f"메일 서버와 암호화 연결을 맺지 못했습니다. 포트 465는 처음부터 암호화하고 587과 25는 연결한 뒤에 암호화합니다. ({_said(exc.reason or exc)})"
     if isinstance(exc, socket.gaierror):
         return f"메일 서버 이름 '{host}'을 찾을 수 없습니다. 주소와 DNS를 확인하세요."
     if isinstance(exc, TimeoutError) or "timed out" in str(exc):
-        return f"메일 서버 {place}가 응답하지 않습니다. 포트 번호와 방화벽을 확인하세요."
+        return f"메일 서버({place})가 응답하지 않습니다. 포트 번호와 방화벽을 확인하세요."
     if isinstance(exc, ConnectionRefusedError):
-        return f"메일 서버 {place}가 연결을 받지 않습니다. 포트 번호를 확인하세요."
+        return f"메일 서버({place})가 연결을 받지 않습니다. 포트 번호를 확인하세요."
     if isinstance(exc, smtplib.SMTPServerDisconnected):
-        return f"메일 서버 {place}가 연결을 끊었습니다. ({_said(exc)})"
+        return f"메일 서버({place})가 연결을 끊었습니다. ({_said(exc)})"
     if isinstance(exc, smtplib.SMTPResponseException):
         return f"메일 서버가 메일을 받지 않았습니다. ({exc.smtp_code} {_said(exc.smtp_error)})"
     if isinstance(exc, UnicodeError):

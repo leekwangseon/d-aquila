@@ -601,7 +601,7 @@ function setNotify(email, on) {
   if (email) input.value = email;
   input.hidden = !box.checked;
   input.required = box.checked;
-  setText("#notifyHelp", !submitOptions || ready ? (box.checked ? t("제한 시간 초과와 메모리 부족도 알려 줍니다. 작업 배열은 많아야 두 번 보냅니다.") : "") : t("관리자가 설정 화면에서 메일 서버를 등록하면 쓸 수 있습니다."));
+  setText("#notifyHelp", !submitOptions || ready ? (box.checked ? t("제한 시간 초과와 메모리 부족도 알려 줍니다. 작업 배열은 많아야 두 번 보냅니다.") : "") : t("관리자가 관리/설정의 '장애 알림'에서 메일을 정하면 쓸 수 있습니다."));
 }
 
 function selectedTemplate() {

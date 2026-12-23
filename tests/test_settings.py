@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from backend import d_aquila
+from fastapi import HTTPException
+
+from backend import accounts, d_aquila, mode
 
 
 class SettingsFile(unittest.TestCase):
@@ -30,12 +34,20 @@ class SettingsFile(unittest.TestCase):
         d_aquila.RUNTIME_CONFIG.update(d_aquila.load_runtime_config())
         return d_aquila.prometheus_base_url()
 
-    def save_on_the_screen(self, **values) -> dict:
-        request = d_aquila.PrometheusConfigRequest(**values)
-        with mock.patch.object(d_aquila, "session_user", return_value="root"), mock.patch.object(d_aquila, "require_permission"), mock.patch.object(
-            d_aquila, "prometheus_test", return_value={"ok": True}
+    def save_on_the_screen(self, function, request) -> dict:
+        with mock.patch.object(d_aquila, "session_user", return_value="root"), mock.patch.object(d_aquila, "has_permission", return_value=True), mock.patch.object(
+            d_aquila, "prometheus_test", return_value={"ok": True, "detail": ""}
         ), mock.patch.object(d_aquila, "audit"):
-            return d_aquila.set_prometheus_config(request, "session")["prometheus"]
+            return function(request, "session")
+
+    def save_address(self, address: str) -> str:
+        return self.save_on_the_screen(d_aquila.set_prometheus_address, d_aquila.AddressRequest(url=address))["url"]
+
+    def save_servers(self, **lists) -> dict:
+        return self.save_on_the_screen(d_aquila.set_prometheus_config, d_aquila.WatchedServersRequest(**{**self.screen(), **lists}))["prometheus"]
+
+    def screen(self) -> dict:
+        return d_aquila.get_prometheus_config()["prometheus"]
 
 
 class PrometheusAddress(SettingsFile):
@@ -52,16 +64,39 @@ class PrometheusAddress(SettingsFile):
 
     def test_another_address_on_the_screen_stays(self):
         self.start("http://localhost:9090")
-        saved = self.save_on_the_screen(url="http://monitor.example.org:9090/", node_targets=["n1:9100"])
-        self.assertEqual((saved["url"], saved["node_targets"]), ("http://monitor.example.org:9090", ["n1:9100"]))
+        self.assertEqual(self.save_address("http://monitor.example.org:9090/"), "http://monitor.example.org:9090")
+        self.save_servers(node_targets=["n1:9100"])
         self.assertEqual(self.start("http://localhost:9091"), "http://monitor.example.org:9090")
+        self.assertEqual(self.save_address(""), "http://localhost:9091")
+        self.assertEqual(self.start("http://localhost:9092"), "http://localhost:9092")
 
     def test_the_same_address_on_the_screen_follows_the_installation(self):
         self.start("http://localhost:9090")
-        saved = self.save_on_the_screen(url="http://localhost:9090", node_targets=["n1:9100"])
-        self.assertEqual(saved["url"], "http://localhost:9090")
+        self.assertEqual(self.save_address("http://localhost:9090"), "http://localhost:9090")
+        self.save_servers(node_targets=["n1:9100"])
         self.assertEqual(self.start("http://localhost:9091"), "http://localhost:9091")
-        self.assertEqual(d_aquila.get_prometheus_config()["prometheus"], {"url": "http://localhost:9091", "node_targets": ["n1:9100"], "dcgm_targets": [], "ipmi_targets": []})
+        self.assertEqual(self.screen(), {"node_targets": ["n1:9100"], "dcgm_targets": [], "ipmi_targets": []})
+
+    def test_an_address_that_does_not_answer_is_refused(self):
+        self.start("http://localhost:9090")
+        for address in ("monitor:9090", "ftp://monitor"):
+            with self.assertRaises(HTTPException):
+                self.save_address(address)
+        with mock.patch.object(d_aquila, "session_user", return_value="root"), mock.patch.object(d_aquila, "has_permission", return_value=True):
+            with self.assertRaises(HTTPException) as caught:
+                d_aquila.set_prometheus_address(d_aquila.AddressRequest(url="http://127.0.0.1:1"), "session")
+        self.assertIn("포트", caught.exception.detail)
+        self.assertEqual(d_aquila.prometheus_base_url(), "http://localhost:9090")
+
+    def test_somebody_elses_prometheus_has_an_address_of_its_own(self):
+        # Full first, then only watching: the address of D-aquila's own Prometheus must not come along.
+        self.start("http://localhost:9090")
+        self.save_address("http://own.example.org:9090")
+        with mock.patch.object(d_aquila, "MODE", mode.Mode(name="monitor", collects=False)):
+            self.assertEqual(self.start("http://localhost:9095"), "http://localhost:9095")
+            self.save_address("http://theirs.example.org:9090")
+            self.assertEqual(self.start("http://localhost:9095"), "http://theirs.example.org:9090")
+        self.assertEqual(self.start("http://localhost:9090"), "http://own.example.org:9090")
 
 
 class WatchedNodes(SettingsFile):
@@ -77,9 +112,6 @@ class WatchedNodes(SettingsFile):
         self.start("http://localhost:9090")
         d_aquila.keep_added_targets()
 
-    def screen(self) -> dict:
-        return d_aquila.get_prometheus_config()["prometheus"]
-
     def files(self) -> list[bytes]:
         return [d_aquila.target_file(job).read_bytes() for job in d_aquila.EXPORTERS.values()]
 
@@ -90,29 +122,59 @@ class WatchedNodes(SettingsFile):
     def test_saving_another_address_keeps_the_nodes(self):
         self.install("n1", "n2")
         before = self.files()
-        self.save_on_the_screen(**{**self.screen(), "url": "http://monitor.example.org:9090"})
+        self.save_address("http://monitor.example.org:9090")
+        self.save_servers()
         self.assertEqual(self.files(), before)
 
-    def test_applying_keeps_the_nodes(self):
+    def test_another_prometheus_does_not_know_the_lists(self):
+        def read(folder):
+            answer = {"activeTargets": [{"discoveredLabels": {"job": "x"}}, {"discoveredLabels": {"__meta_filepath": f"{folder}/node-exporter.json"}}]}
+            with mock.patch.object(d_aquila, "prometheus", return_value=answer):
+                return d_aquila.get_prometheus_config()["read"]
+
+        self.install("n1")
+        # Prometheus looks at the lists every 30 seconds, so nothing is said about a list that was just written.
+        self.assertTrue(read("/etc/other"))
+        long_ago = time.time() - 600
+        for job in d_aquila.EXPORTERS.values():
+            os.utime(d_aquila.target_file(job), (long_ago, long_ago))
+        self.assertFalse(read("/etc/other"))
+        self.assertTrue(read("/etc/prometheus/file_sd"))
+        self.assertTrue(read("/opt/d-aquila/generated/prometheus/file_sd"))
+        with mock.patch.object(d_aquila, "prometheus", side_effect=HTTPException(503, "away")):
+            self.assertTrue(d_aquila.get_prometheus_config()["read"])
+
+    def test_a_name_is_enough(self):
+        self.install("n1")
+        saved = self.save_servers(node_targets=["n1", "storage", "10.0.0.7", "[fe80::1]", "other:9200"], ipmi_targets=["n1-bmc"])
+        self.assertEqual(saved["node_targets"], ["10.0.0.7:9100", "[fe80::1]:9100", "n1:9100", "other:9200", "storage:9100"])
+        self.assertEqual((saved["dcgm_targets"], saved["ipmi_targets"]), (["n1:9400"], ["n1-bmc:9290"]))
+
+    def test_a_new_server_gets_the_port_of_the_others(self):
         self.install("n1", "n2")
-        before = self.files()
-        with mock.patch.object(d_aquila, "session_user", return_value="root"), mock.patch.object(d_aquila, "require_permission"), mock.patch.object(
-            d_aquila, "reload_prometheus", return_value={"ok": True}
-        ), mock.patch.object(d_aquila, "audit"):
-            self.assertTrue(d_aquila.apply_prometheus_config("session")["reload"]["ok"])
-        self.assertEqual(self.files(), before)
+        self.save_servers(node_targets=["n1:9200", "n2:9200"])
+        self.assertEqual(d_aquila.get_prometheus_config()["ports"]["node_targets"], 9200)
+        self.assertEqual(self.save_servers(node_targets=["n1:9200", "n2:9200", "n3"])["node_targets"], ["n1:9200", "n2:9200", "n3:9200"])
+
+    def test_what_is_no_server_is_refused(self):
+        self.install("n1")
+        for wrong in ("http://n2:9100", "gpu 01", "n2:port"):
+            with self.assertRaises(HTTPException) as caught:
+                self.save_servers(node_targets=["n1", wrong])
+            self.assertIn(wrong, caught.exception.detail)
+        self.assertEqual(self.screen()["node_targets"], ["n1:9100"])
 
     def test_an_update_keeps_what_was_added_and_follows_slurm(self):
         self.install("n1", "n2")
-        self.save_on_the_screen(**{**self.screen(), "node_targets": ["n1:9100", "n2:9100", "storage:9100"], "ipmi_targets": ["bmc:9290"]})
+        self.save_servers(node_targets=["n1:9100", "n2:9100", "storage:9100"], ipmi_targets=["bmc:9290"])
         self.assertEqual((self.screen()["node_targets"], self.screen()["ipmi_targets"]), (["n1:9100", "n2:9100", "storage:9100"], ["bmc:9290"]))
         self.install("n2", "n3")
         self.assertEqual((self.screen()["node_targets"], self.screen()["dcgm_targets"], self.screen()["ipmi_targets"]), (["n2:9100", "n3:9100", "storage:9100"], ["n2:9400", "n3:9400"], ["bmc:9290"]))
 
     def test_what_was_added_can_be_removed_again(self):
         self.install("n1")
-        self.save_on_the_screen(**{**self.screen(), "node_targets": ["n1:9100", "storage:9100"]})
-        self.save_on_the_screen(**{**self.screen(), "node_targets": ["n1:9100"]})
+        self.save_servers(node_targets=["n1:9100", "storage:9100"])
+        self.save_servers(node_targets=["n1:9100"])
         self.install("n1")
         self.assertEqual(self.screen()["node_targets"], ["n1:9100"])
 
@@ -126,6 +188,113 @@ class WatchedNodes(SettingsFile):
         d_aquila.target_file("node-exporter").write_text("{", encoding="utf-8")
         d_aquila.keep_added_targets()
         self.assertEqual(self.screen()["node_targets"], [])
+
+
+class Place(SettingsFile):
+    """The name of the cluster stands on the overview and in every mail."""
+
+    def test_the_screen_has_the_last_word(self):
+        self.start("http://localhost:9090")
+        with mock.patch.object(d_aquila, "SITE_NAME", "Installed"), mock.patch.object(d_aquila, "SITE_FACILITY", "Room 1"):
+            self.assertEqual(d_aquila.message_writer().place, "Installed")
+            saved = self.save_on_the_screen(d_aquila.set_site, d_aquila.SiteRequest(name="  My \n cluster ", facility=""))["site"]
+            self.assertEqual(saved, {"name": "My cluster", "facility": "Room 1"})
+            self.assertEqual(d_aquila.message_writer().place, "My cluster")
+            self.start("http://localhost:9090")
+            self.assertEqual((d_aquila.site_location()["name"], d_aquila.site_location()["source"]), ("My cluster", "configured"))
+
+    def test_the_name_of_the_installation_is_not_written_down_again(self):
+        self.start("http://localhost:9090")
+        with mock.patch.object(d_aquila, "SITE_NAME", "Installed"):
+            self.save_on_the_screen(d_aquila.set_site, d_aquila.SiteRequest(name="Installed", facility="Room 2"))
+        with mock.patch.object(d_aquila, "SITE_NAME", "Renamed"):
+            self.assertEqual(d_aquila.written_site(), {"name": "Renamed", "facility": "Room 2"})
+
+
+class Templates(SettingsFile):
+    def save(self, **values) -> dict:
+        request = d_aquila.JobTemplateRequest(**{"name": "x", "partition": "gpu", "cpu": 1, "gpu": 0, "memory": "4G", "time": "01:00:00", "script": "date", **values})
+        return self.save_on_the_screen(d_aquila.save_job_template, request)["template"]
+
+    def names(self) -> list[str]:
+        return [item["name"] for item in d_aquila.get_job_templates()["templates"]]
+
+    def test_two_korean_names_do_not_overwrite_each_other(self):
+        self.start("http://localhost:9090")
+        before = self.names()
+        first, second = self.save(name="GPU 학습"), self.save(name="GPU 추론")
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(sorted(self.names()), sorted([*before, "GPU 학습", "GPU 추론"]))
+        # The same name again changes the one that is there, and so does its id under another name.
+        self.assertEqual(self.save(name="GPU 학습", cpu=8)["id"], first["id"])
+        self.save(id=first["id"], name="GPU 학습 (긴 것)")
+        self.assertEqual(sorted(self.names()), sorted([*before, "GPU 학습 (긴 것)", "GPU 추론"]))
+
+    def test_a_template_without_an_end_is_refused(self):
+        self.start("http://localhost:9090")
+        for values in ({"time": "00:00:00"}, {"memory": "0"}, {"time": "soon"}):
+            with self.assertRaises(HTTPException, msg=str(values)):
+                self.save(**values)
+
+    def test_a_deleted_template_does_not_come_back(self):
+        self.start("http://localhost:9090")
+        names = [item["id"] for item in d_aquila.get_job_templates()["templates"]]
+        self.assertTrue(names)
+        for name in names:
+            left = self.save_on_the_screen(lambda _request, session: d_aquila.delete_job_template(name, session), None)["templates"]
+            self.assertNotIn(name, [item["id"] for item in left])
+        with self.assertRaises(HTTPException):
+            self.save_on_the_screen(lambda _request, session: d_aquila.delete_job_template(names[0], session), None)
+        self.start("http://localhost:9090")
+        self.assertEqual(d_aquila.get_job_templates()["templates"], [])
+
+
+class Roles(SettingsFile):
+    def setUp(self):
+        super().setUp()
+        self.start("http://localhost:9090")
+        # What the server itself says about its accounts and groups.
+        answers = {
+            "getent passwd": "root:x:0:0:root:/root:/bin/bash\nsshd:x:110:65534::/run/sshd:/usr/sbin/nologin\nbackup:x:2000:2000::/:/usr/sbin/nologin\n"
+            "hana:x:1001:1001:Hana Kim,,,:/home/hana:/bin/bash\nnobody:x:65534:65534:nobody:/:/bin/sh",
+            "getent group": "root:x:0:\nadm:x:4:\nsudo:x:27:hana\nhana:x:1001:\nhpc-ops:x:1500:hana\nnogroup:x:65534:",
+            "getent group -- sudo": "sudo:x:27:hana",
+            "getent group -- hpc-ops": "hpc-ops:x:1500:hana",
+            "getent group -- 1500": "hpc-ops:x:1500:hana",
+        }
+        patch = mock.patch.object(accounts, "_answer", side_effect=lambda command: answers.get(" ".join(command), ""))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_people_and_groups_to_choose_from(self):
+        found = accounts.choices()
+        self.assertEqual(found["users"], [{"name": "root", "full_name": "root"}, {"name": "hana", "full_name": "Hana Kim"}])
+        self.assertEqual([group["name"] for group in found["groups"]], ["hpc-ops", "sudo"])
+
+    def test_a_group_is_known_by_its_name_only(self):
+        self.assertEqual([accounts.find_group(name) for name in ("hpc-ops", "1500", "nobody-knows", "-x", "")], ["hpc-ops", "", "", "", ""])
+
+    def test_nobody_locks_themselves_out(self):
+        model = d_aquila.default_access_model()
+        with mock.patch.object(d_aquila, "session_user", return_value="hana"), mock.patch.object(d_aquila, "audit"), mock.patch.object(accounts, "find", return_value=None):
+            d_aquila.RUNTIME_CONFIG["access_model"] = {**model, "admin_users": ["hana"]}
+            with self.assertRaises(HTTPException) as caught:
+                d_aquila.set_access_model(d_aquila.AccessModelRequest(**{**model, "admin_users": ["root"]}), "session")
+            self.assertEqual(caught.exception.status_code, 400)
+            self.assertEqual(d_aquila.RUNTIME_CONFIG["access_model"]["admin_users"], ["hana"])
+            saved = d_aquila.set_access_model(d_aquila.AccessModelRequest(**{**model, "admin_users": ["root", "hana"]}), "session")
+        self.assertEqual(saved["access_model"]["admin_users"], ["hana", "root"])
+
+    def test_only_who_can_switch_jobs_on_hears_where(self):
+        d_aquila.RUNTIME_CONFIG["job_policy"] = {**d_aquila.default_policy(), "enabled": False}
+        said = {}
+        for role in ("admin", "user"):
+            with mock.patch.object(d_aquila, "session_user", return_value="hana"), mock.patch.object(d_aquila, "user_role", return_value=role), mock.patch.object(
+                d_aquila, "slurm_account"
+            ), mock.patch.object(d_aquila, "slurm_viewer"), mock.patch.object(d_aquila, "slurm_jobs"):
+                said[role] = d_aquila.submit_options("session")["blocked"]
+        self.assertIn("관리/설정", said["admin"])
+        self.assertIn("관리자에게 요청", said["user"])
 
 
 if __name__ == "__main__":

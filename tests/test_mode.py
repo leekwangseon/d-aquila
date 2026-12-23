@@ -241,5 +241,12 @@ class Containers(unittest.TestCase):
                 self.assertIn(f'"{setting}"', program)
 
 
+class WindowsPackages(unittest.TestCase):
+    def test_they_carry_every_file_of_the_page(self):
+        for name in ("package-windows.ps1", "package-windows-setup.ps1"):
+            carried = set(re.findall(r'"([\w.-]+);\."', (ROOT / "scripts" / name).read_text(encoding="utf-8")))
+            self.assertEqual(d_aquila.PAGE_FILES - carried, set(), name)
+
+
 if __name__ == "__main__":
     unittest.main()

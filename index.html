@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261223-monitor" />
-    <script src="./english.js?v=20261223-monitor"></script>
-    <script src="./lang.js?v=20261223-monitor"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261223-care" />
+    <script src="./english.js?v=20261223-care"></script>
+    <script src="./lang.js?v=20261223-care"></script>
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
@@ -80,13 +80,9 @@
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path d="M8 12h8M8 16h5"/></svg>
             <span>로그</span>
           </button>
-          <button class="nav-item" type="button" data-view="admin" data-permission="ops.view">
-            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 3v6c0 5-3.400 9-8 11-4.600-2-8-6-8-11V5z"/><path d="M9 12l2 2 4-4"/></svg>
-            <span>관리자</span>
-          </button>
           <button class="nav-item" type="button" data-view="settings" data-permission="ops.view">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></svg>
-            <span>설정</span>
+            <span>관리/설정</span>
           </button>
         </nav>
 
@@ -94,7 +90,7 @@
           <span class="pulse"></span>
           <div>
             <strong id="apiState">연결하는 중</strong>
-            <small>System / Slurm / Prometheus</small>
+            <small id="apiSources"></small>
           </div>
         </div>
       </aside>
@@ -605,27 +601,6 @@
               </table>
             </div>
           </section>
-
-          <section class="panel job-policy-panel" data-permission="jobs.policy.manage">
-            <div class="panel-header">
-              <div>
-                <h2>작업 제출 정책 관리</h2>
-                <p>작업 하나가 요청할 수 있는 파티션과 최대 자원입니다. 노드와 태스크를 모두 더한 값으로 검사합니다.</p>
-              </div>
-              <span class="badge soft" id="policyStatusBadge">정책</span>
-            </div>
-            <form class="policy-grid" id="policyForm">
-              <label class="toggle-row"><input id="policyEnabled" type="checkbox" /> 작업 제출 허용</label>
-              <label>허용 파티션<input id="policyPartitions" placeholder="gpu,cpu,batch" /></label>
-              <label>최대 CPU<input id="policyMaxCpu" type="number" min="1" value="64" /></label>
-              <label>최대 GPU<input id="policyMaxGpu" type="number" min="0" value="8" /></label>
-              <label>최대 메모리 (GB)<input id="policyMaxMemory" type="number" min="1" value="256" /></label>
-              <label>최대 시간 (h)<input id="policyMaxTime" type="number" min="1" value="24" /></label>
-              <label class="toggle-row"><input id="policyCustomScript" type="checkbox" checked /> 사용자 스크립트 허용</label>
-              <label class="toggle-row"><input id="policyAutoSubmitApproved" type="checkbox" /> 승인 후 자동 제출</label>
-              <button class="primary-action" type="submit">정책 저장</button>
-            </form>
-          </section>
           </div>
         </section>
 
@@ -888,9 +863,9 @@
               <article class="panel log-panel audit-log-panel">
                 <div class="panel-header">
                   <div>
-                    <h2>감사 로그</h2>
-                    <p class="full-only">로그인, 작업 제출/취소, 정책 변경, Prometheus 설정 변경을 기록합니다.</p>
-                    <p class="monitor-only">로그인과 설정 변경을 기록합니다.</p>
+                    <h2>변경 기록</h2>
+                    <p class="full-only">누가 언제 로그인하고, 작업을 제출하고, 설정을 바꿨는지 적어 둡니다.</p>
+                    <p class="monitor-only">누가 언제 로그인하고 설정을 바꿨는지 적어 둡니다.</p>
                   </div>
                 </div>
                 <div class="audit-list" id="auditLogList"></div>
@@ -899,348 +874,325 @@
           </section>
         </section>
 
-        <section class="view" data-view-panel="admin">
-          <section class="admin-console">
-            <article class="panel admin-hero-panel">
-              <div>
-                <h2>D-aquila 관리자 콘솔</h2>
-                <p>자산, 펌웨어 기준, 보증, 전원 프로파일, 규정 준수, 자동화 액션을 한곳에서 관리합니다.</p>
-              </div>
-              <div class="admin-hero-score">
-                <span>관리 대상</span>
-                <strong id="adminManagedNodes">-</strong>
-                <small id="adminManagedDetail">노드, 수집 대상, 센서</small>
-              </div>
-            </article>
-
-            <section class="admin-metric-grid" aria-label="관리 요약">
-              <article class="metric admin-metric blue"><span class="metric-label">관리 노드</span><strong id="adminNodeMetric">-</strong><small id="adminNodeDetail">클러스터 노드</small></article>
-              <article class="metric admin-metric red"><span class="metric-label">장애/점검</span><strong id="adminRiskMetric">-</strong><small id="adminRiskDetail">확인할 노드</small></article>
-              <article class="metric admin-metric amber"><span class="metric-label">응답 없는 수집 대상</span><strong id="adminTargetMetric">-</strong><small>Prometheus 수집 상태</small></article>
-              <article class="metric admin-metric violet"><span class="metric-label">90일 안에 보증 만료</span><strong id="adminWarrantyMetric">-</strong><small>보증 목록 기준</small></article>
-              <article class="metric admin-metric green"><span class="metric-label">응답하는 IPMI</span><strong id="adminIpmiMetric">-</strong><small>전력과 온도 센서</small></article>
-            </section>
-
-            <section class="admin-grid">
-              <article class="panel admin-panel">
-                <div class="panel-header">
-                  <div>
-                    <h2>수명주기 준수 상태</h2>
-                    <p>펌웨어, 센서, 감사 로그, 수집 상태를 운영 기준과 비교합니다.</p>
-                  </div>
-                </div>
-                <div class="admin-list" id="adminComplianceList"></div>
-              </article>
-
-              <article class="panel admin-panel">
-                <div class="panel-header">
-                  <div>
-                    <h2>펌웨어 / 드라이버 기준</h2>
-                    <p>BIOS, BMC/iDRAC, GPU 드라이버, CUDA, 커널 기준 버전을 관리합니다.</p>
-                  </div>
-                </div>
-                <div class="admin-list" id="adminFirmwareList"></div>
-              </article>
-
-              <article class="panel admin-panel">
-                <div class="panel-header">
-                  <div>
-                    <h2>보증 / 서비스 태그</h2>
-                    <p>장비별 서비스 만료일과 자산 태그를 추적합니다.</p>
-                  </div>
-                </div>
-                <div class="admin-list" id="adminWarrantyList"></div>
-              </article>
-
-              <article class="panel admin-panel">
-                <div class="panel-header">
-                  <div>
-                    <h2>전원 프로파일</h2>
-                    <p>랙/PDU 운영 정책과 성능/절전 모드를 정의합니다.</p>
-                  </div>
-                </div>
-                <div class="admin-list" id="adminPowerProfiles"></div>
-              </article>
-
-              <article class="panel admin-panel">
-                <div class="panel-header">
-                  <div>
-                    <h2>자동화 액션</h2>
-                    <p>장애, 온도, 수집 중단 같은 일이 생겼을 때 할 일을 정의합니다.</p>
-                  </div>
-                </div>
-                <div class="admin-list" id="adminAutomationList"></div>
-              </article>
-
-              <article class="panel admin-panel">
-                <div class="panel-header">
-                  <div>
-                    <h2>센서 프리뷰</h2>
-                    <p>IPMI 센서 중 운영자가 바로 볼 만한 값을 요약합니다.</p>
-                  </div>
-                </div>
-                <div class="admin-list" id="adminSensorPreview"></div>
-              </article>
-            </section>
-
-            <article class="panel admin-editor-panel">
-              <div class="panel-header">
-                <div>
-                  <h2>관리자 고급 설정</h2>
-                  <p>OpenManage Enterprise의 기준 템플릿처럼 수명주기 관리 데이터를 JSON으로 저장합니다.</p>
-                </div>
-                <span class="badge soft" id="adminSaveStatus">관리자</span>
-              </div>
-              <form id="adminLifecycleForm">
-                <fieldset class="ops-grid" data-manage="admin.manage">
-                  <label class="ops-wide">펌웨어 기준 (JSON)<textarea id="adminFirmwareBaseline" rows="6"></textarea></label>
-                  <label class="ops-wide">보증 목록 (JSON)<textarea id="adminWarrantyInventory" rows="6"></textarea></label>
-                  <label class="ops-wide">전원 프로파일 (JSON)<textarea id="adminPowerProfileInput" rows="5"></textarea></label>
-                  <label class="ops-wide">준수 규칙 (JSON)<textarea id="adminComplianceRules" rows="5"></textarea></label>
-                  <label class="ops-wide">자동화 액션 (JSON)<textarea id="adminAutomationActions" rows="5"></textarea></label>
-                  <button class="primary-action" type="submit">관리자 설정 저장</button>
-                </fieldset>
-              </form>
-            </article>
-          </section>
-        </section>
-
         <section class="view" data-view-panel="settings">
-          <section class="status-grid settings-status-grid">
-            <article class="metric">
-              <span class="metric-label">Slurm</span>
-              <strong id="settingsSlurmMetric">-</strong>
-              <small id="settingsSlurmDetail">명령과 설정</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">Munge</span>
-              <strong id="settingsMungeMetric">-</strong>
-              <small id="settingsMungeDetail">소켓</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">Prometheus</span>
-              <strong id="settingsPromMetric">-</strong>
-              <small id="settingsPromDetail">주소</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">인증</span>
-              <strong id="settingsAuthMetric">-</strong>
-              <small id="settingsAuthDetail">PAM과 로그인 유지</small>
-            </article>
-            <article class="metric full-only">
-              <span class="metric-label" data-hint="feature">작업 제출</span>
-              <strong id="settingsSubmitMetric">-</strong>
-              <small>제출 정책 기준</small>
-            </article>
-          </section>
+          <div class="care" id="care">
+            <nav class="care-list" aria-label="관리/설정 목록">
+              <h2>점검</h2>
+              <button class="care-item" type="button" data-care="checks">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l8 3v6c0 5-3.400 9-8 11-4.600-2-8-6-8-11V5z"/><path d="M9 12l2 2 4-4"/></svg>
+                <span><strong>점검 결과</strong><small></small></span>
+              </button>
+              <button class="care-item slurm-only" type="button" data-care="versions">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 4.500-9 4.500-9-4.500zM3 12l9 4.500 9-4.500M3 16.500L12 21l9-4.500"/></svg>
+                <span><strong>버전 비교</strong><small></small></span>
+              </button>
+              <button class="care-item" type="button" data-care="warranty">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M9 15l2 2 4-4"/></svg>
+                <span><strong>장비 보증</strong><small></small></span>
+              </button>
+              <h2>설정</h2>
+              <button class="care-item slurm-only" type="button" data-care="links">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5"/></svg>
+                <span><strong>연결</strong><small></small></span>
+              </button>
+              <button class="care-item" type="button" data-care="alarms" data-permission="alerts.manage">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.500 7 2.500 7h-17S6 15 6 9zM10 20a2 2 0 0 0 4 0"/></svg>
+                <span><strong>장애 알림</strong><small></small></span>
+              </button>
+              <button class="care-item slurm-only" type="button" data-care="people">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.500"/><path d="M2.500 20a6.500 6.500 0 0 1 13 0M16 4.700a3.500 3.500 0 0 1 0 6.600M18 14.300a6.500 6.500 0 0 1 3.500 5.700"/></svg>
+                <span><strong>사람과 권한</strong><small></small></span>
+              </button>
+              <button class="care-item" type="button" data-care="place">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-6.500 7-12a7 7 0 0 0-14 0c0 5.500 7 12 7 12z"/><circle cx="12" cy="10" r="2.500"/></svg>
+                <span><strong>이름과 위치</strong><small></small></span>
+              </button>
+              <button class="care-item full-only slurm-only" type="button" data-care="jobs">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 5l1.500 1.500L7 4M3 11l1.500 1.500L7 10M3 17l1.500 1.500L7 16"/></svg>
+                <span><strong data-hint="feature">작업 제출</strong><small></small></span>
+              </button>
+            </nav>
 
-          <section class="settings-grid">
-            <article class="panel settings-panel">
-              <div class="panel-header">
-                <div>
-                  <h2>연결 진단</h2>
-                  <p>D-aquila가 현재 보고 있는 시스템 연결 상태입니다.</p>
-                </div>
-                <button class="ghost-action" id="refreshSettings" type="button">다시 검사</button>
-              </div>
-              <div class="check-list" id="connectionChecks"></div>
-            </article>
+            <div class="care-pages">
+              <button class="ghost-action care-back" id="careBack" type="button">← 목록</button>
 
-            <article class="panel settings-panel">
-              <div class="panel-header">
-                <div>
-                  <h2>Prometheus 수집 대상</h2>
-                  <p>Prometheus가 값을 모으는 프로그램을 종류별로 셉니다.</p>
-                </div>
-              </div>
-              <div class="target-list" id="settingsTargets"></div>
-            </article>
-
-            <article class="panel settings-panel monitor-only" data-permission="admin.manage">
-              <div class="panel-header">
-                <div>
-                  <h2>Open OnDemand</h2>
-                  <p>작업 제출, 파일, Jupyter는 Open OnDemand에 맡깁니다. 주소를 적으면 위쪽에 '작업 제출' 버튼이 생깁니다.</p>
-                </div>
-              </div>
-              <form class="wizard-grid" id="ondemandForm">
-                <label>Open OnDemand 주소<input id="ondemandUrl" type="url" placeholder="https://ondemand.example.com" /></label>
-                <div class="wizard-actions">
-                  <button class="primary-action" type="submit">저장</button>
-                </div>
-              </form>
-              <div class="wizard-result" id="ondemandResult" role="status"></div>
-            </article>
-
-            <article class="panel settings-panel prometheus-wizard-panel collecting-only">
-              <div class="panel-header">
-                <div>
-                  <h2>Prometheus 설정</h2>
-                  <p>Prometheus 주소와 수집 대상 목록을 저장하고 연결을 시험합니다.</p>
-                </div>
-                <span class="badge soft" id="promWizardStatus">확인 중</span>
-              </div>
-              <form id="prometheusWizardForm">
-                <fieldset class="wizard-grid" data-manage="prometheus.manage">
-                  <label>Prometheus 주소<input id="prometheusUrlInput" placeholder="http://localhost:9090" /></label>
-                  <label>node_exporter 대상<textarea id="prometheusNodeTargets" rows="3" placeholder="node01:9100&#10;node02:9100"></textarea></label>
-                  <label>dcgm_exporter 대상<textarea id="prometheusDcgmTargets" rows="3" placeholder="gpu01:9400"></textarea></label>
-                  <label>ipmi_exporter 대상<textarea id="prometheusIpmiTargets" rows="3" placeholder="bmc01:9290"></textarea></label>
-                  <div class="wizard-actions">
-                    <button class="ghost-action" id="testPrometheusWizard" type="button">연결 시험</button>
-                    <button class="ghost-action" id="applyPrometheusWizard" type="button">Prometheus에 반영</button>
-                    <button class="primary-action" type="submit">설정 저장</button>
+              <article class="panel" data-care-page="checks">
+                <div class="panel-header">
+                  <div>
+                    <h2>점검 결과</h2>
+                    <p>D-aquila가 스스로 확인한 결과입니다. 필요 없는 점검은 꺼 두세요.</p>
                   </div>
-                </fieldset>
-              </form>
-              <div class="wizard-result" id="prometheusWizardResult"></div>
-            </article>
-
-            <article class="panel settings-panel ops-admin-panel">
-              <div class="panel-header">
-                <div>
-                  <h2>사용자/그룹별 권한 모델</h2>
-                  <p class="full-only">OS 계정과 그룹 기준으로 admin, operator, viewer를 나눕니다. 여기에 없는 계정은 user이며 본인 작업만 다룹니다.</p>
-                  <p class="monitor-only">OS 계정과 그룹에 admin, operator, viewer 역할을 줍니다. 관리자만 들어오게 설치했으면 여기에 없는 계정은 들어올 수 없습니다.</p>
+                  <button class="ghost-action" type="button" id="checkAgain">다시 점검</button>
                 </div>
-                <span class="badge soft" id="currentRoleBadge">역할</span>
-              </div>
-              <p class="form-note" id="installedAdmins"></p>
-              <form id="accessModelForm">
-                <fieldset class="ops-grid" data-manage="access.manage">
-                  <label>관리자 (admin)<input id="accessAdminUsers" placeholder="root,admin1" /></label>
-                  <label>운영자 (operator)<input id="accessOperatorUsers" placeholder="ops1,ops2" /></label>
-                  <label>보기 전용 (viewer)<input id="accessViewerUsers" placeholder="guest1" /></label>
-                  <label>관리자 그룹<input id="accessAdminGroups" placeholder="root,wheel" /></label>
-                  <label>운영자 그룹<input id="accessOperatorGroups" placeholder="hpc-ops" /></label>
-                  <label>보기 전용 그룹<input id="accessViewerGroups" placeholder="hpc-users" /></label>
-                  <label class="ops-wide">권한 표 (JSON)<textarea id="accessPermissions" rows="8"></textarea></label>
-                  <button class="primary-action" type="submit">권한 저장</button>
-                </fieldset>
-              </form>
-            </article>
+                <div id="checkVerdict"></div>
+                <div class="care-rows" id="checkRows"></div>
+              </article>
 
-            <article class="panel settings-panel ops-admin-panel full-only">
-              <div class="panel-header">
-                <div>
-                  <h2>작업 템플릿 / 승인 워크플로우</h2>
-                  <p>반복 작업 템플릿을 만들고, 승인 큐에서 제출 요청을 검토합니다.</p>
-                </div>
-              </div>
-              <form class="ops-grid" id="templateForm" data-permission="templates.manage">
-                <label>템플릿 이름<input id="templateName" placeholder="GPU 학습 기본" /></label>
-                <label>파티션<input id="templatePartition" placeholder="gpu" /></label>
-                <label>CPU<input id="templateCpu" type="number" min="1" value="8" /></label>
-                <label>GPU<input id="templateGpu" type="number" min="0" value="1" /></label>
-                <label>메모리<input id="templateMemory" value="64G" /></label>
-                <label>시간<input id="templateTime" value="04:00:00" /></label>
-                <label class="ops-wide">스크립트<textarea id="templateScript" rows="5">#!/bin/bash&#10;nvidia-smi&#10;hostname&#10;date</textarea></label>
-                <label class="toggle-row"><input id="templateRequiresApproval" type="checkbox" checked /> 승인 필요</label>
-                <button class="primary-action" type="submit">템플릿 저장</button>
-              </form>
-              <div class="ops-list" id="templateList"></div>
-              <div class="ops-list" id="approvalList"></div>
-            </article>
-
-            <article class="panel settings-panel ops-admin-panel">
-              <div class="panel-header">
-                <div>
-                  <h2>다중 랙 / 전산실 배치 관리</h2>
-                  <p>전산실, 층, 랙, PDU 용량을 운영 메타데이터로 관리합니다.</p>
-                </div>
-              </div>
-              <form id="facilityForm">
-                <fieldset class="ops-grid" data-manage="facility.manage">
-                  <label class="ops-wide">전산실 (JSON)<textarea id="facilityRooms" rows="5"></textarea></label>
-                  <label class="ops-wide">랙 (JSON)<textarea id="facilityRacks" rows="5"></textarea></label>
-                  <label class="ops-wide">장비 (JSON)<textarea id="facilityDevices" rows="5"></textarea></label>
-                  <label class="ops-wide">PDU 용량 (JSON)<textarea id="facilityPdu" rows="4"></textarea></label>
-                  <button class="primary-action" type="submit">배치 저장</button>
-                </fieldset>
-              </form>
-              <div class="ops-list" id="facilitySummary"></div>
-            </article>
-
-            <article class="panel settings-panel ops-admin-panel" data-permission="alerts.manage">
-              <div class="panel-header">
-                <div>
-                  <h2>장애 알림</h2>
-                  <p>화면을 열어 두지 않아도 서버가 30초마다 확인합니다. 장애가 시작될 때 한 번, 해결될 때 한 번 보냅니다.</p>
-                </div>
-              </div>
-              <form class="ops-grid" id="alertChannelForm">
-                <label class="ops-wide">받는 사람 (여러 명은 쉼표로 구분)<input id="alertEmails" placeholder="ops@example.com, admin@example.com" /></label>
-                <label>메일 서버 (SMTP)<input id="alertSmtpHost" placeholder="smtp.example.com" /></label>
-                <label>포트<input id="alertSmtpPort" type="number" min="1" max="65535" value="587" /></label>
-                <label>계정<input id="alertSmtpUsername" autocomplete="off" placeholder="로그인이 필요 없으면 비움" /></label>
-                <label>비밀번호<input id="alertSmtpPassword" type="password" autocomplete="new-password" /></label>
-                <label class="ops-wide">보내는 주소<input id="alertSmtpFrom" placeholder="d-aquila@example.com" /></label>
-                <label class="toggle-row"><input id="alertSmtpTls" type="checkbox" checked /> TLS로 암호화</label>
-                <label class="toggle-row"><input id="alertSmtpVerify" type="checkbox" checked /> 인증서 확인</label>
-                <label class="ops-wide">알림 언어
-                  <select id="alertLanguage">
-                    <option value="ko" lang="ko">한국어</option>
-                    <option value="en" lang="en">English</option>
-                  </select>
-                </label>
-                <fieldset class="ops-wide choice-group">
-                  <legend>알릴 장애</legend>
-                  <div class="choice-grid" id="alertProblems"></div>
-                </fieldset>
-                <fieldset class="ops-wide choice-group full-only">
-                  <legend>그 밖에 알릴 일</legend>
-                  <div class="choice-grid" id="alertEvents"></div>
-                </fieldset>
-                <details class="ops-wide advanced-fields" id="alertOtherChannels">
-                  <summary>Slack, Teams, Webhook으로도 보내기</summary>
-                  <div class="form-grid">
-                    <label class="form-wide">Slack Webhook 주소<input id="alertSlackWebhookUrl" placeholder="https://hooks.slack.com/services/..." /></label>
-                    <label class="form-wide">Teams Webhook 주소<input id="alertTeamsWebhookUrl" placeholder="https://outlook.office.com/webhook/..." /></label>
-                    <label class="form-wide">Webhook 주소 (JSON)<input id="alertWebhookUrl" placeholder="https://example.com/webhook" /></label>
+              <article class="panel" data-care-page="versions" hidden>
+                <div class="panel-header">
+                  <div>
+                    <h2>버전 비교</h2>
+                    <p>서버마다 버전이 다르면 어떤 서버에서만 문제가 생깁니다. 버전이 다른 서버를 찾아서 보여 줍니다.</p>
                   </div>
+                </div>
+                <div class="version-list" id="versionList"></div>
+              </article>
+
+              <article class="panel" data-care-page="warranty" hidden>
+                <div class="panel-header">
+                  <div>
+                    <h2>장비 보증</h2>
+                    <p>보증이 끝나는 날을 적어 두면 90일 전부터 점검 결과에 나옵니다. 서버 목록은 저절로 채워집니다.</p>
+                  </div>
+                </div>
+                <form id="warrantyForm" novalidate>
+                  <fieldset data-manage="admin.manage">
+                    <div class="asset-groups" id="warrantyServers"></div>
+                    <h3>서버가 아닌 장비</h3>
+                    <p class="care-hint">스위치나 스토리지처럼 목록에 없는 장비를 적습니다.</p>
+                    <div class="asset-others" id="warrantyOthers"></div>
+                    <div class="add-row">
+                      <input id="warrantyNew" maxlength="120" placeholder="예: 스위치 1" aria-label="장비 이름" />
+                      <button class="ghost-action" type="button" id="warrantyAdd">추가</button>
+                    </div>
+                  </fieldset>
+                </form>
+              </article>
+
+              <article class="panel" data-care-page="links" hidden>
+                <div class="panel-header">
+                  <div>
+                    <h2>연결</h2>
+                    <p>D-aquila가 값을 받아 오는 곳입니다.</p>
+                  </div>
+                </div>
+                <div id="linkVerdict"></div>
+                <section class="care-card" id="slurmLink"></section>
+                <section class="care-card">
+                  <div id="prometheusLink"></div>
+                  <details class="advanced-fields">
+                    <summary>Prometheus 주소 바꾸기</summary>
+                    <form id="addressForm" novalidate>
+                      <fieldset data-manage="prometheus.manage admin.manage">
+                        <label class="care-field">Prometheus 주소<input id="prometheusAddress" type="url" maxlength="300" spellcheck="false" placeholder="http://192.0.2.10:9090" /></label>
+                        <p class="care-hint">연결되는 주소만 저장합니다. 비워 두면 설치할 때 정한 주소를 씁니다.</p>
+                      </fieldset>
+                    </form>
+                  </details>
+                </section>
+                <section class="care-card" id="loginLink"></section>
+                <section class="care-card monitor-only">
+                  <div id="ondemandLink"></div>
+                  <form id="ondemandForm" novalidate>
+                    <fieldset data-manage="admin.manage">
+                      <label class="care-field">Open OnDemand 주소<input id="ondemandUrl" type="url" maxlength="300" spellcheck="false" placeholder="https://ondemand.example.com" /></label>
+                    </fieldset>
+                  </form>
+                </section>
+                <section class="care-card collecting-only">
+                  <h3>지켜볼 서버</h3>
+                  <div id="watchedNote" hidden></div>
+                  <form id="watchedForm" novalidate>
+                    <p class="care-hint">D-aquila가 값을 모으는 서버입니다. Slurm 노드는 설치하거나 업데이트할 때 저절로 들어갑니다.</p>
+                    <fieldset data-manage="prometheus.manage">
+                      <div id="watchedLists"></div>
+                    </fieldset>
+                  </form>
+                </section>
+                <details class="advanced-fields">
+                  <summary>기술 정보</summary>
+                  <div class="tech-facts" id="techFacts"></div>
                 </details>
-                <div class="wizard-actions ops-wide">
-                  <button class="primary-action" type="submit">저장</button>
-                  <button class="ghost-action" id="testAlertChannel" type="button">시험 알림 보내기</button>
-                </div>
-              </form>
-              <div class="wizard-result" id="alertChannelResult" role="status"></div>
-              <div class="wizard-result" id="alertStatus"></div>
-            </article>
+              </article>
 
-            <article class="panel settings-panel">
-              <div class="panel-header">
-                <div>
-                  <h2>Slurm 명령</h2>
-                  <p>컨테이너 또는 호스트에서 감지한 Slurm CLI입니다.</p>
+              <article class="panel" data-care-page="alarms" hidden>
+                <div class="panel-header">
+                  <div>
+                    <h2>장애 알림</h2>
+                    <p>이 화면을 열어 두지 않아도 됩니다. 서버가 30초마다 확인해서 장애가 시작될 때 한 번, 해결될 때 한 번 보냅니다.</p>
+                  </div>
                 </div>
-              </div>
-              <div class="command-list" id="settingsCommands"></div>
-            </article>
+                <div id="alarmVerdict"></div>
+                <form id="alarmForm" novalidate>
+                  <section class="step">
+                    <h3><i>1</i><span>누구에게 보낼까요?</span></h3>
+                    <div class="chips" id="alarmPeople"></div>
+                    <div class="add-row">
+                      <input id="alarmPerson" type="email" multiple maxlength="2000" autocomplete="off" placeholder="name@example.com" aria-label="받는 사람의 메일 주소" />
+                      <button class="ghost-action" type="button" id="alarmPersonAdd">추가</button>
+                    </div>
+                  </section>
+                  <section class="step">
+                    <h3><i>2</i><span>무엇을 알릴까요?</span></h3>
+                    <div class="switch-list" id="alarmProblems"></div>
+                    <div class="full-only slurm-only">
+                      <h4>작업과 승인</h4>
+                      <div class="switch-list" id="alarmEvents"></div>
+                    </div>
+                  </section>
+                  <section class="step">
+                    <h3><i>3</i><span>어떤 메일로 보낼까요?</span></h3>
+                    <p class="care-hint">알림을 보낼 때 쓰는 메일 계정입니다. 받는 사람과 같은 계정이어도 됩니다.</p>
+                    <div class="provider-list" id="alarmProviders" role="radiogroup" aria-label="메일 서비스">
+                      <label><input type="radio" name="provider" value="gmail" /><strong>Gmail</strong><small>Google Workspace</small></label>
+                      <label><input type="radio" name="provider" value="microsoft" /><strong>Microsoft 365</strong><small>Outlook, Exchange Online</small></label>
+                      <label><input type="radio" name="provider" value="worksmobile" /><strong>네이버웍스</strong><small>worksmobile.com</small></label>
+                      <label><input type="radio" name="provider" value="other" /><strong>다른 메일 서버</strong><small>서버 주소를 직접 적습니다</small></label>
+                    </div>
+                    <div class="form-grid" id="mailServer" hidden>
+                      <label>메일 서버 주소<input id="alarmHost" maxlength="200" spellcheck="false" placeholder="smtp.example.com" /></label>
+                      <label>포트<input id="alarmPort" type="number" min="1" max="65535" value="587" /></label>
+                    </div>
+                    <div class="form-grid" id="mailAccount" hidden>
+                      <label><span id="alarmUserLabel">메일 주소</span><input id="alarmUser" maxlength="200" autocomplete="off" spellcheck="false" placeholder="name@example.com" /></label>
+                      <label><span id="alarmPasswordLabel">비밀번호</span><input id="alarmPassword" type="password" maxlength="500" autocomplete="new-password" /></label>
+                    </div>
+                    <p class="care-hint" id="mailHelp"></p>
+                    <details class="advanced-fields" id="mailMore" hidden>
+                      <summary>보내는 주소와 암호화</summary>
+                      <label class="care-field">보내는 주소<input id="alarmFrom" type="email" maxlength="200" placeholder="d-aquila@example.com" /></label>
+                      <label class="switch-row"><input class="switch" id="alarmTls" type="checkbox" role="switch" checked /><span><strong>암호화해서 보내기</strong><small>켜 두세요. 암호화를 모르는 오래된 메일 서버에서만 끕니다.</small></span></label>
+                      <label class="switch-row"><input class="switch" id="alarmVerify" type="checkbox" role="switch" checked /><span><strong>메일 서버의 인증서 확인</strong><small>회사 안의 메일 서버가 스스로 만든 인증서를 쓸 때만 끕니다.</small></span></label>
+                    </details>
+                  </section>
+                  <section class="step">
+                    <h3><i>4</i><span>잘 도착하는지 시험하세요</span></h3>
+                    <p class="care-hint">저장하기 전에도 지금 적은 내용으로 보내 볼 수 있습니다.</p>
+                    <button class="ghost-action" type="button" id="alarmTest">시험 알림 보내기</button>
+                    <div class="care-rows" id="alarmTestResult" role="status"></div>
+                  </section>
+                  <details class="advanced-fields" id="alarmMore">
+                    <summary>Slack, Teams, Webhook으로도 보내기</summary>
+                    <label class="care-field">Slack Webhook 주소<input id="alarmSlack" type="url" maxlength="500" spellcheck="false" placeholder="https://hooks.slack.com/services/..." /></label>
+                    <label class="care-field">Teams Webhook 주소<input id="alarmTeams" type="url" maxlength="500" spellcheck="false" placeholder="https://outlook.office.com/webhook/..." /></label>
+                    <label class="care-field">그 밖의 Webhook 주소<input id="alarmWebhook" type="url" maxlength="500" spellcheck="false" placeholder="https://example.com/webhook" /></label>
+                  </details>
+                  <label class="care-field alarm-language">알림을 쓰는 언어
+                    <select id="alarmLanguage">
+                      <option value="ko" lang="ko">한국어</option>
+                      <option value="en" lang="en">English</option>
+                    </select>
+                  </label>
+                </form>
+              </article>
 
-            <article class="panel settings-panel">
-              <div class="panel-header">
-                <div>
-                  <h2>운영 설정</h2>
-                  <p>인증, 타임아웃, 디스크 기준 경로 등 실행 설정입니다.</p>
+              <article class="panel" data-care-page="people" hidden>
+                <div class="panel-header">
+                  <div>
+                    <h2>사람과 권한</h2>
+                    <p>서버에 있는 계정과 그룹에 역할을 줍니다. 비밀번호는 서버의 것을 그대로 씁니다.</p>
+                  </div>
                 </div>
-              </div>
-              <div class="config-list" id="settingsRuntime"></div>
-            </article>
+                <div id="peopleNote"></div>
+                <div class="role-cards" id="roleCards"></div>
+                <form id="peopleForm" novalidate>
+                  <fieldset data-manage="access.manage">
+                    <h3>역할을 받은 사람</h3>
+                    <div class="people" id="peopleList"></div>
+                    <div class="add-row person-add">
+                      <select id="personKind" aria-label="사람 또는 그룹">
+                        <option value="user">사람</option>
+                        <option value="group">그룹</option>
+                      </select>
+                      <input id="personName" list="personNames" maxlength="80" autocomplete="off" spellcheck="false" placeholder="서버의 계정 이름" aria-label="계정 이름" />
+                      <datalist id="personNames"></datalist>
+                      <select id="personRole" aria-label="역할"></select>
+                      <button class="ghost-action" type="button" id="personAdd">추가</button>
+                    </div>
+                    <details class="advanced-fields">
+                      <summary>역할마다 할 수 있는 일 바꾸기</summary>
+                      <div class="table-wrap"><table class="role-table" id="roleTable"></table></div>
+                    </details>
+                  </fieldset>
+                </form>
+              </article>
 
-            <article class="panel settings-wide-panel">
-              <div class="panel-header">
-                <div>
-                  <h2>권장 조치</h2>
-                  <p>미연결 항목이 있을 때 다음에 확인할 일을 정리합니다.</p>
+              <article class="panel" data-care-page="place" hidden>
+                <div class="panel-header">
+                  <div>
+                    <h2>이름과 위치</h2>
+                    <p>개요 화면과 알림에 나오는 이름입니다.</p>
+                  </div>
                 </div>
-              </div>
-              <div class="event-list" id="settingsActions"></div>
-            </article>
-          </section>
+                <form id="placeForm" novalidate>
+                  <fieldset data-manage="facility.manage">
+                    <div class="form-grid">
+                      <label>클러스터 이름<input id="placeName" maxlength="80" placeholder="예: AI 연구 클러스터" /></label>
+                      <label>장소<input id="placeRoom" maxlength="80" placeholder="예: 본관 2층 전산실" /></label>
+                    </div>
+                  </fieldset>
+                </form>
+                <section class="care-card" data-permission="racks.arrange">
+                  <h3>랙 배치와 서버 이름</h3>
+                  <p class="care-hint">3D 랙 화면에서 서버를 끌어서 옮기고, 더블클릭해서 이름을 붙입니다.</p>
+                  <button class="ghost-action" type="button" id="arrangeRacks">랙 배치 바꾸기</button>
+                </section>
+              </article>
+
+              <article class="panel full-only" data-care-page="jobs" hidden>
+                <div class="panel-header">
+                  <div>
+                    <h2 data-hint="feature">작업 제출</h2>
+                    <p>작업 하나가 쓸 수 있는 자원을 정하고, 자주 쓰는 작업을 템플릿으로 만들어 둡니다.</p>
+                  </div>
+                </div>
+                <section class="care-card">
+                  <h3>승인 요청</h3>
+                  <div class="ops-list" id="approvalList"></div>
+                </section>
+                <section class="care-card" data-permission="jobs.policy.manage">
+                  <h3>작업 규칙</h3>
+                  <form id="policyForm" novalidate>
+                    <label class="switch-row"><input class="switch" id="policyEnabled" type="checkbox" role="switch" /><span><strong>여기에서 작업 제출하기</strong><small>끄면 아무도 D-aquila에서 작업을 제출할 수 없습니다.</small></span></label>
+                    <h4>작업을 넣을 수 있는 파티션</h4>
+                    <div class="pick-list" id="policyPartitions"></div>
+                    <p class="care-hint">하나도 고르지 않으면 모든 파티션에 넣을 수 있습니다.</p>
+                    <h4>작업 하나가 쓸 수 있는 최대 자원</h4>
+                    <div class="limit-grid">
+                      <label>CPU<span class="with-unit"><input id="policyMaxCpu" type="number" min="1" required /><i>코어</i></span></label>
+                      <label>GPU<span class="with-unit"><input id="policyMaxGpu" type="number" min="0" required /><i>장</i></span></label>
+                      <label>메모리<span class="with-unit"><input id="policyMaxMemory" type="number" min="1" required /><i>GB</i></span></label>
+                      <label>실행 시간<span class="with-unit"><input id="policyMaxTime" type="number" min="1" required /><i>시간</i></span></label>
+                    </div>
+                    <label class="switch-row"><input class="switch" id="policyCustomScript" type="checkbox" role="switch" /><span><strong>직접 쓴 스크립트 허용</strong><small>끄면 아래의 템플릿으로만 제출할 수 있습니다.</small></span></label>
+                    <label class="switch-row"><input class="switch" id="policyAutoSubmit" type="checkbox" role="switch" /><span><strong>승인하면 바로 제출하기</strong><small>끄면 승인을 받은 사람이 직접 제출 버튼을 누릅니다.</small></span></label>
+                  </form>
+                </section>
+                <section class="care-card">
+                  <h3 data-hint="list">템플릿</h3>
+                  <div class="ops-list" id="templateList"></div>
+                  <button class="ghost-action" type="button" id="templateNew" data-permission="templates.manage">새 템플릿 만들기</button>
+                </section>
+              </article>
+            </div>
+          </div>
         </section>
       </main>
     </div>
+
+    <dialog class="submit-dialog template-dialog" id="templateDialog" aria-labelledby="templateTitle">
+      <form class="submit-form" id="templateForm">
+        <div class="dialog-header">
+          <h2 id="templateTitle"></h2>
+          <button class="icon-button" type="button" data-close-template aria-label="닫기">×</button>
+        </div>
+        <div class="form-grid">
+          <label class="form-wide">템플릿 이름<input name="name" maxlength="120" required placeholder="예: GPU 학습" /></label>
+          <label class="form-wide">파티션<select name="partition" required></select></label>
+          <label>CPU 코어<input name="cpu" type="number" min="1" max="4096" required /></label>
+          <label>GPU 개수<input name="gpu" type="number" min="0" max="128" required /></label>
+          <label>메모리 (GB)<input name="memory" type="number" min="0.1" step="any" required /></label>
+          <label>제한 시간<span class="with-unit"><input name="hours" type="number" min="0" max="8760" required /><i>시간</i><input name="minutes" type="number" min="0" max="59" required aria-label="분" /><i>분</i></span></label>
+          <label class="form-wide">실행할 명령<textarea name="script" rows="7" maxlength="20000" required spellcheck="false"></textarea></label>
+        </div>
+        <label class="switch-row"><input class="switch" name="requires_approval" type="checkbox" role="switch" /><span><strong>승인을 받아야 실행하기</strong><small>담당자가 승인한 뒤에만 작업이 들어갑니다.</small></span></label>
+        <p class="form-error" id="templateError" role="alert"></p>
+        <div class="dialog-actions">
+          <button class="ghost-action" type="button" data-close-template>취소</button>
+          <button class="primary-action" type="submit">저장</button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog class="submit-dialog" id="submitDialog" aria-labelledby="submitTitle">
       <form class="submit-form" id="jobForm">
@@ -1415,13 +1367,14 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261223-monitor"></script>
-    <script type="module" src="./cluster3d.js?v=20261223-monitor"></script>
-    <script src="./charts.js?v=20261223-monitor"></script>
-    <script src="./dashboards.js?v=20261223-monitor"></script>
-    <script src="./racks.js?v=20261223-monitor"></script>
-    <script src="./jobs.js?v=20261223-monitor"></script>
-    <script src="./files.js?v=20261223-monitor"></script>
-    <script src="./app.js?v=20261223-monitor"></script>
+    <script type="module" src="./hardware3d.js?v=20261223-care"></script>
+    <script type="module" src="./cluster3d.js?v=20261223-care"></script>
+    <script src="./charts.js?v=20261223-care"></script>
+    <script src="./dashboards.js?v=20261223-care"></script>
+    <script src="./racks.js?v=20261223-care"></script>
+    <script src="./settings.js?v=20261223-care"></script>
+    <script src="./jobs.js?v=20261223-care"></script>
+    <script src="./files.js?v=20261223-care"></script>
+    <script src="./app.js?v=20261223-care"></script>
   </body>
 </html>

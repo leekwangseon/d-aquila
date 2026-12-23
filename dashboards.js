@@ -489,7 +489,7 @@ function* drawGraphs() {
     const host = document.querySelector("#nodeHeatMap");
     const kind = nodeMetric.startsWith("gpu") ? "dcgm-exporter" : "node-exporter";
     const chart = host.chart || new Charts.HeatMap(host, { label: t("노드별 추이") });
-    chart.set(data, { unit: metric.unit, min: metric.min ?? 0, max: metric.max, ramp: metric.ramp, empty: data.error ? t("Prometheus에 연결하지 못했습니다. 설정 화면에서 주소를 확인하세요.") : t`이 구간에 기록이 없습니다. 노드에 ${kind}가 설치되어 있어야 합니다.` });
+    chart.set(data, { unit: metric.unit, min: metric.min ?? 0, max: metric.max, ramp: metric.ramp, empty: data.error ? t("Prometheus에 연결하지 못했습니다. 관리/설정의 '연결'에서 이유를 볼 수 있습니다.") : t`이 구간에 기록이 없습니다. 노드에 ${kind}가 설치되어 있어야 합니다.` });
     yield;
     const rows = Object.entries(data.nodes);
     const at = (index, pick) => {
@@ -601,8 +601,8 @@ function* drawPower() {
   if (level === "warn" || level === "bad") events.push({ level, title: t`온도가 높습니다 (${Math.round(now.hottest)}°C)`, detail: now.gpuTemp >= now.serverTemp ? t("GPU 온도입니다. 아래 지도에서 노드를 확인하세요.") : t("이 서버의 온도입니다.") });
   if (dcgm.total > dcgm.up) events.push({ level: "warn", title: t("응답하지 않는 DCGM 수집 대상"), detail: t`${dcgm.total - dcgm.up}개` });
   if (ipmi.total > ipmi.up) events.push({ level: "warn", title: t("응답하지 않는 IPMI 수집 대상"), detail: t`${ipmi.total - ipmi.up}개` });
-  if (!dcgm.total) events.push({ level: "info", title: t("GPU 온도와 전력을 모으려면"), detail: t("노드에 dcgm-exporter를 설치하고 설정 화면에 추가하세요.") });
-  if (!ipmi.total) events.push({ level: "info", title: t("서버 전원과 흡기 온도를 모으려면"), detail: t("ipmi-exporter를 설치하고 설정 화면에 추가하세요.") });
+  if (!dcgm.total) events.push({ level: "info", title: t("GPU 온도와 전력을 모으려면"), detail: installed.collects ? t("노드에 dcgm-exporter를 설치하고 관리/설정의 '연결'에 서버를 넣으세요.") : t("노드에 dcgm-exporter를 설치하고 쓰고 있는 Prometheus에 넣으세요.") });
+  if (!ipmi.total) events.push({ level: "info", title: t("서버 전원과 흡기 온도를 모으려면"), detail: installed.collects ? t("ipmi_exporter를 설치하고 관리/설정의 '연결'에 서버를 넣으세요.") : t("ipmi_exporter를 설치하고 쓰고 있는 Prometheus에 넣으세요.") });
   if (!events.length) events.push({ level: "ok", title: t("확인할 것 없음"), detail: t("온도와 전력이 안정적입니다.") });
   document.querySelector("#powerEventList").innerHTML = eventRows(events);
 }

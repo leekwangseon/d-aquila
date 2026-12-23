@@ -148,6 +148,30 @@ def find(name: str, fresh: bool = False) -> Account | None:
     return account
 
 
+def find_group(name: str) -> str:
+    """The name of this group as the server writes it, or "" when there is none."""
+    if not NAME.fullmatch(name):
+        return ""
+    found = _answer(["getent", "group", "--", name]).split("\n")[0].split(":")
+    # getent reads a number as a group id.
+    return found[0] if len(found) >= 3 and found[2] != name else ""
+
+
+def choices(most: int = 2000) -> dict[str, list[dict[str, str]]]:
+    """People and groups to choose from. A directory such as LDAP often lists nobody: those names have to be typed."""
+
+    def rows(database: str, fields: int) -> list[list[str]]:
+        lines = [line.split(":") for line in _answer(["getent", database]).split("\n")]
+        # Everything below 1000 belongs to programs, except for root. 65534 is "nobody".
+        return [line for line in lines if len(line) >= fields and line[2].isdigit() and (line[2] == "0" or int(line[2]) >= 1000) and line[2] != "65534"]
+
+    people = [{"name": line[0], "full_name": line[4].split(",")[0]} for line in rows("passwd", 7) if not line[6].endswith(("/nologin", "/false"))]
+    names = {person["name"] for person in people}
+    # The administrators of a server are in one of these. Most people have a group of their own name, which nobody would choose.
+    groups = {line[0] for line in rows("group", 4) if line[0] not in names} | {name for name in ("wheel", "sudo") if find_group(name)}
+    return {"users": people[:most], "groups": [{"name": name} for name in sorted(groups)[:most]]}
+
+
 def lookup_account(name: str) -> Account:
     account = find(name)
     if not account:

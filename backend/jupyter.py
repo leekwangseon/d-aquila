@@ -76,7 +76,7 @@ find_lab() {
 }
 
 if ! find_lab; then
-  [ "@INSTALL@" = yes ] || fail "JupyterLab을 찾지 못했습니다. Jupyter 열기에서 '없으면 내 홈 폴더에 설치'를 켜거나, 준비 명령에 module load나 conda activate를 적어 주세요."
+  [ "@INSTALL@" = yes ] || fail "JupyterLab을 찾지 못했습니다. Jupyter 열기에서 'JupyterLab이 없으면 내 홈 폴더에 설치'를 켜거나, 준비 명령에 module load나 conda activate를 적어 주세요."
   echo "[D-aquila] JupyterLab을 $own/jupyter-env 에 설치합니다. 처음 한 번만 몇 분 걸립니다."
   mkdir -p "$own"
   made=""

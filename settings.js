@@ -1,0 +1,1186 @@
+// The screen "관리/설정": what needs attention, and every setting, without any code to type. The list on the left says how
+// each part is doing, and the chosen part is on the right. Loaded before app.js, like racks.js.
+
+const careData = {}; // the last answers of the server, by name
+const careForms = {};
+let carePage = "checks";
+let careTurn = 0;
+
+// --- pieces that every part uses --------------------------------------------------------------
+
+const CARE_MARKS = { ok: "M6 12.500l4 4L18.500 8", warn: "M12 6v7.500M12 17.500v.01", bad: "M7.500 7.500l9 9M16.500 7.500l-9 9", todo: "M6.500 12h11M12 6.500v11", off: "M7 12h10" };
+const careMark = (tone) => `<span class="care-mark ${tone}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${CARE_MARKS[tone]}"/></svg></span>`;
+const manyNames = (names, most = 5) => (names.length > most ? t`${names.slice(0, most).join(", ")} 외 ${names.length - most}대` : names.join(", "));
+const element = (id) => document.getElementById(id);
+
+// One line: how something is doing, in words, and a button that leads there.
+function careRow({ tone, title, detail, go, after = "" }) {
+  const [target, text] = go || [];
+  return `
+    <div class="care-row ${tone}">
+      ${careMark(tone)}
+      <div><strong>${escapeHtml(title)}</strong><small>${escapeHtml(detail)}</small></div>
+      ${target ? `<button class="ghost-action" type="button" data-go="${target}">${text}</button>` : ""}
+      ${after}
+    </div>`;
+}
+
+function careVerdict(tone, title, detail, mark = careMark(tone)) {
+  return `<div class="care-verdict ${tone}">${mark}<div><strong>${escapeHtml(title)}</strong><p>${escapeHtml(detail)}</p></div></div>`;
+}
+
+function careRing(part, whole) {
+  const around = 2 * Math.PI * 34;
+  return `<span class="care-ring"><svg viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="34"/>${part ? `<circle class="part" cx="40" cy="40" r="34" stroke-dasharray="${(around * part) / whole} ${around}"/>` : ""}</svg><b>${part}<small>/${whole}</small></b></span>`;
+}
+
+const written = new WeakMap();
+
+// Writes only what is different, so that nothing closes or loses the keyboard while somebody looks at it.
+function put(id, html) {
+  const box = element(id);
+  if (written.get(box) === html) return;
+  const focused = box.contains(document.activeElement) ? document.activeElement.id : "";
+  const open = [...box.querySelectorAll("details")].map((item) => item.open);
+  written.set(box, html);
+  box.innerHTML = html;
+  box.querySelectorAll("details").forEach((item, index) => { item.open = !!open[index]; });
+  if (focused) element(focused)?.focus();
+}
+
+// --- forms: what stands in them, and what the server has --------------------------------------
+
+function careForm(id, page, { data, fill, read, send }) {
+  const form = element(id);
+  const bar = document.createElement("div");
+  bar.className = "save-bar";
+  bar.hidden = true;
+  bar.innerHTML = `<p role="status"></p><button class="ghost-action" type="button">${t("되돌리기")}</button><button class="primary-action" type="submit">${t("저장")}</button>`;
+  (form.querySelector("fieldset[data-manage]") || form).append(bar);
+  const entry = { form, page, bar, data, fill, read, send, source: "", saved: null, busy: false, timer: 0 };
+  careForms[id] = entry;
+  form.addEventListener("input", () => showChange(entry));
+  form.addEventListener("change", () => showChange(entry));
+  bar.querySelector("button").addEventListener("click", () => fillForm(entry, true));
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (isChanged(entry) && !entry.busy) saveForm(entry);
+  });
+}
+
+function isChanged(entry) {
+  return entry.saved !== null && JSON.stringify(entry.read()) !== entry.saved;
+}
+
+// The answers come again every 15 seconds. What somebody is typing survives that.
+function fillForm(entry, again = false) {
+  const data = entry.data();
+  if (data === undefined) return;
+  const source = JSON.stringify(data);
+  if (!again && (source === entry.source || isChanged(entry))) return;
+  entry.source = source;
+  entry.fill(data);
+  entry.saved = JSON.stringify(entry.read());
+  if (again || !entry.timer) showChange(entry); // The answer after a save does not take "saved" away.
+}
+
+async function saveForm(entry) {
+  entry.busy = true;
+  showChange(entry, t("저장하는 중"));
+  careTurn += 1; // An answer that is on its way was asked before this change.
+  try {
+    await entry.send(entry.read());
+    entry.busy = false;
+    fillForm(entry, true);
+    showChange(entry, t("저장했습니다."), "ok");
+    clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => { entry.timer = 0; showChange(entry); }, 4000);
+    loadCare();
+  } catch (error) {
+    entry.busy = false;
+    showChange(entry, error.message, "bad");
+  }
+}
+
+function showChange(entry, note = "", tone = "") {
+  const changed = isChanged(entry);
+  entry.bar.hidden = !changed && !note;
+  entry.bar.className = `save-bar ${tone}`;
+  entry.bar.querySelector("p").textContent = note || t("저장하지 않은 내용이 있습니다.");
+  entry.bar.querySelectorAll("button").forEach((button) => {
+    button.hidden = !changed;
+    button.disabled = entry.busy;
+  });
+  const pages = new Set(Object.values(careForms).filter(isChanged).map((form) => form.page));
+  document.querySelectorAll("[data-care]").forEach((item) => {
+    item.classList.toggle("changed", pages.has(item.dataset.care));
+    item.title = pages.has(item.dataset.care) ? t("저장하지 않은 내용이 있습니다.") : "";
+  });
+}
+
+// A field with a button next to it, for a list. Enter adds as well, and does not save yet.
+function addField(input, button, add) {
+  element(button).addEventListener("click", add);
+  element(input).addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    add();
+  });
+}
+
+const chip = (text, note = "") => `<span class="chip">${escapeHtml(text)}${note ? `<small>${escapeHtml(note)}</small>` : ""}<button type="button" data-remove="${escapeHtml(text)}" aria-label="${escapeHtml(t`${text} 빼기`)}">×</button></span>`;
+
+window.addEventListener("beforeunload", (event) => {
+  if (Object.values(careForms).some(isChanged)) event.preventDefault();
+});
+
+// --- what needs attention ---------------------------------------------------------------------
+
+const CHECKS = {
+  "nodes-up": {
+    name: t("노드 상태"), go: ["view:nodes", t("노드 보기")],
+    ok: ({ count }) => t`노드 ${count}대가 모두 정상입니다.`,
+    warn: ({ wrong }) => t`꺼졌거나 점검 중인 노드가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`,
+    todo: () => t("Slurm에서 받은 노드 정보가 없습니다. Slurm을 쓰지 않으면 이 점검을 끄세요.")
+  },
+  "prometheus-targets-up": {
+    name: t("모니터링 프로그램"), go: ["care:links", t("연결 보기")],
+    ok: ({ count }) => t`서버의 값을 보내 주는 프로그램 ${count}개가 모두 답합니다.`,
+    warn: ({ wrong }) => t`값을 보내지 않는 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`,
+    todo: () => t("Prometheus에서 받은 값이 없습니다.")
+  },
+  "ipmi-visible": {
+    name: t("전원과 온도 센서"), go: ["view:power", t("전력/온도 보기")],
+    ok: ({ count }) => t`서버 ${count}대의 센서(IPMI)가 모두 답합니다.`,
+    warn: ({ wrong }) => t`센서(IPMI)가 답하지 않는 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`,
+    todo: () => t("센서(IPMI) 값을 보내 주는 프로그램이 없습니다. 쓰지 않으면 이 점검을 끄세요.")
+  },
+  "versions-match": {
+    name: t("서버 버전"), go: ["care:versions", t("버전 비교")],
+    ok: ({ count }) => t`서버 ${count}대의 버전이 서로 맞습니다.`,
+    warn: ({ wrong }) => t`버전이 다른 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`,
+    todo: () => t("버전을 비교할 서버가 아직 없습니다.")
+  },
+  "warranty-valid": {
+    name: t("장비 보증"), go: ["care:warranty", t("보증 보기")],
+    ok: ({ next }) => t`가장 먼저 끝나는 보증은 ${next}까지입니다.`,
+    warn: ({ wrong }) => t`보증이 끝났거나 곧 끝나는 장비가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`,
+    todo: () => t("보증이 끝나는 날을 아직 적지 않았습니다.")
+  },
+  "alerts-ready": {
+    name: t("장애 알림"), go: ["care:alarms", t("알림 설정")], needs: "alerts.manage",
+    ok: ({ people }) => (people ? t`장애가 나면 ${people}명에게 메일을 보냅니다.` : t("장애가 나면 알려 줍니다.")),
+    warn: () => t("마지막 알림을 보내지 못했습니다."),
+    todo: () => t("장애가 나도 아직 아무에게도 알리지 않습니다.")
+  },
+  "audit-enabled": {
+    name: t("변경 기록"), go: ["view:logs", t("로그 보기")],
+    ok: ({ last }) => (last ? t`누가 언제 무엇을 바꿨는지 적고 있습니다. 마지막 기록은 ${formatWhen(last)}입니다.` : t("아직 기록이 없습니다. 로그인하거나 설정을 바꾸면 적힙니다.")),
+    warn: () => t("기록을 적을 수 없습니다. D-aquila가 설치된 디스크가 읽기 전용으로 바뀌었는지 확인하세요.")
+  }
+};
+// What used to answer and is silent now.
+const AWAY = { slurm: t("Slurm이 답하지 않습니다."), prometheus: t("Prometheus가 답하지 않습니다.") };
+const CHECK_ORDER = ["warn", "todo", "unknown", "ok", "off"];
+const checksIn = (state) => careData.admin.checks.filter((check) => check.state === state).length;
+
+function drawChecks() {
+  const { checks, failed } = careData.admin || {};
+  if (!checks) {
+    put("checkVerdict", careVerdict("off", failed ? t("점검하지 못했습니다") : t("점검하는 중"), failed || t("잠시만 기다리세요.")));
+    return;
+  }
+  const [good, wrong, missing, unknown] = ["ok", "warn", "todo", "unknown"].map(checksIn);
+  const all = good + wrong + missing + unknown;
+  const [tone, title] = wrong ? ["warn", t`확인할 것이 ${wrong}가지 있습니다`] : missing ? ["todo", t`설정할 것이 ${missing}가지 남았습니다`]
+    : unknown ? ["off", t`지금은 ${unknown}가지를 확인할 수 없습니다`] : ["ok", t("모두 정상입니다")];
+  put("checkVerdict", careVerdict(tone, title, t`점검 ${all}가지 중 ${good}가지를 통과했습니다.`, careRing(good, all)));
+  const rows = checks.slice().sort((a, b) => CHECK_ORDER.indexOf(a.state) - CHECK_ORDER.indexOf(b.state));
+  put("checkRows", rows.map((check) => {
+    const { name, go, needs, [check.state]: words } = CHECKS[check.id];
+    const away = check.on && check.away;
+    const detail = !check.on ? t("점검하지 않습니다.") : !away ? words(check) : check.state === "warn" ? AWAY[away] : `${AWAY[away]} ${t("그래서 지금은 확인할 수 없습니다.")}`;
+    return careRow({
+      tone: check.state === "unknown" ? "off" : check.state, title: name, detail, go: !check.on || (needs && !can(needs)) ? null : away ? ["care:links", t("연결 보기")] : go,
+      after: `<input class="switch" type="checkbox" role="switch" id="check-${check.id}" data-check="${check.id}" aria-label="${escapeHtml(t`${name} 점검하기`)}" ${check.on ? "checked" : ""} ${can("admin.manage") ? "" : "disabled"} />`
+    });
+  }).join(""));
+}
+
+async function changeAtOnce(control, before, path, payload) {
+  control.disabled = true;
+  careTurn += 1;
+  try {
+    careData.admin = await apiPost(path, payload);
+    drawCare();
+  } catch (error) {
+    Object.assign(control, before);
+    alert(t`바꾸지 못했습니다: ${error.message}`);
+  }
+  control.disabled = false;
+}
+
+element("checkRows").addEventListener("change", ({ target }) => {
+  if (target.dataset.check) changeAtOnce(target, { checked: !target.checked }, "/api/admin/check", { id: target.dataset.check, on: target.checked });
+});
+
+element("checkAgain").addEventListener("click", async ({ currentTarget: button }) => {
+  button.disabled = true;
+  await Promise.all([refreshData(), loadCare(true)]);
+  button.disabled = false;
+});
+
+// --- versions ---------------------------------------------------------------------------------
+
+const VERSION_NAMES = { kernel: t("리눅스 커널"), os: t("운영체제"), nvidia_driver: t("GPU 드라이버"), slurm: "Slurm", bios: "BIOS", bmc: t("원격 관리(BMC) 펌웨어") };
+const othersOf = (row) => row.versions.filter((found) => found.version !== row.right);
+
+function versionCard(row, index) {
+  const total = row.versions.reduce((sum, found) => sum + found.servers.length, 0);
+  const others = othersOf(row).reduce((sum, found) => sum + found.servers.length, 0);
+  const known = row.versions.map((found) => found.version);
+  const note = [row.model, others ? t`${others}대가 다릅니다` : total > 1 ? t`${total}대가 모두 같습니다` : t`서버 ${total}대`].filter(Boolean).join(" · ");
+  const name = `${careMark(others ? "warn" : "ok")}<div><strong>${escapeHtml(VERSION_NAMES[row.kind])}</strong><small>${escapeHtml(note)}</small></div>`;
+  if (known.length === 1 && !row.chosen) return `<section class="version-card"><header>${name}<b>${escapeHtml(known[0])}</b></header></section>`;
+  const options = [["", t("가장 많은 버전 (자동)")], ...(known.includes(row.chosen) || !row.chosen ? known : [row.chosen, ...known]).map((version) => [version, version])];
+  const lines = row.versions.map(({ version, servers }) => {
+    const right = version === row.right;
+    const names = right ? "" : servers.length > 6
+      ? `<details><summary>${t`서버 ${servers.length}대 보기`}</summary>${escapeHtml(servers.join(", "))}</details>`
+      : `<small>${escapeHtml(servers.join(", "))}</small>`;
+    return `<li class="${right ? "right" : "other"}"><span>${escapeHtml(version)}</span><i style="--part:${(servers.length / total) * 100}%"></i><b>${t`${servers.length}대`}</b>${names}</li>`;
+  }).join("");
+  return `
+    <section class="version-card">
+      <header>
+        ${name}
+        <label>${t("맞는 버전")}<select id="version-${index}" data-version="${index}" ${can("admin.manage") ? "" : "disabled"}>${options.map(([value, text]) => `<option value="${escapeHtml(value)}" ${value === row.chosen ? "selected" : ""}>${escapeHtml(text)}</option>`).join("")}</select></label>
+      </header>
+      <ul>${lines}</ul>
+      ${known.includes(row.right) ? "" : `<p class="care-hint">${escapeHtml(t`아직 ${row.right} 버전인 서버가 없습니다.`)}</p>`}
+    </section>`;
+}
+
+function drawVersions() {
+  const { versions } = careData.admin || {};
+  if (!versions) return put("versionList", careVerdict("off", t("확인하는 중"), t("잠시만 기다리세요.")));
+  // Where servers differ comes first.
+  const cards = versions.map((row, index) => [othersOf(row).length ? 0 : 1, versionCard(row, index)]).sort((a, b) => a[0] - b[0]).map(([, card]) => card);
+  return put("versionList", cards.join("") || careRow({
+    tone: "todo", title: t("아직 버전 정보가 없습니다"), detail: t("모니터링 프로그램이 켜진 서버의 버전이 여기에 나옵니다."), go: ["care:links", t("연결 보기")]
+  }));
+}
+
+element("versionList").addEventListener("change", ({ target }) => {
+  const row = careData.admin.versions[target.dataset.version];
+  changeAtOnce(target, { value: row.chosen }, "/api/admin/version", { kind: row.kind, model: row.model, version: target.value });
+});
+
+// --- warranties -------------------------------------------------------------------------------
+
+function timeLeft(until) {
+  if (!until) return ["off", t("날짜 없음")];
+  const days = Math.round((new Date(`${until}T00:00`) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+  if (days < 0) return ["bad", t`${-days}일 지남`];
+  if (days <= (careData.admin?.warranty?.soon ?? 90)) return ["warn", days ? t`${days}일 남음` : t("오늘까지")];
+  const months = Math.floor(days / 30.44);
+  return ["ok", months < 24 ? t`${months}개월 남음` : months % 12 ? t`${Math.floor(months / 12)}년 ${months % 12}개월 남음` : t`${months / 12}년 남음`];
+}
+
+const assetRow = (row, name, placeholder, last = "") => `
+  <div class="asset-row" ${name}
+    <input data-tag maxlength="80" spellcheck="false" value="${escapeHtml(row.tag)}" placeholder="${escapeHtml(placeholder)}" aria-label="${escapeHtml(t`${row.label} 서비스 태그`)}" />
+    <input data-until type="date" value="${escapeHtml(row.until)}" aria-label="${escapeHtml(t`${row.label} 보증이 끝나는 날`)}" />
+    <span class="time-left"></span>${last}
+  </div>`;
+const otherAsset = (row) => assetRow(row, `><input data-name maxlength="120" value="${escapeHtml(row.name)}" aria-label="${t("장비 이름")}" />`, t("관리 번호"),
+  `<button class="icon-button" type="button" data-remove aria-label="${escapeHtml(t`${row.label} 빼기`)}">×</button>`);
+
+function fillWarranty({ servers, others }) {
+  const models = new Map();
+  servers.forEach((row) => models.set(row.model, [...(models.get(row.model) || []), row]));
+  const open = new Set([...document.querySelectorAll("#warrantyServers details[open]")].map((box) => box.dataset.model));
+  element("warrantyServers").innerHTML = [...models].map(([model, rows]) => `
+    <section class="asset-group">
+      <div class="asset-head">
+        <div><strong>${escapeHtml(model || t("모델을 모르는 서버"))}</strong><small>${escapeHtml(rows.length > 1 ? t`서버 ${rows.length}대` : rows[0].label)}</small></div>
+        <label>${t("보증이 끝나는 날")}<input data-all type="date" /></label>
+        <span class="time-left"></span>
+      </div>
+      <details data-model="${escapeHtml(model)}" ${open.has(model) ? "open" : ""}>
+        <summary>${t("서버마다 따로 적기")}</summary>
+        <p class="asset-row asset-names" aria-hidden="true"><span>${t("서버")}</span><span>${t("서비스 태그")}</span><span>${t("보증이 끝나는 날")}</span></p>
+        ${rows.map((row) => assetRow(row, `data-asset="${escapeHtml(row.name)}"><strong>${escapeHtml(row.label)}</strong>`, row.serial || t("서비스 태그"))).join("")}
+      </details>
+    </section>`).join("");
+  element("warrantyOthers").innerHTML = others.map(otherAsset).join("");
+  element("warrantyNew").value = "";
+  showTimeLeft();
+}
+
+function showTimeLeft() {
+  const show = (tag, [tone, text]) => {
+    tag.className = `time-left ${tone}`;
+    tag.textContent = text;
+  };
+  document.querySelectorAll("#warrantyForm .asset-row:not(.asset-names)").forEach((row) => show(row.querySelector(".time-left"), timeLeft(row.querySelector("[data-until]").value)));
+  document.querySelectorAll("#warrantyForm .asset-group").forEach((group) => {
+    const dates = new Set([...group.querySelectorAll("[data-until]")].map((input) => input.value));
+    const all = group.querySelector("[data-all]");
+    if (all !== document.activeElement) all.value = dates.size === 1 ? [...dates][0] : "";
+    show(group.querySelector(".asset-head .time-left"), dates.size === 1 ? timeLeft([...dates][0]) : ["todo", t("서버마다 다름")]);
+  });
+}
+
+function readWarranty() {
+  const value = (row, field) => row.querySelector(`[data-${field}]`).value.trim();
+  const typed = element("warrantyNew").value.trim();
+  return {
+    servers: [...document.querySelectorAll("#warrantyServers [data-asset]")].map((row) => ({ name: row.dataset.asset, tag: value(row, "tag"), until: value(row, "until") })),
+    others: [...document.querySelectorAll("#warrantyOthers .asset-row")].map((row) => ({ name: value(row, "name"), tag: value(row, "tag"), until: value(row, "until") }))
+      .concat(typed ? { name: typed, tag: "", until: "" } : []).filter((row) => row.name)
+  };
+}
+
+element("warrantyForm").addEventListener("input", ({ target }) => {
+  if ("all" in target.dataset) target.closest(".asset-group").querySelectorAll("[data-until]").forEach((input) => { input.value = target.value; });
+  showTimeLeft();
+}, true);
+
+element("warrantyOthers").addEventListener("click", ({ target }) => {
+  if (!("remove" in target.dataset)) return;
+  target.closest(".asset-row").remove();
+  showChange(careForms.warrantyForm);
+});
+
+addField("warrantyNew", "warrantyAdd", () => {
+  const input = element("warrantyNew");
+  const name = input.value.trim();
+  if (!name) return input.focus();
+  element("warrantyOthers").insertAdjacentHTML("beforeend", otherAsset({ name, label: name, tag: "", until: "" }));
+  input.value = "";
+  showTimeLeft();
+  showChange(careForms.warrantyForm);
+  return element("warrantyOthers").lastElementChild.querySelector("[data-until]").focus();
+});
+
+careForm("warrantyForm", "warranty", {
+  data: () => careData.admin?.warranty, fill: fillWarranty, read: readWarranty,
+  send: async (payload) => { careData.admin = await apiPost("/api/admin/warranty", payload); }
+});
+
+// --- connections ------------------------------------------------------------------------------
+
+function slurmLink() {
+  const { commands, munge_sockets: munge = [] } = careData.links;
+  const state = { title: "Slurm" };
+  if (latestNodes.length) return { ...state, tone: "ok", detail: t`노드 ${latestNodes.length}대의 상태와 작업 목록을 받고 있습니다.` };
+  if (!Object.values(commands).some(Boolean)) {
+    const gone = careData.admin?.checks?.some((check) => check.on && check.away === "slurm");
+    if (gone) return { ...state, tone: "bad", detail: t("전에 쓰던 Slurm 명령을 찾을 수 없습니다. Slurm을 지웠다면 '점검 결과'에서 '노드 상태' 점검을 끄세요.") };
+    return { ...state, tone: "off", detail: t("이 서버에는 Slurm이 없습니다. 서버 상태와 그래프만 볼 수 있습니다.") };
+  }
+  const advice = munge.length ? t("서버에서 slurmctld가 켜져 있는지 확인하세요.") : t("서버에서 munge 서비스가 켜져 있는지 확인하세요.");
+  return { ...state, tone: "bad", detail: `${latestNodeError || t("노드 정보가 오지 않습니다.")} ${advice}` };
+}
+
+function prometheusLink() {
+  const { ready, problem } = careData.links.prometheus;
+  const state = { title: "Prometheus" };
+  if (!ready) return { ...state, tone: "bad", detail: fromServer(problem) || t("Prometheus가 답하지 않습니다.") };
+  if (!latestTargets.length) return { ...state, tone: "warn", detail: t("Prometheus는 켜져 있지만 값을 모으는 서버가 없습니다.") };
+  const silent = latestTargets.filter((target) => target.health !== "up").length;
+  if (silent) return { ...state, tone: "warn", detail: t`값을 보내 주는 프로그램 ${latestTargets.length}개 중 ${silent}개가 답하지 않습니다.` };
+  return { ...state, tone: "ok", detail: t`서버의 값을 보내 주는 프로그램 ${latestTargets.length}개가 모두 답합니다.` };
+}
+
+function loginLink() {
+  const auth = careData.links.auth;
+  const state = { title: t("로그인", "name") };
+  if (auth.mode === "disabled") return { ...state, tone: "off", detail: t("로그인 없이 쓰도록 설치했습니다. 이 주소에 닿는 사람은 누구나 볼 수 있습니다.") };
+  if (auth.pam_available) return { ...state, tone: "ok", detail: installed.admins_only ? t("서버의 계정으로 로그인합니다. 역할을 받은 사람만 들어올 수 있습니다.") : t("서버의 계정으로 로그인합니다. 서버에 연결된 LDAP, AD 계정도 됩니다.") };
+  if (auth.shadow_fallback_available) return { ...state, tone: "warn", detail: t("서버의 PAM을 쓸 수 없어 로컬 계정만 로그인할 수 있습니다. 서버에 python3가 있는지 확인하세요.") };
+  return { ...state, tone: "bad", detail: t("서버의 PAM을 쓸 수 없습니다. 서버에 python3가 있는지, 컨테이너에 /host가 연결됐는지 확인하세요.") };
+}
+
+const allLinks = () => [slurmLink(), prometheusLink(), loginLink()];
+
+const TARGET_KINDS = [[/dcgm|gpu|nvidia/i, "GPU"], [/ipmi|bmc|redfish/i, t("전원과 온도")], [/node/i, t("서버 상태")], [/^prometheus$/i, "Prometheus"]];
+
+const SILENT_REASONS = [
+  [/deadline|time(?:d )?out/i, t("시간 안에 답하지 않습니다")], [/refused/i, t("꺼져 있거나 막혀 있습니다")],
+  [/no such host|server misbehaving/i, t("서버 이름을 찾을 수 없습니다")], [/no route|unreachable/i, t("서버에 닿을 수 없습니다")]
+];
+const wordFor = (list, text) => list.find(([pattern]) => pattern.test(text || ""))?.[1];
+const kindOf = (target) => wordFor(TARGET_KINDS, target.job) || target.job;
+
+// The programs by what they tell, because their own names say little.
+function targetTiles() {
+  const kinds = new Map();
+  latestTargets.forEach((target) => kinds.set(kindOf(target), [...(kinds.get(kindOf(target)) || []), target]));
+  const tiles = [...kinds].map(([name, targets]) => {
+    const silent = targets.filter((target) => target.health !== "up");
+    return `<div class="link-tile ${silent.length ? "warn" : "ok"}"><span>${escapeHtml(name)}</span><strong>${targets.length - silent.length}<small>/${targets.length}</small></strong></div>`;
+  });
+  const silent = latestTargets.filter((target) => target.health !== "up");
+  return `
+    ${tiles.length ? `<div class="link-tiles">${tiles.join("")}</div>` : ""}
+    ${silent.length ? `<details class="advanced-fields"><summary>${t`답하지 않는 프로그램 ${silent.length}개 보기`}</summary>${silent.map((target) => `<div class="config-row" title="${escapeHtml(target.lastError)}"><strong>${escapeHtml(target.instance)}</strong><span>${escapeHtml([kindOf(target), wordFor(SILENT_REASONS, target.lastError) || target.lastError].filter(Boolean).join(": "))}</span></div>`).join("")}</details>` : ""}`;
+}
+
+function drawLinks() {
+  if (!careData.links?.auth) {
+    const { failed } = careData.links || {};
+    put("linkVerdict", careVerdict("off", failed ? t("연결을 확인하지 못했습니다") : t("확인하는 중"), failed || t("잠시만 기다리세요.")));
+    return;
+  }
+  const links = allLinks();
+  const wrong = links.filter((link) => ["warn", "bad"].includes(link.tone));
+  put("linkVerdict", wrong.length
+    ? careVerdict(wrong.some((link) => link.tone === "bad") ? "bad" : "warn", t`${wrong.map((link) => link.title).join(", ")}: 확인이 필요합니다`, t("아래에 이유와 할 일이 적혀 있습니다."))
+    : careVerdict("ok", t("모두 잘 연결되어 있습니다"), t("값이 15초마다 새로 들어옵니다.")));
+  put("slurmLink", careRow(links[0]));
+  put("prometheusLink", careRow(links[1]) + targetTiles());
+  put("loginLink", careRow(links[2]));
+  put("ondemandLink", careRow({ title: "Open OnDemand", ...(installed.ondemand_url
+    ? { tone: "ok", detail: t("위쪽의 '작업 제출' 버튼이 이 주소를 엽니다.") }
+    : { tone: "todo", detail: t("작업 제출, 파일, Jupyter는 Open OnDemand에 맡깁니다. 주소를 적으면 위쪽에 '작업 제출' 버튼이 생깁니다.") }) }));
+  const { commands, auth, runtime, prometheus } = careData.links;
+  const facts = [
+    [t("설치 방식"), onlyWatches() ? t("관제 전용") : t("전체", "mode")],
+    [t("로그인 유지 시간"), t`${Math.round(auth.session_seconds / 360) / 10}시간`],
+    ...(auth.pam_service ? [[t("로그인을 확인하는 PAM 설정"), `/etc/pam.d/${auth.pam_service}`]] : []),
+    [t("Prometheus 주소"), prometheus.url],
+    [t("디스크 사용량을 재는 폴더"), runtime.disk_path],
+    [t("명령을 기다리는 시간"), t`${runtime.command_timeout}초`],
+    ...Object.entries(commands).map(([name, path]) => [t`${name} 명령`, path || t("없음")])
+  ];
+  put("techFacts", facts.map(([name, value]) => `<div class="config-row"><span>${escapeHtml(name)}</span><strong>${escapeHtml(value)}</strong></div>`).join(""));
+  // Another Prometheus than the one of D-aquila does not know these lists, and changing them would do nothing.
+  const elsewhere = careData.watched?.read === false;
+  put("watchedNote", elsewhere ? careRow({ tone: "off", title: t("다른 Prometheus가 지켜보고 있습니다"), detail: t("D-aquila는 이 서버에서 원래 쓰던 Prometheus의 값을 읽고 있습니다. 지켜볼 서버는 그 Prometheus의 설정 파일에서 더하고 뺍니다.") }) : "");
+  element("watchedNote").hidden = !elsewhere;
+  element("watchedForm").hidden = elsewhere;
+  ["addressForm", "ondemandForm", "watchedForm"].forEach((id) => fillForm(careForms[id]));
+}
+
+// Nobody has to type the http:// in front.
+function typedAddress(id, scheme) {
+  const typed = element(id).value.trim();
+  return !typed || typed.includes("://") ? typed : `${scheme}://${typed}`;
+}
+
+careForm("addressForm", "links", {
+  data: () => careData.links?.prometheus?.url, fill: (url) => { element("prometheusAddress").value = url; }, read: () => typedAddress("prometheusAddress", "http"),
+  send: async (url) => { careData.links.prometheus.url = (await apiPost("/api/prometheus/address", { url })).url; }
+});
+
+careForm("ondemandForm", "links", {
+  data: () => installed.ondemand_url || "", fill: (url) => { element("ondemandUrl").value = url; }, read: () => typedAddress("ondemandUrl", "https"),
+  send: async (url) => {
+    installed.ondemand_url = (await apiPost("/api/ondemand", { url })).ondemand_url;
+    showSubmitButtons(!element("openSubmit").hidden);
+  }
+});
+
+const WATCHED = [
+  ["node_targets", t("서버 상태"), t("CPU, 메모리, 디스크, 네트워크를 봅니다. 서버에 node_exporter가 켜져 있어야 합니다."), () => true],
+  ["dcgm_targets", "GPU", t("GPU 사용률, 온도, 전력을 봅니다. 서버에 dcgm-exporter가 켜져 있어야 합니다."), (node) => Number(node.gpu_total) > 0],
+  ["ipmi_targets", t("전원과 온도"), t("서버 전체의 전력과 흡기 온도를 봅니다. ipmi_exporter가 켜져 있어야 합니다."), null]
+];
+let watched = {};
+
+const serverPart = (target) => target.replace(/:\d+$/, "");
+const watchedName = (key, target) => (target.endsWith(`:${careData.watched.ports[key]}`) ? serverPart(target) : target);
+const missingNodes = (key, wanted) => {
+  const there = new Set(watched[key].map(serverPart));
+  return wanted ? latestNodes.filter((node) => wanted(node) && ![node.name, node.hostname, node.addr].some((name) => there.has(name))) : [];
+};
+
+function fillWatched({ prometheus }) {
+  watched = { ...prometheus };
+  element("watchedLists").innerHTML = WATCHED.map(([key, name, help]) => `
+    <section class="watched" data-watched="${key}">
+      <h4>${name}</h4>
+      <p class="care-hint">${help}</p>
+      <div class="chips"></div>
+      <div class="add-row">
+        <input id="add-${key}" maxlength="250" spellcheck="false" placeholder="${t("서버 이름 또는 IP 주소")}" aria-label="${escapeHtml(t`${name}: 서버 이름 또는 IP 주소`)}" />
+        <button class="ghost-action" type="button" id="add-button-${key}">${t("추가")}</button>
+      </div>
+      <button class="ghost-action add-missing" type="button" data-missing hidden></button>
+    </section>`).join("");
+  WATCHED.forEach(([key]) => addField(`add-${key}`, `add-button-${key}`, () => {
+    const input = element(`add-${key}`);
+    if (input.value.trim()) watch(key, [input.value.trim()]);
+    input.value = "";
+    input.focus();
+    showChange(careForms.watchedForm);
+  }));
+  drawWatched();
+}
+
+function watch(key, names) {
+  watched = { ...watched, [key]: [...new Set([...watched[key], ...names.map((name) => (/:\d+$/.test(name) ? name : `${name}:${careData.watched.ports[key]}`))])] };
+  drawWatched();
+}
+
+function drawWatched() {
+  WATCHED.forEach(([key, , , wanted]) => {
+    const box = document.querySelector(`[data-watched="${key}"]`);
+    box.querySelector(".chips").innerHTML = watched[key].map((target) => chip(watchedName(key, target))).join("") || `<p class="care-hint">${t("아직 없습니다.")}</p>`;
+    const missing = missingNodes(key, wanted);
+    box.querySelector("[data-missing]").hidden = !missing.length;
+    box.querySelector("[data-missing]").textContent = t`빠진 Slurm 노드 ${missing.length}대 넣기`;
+  });
+}
+
+element("watchedLists").addEventListener("click", ({ target }) => {
+  const key = target.closest("[data-watched]")?.dataset.watched;
+  if (target.dataset.remove) watched = { ...watched, [key]: watched[key].filter((item) => watchedName(key, item) !== target.dataset.remove) };
+  else if ("missing" in target.dataset) watch(key, missingNodes(key, WATCHED.find(([name]) => name === key)[3]).map((node) => node.name));
+  else return;
+  drawWatched();
+  showChange(careForms.watchedForm);
+});
+
+careForm("watchedForm", "links", {
+  data: () => (careData.watched?.prometheus ? careData.watched : undefined), fill: fillWatched,
+  read: () => Object.fromEntries(WATCHED.map(([key]) => [key, [...(watched[key] || []), element(`add-${key}`)?.value.trim()].filter(Boolean)])),
+  send: async (payload) => { careData.watched = await apiPost("/api/prometheus/config", payload); }
+});
+
+// --- alarms -----------------------------------------------------------------------------------
+
+const CHANNEL_NAMES = { mail: t("메일"), webhook: "Webhook", slack: "Slack", teams: "Teams" };
+const PROBLEM_NOTES = {
+  "node.down": t("Slurm이 꺼졌다고 하거나, 노드가 답하지 않을 때"),
+  "node.drain": t("관리자나 Slurm이 노드를 쉬게 했을 때"),
+  "slurm.down": t("작업을 나눠 주는 Slurm이 답하지 않을 때"),
+  "gpu.hot": t("냉각이나 먼지를 의심할 만큼 뜨거울 때"),
+  "disk.full": t("D-aquila가 설치된 서버의 디스크가 거의 찼을 때"),
+  "target.down": t("서버나 GPU의 값이 더 들어오지 않을 때"),
+  "approval.request": t("승인할 작업이 들어왔을 때"),
+  "approval.decision": t("승인하거나 반려했을 때"),
+  "approval.auto_submit": t("승인한 작업이 저절로 들어갔을 때"),
+  "job.submit": t("누군가 작업을 넣을 때마다"),
+  "job.cancel": t("누군가 작업을 멈출 때마다")
+};
+const MAIL_PROVIDERS = {
+  gmail: {
+    host: "smtp.gmail.com", port: 587, user: t("Gmail 주소"), password: t("앱 비밀번호 (16자리)"), more: "https://knowledge.workspace.google.com/admin/gmail/send-email-from-a-printer-scanner-or-app",
+    help: t("평소 쓰는 비밀번호로는 보낼 수 없습니다. Google 계정에서 2단계 인증을 켠 뒤 '앱 비밀번호'를 만들어 넣으세요.")
+  },
+  microsoft: {
+    host: "smtp.office365.com", port: 587, user: t("메일 주소"), password: t("비밀번호"), more: "https://learn.microsoft.com/en-us/exchange/mail-flow-best-practices/how-to-set-up-a-multifunction-device-or-application-to-send-email-using-microsoft-365-or-office-365",
+    help: t("회사의 Microsoft 365 관리자가 이 계정의 'Authenticated SMTP'를 켜 두어야 보낼 수 있습니다.")
+  },
+  worksmobile: {
+    host: "smtp.worksmobile.com", port: 587, user: t("네이버웍스 메일 주소"), password: t("외부 앱 비밀번호"), more: "https://help.worksmobile.com/ko/use-guides/mail/settings/pop3-imap-smtp/",
+    help: t("네이버웍스 메일의 환경설정에서 보안을 열고 '외부 앱 비밀번호'를 만들어 넣으세요.")
+  },
+  other: { user: t("계정 (없으면 비워 둠)"), password: t("비밀번호") }
+};
+let alarmPeople = [];
+
+function providerOf({ smtp_host: host, smtp_port: port, smtp_username: user, smtp_from: from, smtp_tls: tls, smtp_verify: verify }) {
+  if (!host) return "";
+  const name = Object.keys(MAIL_PROVIDERS).find((key) => MAIL_PROVIDERS[key].host === host);
+  // Whoever chose something else than usual has to see it.
+  return name && port === MAIL_PROVIDERS[name].port && tls && verify && (!from || from === user) ? name : "other";
+}
+
+const chosenProvider = () => document.querySelector("#alarmProviders input:checked")?.value || "";
+
+function switchRows(id, names, labels, chosen) {
+  element(id).innerHTML = names.map((name) => `
+    <label class="switch-row"><input class="switch" type="checkbox" role="switch" value="${escapeHtml(name)}" ${chosen.includes(name) ? "checked" : ""} /><span><strong>${escapeHtml(fromServer(labels[name]))}</strong><small>${escapeHtml(PROBLEM_NOTES[name] || "")}</small></span></label>`).join("");
+}
+
+function fillAlarms({ alert_channels: channels, events, problem_events: problems }) {
+  alarmPeople = [...channels.email_recipients];
+  drawAlarmPeople();
+  element("alarmPerson").value = "";
+  switchRows("alarmProblems", problems, events, channels.enabled_events);
+  switchRows("alarmEvents", Object.keys(events).filter((name) => !problems.includes(name)), events, channels.enabled_events);
+  document.querySelectorAll("#alarmProviders input").forEach((input) => { input.checked = input.value === providerOf(channels); });
+  const values = {
+    alarmHost: channels.smtp_host, alarmPort: channels.smtp_port, alarmUser: channels.smtp_username, alarmPassword: "", alarmFrom: channels.smtp_from, alarmLanguage: channels.language,
+    alarmSlack: channels.slack_webhook_url, alarmTeams: channels.teams_webhook_url, alarmWebhook: channels.webhook_url
+  };
+  Object.entries(values).forEach(([id, value]) => { element(id).value = value; });
+  element("alarmTls").checked = channels.smtp_tls;
+  element("alarmVerify").checked = channels.smtp_verify;
+  if (channels.slack_webhook_url || channels.teams_webhook_url || channels.webhook_url) element("alarmMore").open = true;
+  showMailFields();
+}
+
+function drawAlarmPeople() {
+  element("alarmPeople").innerHTML = alarmPeople.map((address) => chip(address)).join("");
+}
+
+function showMailFields() {
+  const provider = chosenProvider();
+  const words = MAIL_PROVIDERS[provider];
+  const own = provider === "other";
+  ["mailServer", "mailMore"].forEach((id) => { element(id).hidden = !own; });
+  element("mailAccount").hidden = !provider;
+  if (!words) return setText("#mailHelp", "");
+  setText("#alarmUserLabel", words.user);
+  setText("#alarmPasswordLabel", words.password);
+  element("mailHelp").innerHTML = words.help ? `${escapeHtml(words.help)} <a href="${words.more}" target="_blank" rel="noopener">${t("설정 방법 보기")}</a>` : "";
+  const saved = careData.alarms.alert_channels;
+  const { smtp_host: host, smtp_username: user } = readAlarms();
+  const kept = saved.smtp_password_set && host === saved.smtp_host && user === saved.smtp_username;
+  element("alarmPassword").placeholder = kept ? t("저장되어 있습니다. 바꿀 때만 적으세요.") : "";
+  return undefined;
+}
+
+// Somebody may paste a whole list, with the commas or semicolons of their mail program.
+const addressesIn = (text) => text.split(/[,;\s]+/).filter(Boolean);
+
+function readAlarms() {
+  const value = (id) => element(id).value.trim();
+  const provider = chosenProvider();
+  const known = MAIL_PROVIDERS[provider]?.host ? MAIL_PROVIDERS[provider] : null;
+  const boxes = [...document.querySelectorAll("#alarmProblems input, #alarmEvents input")];
+  const shown = boxes.map((box) => box.value);
+  return {
+    email_recipients: [...new Set([...alarmPeople, ...addressesIn(value("alarmPerson"))])],
+    smtp_host: known ? known.host : provider && value("alarmHost"),
+    smtp_port: known ? known.port : Number(value("alarmPort")) || 587,
+    smtp_username: provider && value("alarmUser"),
+    smtp_password: element("alarmPassword").value,
+    smtp_from: known ? value("alarmUser") : value("alarmFrom"),
+    smtp_tls: known ? true : element("alarmTls").checked,
+    smtp_verify: known ? true : element("alarmVerify").checked,
+    slack_webhook_url: value("alarmSlack"),
+    teams_webhook_url: value("alarmTeams"),
+    webhook_url: value("alarmWebhook"),
+    language: value("alarmLanguage"),
+    // Kinds that this screen does not list stay as they were.
+    enabled_events: [...boxes.filter((box) => box.checked).map((box) => box.value), ...(careData.alarms?.alert_channels.enabled_events || []).filter((name) => !shown.includes(name))]
+  };
+}
+
+const brokenAlarms = ({ in_use: used, status }) => used.filter((name) => status.last[name] && !status.last[name].ok);
+
+function drawAlarms() {
+  const { alert_channels: channels, in_use: used, status, failed } = careData.alarms || {};
+  if (!channels) {
+    put("alarmVerdict", careVerdict("off", failed ? t("알림 설정을 불러오지 못했습니다") : t("확인하는 중"), failed || t("잠시만 기다리세요.")));
+    return;
+  }
+  const ways = used.map((name) => (name === "mail" ? t`메일 ${channels.email_recipients.length}명` : CHANNEL_NAMES[name])).join(" · ");
+  const broken = brokenAlarms(careData.alarms);
+  const open = status.problems.map((item) => careRow({ tone: "bad", title: fromServer(item.title), detail: t`${formatWhen(item.since * 1000)}부터. ${fromServer(item.detail)}` })).join("");
+  const verdict = !used.length ? careVerdict("todo", t("아직 아무에게도 알리지 않습니다"), t("아래 1번부터 차례로 채우고 저장하면 켜집니다."))
+    : broken.length ? careVerdict("bad", t`${broken.map((name) => CHANNEL_NAMES[name]).join(", ")} 알림을 보내지 못했습니다`, fromServer(status.last[broken[0]].detail))
+      : careVerdict("ok", t("장애 알림이 켜져 있습니다"), ways);
+  put("alarmVerdict", verdict + (open ? `<details class="advanced-fields"><summary>${t`지금 있는 장애 ${status.problems.length}건 보기`}</summary><div class="care-rows">${open}</div></details>` : ""));
+  fillForm(careForms.alarmForm);
+}
+
+addField("alarmPerson", "alarmPersonAdd", () => {
+  const input = element("alarmPerson");
+  const addresses = addressesIn(input.value);
+  input.value = addresses.join(", ");
+  if (!addresses.length || !input.checkValidity()) return input.reportValidity() && input.focus();
+  alarmPeople = [...new Set([...alarmPeople, ...addresses])];
+  input.value = "";
+  drawAlarmPeople();
+  showChange(careForms.alarmForm);
+  return input.focus();
+});
+
+element("alarmPeople").addEventListener("click", ({ target }) => {
+  if (!target.dataset.remove) return;
+  alarmPeople = alarmPeople.filter((address) => address !== target.dataset.remove);
+  drawAlarmPeople();
+  showChange(careForms.alarmForm);
+});
+
+element("alarmProviders").addEventListener("change", () => {
+  element("alarmPassword").value = "";
+  showMailFields();
+  (chosenProvider() === "other" ? element("alarmHost") : element("alarmUser")).focus();
+});
+["alarmHost", "alarmUser"].forEach((id) => element(id).addEventListener("input", showMailFields));
+
+element("alarmTest").addEventListener("click", async ({ currentTarget: button }) => {
+  button.disabled = true;
+  button.textContent = t("보내는 중");
+  put("alarmTestResult", "");
+  try {
+    const { results } = await apiPost("/api/alert-channels/test", readAlarms());
+    put("alarmTestResult", results.map((item) => careRow(item.ok
+      ? { tone: "ok", title: t`${CHANNEL_NAMES[item.channel]} 보냄`, detail: `${item.detail ? `${item.detail}: ` : ""}${t("도착했는지 확인하세요. 안 보이면 스팸함도 보세요.")}` }
+      : { tone: "bad", title: t`${CHANNEL_NAMES[item.channel]} 보내지 못함`, detail: fromServer(item.detail) })).join(""));
+  } catch (error) {
+    put("alarmTestResult", careRow({ tone: "bad", title: t("시험 알림을 보내지 못했습니다"), detail: error.message }));
+  }
+  button.disabled = false;
+  button.textContent = t("시험 알림 보내기");
+  loadCare();
+});
+
+careForm("alarmForm", "alarms", {
+  data: () => (careData.alarms?.alert_channels ? { ...careData.alarms, status: null } : undefined), fill: fillAlarms, read: readAlarms,
+  send: async (payload) => { careData.alarms = await apiPost("/api/alert-channels", payload); }
+});
+
+// --- people and what they may do --------------------------------------------------------------
+
+const ROLES = { admin: t("관리자", "role"), operator: t("운영자"), viewer: t("보기 전용") };
+const ABILITIES = {
+  "ops.view": t("로그, 전력/온도, 관리/설정 보기"), "jobs.view": t("작업 목록 보기"), "racks.view": t("3D 랙 보기"), "jobs.submit": t("작업 제출하기"),
+  "files.manage": t("파일 올리고 고치기"), "approvals.request": t("승인 요청하기"), "jobs.cancel": t("다른 사람의 작업 멈추기"), "approvals.decide": t("승인하고 반려하기"),
+  "templates.manage": t("작업 템플릿 만들기"), "facility.manage": t("클러스터 이름과 위치 바꾸기"), "prometheus.manage": t("지켜볼 서버 바꾸기"),
+  "racks.arrange": t("랙 배치와 서버 이름 바꾸기"), "jobs.policy.manage": t("작업 규칙 바꾸기"), "alerts.manage": t("장애 알림 바꾸기"),
+  "access.manage": t("사람과 권한 바꾸기"), "admin.manage": t("점검, 버전, 보증 바꾸기")
+};
+let people = []; // { kind: "user" or "group", name, role, locked, listed, unknown }
+let abilities = {}; // permission -> roles
+
+// The highest role counts, as on the server. Whoever the installation made an administrator stays one.
+function fillPeople({ access_model: model }) {
+  people = [];
+  const meet = (kind, name, more) => {
+    const person = people.find((item) => item.kind === kind && item.name === name);
+    if (person) Object.assign(person, more);
+    else people.push({ kind, name, ...more });
+  };
+  ["viewer", "operator", "admin"].forEach((role) => ["user", "group"].forEach((kind) => model[`${role}_${kind}s`].forEach((name) => meet(kind, name, { role, listed: true }))));
+  ["user", "group"].forEach((kind) => model.installed_admins[`${kind}s`].forEach((name) => meet(kind, name, { role: "admin", locked: true })));
+  const order = Object.keys(ROLES);
+  people.sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role) || b.kind.localeCompare(a.kind) || a.name.localeCompare(b.name));
+  abilities = Object.fromEntries(Object.entries(model.permissions).map(([key, roles]) => [key, [...roles]]));
+  element("personName").value = "";
+  drawPeople();
+  drawAbilities();
+}
+
+const roleOptions = (chosen) => Object.entries(ROLES).map(([role, name]) => `<option value="${role}" ${role === chosen ? "selected" : ""}>${name}</option>`).join("");
+
+function drawPeople() {
+  element("peopleList").innerHTML = people.map((person, index) => {
+    const name = escapeHtml(person.name);
+    const note = person.unknown ? t("이 서버에 없는 이름입니다. 맞게 적었는지 확인하세요.") : person.locked ? t("설치할 때 정한 관리자입니다. 여기서는 뺄 수 없습니다.") : person.kind === "group" ? t("이 그룹에 있는 사람 모두") : "";
+    return `
+      <div class="person ${person.unknown ? "unknown" : ""}" data-person="${index}">
+        <span class="avatar ${person.kind} ${person.role}" aria-hidden="true">${person.kind === "group" ? '<svg class="icon" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.500"/><path d="M2.500 20a6.500 6.500 0 0 1 13 0M16 4.700a3.500 3.500 0 0 1 0 6.600M18 14.300a6.500 6.500 0 0 1 3.500 5.700"/></svg>' : escapeHtml([...person.name][0]?.toUpperCase() || "")}</span>
+        <div><strong>${name}${person.kind === "group" ? ` <em>${t("그룹")}</em>` : ""}</strong>${note ? `<small>${note}</small>` : ""}</div>
+        <select aria-label="${escapeHtml(t`${person.name}의 역할`)}" ${person.locked ? "disabled" : ""}>${roleOptions(person.role)}</select>
+        ${person.locked ? "<span></span>" : `<button class="icon-button" type="button" data-remove aria-label="${escapeHtml(t`${person.name} 빼기`)}">×</button>`}
+      </div>`;
+  }).join("");
+}
+
+// Said from the table below, so that it stays true when somebody changes that.
+function drawRoleCards() {
+  // What fewer roles may do says more about a role, and comes first.
+  const may = (role) => Object.keys(ABILITIES).filter((key) => abilities[key]?.includes(role)).sort((a, b) => abilities[a].length - abilities[b].length).map((key) => ABILITIES[key]);
+  const words = (list, most = 4) => (list.length > most ? t`${list.slice(0, most).join(" · ")} 외 ${list.length - most}가지` : list.join(" · ")) || t("할 수 있는 일이 없습니다.");
+  const everybody = careData.access.access_model.admins_only ? t("들어올 수 없습니다.") : words([t("서버 상태와 그래프 보기"), ...may("user")]);
+  const cards = [["admin", ROLES.admin, t("모든 것을 보고, 모든 설정을 바꿉니다.")], ["operator", ROLES.operator, words(may("operator"))], ["viewer", ROLES.viewer, words(may("viewer"))], ["user", t("그 밖의 계정"), everybody]];
+  put("roleCards", cards.map(([role, name, text]) => `<div class="role-card ${role}"><strong>${name}</strong><p>${escapeHtml(text)}</p></div>`).join(""));
+}
+
+function drawAbilities() {
+  const roles = [["admin", ROLES.admin], ["operator", ROLES.operator], ["viewer", ROLES.viewer], ...(careData.access.access_model.admins_only ? [] : [["user", t("그 밖의 계정")]])];
+  const rows = Object.entries(ABILITIES).filter(([key]) => key in abilities);
+  element("roleTable").innerHTML = `
+    <thead><tr><th>${t("할 수 있는 일")}</th>${roles.map(([, name]) => `<th>${name}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(([key, name]) => `<tr><th>${escapeHtml(name)}</th>${roles.map(([role, title]) => `<td><input type="checkbox" data-ability="${key}" data-role="${role}" aria-label="${escapeHtml(`${title}: ${name}`)}" ${role === "admin" || abilities[key].includes(role) ? "checked" : ""} ${role === "admin" ? "disabled" : ""} /></td>`).join("")}</tr>`).join("")}</tbody>`;
+  drawRoleCards();
+}
+
+function readPeople() {
+  const names = (role, kind) => people.filter((person) => person.listed && person.role === role && person.kind === kind).map((person) => person.name).sort();
+  const typed = element("personName").value.trim();
+  const lists = Object.fromEntries(Object.keys(ROLES).flatMap((role) => ["user", "group"].map((kind) => [`${role}_${kind}s`, names(role, kind)])));
+  if (typed) lists[`${element("personRole").value}_${element("personKind").value}s`].push(typed);
+  return { ...lists, permissions: abilities };
+}
+
+async function addPerson() {
+  const input = element("personName");
+  const [kind, role, typed] = [element("personKind").value, element("personRole").value, input.value.trim()];
+  if (!typed) return input.focus();
+  // A server that cannot say it right now is no reason to refuse the name.
+  const { name: known } = await apiGet(`/api/accounts/check?kind=${kind}&name=${encodeURIComponent(typed)}`, 15000).catch(() => ({ name: typed }));
+  const name = known || typed;
+  const there = people.find((person) => person.kind === kind && person.name === name);
+  if (there && !there.locked) there.role = role;
+  if (!there) people.push({ kind, name, role, listed: true, unknown: !known });
+  input.value = "";
+  drawPeople();
+  showChange(careForms.peopleForm);
+  return input.focus();
+}
+
+function drawPeoplePage() {
+  const { access_model: model, failed } = careData.access || {};
+  const open = careData.links?.auth?.mode === "disabled";
+  element("peopleForm").hidden = !model || open;
+  element("roleCards").hidden = !model || open;
+  if (!model) return put("peopleNote", careVerdict("off", failed ? t("권한을 불러오지 못했습니다") : t("확인하는 중"), failed || t("잠시만 기다리세요.")));
+  put("peopleNote", open ? careVerdict("off", t("로그인 없이 쓰고 있습니다"), t("이 주소에 닿는 사람은 누구나 모든 화면을 봅니다. 사람마다 권한을 나누려면 로그인을 켜서 다시 설치하세요.")) : "");
+  element("personRole").innerHTML ||= roleOptions("viewer");
+  if (can("access.manage") && !open) loadAccounts();
+  return fillForm(careForms.peopleForm);
+}
+
+// Names to choose from. A large directory does not list them, and then they are typed.
+async function loadAccounts() {
+  if (careData.accounts) return;
+  careData.accounts = { users: [], groups: [] };
+  careData.accounts = await apiGet("/api/accounts", 15000).catch(() => careData.accounts);
+  offerNames();
+}
+
+function offerNames() {
+  const kind = element("personKind").value;
+  element("personName").placeholder = kind === "group" ? t("서버의 그룹 이름") : t("서버의 계정 이름");
+  element("personNames").innerHTML = (careData.accounts?.[`${kind}s`] || []).map(({ name, full_name: fullName }) => `<option value="${escapeHtml(name)}">${escapeHtml(fullName || "")}</option>`).join("");
+}
+
+addField("personName", "personAdd", addPerson);
+element("personKind").addEventListener("change", offerNames);
+element("peopleList").addEventListener("change", ({ target }) => {
+  people[target.closest("[data-person]").dataset.person].role = target.value;
+  showChange(careForms.peopleForm);
+});
+element("peopleList").addEventListener("click", ({ target }) => {
+  if (!("remove" in target.dataset)) return;
+  people.splice(Number(target.closest("[data-person]").dataset.person), 1);
+  drawPeople();
+  showChange(careForms.peopleForm);
+});
+element("roleTable").addEventListener("change", ({ target }) => {
+  const { ability, role } = target.dataset;
+  abilities[ability] = target.checked ? [...abilities[ability], role].sort() : abilities[ability].filter((name) => name !== role);
+  drawRoleCards();
+  showChange(careForms.peopleForm);
+});
+
+careForm("peopleForm", "people", {
+  data: () => (careData.access?.access_model ? careData.access : undefined), fill: fillPeople, read: readPeople,
+  send: async (payload) => {
+    careData.access = await apiPost("/api/access-model", payload);
+    showApp(await apiGet("/api/auth/me")); // The change may be about whoever made it.
+    refreshData();
+  }
+});
+
+// --- name and place ---------------------------------------------------------------------------
+
+careForm("placeForm", "place", {
+  data: () => careData.admin?.site,
+  fill: ({ name, facility }) => {
+    element("placeName").value = name;
+    element("placeRoom").value = facility;
+  },
+  read: () => ({ name: element("placeName").value.trim(), facility: element("placeRoom").value.trim() }),
+  send: async (payload) => {
+    careData.admin.site = (await apiPost("/api/site", payload)).site;
+    refreshData();
+  }
+});
+
+element("arrangeRacks").addEventListener("click", async () => {
+  openView("hardware");
+  await loadRacks();
+  startRackEdit();
+});
+
+// --- jobs: rules, requests and templates (not where D-aquila only watches) --------------------
+
+const APPROVAL_LABELS = { pending: t("대기"), approved: t("승인됨"), rejected: t("반려됨"), submitted: t("제출됨") };
+
+function approvalRow(item) {
+  const request = item.parameters || {};
+  const size = request.partition && `${askedFor(request)}${request.nodes > 1 ? t` · 노드 ${request.nodes}` : ""}${request.array ? t` · 배열 ${request.array}` : ""}`;
+  return `
+    <div class="ops-row ${escapeHtml(item.status)}">
+      <div>
+        <strong>${escapeHtml(request.name || ownName(item.template_name) || item.template_id)}</strong>
+        <small>${escapeHtml(item.requester || "-")} · ${escapeHtml(APPROVAL_LABELS[item.status] || item.status)} · ${escapeHtml(formatDateShort(item.created_at))}${item.job_id ? t` · 작업 ${escapeHtml(item.job_id)}` : ""}</small>
+        ${size ? `<details class="approval-request"><summary>${escapeHtml(size)}</summary><pre>${escapeHtml(request.script || "")}</pre></details>` : ""}
+      </div>
+      ${item.status === "pending" && can("approvals.decide") ? `
+        <span class="row-actions">
+          <button class="ghost-action" type="button" data-approval="${escapeHtml(item.id)}" data-action="reject">${t("반려")}</button>
+          <button class="primary-action" type="button" data-approval="${escapeHtml(item.id)}" data-action="approve">${t("승인")}</button>
+        </span>` : ""}
+    </div>`;
+}
+
+// Slurm writes "1-02:30:00", "02:30:00", "30:00" or just minutes.
+function minutesOf(time) {
+  const [, days, rest] = /^(?:(\d+)-)?([\d:]+)$/.exec(time) || [];
+  if (!rest) return 60;
+  const parts = rest.split(":").map(Number);
+  const [hours = 0, minutes = 0, seconds = 0] = days || parts.length === 3 ? parts : [0, ...parts];
+  return Number(days || 0) * 1440 + hours * 60 + minutes + Math.ceil(seconds / 60);
+}
+
+function gigabytesOf(memory) {
+  const [, size = 4, unit = "G"] = /^([\d.]+)([KMGT]?)/i.exec(memory) || [];
+  return Math.round(size * { K: 1 / 1048576, "": 1 / 1024, M: 1 / 1024, G: 1, T: 1024 }[unit.toUpperCase()] * 100) / 100;
+}
+
+// What a job asks for: "gpu · CPU 8 · GPU 1 · 32 GB · 2시간".
+function askedFor(job) {
+  const minutes = minutesOf(job.time);
+  const time = [Math.floor(minutes / 60) ? t`${Math.floor(minutes / 60)}시간` : "", minutes % 60 ? t`${minutes % 60}분` : ""].filter(Boolean).join(" ");
+  return [job.partition, `CPU ${job.cpu}`, job.gpu ? `GPU ${job.gpu}` : "", `${gigabytesOf(job.memory)} GB`, time].filter(Boolean).join(" · ");
+}
+
+function templateRow(item) {
+  const [name, minutes] = [ownName(item.name), minutesOf(item.time)];
+  const facts = [askedFor(item), item.requires_approval ? t("승인 필요") : ""];
+  const rules = careData.policy?.policy;
+  const refused = rules && ((rules.allowed_partitions.length && !rules.allowed_partitions.includes(item.partition))
+    || item.cpu > rules.max_cpu || item.gpu > rules.max_gpu || gigabytesOf(item.memory) > rules.max_memory_gb || minutes > rules.max_time_hours * 60);
+  return `
+    <div class="ops-row">
+      <div><strong>${escapeHtml(name)}</strong><small>${escapeHtml(facts.filter(Boolean).join(" · "))}</small>${refused ? `<small class="refused">${t("작업 규칙에 맞지 않아 제출할 수 없습니다.")}</small>` : ""}</div>
+      ${can("templates.manage") ? `
+        <span class="row-actions">
+          <button class="ghost-action" type="button" data-template="${escapeHtml(item.id)}" data-action="edit">${t("고치기")}</button>
+          <button class="ghost-action" type="button" data-template="${escapeHtml(item.id)}" data-action="delete" aria-label="${escapeHtml(t`${name} 지우기`)}">${t("지우기")}</button>
+        </span>` : ""}
+    </div>`;
+}
+
+const partitionNames = () => [...new Set((careData.partitions?.partitions || []).map((item) => item.partition))];
+
+function fillPolicy(policy) {
+  const names = [...new Set([...partitionNames(), ...policy.allowed_partitions])];
+  element("policyPartitions").innerHTML = names.map((name) => `<label><input type="checkbox" value="${escapeHtml(name)}" ${policy.allowed_partitions.includes(name) ? "checked" : ""} /><span>${escapeHtml(name)}</span></label>`).join("");
+  element("policyEnabled").checked = policy.enabled;
+  element("policyCustomScript").checked = policy.allow_custom_script;
+  element("policyAutoSubmit").checked = policy.auto_submit_approved;
+  element("policyMaxCpu").value = policy.max_cpu;
+  element("policyMaxGpu").value = policy.max_gpu;
+  element("policyMaxMemory").value = policy.max_memory_gb;
+  element("policyMaxTime").value = policy.max_time_hours;
+}
+
+function readPolicy() {
+  const number = (id) => (element(id).value === "" ? null : Number(element(id).value));
+  return {
+    enabled: element("policyEnabled").checked, allowed_partitions: [...document.querySelectorAll("#policyPartitions input:checked")].map((box) => box.value),
+    max_cpu: number("policyMaxCpu"), max_gpu: number("policyMaxGpu"), max_memory_gb: number("policyMaxMemory"), max_time_hours: number("policyMaxTime"),
+    allow_custom_script: element("policyCustomScript").checked, auto_submit_approved: element("policyAutoSubmit").checked
+  };
+}
+
+function drawJobSettings() {
+  // Whatever waits, and the last few that somebody decided.
+  const waiting = latestApprovals.filter((item) => item.status === "pending");
+  const decided = latestApprovals.filter((item) => item.status !== "pending").slice(0, 5);
+  put("approvalList", `${waiting.length ? "" : `<p class="care-hint">${t("승인을 기다리는 요청이 없습니다.")}</p>`}${[...waiting, ...decided].map(approvalRow).join("")}`);
+  put("templateList", (careData.templates?.templates || []).map(templateRow).join("") || `<p class="care-hint">${t("아직 없습니다.")}</p>`);
+  fillForm(careForms.policyForm);
+}
+
+careForm("policyForm", "jobs", {
+  // The names of the partitions come from Slurm. Without them there would be nothing to choose.
+  data: () => (careData.policy?.policy && careData.partitions ? { policy: careData.policy.policy, partitions: partitionNames() } : undefined),
+  fill: ({ policy }) => fillPolicy(policy), read: readPolicy,
+  send: async (payload) => {
+    if (!element("policyForm").reportValidity()) throw new Error(t("빈 칸이 있거나 숫자가 맞지 않습니다."));
+    careData.policy = await apiPost("/api/job-policy", payload);
+    refreshData();
+  }
+});
+
+element("approvalList").addEventListener("click", async ({ target }) => {
+  if (!target.dataset.approval) return;
+  target.disabled = true;
+  try {
+    await apiPost(`/api/approvals/${encodeURIComponent(target.dataset.approval)}/decision`, { action: target.dataset.action, comment: "" });
+  } catch (error) {
+    alert(t`승인 처리 실패: ${error.message}`);
+  }
+  target.disabled = false;
+  await refreshData();
+});
+
+function openTemplate(item) {
+  const fields = element("templateForm").elements;
+  const minutes = minutesOf(item?.time || "01:00:00");
+  setText("#templateTitle", item ? t("템플릿 고치기") : t("새 템플릿"));
+  setText("#templateError", "");
+  const names = partitionNames();
+  fields.partition.innerHTML = [...new Set([...names, ...(item ? [item.partition] : [])])].map((name) => `<option>${escapeHtml(name)}</option>`).join("");
+  const values = {
+    name: item ? ownName(item.name) : "", partition: item?.partition || names[0] || "", cpu: item?.cpu ?? 4, gpu: item?.gpu ?? 0, memory: gigabytesOf(item?.memory || "16G"),
+    hours: Math.floor(minutes / 60), minutes: minutes % 60, script: item?.script || "#!/bin/bash\n"
+  };
+  Object.entries(values).forEach(([name, value]) => { fields[name].value = value; });
+  fields.requires_approval.checked = item?.requires_approval ?? false;
+  element("templateForm").dataset.template = item?.id || "";
+  element("templateDialog").showModal();
+}
+
+element("templateNew").addEventListener("click", () => openTemplate(null));
+document.querySelectorAll("[data-close-template]").forEach((button) => button.addEventListener("click", () => element("templateDialog").close()));
+
+element("templateList").addEventListener("click", async ({ target }) => {
+  const item = careData.templates?.templates.find((template) => template.id === target.dataset.template);
+  if (!item) return;
+  if (target.dataset.action === "edit") return openTemplate(item);
+  if (!window.confirm(t`템플릿 ${ownName(item.name)}을(를) 지울까요?`)) return;
+  try {
+    careData.templates = await apiPost(`/api/job-templates/${encodeURIComponent(item.id)}/delete`, {});
+    drawCare();
+  } catch (error) {
+    alert(t`템플릿을 지우지 못했습니다: ${error.message}`);
+  }
+});
+
+element("templateForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const fields = event.target.elements;
+  const id = event.target.dataset.template;
+  const before = careData.templates?.templates.find((template) => template.id === id);
+  const memory = Number(fields.memory.value);
+  const name = fields.name.value.trim();
+  if (!Number(fields.hours.value) && !Number(fields.minutes.value)) return setText("#templateError", t("제한 시간을 1분 이상으로 적으세요."));
+  try {
+    careData.templates = await apiPost("/api/job-templates", {
+      // The names that D-aquila gave are shown in the language of the reader, and stay what they are.
+      id, name: before && name === ownName(before.name) ? before.name : name, partition: fields.partition.value, cpu: Number(fields.cpu.value), gpu: Number(fields.gpu.value),
+      memory: Number.isInteger(memory) ? `${memory}G` : `${Math.round(memory * 1024)}M`,
+      time: [fields.hours, fields.minutes].map((field) => field.value.padStart(2, "0")).concat("00").join(":"),
+      script: fields.script.value, requires_approval: fields.requires_approval.checked
+    });
+    element("templateDialog").close();
+    drawCare();
+  } catch (error) {
+    setText("#templateError", error.message);
+  }
+  return undefined;
+});
+
+// --- the list on the left, and loading --------------------------------------------------------
+
+function careStates() {
+  const { admin, alarms, access, links, policy } = careData;
+  const states = {};
+  if (admin?.checks) {
+    const [wrong, missing, unknown] = ["warn", "todo", "unknown"].map(checksIn);
+    const different = new Set(admin.versions.flatMap(othersOf).flatMap((found) => found.servers)).size;
+    const dated = [...admin.warranty.servers, ...admin.warranty.others].filter((row) => row.days !== null);
+    const ending = dated.filter((row) => row.days <= admin.warranty.soon).length;
+    states.checks = wrong ? ["warn", t`확인할 것 ${wrong}가지`] : missing ? ["todo", t`설정할 것 ${missing}가지`] : unknown ? ["off", t("확인할 수 없음")] : ["ok", t("모두 정상")];
+    states.versions = !admin.versions.length ? ["off", t("정보 없음")] : different ? ["warn", t`다른 서버 ${different}대`] : ["ok", t("모두 같음")];
+    states.warranty = ending ? ["warn", t`확인할 장비 ${ending}대`] : dated.length ? ["ok", t`${dated.length}대 적음`] : ["todo", t("날짜 없음")];
+    states.place = admin.site.name ? ["ok", admin.site.name] : ["todo", t("이름 없음")];
+  }
+  if (links?.auth) {
+    const wrong = allLinks().filter((link) => ["warn", "bad"].includes(link.tone));
+    states.links = wrong.length ? [wrong.some((link) => link.tone === "bad") ? "bad" : "warn", t`${wrong[0].title} 확인`] : ["ok", t("모두 연결됨")];
+  }
+  if (alarms?.in_use) states.alarms = !alarms.in_use.length ? ["todo", t("꺼져 있음")] : brokenAlarms(alarms).length ? ["bad", t("보내지 못함")] : ["ok", t`켜짐: ${alarms.in_use.map((name) => CHANNEL_NAMES[name]).join(", ")}`];
+  if (access?.access_model) {
+    const { access_model: model } = access;
+    const users = new Set([...model.installed_admins.users, ...Object.keys(ROLES).flatMap((role) => model[`${role}_users`])]).size;
+    const groups = new Set([...model.installed_admins.groups, ...Object.keys(ROLES).flatMap((role) => model[`${role}_groups`])]).size;
+    states.people = links?.auth?.mode === "disabled" ? ["off", t("로그인 없음")] : ["ok", t`${users}명, 그룹 ${groups}개`];
+  }
+  if (policy?.policy) {
+    const waiting = latestApprovals.filter((item) => item.status === "pending").length;
+    states.jobs = waiting ? ["warn", t`승인 요청 ${waiting}개`] : policy.policy.enabled ? ["ok", t("제출할 수 있음")] : ["off", t("제출 꺼짐")];
+  }
+  return states;
+}
+
+const CARE_PAGES = {
+  checks: drawChecks, versions: drawVersions, warranty: () => fillForm(careForms.warrantyForm), links: drawLinks, alarms: drawAlarms,
+  people: drawPeoplePage, place: () => fillForm(careForms.placeForm), jobs: drawJobSettings
+};
+
+function drawCare() {
+  const states = careStates();
+  document.querySelectorAll("[data-care]").forEach((item) => {
+    const [tone, text] = states[item.dataset.care] || ["off", t("확인하는 중")];
+    item.dataset.tone = tone;
+    item.querySelector("small").textContent = text;
+  });
+  CARE_PAGES[carePage]();
+}
+
+function turnCarePage(page) {
+  carePage = page;
+  document.querySelectorAll("[data-care]").forEach((item) => {
+    if (item.dataset.care === page) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  });
+  document.querySelectorAll("[data-care-page]").forEach((panel) => { panel.hidden = panel.dataset.carePage !== page; });
+  drawCare();
+}
+
+// On a phone there is room for the list or for one part.
+function openCare(page) {
+  turnCarePage(page);
+  element("care").classList.add("open");
+  showCareTop();
+}
+
+function showCareTop() {
+  const { top } = element("care").getBoundingClientRect();
+  if (top < 0) window.scrollBy(0, top - 90);
+}
+
+function showCareList() {
+  element("care").classList.remove("open");
+  turnCarePage(carePage);
+  loadCare();
+}
+
+// Another person signs in: nothing of the one before stays.
+function resetCare() {
+  careTurn += 1;
+  Object.keys(careData).forEach((name) => { delete careData[name]; });
+  Object.values(careForms).forEach((entry) => {
+    entry.form.reset();
+    Object.assign(entry, { source: "", saved: null });
+    showChange(entry);
+  });
+  ["warrantyServers", "warrantyOthers", "watchedLists", "alarmPeople", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions"].forEach((id) => { element(id).innerHTML = ""; });
+  carePage = "checks";
+}
+
+async function loadCare(again = false) {
+  if (!can("ops.view")) return;
+  const turn = ++careTurn;
+  const [linux, jobsHere] = [!onWindows(), !onWindows() && !onlyWatches()];
+  const ask = async (name, path, there = true) => {
+    if (!there) return;
+    const answer = await apiGet(path, 30000).catch((error) => ({ failed: error.message }));
+    // One answer that got lost is no reason to take away what is on the screen.
+    if (turn !== careTurn || (answer.failed && careData[name])) return;
+    careData[name] = answer;
+    drawCare();
+  };
+  await Promise.all([
+    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux),
+    ask("watched", "/api/prometheus/config", linux && installed.collects), ask("policy", "/api/job-policy", jobsHere), ask("partitions", "/api/partitions", jobsHere), ask("templates", "/api/job-templates", jobsHere)
+  ]);
+}
+
+element("care").addEventListener("click", ({ target }) => {
+  const page = target.closest("[data-care]")?.dataset.care;
+  if (page) openCare(page);
+  const [kind, place] = target.closest("[data-go]")?.dataset.go.split(":") || [];
+  if (kind === "care") openCare(place);
+  if (kind === "view") openView(place);
+});
+element("careBack").addEventListener("click", () => {
+  element("care").classList.remove("open");
+  showCareTop();
+});

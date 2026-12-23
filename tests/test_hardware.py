@@ -194,8 +194,6 @@ class Looking(unittest.TestCase):
         moved = [{"name": "a", "rack": "auto-1", "start_u": 9, "units": 2, "pinned": True}]
         self.assertEqual(self.ask("admin", "/api/hardware/layout", json={"version": shown["version"], "servers": moved}).status_code, 200)
         self.assertEqual(standing(self.ask("user").json()["servers"]), {"a": ("auto-1", 9)})
-        self.assertEqual(self.ask("admin", "/api/facility-layout", json={"rooms": [], "racks": [{"id": "x", "name": "X", "units": 20}], "devices": []}).status_code, 200)
-        self.assertEqual([rack["name"] for rack in self.ask("user").json()["racks"]], ["X"])
 
     def test_an_old_answer_is_not_shown_again(self):
         self.ask("user")
@@ -292,21 +290,17 @@ class Saving(unittest.TestCase):
         self.assertIn("b", self.refused(422, labels={"a": "B"}))
         self.refused(422, labels={"a": "Same", "b": "same"})
 
-    def test_the_settings_form_neither_moves_servers_without_the_right_nor_loses_names(self):
-        self.config["facility_layout"].update(devices=[{"name": "b", "rack": "auto-1", "start_u": 9, "units": 2}], labels={"a": "First"})
-        with mock.patch.object(d_aquila, "require_permission"):
-            d_aquila.set_facility_layout(d_aquila.FacilityLayoutRequest(devices=[]), "operator")
-            self.assertEqual(len(self.config["facility_layout"]["devices"]), 1)
-            d_aquila.set_facility_layout(d_aquila.FacilityLayoutRequest(devices=[]), "root")
-        self.assertEqual(self.config["facility_layout"]["devices"], [])
-        self.assertEqual(self.config["facility_layout"]["labels"], {"a": "First"})
 
 
 class Finding(unittest.TestCase):
     def test_servers_are_put_together_from_every_source(self):
         answers = {
             "last_over_time(node_uname_info[1d])": [({"instance": f"10.0.0.{last}:9100", "nodename": name}, 1) for last, name in ((1, "gpu01.example.org"), (9, "store1"), (8, "store2"), (7, "sold"))],
-            "last_over_time(node_dmi_info[1d])": [({"instance": "10.0.0.1:9100", "system_vendor": "Dell Inc.", "product_name": "PowerEdge XE9680"}, 1)],
+            "last_over_time(node_dmi_info[1d])": [({"instance": "10.0.0.1:9100", "system_vendor": "Dell Inc.", "product_name": "PowerEdge XE9680", "product_serial": "ABC1234"}, 1)],
+            "node_uname_info": [({"instance": "10.0.0.1:9100", "release": "5.14.0"}, 1)],
+            "node_dmi_info": [({"instance": "10.0.0.1:9100", "bios_version": "2.4.4"}, 1), ({"instance": "10.0.0.8:9100", "bios_version": "Default string"}, 1)],
+            "ipmi_bmc_info": [({"instance": "gpu01-bmc", "firmware_revision": "7.10"}, 1)],
+            "group by (instance, Hostname, DCGM_FI_DRIVER_VERSION) (DCGM_FI_DEV_GPU_TEMP)": [({"instance": "10.0.0.1:9400", "Hostname": "3f2a", "DCGM_FI_DRIVER_VERSION": "550.90"}, 1)],
             "group by (instance, device) (last_over_time(node_disk_info[1d]))": [({"instance": "10.0.0.1:9100", "device": device}, 1) for device in ("nvme0n1", "nvme1n1", "dm-0")],
             "max by (instance) (up)": [({"instance": "10.0.0.1:9100"}, 1), ({"instance": "10.0.0.9:9100"}, 0), ({"instance": "10.0.0.8:9100"}, 1), ({"instance": "10.0.0.8:9400"}, 0)],
             "max by (instance, Hostname, gpu, modelName) (DCGM_FI_DEV_GPU_UTIL)": [({"instance": "10.0.0.1:9400", "Hostname": "3f2a", "gpu": str(index), "modelName": "NVIDIA H100"}, 50 + index) for index in (0, 1, 10)],
@@ -317,7 +311,7 @@ class Finding(unittest.TestCase):
         def answer(_path, params=None):
             return {"result": [{"metric": labels, "value": [0, str(value)]} for labels, value in answers.get(params["query"], [])]}
 
-        slurm = {"nodes": [{"name": "gpu01", "hostname": "gpu01", "addr": "gpu01", "state": "MIXED", "gres": "gpu:h100:8(S:0-1)", "gpu_total": 8, "gpu_alloc": 3, "cpu_total": 96}]}
+        slurm = {"nodes": [{"name": "gpu01", "hostname": "gpu01", "addr": "gpu01", "state": "MIXED", "gres": "gpu:h100:8(S:0-1)", "gpu_total": 8, "gpu_alloc": 3, "cpu_total": 96, "version": "26.05.6"}]}
         with mock.patch.object(d_aquila, "prometheus", side_effect=answer), mock.patch.object(d_aquila, "nodes", return_value=slurm), mock.patch.object(
             d_aquila, "run_command", return_value=""
         ), mock.patch.object(d_aquila.socket, "gethostname", return_value="head"), mock.patch.object(d_aquila, "HARDWARE_FACTS", {"at": 0.0, "servers": {}, "switches": {}}):
@@ -327,6 +321,8 @@ class Finding(unittest.TestCase):
         self.assertEqual((gpu01["model"], gpu01["units"], gpu01["units_from"], gpu01["disks"], gpu01["condition"]), ("PowerEdge XE9680", 6, "model", 2, "busy"))
         self.assertEqual([gpu["index"] for gpu in gpu01["gpus"]], ["0", "1", "10"])
         self.assertEqual((gpu01["watts"], gpu01["watts_from"], gpu01["gpu_model"]), (4200, "server", "NVIDIA H100"))
+        self.assertEqual((gpu01["serial"], gpu01["versions"]), ("ABC1234", {"kernel": "5.14.0", "bios": "2.4.4", "bmc": "7.10", "nvidia_driver": "550.90", "slurm": "26.05.6"}))
+        self.assertEqual(found["store2"]["versions"], {})
         self.assertEqual((found["store1"]["kind"], found["store1"]["condition"]), ("watched", "down"))
         self.assertEqual(found["store2"]["condition"], "watched")
         self.assertEqual(found["head"]["kind"], "self")

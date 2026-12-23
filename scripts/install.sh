@@ -228,8 +228,8 @@ check_admin() {
     [[ "$have" != *" $name "* ]] || return 0
   done
   D_AQUILA_ADMIN_USERS="$SUDO_USER"
-  note "$SUDO_USER is in no group of administrators, but installs D-aquila and may therefore sign in. Name the others on the settings screen, or like this:" \
-    "$SUDO_USER 계정은 관리자 그룹에 없지만, 설치하는 사람이므로 들어올 수 있게 했습니다. 다른 관리자는 설정 화면에서 추가하거나 다음처럼 적으세요." \
+  note "$SUDO_USER is in no group of administrators, but installs D-aquila and may therefore sign in. Name the others in Settings, People and roles, or like this:" \
+    "$SUDO_USER 계정은 관리자 그룹에 없지만, 설치하는 사람이므로 들어올 수 있게 했습니다. 다른 관리자는 관리/설정의 '사람과 권한'에서 추가하거나 다음처럼 적으세요." \
     "sudo D_AQUILA_ADMIN_USERS=$SUDO_USER,<name> bash scripts/install.sh"
 }
 
@@ -725,8 +725,8 @@ check_answers() {
     sleep 2
   done
   if [[ "$answer" != *"\"prometheus_url\":\"$PROMETHEUS_URL\""* ]]; then
-    note "another address of Prometheus was saved on the settings screen, and D-aquila uses that one. If the graphs stay empty, change it there to $PROMETHEUS_URL" \
-      "설정 화면에 저장된 다른 Prometheus 주소를 쓰고 있습니다. 그래프가 비어 있으면 설정 화면에서 $PROMETHEUS_URL 로 바꾸세요."
+    note "another address of Prometheus was saved in Settings, Connections, and D-aquila uses that one. If the graphs stay empty, change it there to $PROMETHEUS_URL" \
+      "관리/설정의 '연결'에 저장된 다른 Prometheus 주소를 쓰고 있습니다. 그래프가 비어 있으면 거기에서 $PROMETHEUS_URL 로 바꾸세요."
   fi
 
   command -v sinfo >/dev/null 2>&1 || [ -f /etc/slurm/slurm.conf ] || [ -f /etc/slurm-llnl/slurm.conf ] || return 0
@@ -760,8 +760,8 @@ roles = (model.get("permissions") or {}).get("jobs.submit", ["user"])
 sys.exit(0 if "user" in roles else 3)
 ' >/dev/null 2>&1 || code=$?
   if [ "$code" -eq 3 ]; then
-    note "ordinary users cannot submit jobs, because the saved permissions do not allow it. To allow it, add \"user\" to jobs.submit in the permission table of the settings screen." \
-      "저장된 권한 때문에 일반 사용자는 작업을 제출할 수 없습니다. 허용하려면 설정 화면의 권한 표에서 jobs.submit에 \"user\"를 추가하세요."
+    note "ordinary users cannot submit jobs, because the saved permissions do not allow it. To allow it, open Settings, People and roles, 'Change what each role may do', and tick 'Submit jobs' for other accounts." \
+      "저장된 권한 때문에 일반 사용자는 작업을 제출할 수 없습니다. 허용하려면 관리/설정의 '사람과 권한'에서 '역할마다 할 수 있는 일 바꾸기'를 열고 '그 밖의 계정'의 '작업 제출하기'를 켜세요."
   fi
 }
 

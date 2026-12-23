@@ -106,7 +106,7 @@ class MailTests(WithMailServer):
         return str(caught.exception)
 
     def test_reasons_are_told(self):
-        self.assertIn("TLS를 지원하지 않습니다", self.reason(smtp_tls=True))
+        self.assertIn("암호화(TLS)를 지원하지 않습니다", self.reason(smtp_tls=True))
         self.assertIn("찾을 수 없습니다", self.reason(smtp_host="no-such-host.invalid"))
         self.assertIn("보내는 주소가 올바르지 않습니다", self.reason(smtp_from="nobody"))
         self.assertIn("메일 주소가 올바르지 않습니다", self.reason(to=["a@example.com\nBcc: b@example.com"]))
@@ -371,6 +371,29 @@ class SettingsTests(WithMailServer):
         self.assertEqual(d_aquila.RUNTIME_CONFIG["alert_channels"]["smtp_password"], "kept")
         d_aquila.set_alert_channels(self.form(smtp_username=""), "t")
         self.assertEqual(d_aquila.RUNTIME_CONFIG["alert_channels"]["smtp_password"], "")
+
+    def test_the_password_does_not_go_to_another_server(self):
+        d_aquila.set_alert_channels(self.form(smtp_username="me", smtp_host="mail.example.com"), "t")
+        self.assertEqual(d_aquila.RUNTIME_CONFIG["alert_channels"]["smtp_password"], "")
+
+    def test_what_went_wrong_with_the_old_settings_is_forgotten(self):
+        d_aquila.set_alert_channels(self.form(smtp_tls=True), "t")
+        with mock.patch.object(d_aquila.WATCHER, "retry", alerts.Retry()):
+            def went():
+                return {name: last["ok"] for name, last in d_aquila.WATCHER.status()["last"].items()}
+
+            # A test of something that is not saved says nothing about what is in use.
+            d_aquila.test_alert_channels(self.form(), "t")
+            self.assertEqual(went(), {})
+            d_aquila.test_alert_channels(self.form(smtp_tls=True), "t")
+            self.assertEqual(went(), {"mail": False})
+            # Another choice of kinds does not repair a mail server.
+            d_aquila.set_alert_channels(self.form(smtp_tls=True, enabled_events=["node.down"]), "t")
+            self.assertEqual(went(), {"mail": False})
+            d_aquila.set_alert_channels(self.form(), "t")
+            self.assertEqual(went(), {})
+            d_aquila.test_alert_channels(self.form(), "t")
+            self.assertEqual(went(), {"mail": True})
 
     def test_a_test_tells_the_truth(self):
         self.assertEqual(d_aquila.test_alert_channels(self.form(), "t")["results"][0]["ok"], True)

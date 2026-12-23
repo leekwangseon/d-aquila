@@ -19,6 +19,9 @@ SCRIPTS = sorted(name for name in d_aquila.PAGE_FILES if name.endswith(".js") an
 STORED = {"랙 {}"}
 # These have no Korean of their own, but join a Korean text to something else.
 JOINED = {"{} (Slurm: {})"}
+# Google calls it that on its own page.
+NAMES_ELSEWHERE = {"앱 비밀번호"}
+NAME_IN_SENTENCE = re.compile(r"'([^'{}]*[가-힣][^'{}]*)'")
 
 
 class Script:
@@ -170,6 +173,19 @@ class DictionaryTests(unittest.TestCase):
                     self.assertNotRegex(sentence, r'["<>`\\]')
                     self.assertEqual(re.findall(r"\$\w+", sentence), re.findall(r"\$\w+", korean))
 
+    def test_a_sentence_calls_things_what_the_screen_calls_them(self):
+        """Many sentences say where to switch something. Whoever reads them has to find it there, in both languages."""
+        page = english()["page"]
+        for korean, spoken in (item for part in english().values() for item in part.items()):
+            for name in set(NAME_IN_SENTENCE.findall(korean)) - NAMES_ELSEWHERE:
+                with self.subTest(sentence=korean, name=name):
+                    names = [text for key, text in page.items() if key.split("|")[0] == name]
+                    self.assertTrue(any(text.lower() in spoken.lower() for text in names), names)
+        told = [line for line in (ROOT / "scripts/install.sh").read_text(encoding="utf-8").splitlines() if "관리/설정" in line]
+        self.assertTrue(told)
+        for name in (name for line in told for name in NAME_IN_SENTENCE.findall(line)):
+            self.assertIn(name, page)
+
 
 class SayTests(unittest.TestCase):
     def test_korean_readers_get_the_text_as_it_is(self):
@@ -206,12 +222,6 @@ class SayTests(unittest.TestCase):
         self.assertEqual(language.own_name("학습 3일", "en"), "학습 3일")
         self.assertEqual(language.own_name("CPU 기본 작업", "ko"), "CPU 기본 작업")
         self.assertEqual(language.say("매월 1일 (작업 12)", "en"), "매월 1일 (job 12)")
-
-    def test_names_that_were_saved_in_english_follow_the_language_too(self):
-        saved = {"power_profiles": [{"name": "Balanced", "cap_watts": 0}, {"name": "우리 랩", "cap_watts": 900}], "warranty_inventory": []}
-        profiles = d_aquila.complete_admin_lifecycle(saved)["power_profiles"]
-        self.assertEqual(profiles, [{"name": "균형", "cap_watts": 0}, {"name": "우리 랩", "cap_watts": 900}])
-        self.assertTrue(set(d_aquila.FORMER_NAMES.values()) <= set(english()["server"]))
 
     def test_it_is_english_until_the_reader_chooses_korean(self):
         self.assertEqual(language.of_reader({"d_aquila_language": "ko"}), "ko")

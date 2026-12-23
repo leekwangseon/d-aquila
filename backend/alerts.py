@@ -249,8 +249,11 @@ class Retry:
         if not count:
             log.warning("Could not send a message (%s): %s", name, error)
 
-    def forget_waits(self) -> None:
+    def start_over(self, changed: list[str]) -> None:
+        """New settings are tried at once, and what went wrong with the old ones says nothing about them."""
         self._waits.clear()
+        for name in changed:
+            self.last.pop(name, None)
 
 
 # ---------------------------------------------------------------------------
@@ -362,7 +365,7 @@ class Writer:
         return f"{say('해결')}: {say(_several(items))}", "\n".join(lines)
 
     def footer(self) -> str:
-        return "\n" + self.say(f"{self.place}의 D-aquila가 보냈습니다. 설정 화면의 장애 알림에서 받을 내용을 바꿀 수 있습니다.")
+        return "\n" + self.say(f"{self.place}의 D-aquila가 보냈습니다. 받을 내용은 관리/설정의 장애 알림에서 바꿉니다.")
 
     def jobs(self, items: list[dict[str, Any]]) -> tuple[str, str]:
         say = self.say
@@ -623,8 +626,8 @@ class Watcher:
             if self._send(address, now, lambda: messages.send_mail(settings, [address], f"[D-aquila] {subject}", text)):
                 self.jobs.told(items)
         # Nobody needs to see who gets mail about jobs.
-        for address in [name for name in self.retry.last if name not in messages.CHANNELS]:
-            del self.retry.last[address]
+        for address in [name for name in list(self.retry.last) if name not in messages.CHANNELS]:
+            self.retry.last.pop(address, None)
 
     def status(self) -> dict[str, Any]:
         return {"problems": self.problems.open_problems(), "last": dict(self.retry.last), "watched_jobs": len(self.jobs.items)}

@@ -22,7 +22,7 @@ MOST_RACKS = 500
 LONGEST_LABEL = 40
 DMI_FOLDER = Path("/sys/class/dmi/id")
 # Makers of mainboards leave such texts where the name of the server should be.
-EMPTY_NAMES = re.compile(r"^(to be filled.*|default string|system (product name|manufacturer|version)|not (specified|applicable|available)|none|n/?a|unknown|empty|o\.?e\.?m\.?|x+|0+|\.+|-+)?$", re.I)
+EMPTY_NAMES = re.compile(r"^(to be filled.*|default string|system (product name|manufacturer|version|serial number)|0?123456789|not (specified|applicable|available)|none|n/?a|unknown|empty|o\.?e\.?m\.?|x+|0+|\.+|-+)?$", re.I)
 VIRTUAL = re.compile(r"\b(kvm|qemu|vmware|virtualbox|virtual machine|virtual platform|hvm domu|openstack|google compute engine|bochs|xen|standard pc|amazon ec2|parallels)\b", re.I)
 
 # (part of "maker model", height). The first match counts.
@@ -144,6 +144,13 @@ def own_model(folder: Path = DMI_FOLDER) -> dict[str, str]:
             return ""
 
     return {"vendor": read("sys_vendor") or read("board_vendor"), "model": read("product_name") or read("board_name")}
+
+
+def own_serial(folder: Path = DMI_FOLDER) -> str:
+    try:
+        return clean((folder / "product_serial").read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return ""
 
 
 def own_disks(folder: Path = Path("/sys/block")) -> int | None:
