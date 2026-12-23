@@ -1,0 +1,76 @@
+// The language of the screen. D-aquila is written in Korean, and english.js holds the English for all of it.
+// A text there can have values: {0} is the first one, and {0:job|jobs} the word that goes with it as a number.
+
+const LANGUAGE = /(?:^|;\s*)d_aquila_language=en(?:;|$)/.test(document.cookie) ? "en" : "ko";
+const LOCALE = LANGUAGE === "en" ? "en-US" : "ko-KR";
+const KOREAN = /[가-힣]/;
+// What stands before one of these is a number: "{}일" are days, while a job can be called "매월 1일".
+const UNITS = /^(?:일|시간|분|개|건|대|장|GB|%|°C)/;
+
+function fillIn(sentence, values) {
+  return sentence.replace(/\{(\d)(?::([^|}]*)\|([^}]*))?\}/g, (_, index, one, many) => {
+    if (one === undefined) return values[index];
+    return String(values[index]) === "1" ? one : many;
+  });
+}
+
+// t("작업") or t`작업 ${count}개`. Where one Korean word needs two English ones, a hint tells them apart: t("제출", "time").
+function t(text, ...values) {
+  if (typeof text === "string") return (LANGUAGE === "en" && ENGLISH.page[values[0] ? `${text}|${values[0]}` : text]) || text;
+  const sentence = LANGUAGE === "en" && ENGLISH.page[text.join("{}")];
+  return sentence ? fillIn(sentence, values) : String.raw({ raw: text }, ...values);
+}
+
+// The server answers in Korean, so that one server can have readers of both languages. backend/language.py does the same for mails.
+const SERVER_SENTENCES = Object.keys(LANGUAGE === "en" ? ENGLISH.server : {})
+  .filter((key) => key.includes("{}"))
+  .sort((a, b) => b.replaceAll("{}", "").length - a.replaceAll("{}", "").length)
+  .map((key) => [patternOf(key), ENGLISH.server[key]]);
+
+function patternOf(key) {
+  const parts = key.split("{}").map((part, index) => (index ? (UNITS.test(part) ? "([0-9.,]+)" : "(.*?)") : "") + part.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
+  return new RegExp(`^${parts.join("")}$`, "s");
+}
+
+function fromServer(text) {
+  if (LANGUAGE !== "en" || !KOREAN.test(text ?? "")) return text;
+  if (ENGLISH.server[text]) return ENGLISH.server[text];
+  for (const [pattern, sentence] of SERVER_SENTENCES) {
+    const match = pattern.exec(text);
+    if (match) return fillIn(sentence, match.slice(1).map(fromServer));
+  }
+  const colon = text.indexOf(": ");
+  return colon < 0 ? text : `${fromServer(text.slice(0, colon))}: ${fromServer(text.slice(colon + 2))}`;
+}
+
+// A name that D-aquila gave by itself, such as the one of its first template. A name that someone typed stays as it is.
+function ownName(name) {
+  return (LANGUAGE === "en" && ENGLISH.server[name]) || name;
+}
+
+function translatePage() {
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const { data, parentElement } = walker.currentNode;
+    if (!KOREAN.test(data) || parentElement.lang === "ko") continue;
+    walker.currentNode.data = data.replace(/\S(?:.*\S)?/s, (text) => t(text.replace(/\s+/g, " "), parentElement.dataset.hint));
+  }
+  ["placeholder", "title", "aria-label"].forEach((name) => {
+    document.querySelectorAll(`[${name}]:not([lang="ko"])`).forEach((element) => element.setAttribute(name, t(element.getAttribute(name))));
+  });
+}
+
+function switchLanguage(language) {
+  document.cookie = `d_aquila_language=${language}; path=/; max-age=31536000; SameSite=Lax`;
+  window.location.reload();
+}
+
+document.documentElement.lang = LANGUAGE;
+if (LANGUAGE === "en") {
+  // The page is Korean until all of it is here. Nobody should see that flash by.
+  document.documentElement.classList.add("translating");
+  document.addEventListener("readystatechange", () => {
+    translatePage();
+    document.documentElement.classList.remove("translating");
+  }, { once: true });
+}

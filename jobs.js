@@ -2,47 +2,47 @@
 // Loaded before app.js. Nothing here uses app.js until the page is running.
 
 const JOB_STATES = {
-  running: "실행 중",
-  pending: "대기 중",
-  configuring: "노드 준비 중",
-  completing: "마무리 중",
-  suspended: "일시 정지",
-  completed: "완료",
-  failed: "실패",
-  cancelled: "취소됨",
-  timeout: "시간 초과",
-  out_of_memory: "메모리 부족",
-  node_fail: "노드 장애",
-  boot_fail: "노드 부팅 실패",
-  preempted: "다른 작업에 밀림",
-  deadline: "기한 초과",
-  requeued: "다시 대기",
-  unknown: "결과 기록 없음"
+  running: t("실행 중"),
+  pending: t("대기 중"),
+  configuring: t("노드 준비 중"),
+  completing: t("마무리 중"),
+  suspended: t("일시 정지"),
+  completed: t("완료"),
+  failed: t("실패"),
+  cancelled: t("취소됨"),
+  timeout: t("시간 초과"),
+  out_of_memory: t("메모리 부족"),
+  node_fail: t("노드 장애"),
+  boot_fail: t("노드 부팅 실패"),
+  preempted: t("다른 작업에 밀림"),
+  deadline: t("기한 초과"),
+  requeued: t("다시 대기"),
+  unknown: t("결과 기록 없음")
 };
 
 const FAILED_STATES = ["failed", "timeout", "out_of_memory", "node_fail", "boot_fail", "deadline"];
 const ACTIVE_STATES = ["running", "pending", "configuring", "completing", "suspended", "requeued"];
 
 const PENDING_REASONS = {
-  Priority: "우선순위가 높은 작업이 먼저 실행됩니다",
-  Resources: "빈 자원을 기다립니다",
-  Dependency: "선행 작업이 끝나기를 기다립니다",
-  DependencyNeverSatisfied: "선행 작업이 조건을 채우지 못해 실행되지 않습니다",
-  JobHeldUser: "보류 중입니다",
-  JobHeldAdmin: "관리자가 보류했습니다",
-  BeginTime: "예약한 시작 시각을 기다립니다",
-  PartitionTimeLimit: "제한 시간이 파티션 최대 시간을 넘어 실행되지 않습니다",
-  PartitionNodeLimit: "노드 수가 파티션 한도를 넘어 실행되지 않습니다",
-  PartitionDown: "파티션이 멈춰 있습니다",
-  PartitionInactive: "파티션이 멈춰 있습니다",
-  ReqNodeNotAvail: "필요한 노드를 지금 쓸 수 없습니다",
-  PartitionConfig: "요청한 자원이 파티션 구성과 맞지 않아 실행되지 않습니다",
-  BadConstraints: "조건에 맞는 노드가 없습니다",
-  JobArrayTaskLimit: "배열의 동시 실행 수 한도를 기다립니다",
-  Licenses: "라이선스를 기다립니다"
+  Priority: t("우선순위가 높은 작업이 먼저 실행됩니다"),
+  Resources: t("빈 자원을 기다립니다"),
+  Dependency: t("선행 작업이 끝나기를 기다립니다"),
+  DependencyNeverSatisfied: t("선행 작업이 조건을 채우지 못해 실행되지 않습니다"),
+  JobHeldUser: t("보류 중입니다"),
+  JobHeldAdmin: t("관리자가 보류했습니다"),
+  BeginTime: t("예약한 시작 시각을 기다립니다"),
+  PartitionTimeLimit: t("제한 시간이 파티션 최대 시간을 넘어 실행되지 않습니다"),
+  PartitionNodeLimit: t("노드 수가 파티션 한도를 넘어 실행되지 않습니다"),
+  PartitionDown: t("파티션이 멈춰 있습니다"),
+  PartitionInactive: t("파티션이 멈춰 있습니다"),
+  ReqNodeNotAvail: t("필요한 노드를 지금 쓸 수 없습니다"),
+  PartitionConfig: t("요청한 자원이 파티션 구성과 맞지 않아 실행되지 않습니다"),
+  BadConstraints: t("조건에 맞는 노드가 없습니다"),
+  JobArrayTaskLimit: t("배열의 동시 실행 수 한도를 기다립니다"),
+  Licenses: t("라이선스를 기다립니다")
 };
 
-const ACTION_LABELS = { cancel: "작업 취소", hold: "보류", release: "보류 해제", requeue: "처음부터 다시 실행" };
+const ACTION_LABELS = { cancel: t("작업 취소"), hold: t("보류"), release: t("보류 해제"), requeue: t("처음부터 다시 실행") };
 
 let jobTab = "mine";
 let myJobIds = new Set();
@@ -65,8 +65,8 @@ function pendingReason(reason) {
   const key = String(reason || "").split(/[,\s(]/)[0];
   if (!key) return "";
   if (PENDING_REASONS[key]) return PENDING_REASONS[key];
-  if (/^QOS/.test(key)) return `QOS 한도로 대기합니다 (${key})`;
-  if (/^(Assoc|MaxCpu|MaxGRES|MaxMem)/.test(key)) return `계정 한도로 대기합니다 (${key})`;
+  if (/^QOS/.test(key)) return t`QOS 한도로 대기합니다 (${key})`;
+  if (/^(Assoc|MaxCpu|MaxGRES|MaxMem)/.test(key)) return t`계정 한도로 대기합니다 (${key})`;
   return reason;
 }
 
@@ -75,7 +75,7 @@ function jobSize(job) {
   if (Number(job.gpus)) parts.push(`GPU ${job.gpus}`);
   parts.push(`CPU ${job.cpus || "-"}`);
   if (job.memory) parts.push(formatSlurmMemory(job.memory));
-  if (Number(job.nodes) > 1) parts.push(`노드 ${job.nodes}`);
+  if (Number(job.nodes) > 1) parts.push(t`노드 ${job.nodes}`);
   return parts.join(" · ");
 }
 
@@ -86,18 +86,24 @@ function formatSlurmMemory(value) {
   return megabytes >= 1024 ? `${Math.round((megabytes / 1024) * 10) / 10}GB` : `${Math.round(megabytes)}MB`;
 }
 
+function formatSpan(seconds) {
+  const total = Math.floor(Number(seconds) / 60);
+  const [days, hours, minutes] = [Math.floor(total / 1440), Math.floor(total / 60) % 24, total % 60];
+  return [days && t`${days}일`, hours && t`${hours}시간`, minutes && t`${minutes}분`].filter(Boolean).join(" ");
+}
+
 function formatDuration(value) {
   const match = String(value).match(/^(?:(\d+)-)?(\d+):(\d+):(\d+)$/);
   if (!match) return value;
   const [days, hours, minutes] = match.slice(1, 4).map((part) => Number(part || 0));
-  return [days && `${days}일`, hours && `${hours}시간`, minutes && `${minutes}분`].filter(Boolean).join(" ") || value;
+  return formatSpan(((days * 24 + hours) * 60 + minutes) * 60) || value;
 }
 
 function formatWhen(value) {
   const date = value ? new Date(value) : null;
   if (!date || Number.isNaN(date.getTime())) return "-";
   const sameYear = date.getFullYear() === new Date().getFullYear();
-  return date.toLocaleString("ko-KR", { year: sameYear ? undefined : "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  return date.toLocaleString(LOCALE, { year: sameYear ? undefined : "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
 // --- Lists ---------------------------------------------------------------
@@ -108,7 +114,7 @@ function matchesSearch(job, query) {
 }
 
 function jobNameCell(job) {
-  return `<td><button class="job-link" type="button" data-job-id="${escapeHtml(job.id)}"><strong>${escapeHtml(job.name || "(이름 없음)")}</strong><small>${escapeHtml(job.id)}</small></button></td>`;
+  return `<td><button class="job-link" type="button" data-job-id="${escapeHtml(job.id)}"><strong>${escapeHtml(job.name || t("(이름 없음)"))}</strong><small>${escapeHtml(job.id)}</small></button></td>`;
 }
 
 function jobWhereabouts(job) {
@@ -139,15 +145,15 @@ function renderMyJobs(query) {
   const mine = jobs.filter((job) => job.mine);
   const running = mine.filter((job) => job.status === "running").length;
   const pending = mine.filter((job) => job.status === "pending").length;
-  setText("#myJobSummary", mine.length ? `실행 중 ${running}개, 대기 중 ${pending}개` : "지금 실행 중이거나 대기 중인 작업이 없습니다.");
+  setText("#myJobSummary", mine.length ? t`실행 중 ${running}개, 대기 중 ${pending}개` : t("지금 실행 중이거나 대기 중인 작업이 없습니다."));
   const rows = mine.filter((job) => matchesSearch(job, query));
   const table = document.querySelector("#myJobTable");
   if (latestJobError) {
-    table.innerHTML = emptyRow(6, "작업 목록을 가져오지 못했습니다", latestJobError);
+    table.innerHTML = emptyRow(6, t("작업 목록을 가져오지 못했습니다"), latestJobError);
   } else if (!rows.length) {
     table.innerHTML = mine.length
-      ? emptyRow(6, "검색 결과 없음", "검색어와 맞는 작업이 없습니다.")
-      : emptyRow(6, "진행 중인 작업 없음", "위의 '작업 제출'을 누르면 새 작업을 보낼 수 있습니다.");
+      ? emptyRow(6, t("검색 결과 없음"), t("검색어와 맞는 작업이 없습니다."))
+      : emptyRow(6, t("진행 중인 작업 없음"), t("위의 '작업 제출'을 누르면 새 작업을 보낼 수 있습니다."));
   } else {
     table.innerHTML = rows.map((job) => `
       <tr>
@@ -170,11 +176,11 @@ function renderQueue(query) {
     && (state === "all" || job.status === state));
   const table = document.querySelector("#jobTable");
   if (latestJobError) {
-    table.innerHTML = emptyRow(7, "작업 목록을 가져오지 못했습니다", latestJobError);
+    table.innerHTML = emptyRow(7, t("작업 목록을 가져오지 못했습니다"), latestJobError);
     return;
   }
   if (!rows.length) {
-    table.innerHTML = emptyRow(7, "표시할 작업 없음", jobs.length ? "조건에 맞는 작업이 없습니다." : "지금은 큐가 비어 있습니다.");
+    table.innerHTML = emptyRow(7, t("표시할 작업 없음"), jobs.length ? t("조건에 맞는 작업이 없습니다.") : t("지금은 큐가 비어 있습니다."));
     return;
   }
   const shown = rows.slice(0, 300);
@@ -189,7 +195,7 @@ function renderQueue(query) {
       <td>${escapeHtml(formatWhen(job.submit_time))}</td>
     </tr>
   `).join("") + (rows.length > shown.length
-    ? `<tr><td class="table-empty" colspan="7">작업 ${rows.length}개 중 300개만 표시합니다. 검색이나 필터로 좁혀 보세요.</td></tr>` : "");
+    ? `<tr><td class="table-empty" colspan="7">${t`작업 ${rows.length}개 중 300개만 표시합니다. 검색이나 필터로 좁혀 보세요.`}</td></tr>` : "");
 }
 
 function renderJobFilters() {
@@ -197,7 +203,7 @@ function renderJobFilters() {
   if (!filter) return;
   const current = filter.value || "all";
   const users = Array.from(new Set(jobs.map((job) => job.user).filter(Boolean))).sort();
-  filter.innerHTML = `<option value="all">모든 사용자</option>${users.map((user) => `<option value="${escapeHtml(user)}">${escapeHtml(user)}</option>`).join("")}`;
+  filter.innerHTML = `<option value="all">${t("모든 사용자")}</option>${users.map((user) => `<option value="${escapeHtml(user)}">${escapeHtml(user)}</option>`).join("")}`;
   filter.value = users.includes(current) ? current : "all";
 }
 
@@ -222,12 +228,12 @@ function renderPastJobs(query) {
   const all = pastJobs.jobs.filter((job) => !active.has(job.id) && !(ACTIVE_STATES.includes(job.status) && active.has(job.base_id)));
   const rows = all.filter((job) => matchesSearch(job, query));
   note.textContent = pastJobs.source === "d-aquila"
-    ? "이 클러스터의 Slurm 작업 기록(sacct)을 읽을 수 없어, D-aquila에서 제출한 작업만 표시합니다."
-    : "끝난 작업의 출력과 스크립트를 다시 볼 수 있습니다.";
+    ? t("이 클러스터의 Slurm 작업 기록(sacct)을 읽을 수 없어, D-aquila에서 제출한 작업만 표시합니다.")
+    : t("끝난 작업의 출력과 스크립트를 다시 볼 수 있습니다.");
   if (pastJobs.error) {
-    table.innerHTML = emptyRow(6, "지난 작업을 가져오지 못했습니다", pastJobs.error);
+    table.innerHTML = emptyRow(6, t("지난 작업을 가져오지 못했습니다"), pastJobs.error);
   } else if (!rows.length) {
-    table.innerHTML = emptyRow(6, pastJobs.loading ? "불러오는 중" : "지난 작업 없음", pastJobs.loading ? "잠시만 기다려 주세요." : all.length ? "검색어와 맞는 작업이 없습니다." : "이 기간에 끝난 작업이 없습니다.");
+    table.innerHTML = emptyRow(6, pastJobs.loading ? t("불러오는 중") : t("지난 작업 없음"), pastJobs.loading ? t("잠시만 기다려 주세요.") : all.length ? t("검색어와 맞는 작업이 없습니다.") : t("이 기간에 끝난 작업이 없습니다."));
   } else {
     table.innerHTML = rows.map((job) => `
       <tr>
@@ -245,16 +251,16 @@ function renderPastJobs(query) {
 function renderMyApprovals() {
   const target = document.querySelector("#myApprovals");
   if (!target) return;
-  const labels = { pending: "승인을 기다립니다", approved: "승인됨", rejected: "반려됨" };
+  const labels = { pending: t("승인을 기다립니다"), approved: t("승인됨"), rejected: t("반려됨") };
   const rows = latestApprovals.filter((item) => item.requester === currentUser.username && labels[item.status]).slice(0, 5);
   target.hidden = !rows.length;
   target.innerHTML = rows.map((item) => `
     <div class="ops-row ${escapeHtml(item.status)}">
       <div>
-        <strong>${escapeHtml(item.parameters?.name || item.template_name)}</strong>
-        <small>${escapeHtml(item.auto_submit_error || [labels[item.status], item.comment].filter(Boolean).join(" · "))}</small>
+        <strong>${escapeHtml(item.parameters?.name || ownName(item.template_name))}</strong>
+        <small>${escapeHtml(fromServer(item.auto_submit_error) || [labels[item.status], item.comment].filter(Boolean).join(" · "))}</small>
       </div>
-      ${item.status === "approved" ? `<button class="primary-action" type="button" data-submit-approval="${escapeHtml(item.id)}">제출</button>` : ""}
+      ${item.status === "approved" ? `<button class="primary-action" type="button" data-submit-approval="${escapeHtml(item.id)}">${t("제출")}</button>` : ""}
     </div>
   `).join("");
 }
@@ -287,7 +293,7 @@ async function showJob(jobId) {
   openJob = { id: jobId, tab: "stdout", raw: "", offset: -1, job: null };
   const dialog = document.querySelector("#jobDialog");
   setText("#jobDialogTitle", jobId);
-  setText("#jobDialogId", "불러오는 중");
+  setText("#jobDialogId", t("불러오는 중"));
   document.querySelector("#jobDialogState").innerHTML = "";
   document.querySelector("#jobDialogFacts").innerHTML = "";
   document.querySelector("#jobDialogActions").innerHTML = "";
@@ -319,35 +325,35 @@ async function refreshJobDetail() {
 function renderJobDetail({ job, actions }) {
   const active = ACTIVE_STATES.includes(job.status);
   setText("#jobDialogTitle", job.name || job.id);
-  setText("#jobDialogId", `작업 ${job.id}${job.mine ? "" : ` · ${job.user}`}`);
-  const reason = job.status === "pending" ? pendingReason(job.reason) : job.status === "failed" && job.exit_code ? `종료 코드 ${job.exit_code.split(":")[0]}` : "";
+  setText("#jobDialogId", t`작업 ${job.id}${job.mine ? "" : ` · ${job.user}`}`);
+  const reason = job.status === "pending" ? pendingReason(job.reason) : job.status === "failed" && job.exit_code ? t`종료 코드 ${job.exit_code.split(":")[0]}` : "";
   document.querySelector("#jobDialogState").innerHTML = `${jobStateLabel(job.status)}<span>${escapeHtml(reason)}</span>`;
 
   const facts = [
-    ["파티션", job.partition],
-    ["자원", jobSize(job)],
-    ["실행 노드", job.nodelist],
-    ["경과 / 제한", `${job.elapsed || "-"} / ${job.limit || "-"}`],
-    ["제출", formatWhen(job.submit_time)],
-    [job.status === "pending" ? "예상 시작" : "시작", job.start_time ? formatWhen(job.start_time) : ""],
-    ["종료", !active && job.end_time ? formatWhen(job.end_time) : ""],
-    ["Slurm 계정", job.account],
+    [t("파티션"), job.partition],
+    [t("자원"), jobSize(job)],
+    [t("실행 노드"), job.nodelist],
+    [t("경과 / 제한"), `${job.elapsed || "-"} / ${job.limit || "-"}`],
+    [t("제출", "time"), formatWhen(job.submit_time)],
+    [job.status === "pending" ? t("예상 시작") : t("시작", "time"), job.start_time ? formatWhen(job.start_time) : ""],
+    [t("종료"), !active && job.end_time ? formatWhen(job.end_time) : ""],
+    [t("Slurm 계정"), job.account],
     ["QOS", job.qos],
-    ["선행 작업", job.dependency],
-    ["작업 폴더", job.workdir]
+    [t("선행 작업"), job.dependency],
+    [t("작업 폴더"), job.workdir]
   ].filter(([, value]) => value);
   document.querySelector("#jobDialogFacts").innerHTML = facts
     .map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join("");
 
   const buttons = actions.map((action) => `<button class="${action === "cancel" ? "danger-action" : "ghost-action"}" type="button" data-job-action="${action}">${ACTION_LABELS[action]}</button>`);
   if (job.mine && can("jobs.submit")) {
-    buttons.push(`<button class="ghost-action" type="button" data-job-resubmit>같은 설정으로 새로 제출</button>`);
-    if (job.workdir) buttons.push(`<button class="ghost-action" type="button" data-job-folder>작업 폴더 열기</button>`);
+    buttons.push(`<button class="ghost-action" type="button" data-job-resubmit>${t("같은 설정으로 새로 제출")}</button>`);
+    if (job.workdir) buttons.push(`<button class="ghost-action" type="button" data-job-folder>${t("작업 폴더 열기")}</button>`);
   }
   document.querySelector("#jobDialogActions").innerHTML = buttons.join("");
 
   document.querySelector("#jobDialogTasks").innerHTML = job.tasks
-    ? `<strong>배열 작업</strong><div>${job.tasks.map((task) => `<button class="task-chip ${escapeHtml(task.status)}" type="button" data-task-id="${escapeHtml(task.id)}" title="${escapeHtml(JOB_STATES[task.status] || task.status)}">${escapeHtml(task.id.split("_").slice(1).join("_") || task.id)}</button>`).join("")}</div>`
+    ? `<strong>${t("배열 작업")}</strong><div>${job.tasks.map((task) => `<button class="task-chip ${escapeHtml(task.status)}" type="button" data-task-id="${escapeHtml(task.id)}" title="${escapeHtml(JOB_STATES[task.status] || task.status)}">${escapeHtml(task.id.split("_").slice(1).join("_") || task.id)}</button>`).join("")}</div>`
     : "";
 }
 
@@ -365,7 +371,7 @@ async function followJupyter() {
   if (openJob !== current || !ACTIVE_STATES.includes(current.job?.status)) return;
   const ready = answer.state === "ready";
   document.querySelector("#jupyterPanel").hidden = false;
-  setText("#jupyterState", ready ? "JupyterLab이 준비되었습니다. 다 쓰면 작업을 취소해 자원을 돌려주세요." : answer.detail);
+  setText("#jupyterState", ready ? t("JupyterLab이 준비되었습니다. 다 쓰면 작업을 취소해 자원을 돌려주세요.") : fromServer(answer.detail));
   link.hidden = !ready;
   if (ready) link.href = answer.url;
   else link.removeAttribute("href");
@@ -404,8 +410,8 @@ async function followOutput() {
   const stillHere = () => openJob === current && current.tab === tab;
   if (current.job?.is_array) {
     setText("#jobOutputPath", current.job.tasks
-      ? "작업 배열입니다. 위에서 번호를 고르면 그 작업의 출력이 열립니다."
-      : "작업 배열입니다. 실행이 시작되면 번호마다 출력을 볼 수 있습니다.");
+      ? t("작업 배열입니다. 위에서 번호를 고르면 그 작업의 출력이 열립니다.")
+      : t("작업 배열입니다. 실행이 시작되면 번호마다 출력을 볼 수 있습니다."));
     if (ACTIVE_STATES.includes(current.job.status)) {
       outputTimer = setTimeout(async () => {
         await refreshJobDetail();
@@ -438,16 +444,16 @@ async function followOutput() {
 function showOutput(current, data, active) {
   const box = document.querySelector("#jobOutput");
   if (!data.exists) {
-    setText("#jobOutputPath", active ? `아직 출력 파일이 없습니다. 작업이 시작되면 여기에 나타납니다. (${data.path})` : `출력 파일이 없습니다: ${data.path}`);
+    setText("#jobOutputPath", active ? t`아직 출력 파일이 없습니다. 작업이 시작되면 여기에 나타납니다. (${data.path})` : t`출력 파일이 없습니다: ${data.path}`);
     return;
   }
   if (data.reset) current.raw = "";
   if (current.offset < 0) current.cutStart = data.start > 0;
   current.offset = data.next_offset;
   const notes = [data.path];
-  if (data.shared) notes.push("표준 출력과 에러가 같은 파일에 저장됩니다");
-  if (current.cutStart) notes.push("파일이 커서 끝부분만 표시합니다");
-  if (!data.size) notes.push("아직 내용이 없습니다");
+  if (data.shared) notes.push(t("표준 출력과 에러가 같은 파일에 저장됩니다"));
+  if (current.cutStart) notes.push(t("파일이 커서 끝부분만 표시합니다"));
+  if (!data.size) notes.push(t("아직 내용이 없습니다"));
   setText("#jobOutputPath", notes.join(" · "));
   if (!data.content && !data.reset) return;
   const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
@@ -458,8 +464,8 @@ function showOutput(current, data, active) {
 
 async function runJobAction(action) {
   const current = openJob;
-  const question = action === "cancel" ? `작업 ${current.id}을(를) 취소할까요? 실행 중이면 바로 멈춥니다.`
-    : action === "requeue" ? `작업 ${current.id}을(를) 멈추고 처음부터 다시 실행할까요?` : "";
+  const question = action === "cancel" ? t`작업 ${current.id}을(를) 취소할까요? 실행 중이면 바로 멈춥니다.`
+    : action === "requeue" ? t`작업 ${current.id}을(를) 멈추고 처음부터 다시 실행할까요?` : "";
   if (question && !confirm(question)) return;
   setText("#jobDialogError", "");
   const buttons = document.querySelectorAll("#jobDialogActions button");
@@ -513,7 +519,7 @@ function moveDirectivesToForm() {
   if (memoryPerCpu) form.elements.memory.value = memoryPerNode(memoryPerCpu);
   if (!moved.length) return;
   form.elements.script.value = kept.join("\n").replace(/^(#!.*\n)\n+/, "$1\n");
-  setText("#scriptNote", `스크립트의 #SBATCH 값 ${moved.length}개를 입력란으로 옮겼습니다: ${moved.join(", ")}`);
+  setText("#scriptNote", t`스크립트의 #SBATCH 값 ${moved.length}개를 입력란으로 옮겼습니다: ${moved.join(", ")}`);
 }
 
 function memoryPerNode(perCpu) {
@@ -559,7 +565,7 @@ function renderPartitionHelp() {
   const types = partition?.gpu_types || [];
   const typeSelect = form.elements.gpu_type;
   const wanted = form.dataset.gpuType ?? typeSelect.value;
-  typeSelect.innerHTML = `<option value="">아무 GPU</option>${types.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(type)}</option>`).join("")}`;
+  typeSelect.innerHTML = `<option value="">${t("아무 GPU")}</option>${types.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(type)}</option>`).join("")}`;
   typeSelect.value = types.includes(wanted) ? wanted : "";
   delete form.dataset.gpuType;
   document.querySelector("#gpuTypeField").hidden = !types.length;
@@ -568,11 +574,11 @@ function renderPartitionHelp() {
     setText("#partitionHelp", "");
     return;
   }
-  const parts = [`빈 CPU ${partition.cpus_free}/${partition.cpus}`];
-  if (partition.gpus) parts.push(`빈 GPU ${partition.gpus_free}/${partition.gpus}`);
-  parts.push(`노드 하나에 CPU ${partition.node_cpus}${partition.node_gpus ? `, GPU ${partition.node_gpus}` : ""}, 메모리 ${formatSlurmMemory(`${partition.node_memory_mb}M`)}`);
-  if (partition.max_time) parts.push(`최대 ${formatDuration(partition.max_time)}`);
-  if (!partition.up) parts.unshift("지금은 멈춘 파티션입니다");
+  const parts = [t`빈 CPU ${partition.cpus_free}/${partition.cpus}`];
+  if (partition.gpus) parts.push(t`빈 GPU ${partition.gpus_free}/${partition.gpus}`);
+  parts.push(t`노드 하나에 CPU ${partition.node_cpus}${partition.node_gpus ? `, GPU ${partition.node_gpus}` : ""}, 메모리 ${formatSlurmMemory(`${partition.node_memory_mb}M`)}`);
+  if (partition.max_time) parts.push(t`최대 ${formatDuration(partition.max_time)}`);
+  if (!partition.up) parts.unshift(t("지금은 멈춘 파티션입니다"));
   setText("#partitionHelp", parts.join(" · "));
 }
 
@@ -585,7 +591,7 @@ function setNotify(email, on) {
   if (email) input.value = email;
   input.hidden = !box.checked;
   input.required = box.checked;
-  setText("#notifyHelp", !submitOptions || ready ? (box.checked ? "제한 시간 초과와 메모리 부족도 알려 줍니다. 작업 배열은 많아야 두 번 보냅니다." : "") : "관리자가 설정 화면에서 메일 서버를 등록하면 쓸 수 있습니다.");
+  setText("#notifyHelp", !submitOptions || ready ? (box.checked ? t("제한 시간 초과와 메모리 부족도 알려 줍니다. 작업 배열은 많아야 두 번 보냅니다.") : "") : t("관리자가 설정 화면에서 메일 서버를 등록하면 쓸 수 있습니다."));
 }
 
 function selectedTemplate() {
@@ -599,7 +605,7 @@ function needsApproval() {
 // The same dialog submits a script or starts JupyterLab. Only the fields of the current one can be filled in.
 function setSubmitMode(mode) {
   submitMode = mode;
-  setText("#submitTitle", mode === "jupyter" ? "Jupyter 열기" : "작업 제출");
+  setText("#submitTitle", mode === "jupyter" ? t("Jupyter 열기") : t("작업 제출"));
   submitForm().querySelectorAll("[data-submit-mode]").forEach((part) => {
     part.hidden = part.dataset.submitMode !== mode;
     part.querySelectorAll("input, select, textarea").forEach((field) => { field.disabled = part.hidden; });
@@ -609,22 +615,22 @@ function setSubmitMode(mode) {
 function renderSubmitMode() {
   const form = submitForm();
   if (submitMode === "jupyter") {
-    const reason = submitOptions?.blocked || submitOptions?.jupyter_blocked || "";
-    document.querySelector("#submitJob").textContent = "시작";
+    const reason = fromServer(submitOptions?.blocked || submitOptions?.jupyter_blocked || "");
+    document.querySelector("#submitJob").textContent = t("시작");
     document.querySelector("#submitJob").disabled = !!reason || !submitOptions;
     setText("#submitNotice", reason);
     return;
   }
-  const blocked = submitOptions?.blocked || "";
+  const blocked = fromServer(submitOptions?.blocked || "");
   const locked = !!submitOptions && !submitOptions.custom_script;
   form.elements.script.readOnly = locked;
   document.querySelector("#scriptTools").hidden = locked;
   const button = document.querySelector("#submitJob");
-  button.textContent = needsApproval() ? "승인 요청" : "제출";
+  button.textContent = needsApproval() ? t("승인 요청") : t("제출");
   button.disabled = !!blocked || !submitOptions || (locked && !selectedTemplate());
   setText("#submitNotice", blocked
-    || (locked && !selectedTemplate() ? "이 클러스터에서는 템플릿을 골라야 제출할 수 있습니다."
-      : needsApproval() ? "담당자가 승인한 뒤에 실행되는 템플릿입니다." : ""));
+    || (locked && !selectedTemplate() ? t("이 클러스터에서는 템플릿을 골라야 제출할 수 있습니다.")
+      : needsApproval() ? t("담당자가 승인한 뒤에 실행되는 템플릿입니다.") : ""));
 }
 
 async function openSubmitForm(prefill = null, mode = "job") {
@@ -647,7 +653,7 @@ async function openSubmitForm(prefill = null, mode = "job") {
     .map((item) => `<option value="${escapeHtml(item.name)}">${escapeHtml(item.name)}</option>`).join("");
   if (!selectPartition(chosen)) renderPartitionHelp();
   const template = form.elements.template_id.value;
-  form.elements.template_id.innerHTML = `<option value="">직접 작성</option>${submitOptions.templates.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join("")}`;
+  form.elements.template_id.innerHTML = `<option value="">${t("직접 작성")}</option>${submitOptions.templates.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(ownName(item.name))}</option>`).join("")}`;
   form.elements.template_id.value = submitOptions.templates.some((item) => item.id === template) ? template : "";
   document.querySelector("#accountChoices").innerHTML = submitOptions.accounts.map((item) => `<option value="${escapeHtml(item)}"></option>`).join("");
   document.querySelector("#qosChoices").innerHTML = submitOptions.qos.map((item) => `<option value="${escapeHtml(item)}"></option>`).join("");
@@ -707,14 +713,15 @@ function submitPayload() {
     output: value("output"),
     template_id: value("template_id"),
     notify_email: document.querySelector("#notifyFailure").checked ? value("notify_email") : "",
+    language: LANGUAGE,
     script: form.elements.script.value
   };
 }
 
 function jupyterPayload() {
-  const { partition, cpu, gpu, gpu_type, memory, time, account, qos, workdir } = submitPayload();
+  const { partition, cpu, gpu, gpu_type, memory, time, account, qos, workdir, language } = submitPayload();
   const form = submitForm();
-  return { partition, cpu, gpu, gpu_type, memory, time, account, qos, workdir, setup: form.elements.setup.value, install: form.elements.install.checked };
+  return { partition, cpu, gpu, gpu_type, memory, time, account, qos, workdir, language, setup: form.elements.setup.value, install: form.elements.install.checked };
 }
 
 async function sendSubmitForm(event) {
@@ -726,7 +733,7 @@ async function sendSubmitForm(event) {
   const approval = !notebook && needsApproval();
   setText("#submitError", "");
   button.disabled = true;
-  button.textContent = "보내는 중";
+  button.textContent = t("보내는 중");
   try {
     const result = notebook ? await apiPost("/api/jupyter", payload) : approval
       ? await apiPost("/api/approvals", { template_id: payload.template_id, parameters: payload })
@@ -767,7 +774,7 @@ let pickerPath = "";
 
 async function openPicker(mode) {
   pickerMode = mode;
-  setText("#pickerTitle", mode === "folder" ? "작업 폴더 고르기" : "서버에서 스크립트 열기");
+  setText("#pickerTitle", mode === "folder" ? t("작업 폴더 고르기") : t("서버에서 스크립트 열기"));
   document.querySelector("#pickerChoose").hidden = mode !== "folder";
   document.querySelector("#pickerDialog").showModal();
   await browseTo(submitForm().elements.workdir.value.trim());
@@ -783,11 +790,11 @@ async function browseTo(path) {
     const entries = data.entries.filter((entry) => entry.folder || pickerMode === "script");
     const rows = entries.map((entry) => `
       <button type="button" data-${entry.folder ? "folder" : "file"}="${escapeHtml(`${data.path === "/" ? "" : data.path}/${entry.name}`)}">
-        <span class="picker-kind">${entry.folder ? "폴더" : "파일"}</span><span>${escapeHtml(entry.name)}</span>
+        <span class="picker-kind">${entry.folder ? t("폴더") : t("파일", "one")}</span><span>${escapeHtml(entry.name)}</span>
       </button>`);
-    if (data.parent) rows.unshift(`<button type="button" data-folder="${escapeHtml(data.parent)}"><span class="picker-kind">위로</span><span>상위 폴더</span></button>`);
-    if (!entries.length) rows.push(`<p>${pickerMode === "folder" ? "하위 폴더가 없습니다." : "파일이 없습니다."}</p>`);
-    if (data.total > data.entries.length) rows.push(`<p>항목 ${data.total}개 중 ${data.entries.length}개만 표시합니다.</p>`);
+    if (data.parent) rows.unshift(`<button type="button" data-folder="${escapeHtml(data.parent)}"><span class="picker-kind">${t("위로")}</span><span>${t("상위 폴더")}</span></button>`);
+    if (!entries.length) rows.push(`<p>${pickerMode === "folder" ? t("하위 폴더가 없습니다.") : t("파일이 없습니다.")}</p>`);
+    if (data.total > data.entries.length) rows.push(`<p>${t`항목 ${data.total}개 중 ${data.entries.length}개만 표시합니다.`}</p>`);
     list.innerHTML = rows.join("");
     list.scrollTop = 0;
   } catch (error) {
@@ -885,7 +892,7 @@ document.querySelector("#openLocalScript").addEventListener("change", async (eve
   event.target.value = "";
   if (!file) return;
   if (file.size > 200000) {
-    setText("#scriptNote", "파일이 너무 큽니다. 200KB 이하의 스크립트만 열 수 있습니다.");
+    setText("#scriptNote", t("파일이 너무 큽니다. 200KB 이하의 스크립트만 열 수 있습니다."));
     return;
   }
   setText("#scriptNote", "");

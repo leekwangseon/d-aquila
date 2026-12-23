@@ -4,7 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261223-core1" />
+    <link rel="stylesheet" href="./styles.css?v=20261223-lang1" />
+    <script src="./english.js?v=20261223-lang1"></script>
+    <script src="./lang.js?v=20261223-lang1"></script>
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
@@ -25,11 +27,13 @@
         <label>비밀번호<input name="password" type="password" autocomplete="current-password" required /></label>
         <button class="primary-action" type="submit">로그인</button>
         <small class="login-message" id="loginMessage">로그인 후 D-aquila 관제 화면이 열립니다.</small>
+        <button class="ghost-action language" type="button" data-language="en" lang="en" title="Switch to English"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>EN</button>
+        <button class="ghost-action language" type="button" data-language="ko" lang="ko" title="한국어로 보기"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>한국어</button>
       </form>
     </section>
 
     <div class="app-shell locked" id="appShell">
-      <aside class="sidebar" aria-label="D-aquila navigation">
+      <aside class="sidebar" aria-label="D-aquila 메뉴">
         <div class="brand">
           <div class="brand-mark" aria-hidden="true"><span></span></div>
           <div>
@@ -88,7 +92,7 @@
         <div class="cluster-health">
           <span class="pulse"></span>
           <div>
-            <strong id="apiState">Connecting</strong>
+            <strong id="apiState">연결하는 중</strong>
             <small>System / Slurm / Prometheus</small>
           </div>
         </div>
@@ -103,12 +107,14 @@
           <div class="topbar-actions">
             <label class="search">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg>
-              <input id="searchInput" type="search" placeholder="노드, 작업, 사용자 검색" />
+              <input id="searchInput" type="search" placeholder="검색" title="노드, 작업, 사용자 검색" />
             </label>
             <button class="primary-action" id="openSubmit" type="button">
               <span>+</span>
               작업 제출
             </button>
+            <button class="ghost-action language" type="button" data-language="en" lang="en" title="Switch to English"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>EN</button>
+            <button class="ghost-action language" type="button" data-language="ko" lang="ko" title="한국어로 보기"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>한국어</button>
             <span class="user-badge" id="userBadge"></span>
             <button class="ghost-action" id="logoutButton" type="button">로그아웃</button>
           </div>
@@ -420,8 +426,8 @@
 
             <aside class="rack-side">
               <div class="rack-numbers">
-                <div><span>랙</span><strong id="rackCount">–</strong></div>
-                <div><span>서버</span><strong id="rackServerCount">–</strong></div>
+                <div><span data-hint="count">랙</span><strong id="rackCount">–</strong></div>
+                <div><span data-hint="count">서버</span><strong id="rackServerCount">–</strong></div>
                 <div><span>GPU</span><strong id="rackGpuCount">–</strong></div>
                 <div><span>확인할 서버</span><strong id="rackTroubleCount">–</strong></div>
               </div>
@@ -492,7 +498,7 @@
               <div class="table-wrap">
                 <table>
                   <thead>
-                    <tr><th>작업</th><th>상태</th><th>파티션</th><th>자원</th><th>경과 / 제한</th><th>제출</th></tr>
+                    <tr><th data-hint="one">작업</th><th>상태</th><th>파티션</th><th>자원</th><th>경과 / 제한</th><th data-hint="time">제출</th></tr>
                   </thead>
                   <tbody id="myJobTable"></tbody>
                 </table>
@@ -517,7 +523,7 @@
               <div class="table-wrap">
                 <table>
                   <thead>
-                    <tr><th>작업</th><th>결과</th><th>파티션</th><th>자원</th><th>실행 시간</th><th>종료</th></tr>
+                    <tr><th data-hint="one">작업</th><th>결과</th><th>파티션</th><th>자원</th><th>실행 시간</th><th>종료</th></tr>
                   </thead>
                   <tbody id="pastJobTable"></tbody>
                 </table>
@@ -580,13 +586,13 @@
               <table>
                 <thead>
                   <tr>
-                    <th>작업</th>
+                    <th data-hint="one">작업</th>
                     <th>사용자</th>
                     <th>상태</th>
                     <th>파티션</th>
                     <th>자원</th>
                     <th>경과 / 제한</th>
-                    <th>제출</th>
+                    <th data-hint="time">제출</th>
                   </tr>
                 </thead>
                 <tbody id="jobTable"></tbody>
@@ -600,15 +606,15 @@
                 <h2>작업 제출 정책 관리</h2>
                 <p>작업 하나가 요청할 수 있는 파티션과 최대 자원입니다. 노드와 태스크를 모두 더한 값으로 검사합니다.</p>
               </div>
-              <span class="badge soft" id="policyStatusBadge">Policy</span>
+              <span class="badge soft" id="policyStatusBadge">정책</span>
             </div>
             <form class="policy-grid" id="policyForm">
               <label class="toggle-row"><input id="policyEnabled" type="checkbox" /> 작업 제출 허용</label>
               <label>허용 파티션<input id="policyPartitions" placeholder="gpu,cpu,batch" /></label>
               <label>최대 CPU<input id="policyMaxCpu" type="number" min="1" value="64" /></label>
               <label>최대 GPU<input id="policyMaxGpu" type="number" min="0" value="8" /></label>
-              <label>최대 메모리 GB<input id="policyMaxMemory" type="number" min="1" value="256" /></label>
-              <label>최대 시간 h<input id="policyMaxTime" type="number" min="1" value="24" /></label>
+              <label>최대 메모리 (GB)<input id="policyMaxMemory" type="number" min="1" value="256" /></label>
+              <label>최대 시간 (h)<input id="policyMaxTime" type="number" min="1" value="24" /></label>
               <label class="toggle-row"><input id="policyCustomScript" type="checkbox" checked /> 사용자 스크립트 허용</label>
               <label class="toggle-row"><input id="policyAutoSubmitApproved" type="checkbox" /> 승인 후 자동 제출</label>
               <button class="primary-action" type="submit">정책 저장</button>
@@ -786,32 +792,32 @@
             <article class="metric">
               <span class="metric-label">전체 로그</span>
               <strong id="logTotalMetric">-</strong>
-              <small id="logHostMetric">master server</small>
+              <small id="logHostMetric">마스터 서버</small>
             </article>
             <article class="metric warn">
-              <span class="metric-label">오류</span>
+              <span class="metric-label" data-hint="count">오류</span>
               <strong id="logErrorMetric">-</strong>
-              <small>error / critical</small>
+              <small>오류와 심각한 문제</small>
             </article>
             <article class="metric">
-              <span class="metric-label">경고</span>
+              <span class="metric-label" data-hint="count">경고</span>
               <strong id="logWarnMetric">-</strong>
-              <small>warning / degraded</small>
+              <small>경고와 성능 저하</small>
             </article>
             <article class="metric">
               <span class="metric-label">보안 이벤트</span>
               <strong id="logSecurityMetric">-</strong>
-              <small>auth / sudo / ssh</small>
+              <small>로그인, sudo, ssh</small>
             </article>
             <article class="metric">
               <span class="metric-label">하드웨어 이벤트</span>
               <strong id="logHardwareMetric">-</strong>
-              <small>kernel / sensor / device</small>
+              <small>커널, 센서, 장치</small>
             </article>
             <article class="metric">
               <span class="metric-label">로그 소스</span>
               <strong id="logSourceMetric">-</strong>
-              <small id="logSourceDetail">journal / files</small>
+              <small id="logSourceDetail">저널과 파일</small>
             </article>
           </section>
 
@@ -823,15 +829,15 @@
                   <p>journalctl, 시스템 로그, 보안 로그, 커널/하드웨어 로그를 통합해서 보여줍니다.</p>
                 </div>
                 <div class="log-toolbar">
-                  <select id="logCategoryFilter" aria-label="Log category filter">
+                  <select id="logCategoryFilter" aria-label="로그 종류">
                     <option value="all">전체</option>
                     <option value="system">시스템</option>
                     <option value="security">보안</option>
                     <option value="hardware">하드웨어</option>
                     <option value="service">서비스</option>
                   </select>
-                  <select id="logLevelFilter" aria-label="Log level filter">
-                    <option value="all">모든 레벨</option>
+                  <select id="logLevelFilter" aria-label="로그 수준">
+                    <option value="all">모든 수준</option>
                     <option value="error">오류</option>
                     <option value="warn">경고</option>
                     <option value="info">정보</option>
@@ -894,18 +900,18 @@
                 <p>자산, 펌웨어 기준, 보증, 전원 프로파일, 규정 준수, 자동화 액션을 한곳에서 관리합니다.</p>
               </div>
               <div class="admin-hero-score">
-                <span>Managed Estate</span>
+                <span>관리 대상</span>
                 <strong id="adminManagedNodes">-</strong>
-                <small id="adminManagedDetail">nodes / targets / telemetry</small>
+                <small id="adminManagedDetail">노드, 수집 대상, 센서</small>
               </div>
             </article>
 
-            <section class="admin-metric-grid" aria-label="Admin summary">
-              <article class="metric admin-metric blue"><span class="metric-label">관리 노드</span><strong id="adminNodeMetric">-</strong><small id="adminNodeDetail">cluster inventory</small></article>
-              <article class="metric admin-metric red"><span class="metric-label">장애/Drain</span><strong id="adminRiskMetric">-</strong><small id="adminRiskDetail">nodes requiring attention</small></article>
-              <article class="metric admin-metric amber"><span class="metric-label">Target Down</span><strong id="adminTargetMetric">-</strong><small>Prometheus scrape health</small></article>
-              <article class="metric admin-metric violet"><span class="metric-label">서비스 만료 90일</span><strong id="adminWarrantyMetric">-</strong><small>warranty inventory</small></article>
-              <article class="metric admin-metric green"><span class="metric-label">IPMI 가시성</span><strong id="adminIpmiMetric">-</strong><small>power / thermal telemetry</small></article>
+            <section class="admin-metric-grid" aria-label="관리 요약">
+              <article class="metric admin-metric blue"><span class="metric-label">관리 노드</span><strong id="adminNodeMetric">-</strong><small id="adminNodeDetail">클러스터 노드</small></article>
+              <article class="metric admin-metric red"><span class="metric-label">장애/점검</span><strong id="adminRiskMetric">-</strong><small id="adminRiskDetail">확인할 노드</small></article>
+              <article class="metric admin-metric amber"><span class="metric-label">응답 없는 수집 대상</span><strong id="adminTargetMetric">-</strong><small>Prometheus 수집 상태</small></article>
+              <article class="metric admin-metric violet"><span class="metric-label">90일 안에 보증 만료</span><strong id="adminWarrantyMetric">-</strong><small>보증 목록 기준</small></article>
+              <article class="metric admin-metric green"><span class="metric-label">응답하는 IPMI</span><strong id="adminIpmiMetric">-</strong><small>전력과 온도 센서</small></article>
             </section>
 
             <section class="admin-grid">
@@ -913,7 +919,7 @@
                 <div class="panel-header">
                   <div>
                     <h2>수명주기 준수 상태</h2>
-                    <p>펌웨어, 계측, 감사, exporter 상태를 운영 기준과 비교합니다.</p>
+                    <p>펌웨어, 센서, 감사 로그, 수집 상태를 운영 기준과 비교합니다.</p>
                   </div>
                 </div>
                 <div class="admin-list" id="adminComplianceList"></div>
@@ -953,7 +959,7 @@
                 <div class="panel-header">
                   <div>
                     <h2>자동화 액션</h2>
-                    <p>장애, 온도, 승인, target down 이벤트에 대한 후속 조치를 정의합니다.</p>
+                    <p>장애, 온도, 승인, 수집 중단이 생겼을 때 할 일을 정의합니다.</p>
                   </div>
                 </div>
                 <div class="admin-list" id="adminAutomationList"></div>
@@ -976,14 +982,14 @@
                   <h2>관리자 고급 설정</h2>
                   <p>OpenManage Enterprise의 기준 템플릿처럼 수명주기 관리 데이터를 JSON으로 저장합니다.</p>
                 </div>
-                <span class="badge soft" id="adminSaveStatus">Admin</span>
+                <span class="badge soft" id="adminSaveStatus">관리자</span>
               </div>
               <form class="ops-grid" id="adminLifecycleForm">
-                <label class="ops-wide">Firmware baseline JSON<textarea id="adminFirmwareBaseline" rows="6"></textarea></label>
-                <label class="ops-wide">Warranty inventory JSON<textarea id="adminWarrantyInventory" rows="6"></textarea></label>
-                <label class="ops-wide">Power profiles JSON<textarea id="adminPowerProfileInput" rows="5"></textarea></label>
-                <label class="ops-wide">Compliance rules JSON<textarea id="adminComplianceRules" rows="5"></textarea></label>
-                <label class="ops-wide">Automation actions JSON<textarea id="adminAutomationActions" rows="5"></textarea></label>
+                <label class="ops-wide">펌웨어 기준 (JSON)<textarea id="adminFirmwareBaseline" rows="6"></textarea></label>
+                <label class="ops-wide">보증 목록 (JSON)<textarea id="adminWarrantyInventory" rows="6"></textarea></label>
+                <label class="ops-wide">전원 프로파일 (JSON)<textarea id="adminPowerProfileInput" rows="5"></textarea></label>
+                <label class="ops-wide">준수 규칙 (JSON)<textarea id="adminComplianceRules" rows="5"></textarea></label>
+                <label class="ops-wide">자동화 액션 (JSON)<textarea id="adminAutomationActions" rows="5"></textarea></label>
                 <button class="primary-action" type="submit">관리자 설정 저장</button>
               </form>
             </article>
@@ -995,27 +1001,27 @@
             <article class="metric">
               <span class="metric-label">Slurm</span>
               <strong id="settingsSlurmMetric">-</strong>
-              <small id="settingsSlurmDetail">client / config</small>
+              <small id="settingsSlurmDetail">명령과 설정</small>
             </article>
             <article class="metric">
               <span class="metric-label">Munge</span>
               <strong id="settingsMungeMetric">-</strong>
-              <small id="settingsMungeDetail">socket</small>
+              <small id="settingsMungeDetail">소켓</small>
             </article>
             <article class="metric">
               <span class="metric-label">Prometheus</span>
               <strong id="settingsPromMetric">-</strong>
-              <small id="settingsPromDetail">target discovery</small>
+              <small id="settingsPromDetail">주소</small>
             </article>
             <article class="metric">
               <span class="metric-label">인증</span>
               <strong id="settingsAuthMetric">-</strong>
-              <small id="settingsAuthDetail">PAM / session</small>
+              <small id="settingsAuthDetail">PAM과 로그인 유지</small>
             </article>
             <article class="metric">
-              <span class="metric-label">작업 제출</span>
+              <span class="metric-label" data-hint="feature">작업 제출</span>
               <strong id="settingsSubmitMetric">-</strong>
-              <small>sbatch policy</small>
+              <small>제출 정책 기준</small>
             </article>
           </section>
 
@@ -1034,8 +1040,8 @@
             <article class="panel settings-panel">
               <div class="panel-header">
                 <div>
-                  <h2>Prometheus Targets</h2>
-                  <p>감지된 exporter target을 job 이름별로 요약합니다.</p>
+                  <h2>Prometheus 수집 대상</h2>
+                  <p>Prometheus가 값을 모으는 프로그램을 종류별로 셉니다.</p>
                 </div>
               </div>
               <div class="target-list" id="settingsTargets"></div>
@@ -1044,19 +1050,19 @@
             <article class="panel settings-panel prometheus-wizard-panel">
               <div class="panel-header">
                 <div>
-                  <h2>Prometheus 설정 웹 마법사</h2>
-                  <p>Prometheus URL과 exporter target 목록을 저장하고 연결을 테스트합니다.</p>
+                  <h2>Prometheus 설정</h2>
+                  <p>Prometheus 주소와 수집 대상 목록을 저장하고 연결을 시험합니다.</p>
                 </div>
-                <span class="badge soft" id="promWizardStatus">Wizard</span>
+                <span class="badge soft" id="promWizardStatus">확인 중</span>
               </div>
               <form class="wizard-grid" id="prometheusWizardForm">
-                <label>Prometheus URL<input id="prometheusUrlInput" placeholder="http://localhost:9090" /></label>
-                <label>node_exporter targets<textarea id="prometheusNodeTargets" rows="3" placeholder="node01:9100&#10;node02:9100"></textarea></label>
-                <label>dcgm_exporter targets<textarea id="prometheusDcgmTargets" rows="3" placeholder="gpu01:9400"></textarea></label>
-                <label>ipmi_exporter targets<textarea id="prometheusIpmiTargets" rows="3" placeholder="bmc01:9290"></textarea></label>
+                <label>Prometheus 주소<input id="prometheusUrlInput" placeholder="http://localhost:9090" /></label>
+                <label>node_exporter 대상<textarea id="prometheusNodeTargets" rows="3" placeholder="node01:9100&#10;node02:9100"></textarea></label>
+                <label>dcgm_exporter 대상<textarea id="prometheusDcgmTargets" rows="3" placeholder="gpu01:9400"></textarea></label>
+                <label>ipmi_exporter 대상<textarea id="prometheusIpmiTargets" rows="3" placeholder="bmc01:9290"></textarea></label>
                 <div class="wizard-actions">
-                  <button class="ghost-action" id="testPrometheusWizard" type="button">연결 테스트</button>
-                  <button class="ghost-action" id="applyPrometheusWizard" type="button">파일 반영/리로드</button>
+                  <button class="ghost-action" id="testPrometheusWizard" type="button">연결 시험</button>
+                  <button class="ghost-action" id="applyPrometheusWizard" type="button">Prometheus에 반영</button>
                   <button class="primary-action" type="submit">설정 저장</button>
                 </div>
               </form>
@@ -1069,16 +1075,16 @@
                   <h2>사용자/그룹별 권한 모델</h2>
                   <p>OS 계정과 그룹 기준으로 admin, operator, viewer를 나눕니다. 여기에 없는 계정은 user이며 본인 작업만 다룹니다.</p>
                 </div>
-                <span class="badge soft" id="currentRoleBadge">Role</span>
+                <span class="badge soft" id="currentRoleBadge">역할</span>
               </div>
               <form class="ops-grid" id="accessModelForm">
-                <label>Admin users<input id="accessAdminUsers" placeholder="root,admin1" /></label>
-                <label>Operator users<input id="accessOperatorUsers" placeholder="ops1,ops2" /></label>
-                <label>Viewer users<input id="accessViewerUsers" placeholder="guest1" /></label>
-                <label>Admin groups<input id="accessAdminGroups" placeholder="root,wheel" /></label>
-                <label>Operator groups<input id="accessOperatorGroups" placeholder="hpc-ops" /></label>
-                <label>Viewer groups<input id="accessViewerGroups" placeholder="hpc-users" /></label>
-                <label class="ops-wide">Permission matrix JSON<textarea id="accessPermissions" rows="8"></textarea></label>
+                <label>관리자 (admin)<input id="accessAdminUsers" placeholder="root,admin1" /></label>
+                <label>운영자 (operator)<input id="accessOperatorUsers" placeholder="ops1,ops2" /></label>
+                <label>보기 전용 (viewer)<input id="accessViewerUsers" placeholder="guest1" /></label>
+                <label>관리자 그룹<input id="accessAdminGroups" placeholder="root,wheel" /></label>
+                <label>운영자 그룹<input id="accessOperatorGroups" placeholder="hpc-ops" /></label>
+                <label>보기 전용 그룹<input id="accessViewerGroups" placeholder="hpc-users" /></label>
+                <label class="ops-wide">권한 표 (JSON)<textarea id="accessPermissions" rows="8"></textarea></label>
                 <button class="primary-action" type="submit">권한 저장</button>
               </form>
             </article>
@@ -1113,10 +1119,10 @@
                 </div>
               </div>
               <form class="ops-grid" id="facilityForm">
-                <label class="ops-wide">Rooms JSON<textarea id="facilityRooms" rows="5"></textarea></label>
-                <label class="ops-wide">Racks JSON<textarea id="facilityRacks" rows="5"></textarea></label>
-                <label class="ops-wide">Devices JSON<textarea id="facilityDevices" rows="5"></textarea></label>
-                <label class="ops-wide">PDU JSON<textarea id="facilityPdu" rows="4"></textarea></label>
+                <label class="ops-wide">전산실 (JSON)<textarea id="facilityRooms" rows="5"></textarea></label>
+                <label class="ops-wide">랙 (JSON)<textarea id="facilityRacks" rows="5"></textarea></label>
+                <label class="ops-wide">장비 (JSON)<textarea id="facilityDevices" rows="5"></textarea></label>
+                <label class="ops-wide">PDU 용량 (JSON)<textarea id="facilityPdu" rows="4"></textarea></label>
                 <button class="primary-action" type="submit">배치 저장</button>
               </form>
               <div class="ops-list" id="facilitySummary"></div>
@@ -1138,6 +1144,12 @@
                 <label class="ops-wide">보내는 주소<input id="alertSmtpFrom" placeholder="d-aquila@example.com" /></label>
                 <label class="toggle-row"><input id="alertSmtpTls" type="checkbox" checked /> TLS로 암호화</label>
                 <label class="toggle-row"><input id="alertSmtpVerify" type="checkbox" checked /> 인증서 확인</label>
+                <label class="ops-wide">알림 언어
+                  <select id="alertLanguage">
+                    <option value="ko" lang="ko">한국어</option>
+                    <option value="en" lang="en">English</option>
+                  </select>
+                </label>
                 <fieldset class="ops-wide choice-group">
                   <legend>알릴 장애</legend>
                   <div class="choice-grid" id="alertProblems"></div>
@@ -1370,13 +1382,13 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261223-core1"></script>
-    <script type="module" src="./cluster3d.js?v=20261223-core1"></script>
-    <script src="./charts.js?v=20261223-core1"></script>
-    <script src="./dashboards.js?v=20261223-core1"></script>
-    <script src="./racks.js?v=20261223-core1"></script>
-    <script src="./jobs.js?v=20261223-core1"></script>
-    <script src="./files.js?v=20261223-core1"></script>
-    <script src="./app.js?v=20261223-core1"></script>
+    <script type="module" src="./hardware3d.js?v=20261223-lang1"></script>
+    <script type="module" src="./cluster3d.js?v=20261223-lang1"></script>
+    <script src="./charts.js?v=20261223-lang1"></script>
+    <script src="./dashboards.js?v=20261223-lang1"></script>
+    <script src="./racks.js?v=20261223-lang1"></script>
+    <script src="./jobs.js?v=20261223-lang1"></script>
+    <script src="./files.js?v=20261223-lang1"></script>
+    <script src="./app.js?v=20261223-lang1"></script>
   </body>
 </html>

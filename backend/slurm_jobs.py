@@ -616,7 +616,7 @@ def submit(account: Account, plan: dict[str, Any], fields: dict[str, Any]) -> di
         "job_id": job_id,
         "submitted_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "state": "pending",
-        "request": {**{key: value for key, value in fields.items() if key != "template_id"}, "workdir": workdir, "script": plan["script"]},
+        "request": {**{key: value for key, value in fields.items() if key not in {"template_id", "language"}}, "workdir": workdir, "script": plan["script"]},
     }
     if fields.get("array"):
         # Each task has its own log, so keep the pattern and fill it in per task.

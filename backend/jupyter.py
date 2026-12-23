@@ -23,7 +23,7 @@ from fastapi import HTTPException, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
-from backend import accounts, slurm_jobs
+from backend import accounts, language, slurm_jobs
 from backend.accounts import Account
 
 
@@ -130,6 +130,10 @@ wait "$server"
 """
 
 
+# What the script tells the user, between its quotes.
+MESSAGES = re.compile(r'(?<=")[^"\n]*[가-힣][^"\n]*(?=")')
+
+
 def _port_range() -> tuple[int, int]:
     match = re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*", PORTS)
     low, high = (int(match.group(1)), int(match.group(2))) if match else (0, 0)
@@ -138,11 +142,13 @@ def _port_range() -> tuple[int, int]:
     return low, high
 
 
-def job_script(setup: str, install: bool) -> str:
+def job_script(setup: str, install: bool, reader: str = "ko") -> str:
+    """The batch script of a session. `reader` is the language of whoever will read what it prints."""
     low, high = _port_range()
+    script = MESSAGES.sub(lambda match: language.say(match[0], reader), SCRIPT)
     commands = "\n".join(part.strip() for part in (SITE_SETUP, setup.replace("\r\n", "\n").replace("\r", "\n")) if part.strip())
     values = {"SETUP": commands, "INSTALL": "yes" if install else "no", "LOW": str(low), "COUNT": str(high - low + 1)}
-    return re.sub(r"@(SETUP|INSTALL|LOW|COUNT)@", lambda match: values[match.group(1)], SCRIPT)
+    return re.sub(r"@(SETUP|INSTALL|LOW|COUNT)@", lambda match: values[match.group(1)], script)
 
 
 # ---------------------------------------------------------------------------

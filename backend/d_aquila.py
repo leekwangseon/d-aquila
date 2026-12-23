@@ -29,7 +29,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, login_guard, messages, metrics_history, network, request_origin, slurm_jobs
+from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, language, login_guard, messages, metrics_history, network, request_origin, slurm_jobs
+from backend.language import Language
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,7 +105,7 @@ async def auth_middleware(request: Request, call_next):
     if path.startswith("/api/") and path not in public_paths:
         user = session_user(request.cookies.get(SESSION_COOKIE))
         if not user:
-            return JSONResponse({"detail": "Login required"}, status_code=401)
+            return JSONResponse({"detail": "로그인이 필요합니다."}, status_code=401)
         if path in OPS_PATHS and not has_permission(user, "ops.view"):
             return JSONResponse({"detail": "운영 담당자만 볼 수 있습니다."}, status_code=403)
     response = await call_next(request)
@@ -134,6 +135,8 @@ class SubmitRequest(BaseModel):
     template_id: str = Field(default="", max_length=80)
     # Where to write when the job fails. Empty: nobody is told.
     notify_email: str = Field(default="", max_length=254)
+    # The language of the screen that this came from, for that mail.
+    language: Language = "ko"
 
 
 class JupyterRequest(BaseModel):
@@ -148,6 +151,7 @@ class JupyterRequest(BaseModel):
     workdir: str = Field(default="", max_length=1000)
     setup: str = Field(default="", max_length=4000)
     install: bool = False
+    language: Language = "ko"
 
 
 class LoginRequest(BaseModel):
@@ -247,6 +251,7 @@ class AlertChannelsRequest(BaseModel):
     smtp_verify: bool = True
     email_recipients: list[str] = Field(default_factory=list)
     enabled_events: list[str] = Field(default_factory=list)
+    language: Language = "ko"
 
 
 class AdminLifecycleRequest(BaseModel):
@@ -368,6 +373,7 @@ def default_alert_channels() -> dict[str, Any]:
         "email_recipients": [],
         "enabled_events": [*alerts.PROBLEMS, "approval.request"],
         "known_problems": sorted(alerts.PROBLEMS),
+        "language": "ko",
     }
 
 
@@ -379,25 +385,54 @@ def default_admin_lifecycle() -> dict[str, Any]:
             "nvidia_driver": "",
             "cuda": "",
             "kernel": "",
-            "note": "Set desired versions to compare hardware compliance.",
+            "note": "원하는 버전을 적으면 관리자 화면에 기준으로 표시됩니다.",
         },
         "warranty_inventory": [],
         "power_profiles": [
-            {"name": "Balanced", "cap_watts": 0, "description": "Default operating profile"},
-            {"name": "Performance", "cap_watts": 0, "description": "Prefer maximum throughput"},
-            {"name": "Eco", "cap_watts": 0, "description": "Prefer lower power and temperature"},
+            {"name": "균형", "cap_watts": 0, "description": "평소에 쓰는 프로파일"},
+            {"name": "성능", "cap_watts": 0, "description": "처리량을 가장 먼저 생각"},
+            {"name": "절전", "cap_watts": 0, "description": "전력과 온도를 낮게 유지"},
         ],
         "compliance_rules": [
-            {"id": "prometheus-targets-up", "name": "Exporter targets must be up", "enabled": True},
-            {"id": "ipmi-visible", "name": "IPMI telemetry should be visible", "enabled": True},
-            {"id": "audit-enabled", "name": "Audit log must be retained", "enabled": True},
+            {"id": "prometheus-targets-up", "name": "모든 수집 대상이 응답해야 함", "enabled": True},
+            {"id": "ipmi-visible", "name": "IPMI 센서 값이 들어와야 함", "enabled": True},
+            {"id": "audit-enabled", "name": "감사 로그를 남겨야 함", "enabled": True},
         ],
         "automation_actions": [
-            {"name": "Target down triage", "trigger": "target.down", "action": "notify"},
-            {"name": "Thermal warning", "trigger": "temperature.high", "action": "notify"},
-            {"name": "Approval auto-submit", "trigger": "approval.approved", "action": "submit_if_policy_allows"},
+            {"name": "수집 대상 중단 확인", "trigger": "target.down", "action": "notify"},
+            {"name": "온도 경고", "trigger": "temperature.high", "action": "notify"},
+            {"name": "승인 후 자동 제출", "trigger": "approval.approved", "action": "submit_if_policy_allows"},
         ],
     }
+
+
+# D-aquila gave these names in English before it had two languages, and saved them along with the other settings.
+FORMER_NAMES = {
+    "Set desired versions to compare hardware compliance.": "원하는 버전을 적으면 관리자 화면에 기준으로 표시됩니다.",
+    "Balanced": "균형",
+    "Default operating profile": "평소에 쓰는 프로파일",
+    "Performance": "성능",
+    "Prefer maximum throughput": "처리량을 가장 먼저 생각",
+    "Eco": "절전",
+    "Prefer lower power and temperature": "전력과 온도를 낮게 유지",
+    "Exporter targets must be up": "모든 수집 대상이 응답해야 함",
+    "IPMI telemetry should be visible": "IPMI 센서 값이 들어와야 함",
+    "Audit log must be retained": "감사 로그를 남겨야 함",
+    "Target down triage": "수집 대상 중단 확인",
+    "Thermal warning": "온도 경고",
+    "Approval auto-submit": "승인 후 자동 제출",
+}
+
+
+def complete_admin_lifecycle(stored: dict[str, Any]) -> dict[str, Any]:
+    def renamed(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: renamed(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [renamed(item) for item in value]
+        return FORMER_NAMES.get(value, value) if isinstance(value, str) else value
+
+    return {**default_admin_lifecycle(), **renamed(stored)}
 
 
 def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
@@ -442,7 +477,7 @@ def load_runtime_config() -> dict[str, Any]:
         "approvals": data.get("approvals") or [],
         "facility_layout": {**default_facility_layout(), **(data.get("facility_layout") or {})},
         "alert_channels": complete_alert_channels(data.get("alert_channels") or {}),
-        "admin_lifecycle": {**default_admin_lifecycle(), **(data.get("admin_lifecycle") or {})},
+        "admin_lifecycle": complete_admin_lifecycle(data.get("admin_lifecycle") or {}),
     }
 
 
@@ -506,12 +541,6 @@ def user_role(username: str | None) -> str:
     return "user"
 
 
-def require_role(username: str | None, allowed: set[str]) -> None:
-    role = user_role(username)
-    if role not in allowed:
-        raise HTTPException(status_code=403, detail=f"Role '{role}' is not allowed for this operation")
-
-
 def permission_matrix() -> dict[str, list[str]]:
     model = RUNTIME_CONFIG.get("access_model") or default_access_model()
     matrix = {**default_permission_matrix(), **(model.get("permissions") or {})}
@@ -530,7 +559,7 @@ def has_permission(username: str | None, permission: str) -> bool:
 
 def require_permission(username: str | None, permission: str) -> None:
     if not has_permission(username, permission):
-        raise HTTPException(status_code=403, detail=f"Permission '{permission}' is not allowed for this user")
+        raise HTTPException(status_code=403, detail=f"이 계정에는 이 일을 할 권한이 없습니다. ({permission})")
 
 
 def slug(value: str) -> str:
@@ -595,19 +624,24 @@ def notify_event(event: str, payload: dict[str, Any]) -> None:
         pass
 
 
-def event_text(event: str, payload: dict[str, Any]) -> tuple[str, str]:
-    subject = alerts.EVENTS.get(event, event)
-    about = payload.get("name") or payload.get("template_name") or payload.get("job_id")
+def event_text(event: str, payload: dict[str, Any], reader: str = "ko") -> tuple[str, str]:
+    def say(text: str) -> str:
+        return language.say(text, reader)
+
+    subject = say(alerts.EVENTS.get(event, event))
+    template = language.own_name(payload.get("template_name") or "", reader)
+    about = payload.get("name") or template or payload.get("job_id")
     lines = []
     for key, label in EVENT_FIELDS.items():
         value = str(payload.get(key) or "")
         if value:
-            lines.append(f"{label}: {APPROVAL_STATES.get(value, value) if key == 'status' else value}")
+            shown = {"status": say(APPROVAL_STATES.get(value, value)), "template_name": template}
+            lines.append(f"{say(label)}: {shown.get(key, value)}")
     return f"{subject}: {about}" if about else subject, "\n".join(lines)
 
 
 def send_event(event: str, payload: dict[str, Any], channels: dict[str, Any]) -> None:
-    subject, text = event_text(event, payload)
+    subject, text = event_text(event, payload, channels.get("language") or "ko")
     parameters = payload.get("parameters")
     if isinstance(parameters, dict):
         payload = {**payload, "parameters": {key: value for key, value in parameters.items() if key != "notify_email"}}
@@ -644,7 +678,7 @@ def session_user(token: str | None) -> str | None:
 def require_user(d_aquila_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> str:
     username = session_user(d_aquila_session)
     if not username:
-        raise HTTPException(status_code=401, detail="Login required")
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
     return username
 
 
@@ -653,7 +687,7 @@ def authenticate_os_user(username: str, password: str, peer: str = "") -> str:
     if AUTH_MODE == "disabled":
         return username
     if AUTH_MODE != "pam":
-        raise HTTPException(status_code=503, detail=f"Unsupported auth mode: {AUTH_MODE}")
+        raise HTTPException(status_code=503, detail=f"지원하지 않는 인증 방식입니다: {AUTH_MODE}")
     return accounts.sign_in(username, password, peer)
 
 
@@ -751,7 +785,7 @@ def host_slurm_command(args: list[str]) -> list[str] | None:
 
 def command_error(args: list[str], proc: subprocess.CompletedProcess[str]) -> HTTPException:
     detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
-    return HTTPException(status_code=502, detail=f"{args[0]} failed: {detail}")
+    return HTTPException(status_code=502, detail=f"{args[0]} 명령이 실패했습니다: {detail}")
 
 
 def run_command(args: list[str]) -> str:
@@ -760,16 +794,16 @@ def run_command(args: list[str]) -> str:
     except FileNotFoundError as exc:
         fallback = host_slurm_command(args)
         if not fallback:
-            raise HTTPException(status_code=503, detail=f"Command not found: {args[0]}") from exc
+            raise HTTPException(status_code=503, detail=f"이 서버에서 {args[0]} 명령을 찾을 수 없습니다.") from exc
         try:
             host_proc = run_subprocess(fallback)
         except (FileNotFoundError, subprocess.TimeoutExpired) as host_exc:
-            raise HTTPException(status_code=503, detail=f"Host Slurm fallback failed: {host_exc}") from host_exc
+            raise HTTPException(status_code=503, detail=f"서버의 Slurm 명령을 실행하지 못했습니다: {host_exc}") from host_exc
         if host_proc.returncode != 0:
             raise command_error(args, host_proc)
         return host_proc.stdout
     except subprocess.TimeoutExpired as exc:
-        raise HTTPException(status_code=504, detail=f"Command timed out: {' '.join(args)}") from exc
+        raise HTTPException(status_code=504, detail=f"{args[0]} 응답이 늦어 중단했습니다.") from exc
 
     if proc.returncode != 0:
         fallback = host_slurm_command(args)
@@ -777,7 +811,7 @@ def run_command(args: list[str]) -> str:
             try:
                 host_proc = run_subprocess(fallback)
             except (FileNotFoundError, subprocess.TimeoutExpired) as host_exc:
-                raise HTTPException(status_code=503, detail=f"Host Slurm fallback failed: {host_exc}") from host_exc
+                raise HTTPException(status_code=503, detail=f"서버의 Slurm 명령을 실행하지 못했습니다: {host_exc}") from host_exc
             if host_proc.returncode == 0:
                 return host_proc.stdout
             raise command_error(args, host_proc)
@@ -796,9 +830,9 @@ def run_command_optional(args: list[str], timeout: int | None = None) -> tuple[s
             **hidden_subprocess_kwargs(),
         )
     except FileNotFoundError:
-        return "", f"Command not found: {args[0]}"
+        return "", f"이 서버에서 {args[0]} 명령을 찾을 수 없습니다."
     except subprocess.TimeoutExpired:
-        return "", f"Command timed out: {' '.join(args)}"
+        return "", f"{args[0]} 응답이 늦어 중단했습니다."
 
     if proc.returncode != 0:
         detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
@@ -815,10 +849,10 @@ def prometheus(path: str, params: dict[str, str] | None = None) -> Any:
         with urllib.request.urlopen(url, timeout=COMMAND_TIMEOUT) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Prometheus unavailable: {exc}") from exc
+        raise HTTPException(status_code=503, detail=f"Prometheus에 연결하지 못했습니다. ({exc})") from exc
 
     if payload.get("status") != "success":
-        raise HTTPException(status_code=502, detail=f"Prometheus error: {payload}")
+        raise HTTPException(status_code=502, detail=f"Prometheus가 오류를 돌려줬습니다. ({payload})")
     return payload["data"]
 
 
@@ -1336,18 +1370,15 @@ def enforce_submit_policy(request: SubmitRequest, total: dict[str, float]) -> No
     if blocked:
         raise HTTPException(status_code=403, detail=f"'{blocked[0]}' 파티션은 제출이 허용되지 않았습니다. 허용: {', '.join(allowed)}")
     limits = [
-        ("cpu", "max_cpu", 64, "CPU", "개"),
-        ("gpu", "max_gpu", 8, "GPU", "개"),
-        ("memory_gb", "max_memory_gb", 256, "메모리", "GB"),
-        ("hours", "max_time_hours", 24, "제한 시간", "시간"),
+        ("cpu", "max_cpu", 64, "CPU 한도를 넘었습니다. 작업 하나에 최대 {:g}개, 지금 요청은 {:g}개입니다."),
+        ("gpu", "max_gpu", 8, "GPU 한도를 넘었습니다. 작업 하나에 최대 {:g}개, 지금 요청은 {:g}개입니다."),
+        ("memory_gb", "max_memory_gb", 256, "메모리 한도를 넘었습니다. 작업 하나에 최대 {:g}GB, 지금 요청은 {:g}GB입니다."),
+        ("hours", "max_time_hours", 24, "제한 시간 한도를 넘었습니다. 작업 하나에 최대 {:g}시간, 지금 요청은 {:g}시간입니다."),
     ]
-    for key, setting, default, label, unit in limits:
+    for key, setting, default, refusal in limits:
         limit = float(policy.get(setting, default))
         if total[key] > limit:
-            raise HTTPException(
-                status_code=403,
-                detail=f"{label} 한도를 넘었습니다. 작업 하나에 최대 {limit:g}{unit}, 지금 요청은 {total[key]:g}{unit}입니다.",
-            )
+            raise HTTPException(status_code=403, detail=refusal.format(limit, total[key]))
 
 
 def apply_template_rules(request: SubmitRequest, user: str | None) -> SubmitRequest:
@@ -1368,7 +1399,7 @@ def apply_template_rules(request: SubmitRequest, user: str | None) -> SubmitRequ
 def slurm_account(user: str | None) -> accounts.Account:
     """Return the Linux account that this person's Slurm commands run as."""
     if IS_WINDOWS:
-        raise HTTPException(status_code=404, detail="Slurm is not used in D-aquila Windows Edition.")
+        raise HTTPException(status_code=404, detail="D-aquila Windows Edition에서는 Slurm을 쓰지 않습니다.")
     if AUTH_MODE != "disabled":
         return accounts.lookup_account(str(user))
     account = accounts.process_account()
@@ -1417,7 +1448,7 @@ def run_sbatch_request(
     audit(audit_action, account.name, {**detail, "job_id": result["job_id"]}, "ok")
     if request.notify_email:
         try:
-            WATCHER.jobs.add(result["job_id"], request.name, account.name, request.notify_email)
+            WATCHER.jobs.add(result["job_id"], request.name, account.name, request.notify_email, request.language)
         except OSError:
             # The job is in. Saying that it failed would make people submit it again.
             alerts.log.exception("Could not remember to watch job %s", result["job_id"])
@@ -1449,7 +1480,7 @@ def submit_request_from_template(template: dict[str, Any], parameters: dict[str,
         "time": str(params.get("time") or template.get("time") or "01:00:00"),
         "script": str(params.get("script") or template.get("script") or "#!/bin/bash\nhostname\n"),
     }
-    for key in ("gpu_type", "nodes", "ntasks", "array", "account", "qos", "dependency", "workdir", "output", "notify_email"):
+    for key in ("gpu_type", "nodes", "ntasks", "array", "account", "qos", "dependency", "workdir", "output", "notify_email", "language"):
         if params.get(key):
             payload[key] = params[key]
     try:
@@ -2171,7 +2202,7 @@ def partitions() -> dict[str, Any]:
 @app.get("/api/jobs")
 def jobs(user: str | None = None, state: str | None = None, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     if IS_WINDOWS:
-        return {"jobs": [], "edition": "windows", "message": "Slurm is not used in D-aquila Windows Edition."}
+        return {"jobs": [], "edition": "windows", "message": "D-aquila Windows Edition에서는 Slurm을 쓰지 않습니다."}
     viewer = session_user(username)
     require_permission(viewer, "jobs.view")
     own_name = accounts.process_account().name if AUTH_MODE == "disabled" else viewer
@@ -2345,7 +2376,7 @@ def job_output(job_id: str, stream: str = "stdout", offset: int = -1, username: 
     user = session_user(username)
     require_permission(user, "jobs.view")
     if stream not in {"stdout", "stderr"}:
-        raise HTTPException(status_code=400, detail="stream must be stdout or stderr")
+        raise HTTPException(status_code=400, detail="출력은 stdout이나 stderr만 볼 수 있습니다.")
     account = slurm_account(user)
     job = slurm_jobs.find_job(job_id, account)
     if account.uid == 0 and job["user"] != account.name:
@@ -2455,7 +2486,7 @@ def jupyter_blocked(user: str | None) -> str:
 
 def jupyter_account(user: str | None) -> accounts.Account:
     if not user:
-        raise HTTPException(status_code=401, detail="Login required")
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
     account = file_account(user)
     if not jupyter.ENABLED:
         raise HTTPException(status_code=403, detail="관리자가 Jupyter를 꺼 두었습니다.")
@@ -2472,7 +2503,7 @@ def start_jupyter(request: JupyterRequest, username: str = Cookie(default=None, 
         raise HTTPException(status_code=403, detail=blocked)
     choices = request.model_dump(exclude={"setup", "install"})
     job = SubmitRequest(
-        **choices, name="jupyter", nodes=1, ntasks=1, output="jupyter-%j.log", script=jupyter.job_script(request.setup, request.install)
+        **choices, name="jupyter", nodes=1, ntasks=1, output="jupyter-%j.log", script=jupyter.job_script(request.setup, request.install, request.language)
     )
     return run_sbatch_request(job, user, "jupyter.start", remember={"kind": "jupyter", "setup": request.setup, "install": request.install})
 
@@ -2484,12 +2515,15 @@ async def jupyter_status(job_id: str, username: str = Cookie(default=None, alias
 
 
 def jupyter_message(request: Request, status: int, detail: str) -> Response:
+    reader = language.of_reader(request.cookies)
+    detail = language.say(detail, reader)
     if "text/html" not in request.headers.get("accept", ""):
         return JSONResponse({"detail": detail, "message": detail}, status_code=status)
     page = (
-        "<!doctype html><html lang=\"ko\"><meta charset=\"utf-8\"><title>Jupyter</title>"
+        f"<!doctype html><html lang=\"{reader}\"><meta charset=\"utf-8\"><title>Jupyter</title>"
         "<body style=\"font-family:sans-serif;max-width:36rem;margin:20vh auto;padding:0 1rem;line-height:1.6\">"
-        f"<h1 style=\"font-size:1.3rem\">Jupyter를 열 수 없습니다</h1><p>{html.escape(detail)}</p><p><a href=\"/\">D-aquila로 돌아가기</a></p>"
+        f"<h1 style=\"font-size:1.3rem\">{language.say('Jupyter를 열 수 없습니다', reader)}</h1><p>{html.escape(detail)}</p>"
+        f"<p><a href=\"/\">{language.say('D-aquila로 돌아가기', reader)}</a></p>"
     )
     return HTMLResponse(page, status_code=status)
 
@@ -2674,7 +2708,7 @@ def request_approval(request: ApprovalRequest, username: str = Cookie(default=No
     require_permission(user, "approvals.request")
     template = next((item for item in RUNTIME_CONFIG.get("job_templates", []) if item.get("id") == request.template_id), None)
     if not template:
-        raise HTTPException(status_code=404, detail="Template not found")
+        raise HTTPException(status_code=404, detail="템플릿을 찾을 수 없습니다.")
     check_notify_email(str(request.parameters.get("notify_email") or "").strip())
     approval = {
         "id": secrets.token_hex(8),
@@ -2697,14 +2731,14 @@ def decide_approval(approval_id: str, request: ApprovalDecisionRequest, username
     user = session_user(username)
     require_permission(user, "approvals.decide")
     if request.action not in {"approve", "reject"}:
-        raise HTTPException(status_code=400, detail="Action must be approve or reject")
+        raise HTTPException(status_code=400, detail="승인하거나 반려할 수만 있습니다.")
     approvals = RUNTIME_CONFIG.get("approvals") or []
     approval = next((item for item in approvals if item.get("id") == approval_id), None)
     if not approval:
-        raise HTTPException(status_code=404, detail="Approval not found")
+        raise HTTPException(status_code=404, detail="승인 요청을 찾을 수 없습니다.")
     with APPROVAL_LOCK:
         if approval.get("status") != "pending":
-            raise HTTPException(status_code=409, detail="Approval is already decided")
+            raise HTTPException(status_code=409, detail="이미 처리한 승인 요청입니다.")
         approval["status"] = "approved" if request.action == "approve" else "rejected"
         approval["reviewer"] = user
         approval["comment"] = request.comment
@@ -3062,15 +3096,22 @@ def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(de
     channels = read_alert_form(request)
     names = messages.channels_in_use(channels)
     if not names:
-        missing = "받는 사람" if messages.mail_ready(channels) else "메일 서버와 받는 사람"
-        raise HTTPException(status_code=400, detail=f"보낼 곳이 없습니다. {missing}이나 Webhook 주소를 입력하세요.")
+        if messages.mail_ready(channels):
+            raise HTTPException(status_code=400, detail="보낼 곳이 없습니다. 받는 사람이나 Webhook 주소를 입력하세요.")
+        raise HTTPException(status_code=400, detail="보낼 곳이 없습니다. 메일 서버와 받는 사람, 또는 Webhook 주소를 입력하세요.")
     writer = message_writer()
-    text = f"{writer.place}의 D-aquila가 보낸 시험 알림입니다. 이 알림이 보이면 장애가 났을 때도 여기로 옵니다.\n\n보낸 사람: {user}\n시각: {writer.when(time.time())}"
+    writer.language = channels["language"]
+    text = "\n".join([
+        writer.say(f"{writer.place}의 D-aquila가 보낸 시험 알림입니다. 이 알림이 보이면 장애가 났을 때도 여기로 옵니다."),
+        "",
+        f"{writer.say('보낸 사람')}: {user}",
+        f"{writer.say('시각')}: {writer.when(time.time())}",
+    ])
     results = []
     for name in names:
         error = ""
         try:
-            messages.send(name, channels, "시험 알림", text, "alert.test", {"message": "D-aquila alert channel test", "user": user})
+            messages.send(name, channels, writer.say("시험 알림"), text, "alert.test", {"message": "D-aquila alert channel test", "user": user})
         except messages.SendError as exc:
             error = str(exc)
         target = ", ".join(channels["email_recipients"]) if name == "mail" else ""
@@ -3120,28 +3161,28 @@ def admin_console(username: str = Cookie(default=None, alias=SESSION_COOKIE)) ->
         rule_id = rule.get("id")
         enabled = rule.get("enabled", True)
         status = "disabled"
-        detail = "Rule disabled"
+        detail = "꺼 둔 규칙"
         if enabled and rule_id == "prometheus-targets-up":
             status = "ok" if target_down == 0 else "warn"
-            detail = f"{target_down} target down"
+            detail = f"응답 없는 수집 대상 {target_down}개"
         elif enabled and rule_id == "ipmi-visible":
             status = "ok" if ipmi_visible > 0 else "warn"
-            detail = f"{ipmi_visible} IPMI targets up"
+            detail = f"응답하는 IPMI 수집 대상 {ipmi_visible}개"
         elif enabled and rule_id == "audit-enabled":
             status = "ok" if AUDIT_LOG_PATH.exists() else "warn"
             detail = str(AUDIT_LOG_PATH)
         elif enabled:
             status = "observe"
-            detail = "Custom rule"
+            detail = "직접 만든 규칙"
         compliance.append({**rule, "status": status, "detail": detail})
 
     firmware = lifecycle.get("firmware_baseline") or {}
     baseline_items = [
-        {"name": "BIOS", "desired": firmware.get("bios") or "not set", "source": "manual baseline"},
-        {"name": "BMC/iDRAC", "desired": firmware.get("bmc") or "not set", "source": "manual baseline"},
-        {"name": "NVIDIA Driver", "desired": firmware.get("nvidia_driver") or "not set", "source": "manual baseline"},
-        {"name": "CUDA", "desired": firmware.get("cuda") or "not set", "source": "manual baseline"},
-        {"name": "Kernel", "desired": firmware.get("kernel") or platform.release(), "source": "host kernel"},
+        {"name": "BIOS", "desired": firmware.get("bios") or "", "source": "직접 정한 기준"},
+        {"name": "BMC/iDRAC", "desired": firmware.get("bmc") or "", "source": "직접 정한 기준"},
+        {"name": "NVIDIA Driver", "desired": firmware.get("nvidia_driver") or "", "source": "직접 정한 기준"},
+        {"name": "CUDA", "desired": firmware.get("cuda") or "", "source": "직접 정한 기준"},
+        {"name": "Kernel", "desired": firmware.get("kernel") or platform.release(), "source": "이 서버의 커널"},
     ]
 
     service_inventory = lifecycle.get("warranty_inventory") or []
@@ -3198,7 +3239,7 @@ def set_admin_console(request: AdminLifecycleRequest, username: str = Cookie(def
     return admin_console(username)
 
 
-PAGE_FILES = {"index.html", "app.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "racks.js", "scene-kit.js", "styles.css"}
+PAGE_FILES = {"index.html", "app.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "racks.js", "scene-kit.js", "styles.css"}
 
 
 @app.get("/", include_in_schema=False)
@@ -3210,7 +3251,7 @@ def index_page() -> FileResponse:
 def page_file(name: str) -> FileResponse:
     # Everything else in the project folder stays private: settings, logs, job records.
     if name not in PAGE_FILES:
-        raise HTTPException(status_code=404, detail="Not found")
+        raise HTTPException(status_code=404, detail="없는 주소입니다.")
     return FileResponse(ROOT / name)
 
 

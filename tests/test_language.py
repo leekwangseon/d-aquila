@@ -1,0 +1,223 @@
+"""Every text of D-aquila needs its English in english.js. These tests read all texts out of the program and compare."""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+import unittest
+from collections.abc import Iterator
+from html.parser import HTMLParser
+from pathlib import Path
+
+from backend import d_aquila, jupyter, language, slurm_jobs
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = sorted(name for name in d_aquila.PAGE_FILES if name.endswith(".js") and name != "english.js")
+# D-aquila names racks "랙 1" by itself and stores that. The page puts it into the language when it shows it.
+STORED = {"랙 {}"}
+# These have no Korean of their own, but join a Korean text to something else.
+JOINED = {"{} (Slurm: {})"}
+
+
+class Script:
+    """Reads the texts out of a script, just well enough to tell which of them go through t()."""
+
+    TOKEN = re.compile(r"""(?P<gap>\s+|//[^\n]*|/\*.*?\*/)|(?P<string>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|[\w$]+|.""", re.S)
+    REGEX = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/[a-z]*")
+    HINT = re.compile(r'\s*,\s*"(\w+)"\)')
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        self.at = 0
+        self.texts: list[tuple[bool, str]] = []
+        self.read()
+
+    @staticmethod
+    def unescape(text: str) -> str:
+        return re.sub(r"\\(.)", lambda match: {"n": "\n", "t": "\t"}.get(match[1], match[1]), text)
+
+    def read(self, inside: bool = False) -> None:
+        before, last, depth = "", "", 0
+        while self.at < len(self.code):
+            char = self.code[self.at]
+            if inside and char == "}" and not depth:
+                return
+            if char == "`":
+                self.texts.append((last == "t", self.template()))
+                before, last = last, "`"
+                continue
+            starts_value = not last or last in {"return", "typeof"} or last in "(,=:[!&|?{};+->"
+            match = (self.REGEX.match(self.code, self.at) if char == "/" and starts_value else None) or self.TOKEN.match(self.code, self.at)
+            self.at = match.end()
+            if match.re is self.TOKEN and match["gap"]:
+                continue
+            if match.re is self.TOKEN and match["string"]:
+                marked = (before, last) == ("t", "(")
+                hint = self.HINT.match(self.code, self.at) if marked else None
+                text = self.unescape(match[0][1:-1])
+                self.texts.append((marked, f"{text}|{hint[1]}" if hint else text))
+            depth += {"{": 1, "}": -1}.get(char, 0)
+            before, last = last, match[0]
+
+    def template(self) -> str:
+        text = ""
+        self.at += 1
+        while self.code[self.at] != "`":
+            if self.code.startswith("${", self.at):
+                self.at += 2
+                self.read(inside=True)
+                self.at += 1
+                text += "{}"
+            else:
+                size = 2 if self.code[self.at] == "\\" else 1
+                text += self.unescape(self.code[self.at:self.at + size])
+                self.at += size
+        self.at += 1
+        return text
+
+
+class Page(HTMLParser):
+    """Reads the texts out of index.html the way translatePage in lang.js does."""
+
+    VOID = {"input", "meta", "link", "br", "img", "hr"}
+
+    def __init__(self, source: str) -> None:
+        super().__init__()
+        self.open: list[dict[str, str | None]] = [{}]
+        self.texts: list[str] = []
+        self.feed(source)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = dict(attrs)
+        if values.get("lang") != "ko" or tag == "html":
+            self.texts += [values[name] for name in ("placeholder", "title", "aria-label") if values.get(name)]
+        if tag not in self.VOID:
+            self.open.append({} if tag == "html" else values)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in self.VOID:
+            self.open.pop()
+
+    def handle_endtag(self, tag: str) -> None:
+        self.open.pop()
+
+    def handle_data(self, data: str) -> None:
+        text = " ".join(data.split())
+        if text and self.open[-1].get("lang") != "ko":
+            hint = self.open[-1].get("data-hint")
+            self.texts.append(f"{text}|{hint}" if hint else text)
+
+
+def script_texts() -> Iterator[tuple[str, bool, str]]:
+    for name in SCRIPTS:
+        for marked, text in Script((ROOT / name).read_text(encoding="utf-8")).texts:
+            if language.KOREAN.search(text) and (marked or text not in STORED):
+                yield name, marked, text
+
+
+def server_texts() -> Iterator[str]:
+    for path in sorted((ROOT / "backend").glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        inner = {id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in node.values}
+        notes = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+        patterns = {id(part) for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == "re.compile" for part in node.args}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.JoinedStr):
+                text = "".join(part.value if isinstance(part, ast.Constant) else "{}" for part in node.values)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in inner | notes | patterns:
+                text = re.sub(r"\{[^{}]*\}", "{}", node.value) if node.value != jupyter.SCRIPT else ""
+            else:
+                continue
+            if text in JOINED or (language.KOREAN.search(text) and text not in STORED):
+                yield text
+    yield from jupyter.MESSAGES.findall(jupyter.SCRIPT)
+
+
+def english() -> dict[str, dict[str, str]]:
+    source = language.ENGLISH.read_text(encoding="utf-8")
+    return json.loads(source[source.index("{"):source.rindex("}") + 1])
+
+
+class DictionaryTests(unittest.TestCase):
+    def test_every_text_of_a_script_goes_through_t(self):
+        self.assertEqual([(name, text) for name, marked, text in script_texts() if not marked], [])
+
+    def test_the_page_has_english_for_everything_and_nothing_more(self):
+        page = Page((ROOT / "index.html").read_text(encoding="utf-8"))
+        used = {text for text in page.texts if language.KOREAN.search(text)} | {text for _, _, text in script_texts()}
+        known = set(english()["page"])
+        self.assertEqual(sorted(used - known), [], "texts without English")
+        self.assertEqual(sorted(known - used), [], "English that nothing uses")
+
+    def test_the_server_has_english_for_everything_and_nothing_more(self):
+        used, known = set(server_texts()), set(english()["server"])
+        self.assertEqual(sorted(used - known), [], "texts without English")
+        self.assertEqual(sorted(known - used), [], "English that nothing uses")
+
+    def test_english_is_english_and_uses_the_same_values(self):
+        for part, texts in english().items():
+            for korean, sentence in texts.items():
+                with self.subTest(part=part, text=korean):
+                    self.assertTrue(sentence.strip())
+                    self.assertIsNone(language.KOREAN.search(sentence))
+                    values = {int(number) for number in re.findall(r"\{(\d)(?::[^|}]*\|[^}]*)?\}", sentence)}
+                    self.assertEqual(values, set(range(korean.count("{}"))))
+                    self.assertNotIn("{}", sentence)
+                    # These would end an attribute of the page or a quote of the Jupyter script.
+                    self.assertNotRegex(sentence, r'["<>`\\]')
+                    self.assertEqual(re.findall(r"\$\w+", sentence), re.findall(r"\$\w+", korean))
+
+
+class SayTests(unittest.TestCase):
+    def test_korean_readers_get_the_text_as_it_is(self):
+        self.assertEqual(language.say("node01 꺼짐", "ko"), "node01 꺼짐")
+
+    def test_every_sentence_of_the_server_can_be_said_in_english(self):
+        for korean, sentence in english()["server"].items():
+            with self.subTest(text=korean):
+                self.assertEqual(language.say(korean.replace("{}", "7"), "en"), language.fill(sentence, ["7"] * korean.count("{}")))
+
+    def test_values_keep_their_place(self):
+        self.assertEqual(language.fill("{1} of {0}", ["a", "b"]), "b of a")
+        self.assertEqual(language.fill("{0} {0:job|jobs}", ["1"]), "1 job")
+        self.assertEqual(language.fill("{0} {0:job|jobs}", ["12"]), "12 jobs")
+
+    def test_texts_inside_a_text_are_said_in_english_too(self):
+        self.assertEqual(language.say("파티션 값이 올바르지 않습니다: a b", "en"), "Partition is not valid: a b")
+
+    def test_the_reason_in_front_of_what_slurm_said_is_english_too(self):
+        for needle, _ in slurm_jobs.ERROR_HINTS:
+            said = language.say(slurm_jobs.explain_error(f"sbatch: error: {needle}"), "en")
+            self.assertIsNone(language.KOREAN.search(said), said)
+            self.assertTrue(said.endswith(f" (Slurm: {needle})"), said)
+
+    def test_the_longer_of_two_sentences_wins(self):
+        self.assertEqual(language.say("Slurm 응답 없음 (시각 초과)", "en"), "Slurm does not answer (시각 초과)")
+        self.assertEqual(language.say("2일 3시간", "en"), "2 d 3 h")
+
+    def test_a_text_without_english_stays_korean(self):
+        self.assertEqual(language.say("모르는 글", "en"), "모르는 글")
+
+    def test_names_that_people_typed_stay_as_they_are(self):
+        self.assertEqual(language.own_name("CPU 기본 작업", "en"), "Basic CPU job")
+        self.assertEqual(language.own_name("학습 3일", "en"), "학습 3일")
+        self.assertEqual(language.own_name("CPU 기본 작업", "ko"), "CPU 기본 작업")
+        self.assertEqual(language.say("매월 1일 (작업 12)", "en"), "매월 1일 (job 12)")
+
+    def test_names_that_were_saved_in_english_follow_the_language_too(self):
+        saved = {"power_profiles": [{"name": "Balanced", "cap_watts": 0}, {"name": "우리 랩", "cap_watts": 900}], "warranty_inventory": []}
+        profiles = d_aquila.complete_admin_lifecycle(saved)["power_profiles"]
+        self.assertEqual(profiles, [{"name": "균형", "cap_watts": 0}, {"name": "우리 랩", "cap_watts": 900}])
+        self.assertTrue(set(d_aquila.FORMER_NAMES.values()) <= set(english()["server"]))
+
+    def test_only_the_cookie_of_the_page_chooses_english(self):
+        self.assertEqual(language.of_reader({"d_aquila_language": "en"}), "en")
+        self.assertEqual(language.of_reader({"d_aquila_language": "de"}), "ko")
+        self.assertEqual(language.of_reader({}), "ko")
+
+
+if __name__ == "__main__":
+    unittest.main()

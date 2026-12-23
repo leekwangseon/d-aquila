@@ -563,6 +563,28 @@ input[type="checkbox"] {
   display: none;
 }
 
+.language {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+}
+
+.language .icon {
+  width: 17px;
+  height: 17px;
+}
+
+:root[lang="ko"] .language[data-language="ko"],
+:root[lang="en"] .language[data-language="en"] {
+  display: none;
+}
+
+/* lang.js takes this away when all of the page is in English. */
+.translating body {
+  visibility: hidden;
+}
+
 .view {
   display: none;
 }
@@ -2758,6 +2780,12 @@ label.toggle-row {
   font-size: 15px;
 }
 
+.login-card .language {
+  position: absolute;
+  top: 32px;
+  right: 32px;
+}
+
 /* --- dialogs --- */
 
 dialog {
@@ -2842,6 +2870,7 @@ dialog::backdrop {
 
 .job-link {
   display: grid;
+  grid-template-columns: max-content;
   gap: 2px;
   padding: 0;
   border: 0;
@@ -3283,7 +3312,7 @@ dialog::backdrop {
 
 .file-name {
   display: grid;
-  grid-template-columns: 62px minmax(0, 1fr);
+  grid-template-columns: 62px minmax(160px, 1fr);
   align-items: baseline;
   width: 100%;
   padding: 0;
@@ -3397,6 +3426,29 @@ button.file-name:hover strong {
 
 /* --- small screens and preferences --- */
 
+@media (min-width: 861px) and (max-width: 1420px) {
+  /* The top bar keeps to one row, and six numbers stand in two even ones. */
+  .topbar {
+    gap: 12px;
+  }
+
+  .topbar-actions {
+    gap: 8px;
+  }
+
+  .range-picker button {
+    padding: 0 8px;
+  }
+
+  .search {
+    width: 120px;
+  }
+
+  :is(.stat-row, .status-grid, .admin-metric-grid):has(> :nth-child(6):last-child) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 1240px) {
   .wide-3,
   .wide-4 { grid-column: span 6; }
@@ -3461,6 +3513,30 @@ button.file-name:hover strong {
   .search {
     width: 100%;
     margin-left: 0;
+  }
+
+  /* The buttons share one row on a phone, and a long user name gives way. */
+  .topbar-actions {
+    gap: 8px;
+  }
+
+  .topbar-actions button {
+    padding: 0 10px;
+  }
+
+  .topbar-actions .primary-action {
+    padding: 0 14px;
+  }
+
+  .user-badge {
+    flex: 1 1 30px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .job-link strong {
+    max-width: 170px;
   }
 
   .range-picker {

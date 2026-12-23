@@ -269,7 +269,7 @@ const Charts = (() => {
     const [size, name] = scaleOf(value, unit);
     const number = Math.abs(value / size);
     const digits = unit === "count" || Number.isInteger(number) ? 0 : number >= 100 ? 0 : number >= 10 ? 1 : unit === "load" ? 2 : 1;
-    const text = number.toLocaleString("ko-KR", { maximumFractionDigits: digits });
+    const text = number.toLocaleString(LOCALE, { maximumFractionDigits: digits });
     const label = unit === "count" || unit === "load" ? "" : name;
     return `${text}${label && !label.startsWith("%") && !label.startsWith("°") ? " " : ""}${label}`;
   }
@@ -379,7 +379,7 @@ const Charts = (() => {
       this.top = element("canvas", "chart-top");
       this.top.tabIndex = 0;
       this.top.setAttribute("role", "img");
-      this.top.setAttribute("aria-label", options.label || "그래프");
+      this.top.setAttribute("aria-label", options.label || t("그래프"));
       this.note = element("p", "chart-note");
       this.stage.append(this.base, this.top, this.note);
       host.append(this.stage);
@@ -511,7 +511,7 @@ const Charts = (() => {
       this.lines = known.map((item) => ({ ...item, values: data.series[item.key] }));
       this.empty = !known.length;
       if (!known.some((item) => item.key === this.alone)) this.alone = null;
-      this.note.textContent = this.empty ? this.options.empty || "이 구간에는 기록이 없습니다." : "";
+      this.note.textContent = this.empty ? this.options.empty || t("이 구간에는 기록이 없습니다.") : "";
       this.drawLegend();
       if (first && !this.empty && this.isConnected()) animate(this, 700, (part) => this.draw(part));
       else {
@@ -717,12 +717,12 @@ const Charts = (() => {
     drawLegend() {
       const unit = this.options.unit;
       const head = element("div", "chart-legend-row chart-legend-head");
-      head.append(element("span", "", ""), element("b", "", "최근"), element("b", "", "평균"), element("b", "", "최대"));
+      head.append(element("span", "", ""), element("b", "", t("최근")), element("b", "", t("평균")), element("b", "", t("최대")));
       const rows = this.lines.map((line) => {
         const values = line.values.filter((value) => value !== null);
         const row = element("button", "chart-legend-row");
         row.type = "button";
-        row.title = "누르면 이 항목만 봅니다";
+        row.title = t("누르면 이 항목만 봅니다");
         row.setAttribute("aria-pressed", String(this.alone === line.key));
         row.classList.toggle("dim", !!this.alone && this.alone !== line.key);
         const name = element("span");
@@ -733,7 +733,7 @@ const Charts = (() => {
         const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
         const latest = line.values[line.values.length - 1] ?? line.values[line.values.length - 2];
         const rounded = unit === "count" ? Math.round(mean * 10) / 10 : mean;
-        row.append(name, element("b", "", format(latest, unit)), element("b", "", unit === "count" ? rounded.toLocaleString("ko-KR") : format(mean, unit)), element("b", "", format(Math.max(...values), unit)));
+        row.append(name, element("b", "", format(latest, unit)), element("b", "", unit === "count" ? rounded.toLocaleString(LOCALE) : format(mean, unit)), element("b", "", format(Math.max(...values), unit)));
         row.addEventListener("click", () => {
           this.alone = this.alone === line.key ? null : line.key;
           this.drawLegend();
@@ -1081,7 +1081,7 @@ const Charts = (() => {
     const across = size * 1.74;
     const down = size * 1.52;
     const used = Math.min(columns, items.length) * across + (rows > 1 ? across / 2 : 0);
-    const picture = svg("svg", { width, height: Math.ceil(rows * down + size * 0.55), role: "group", "aria-label": "노드 지도" });
+    const picture = svg("svg", { width, height: Math.ceil(rows * down + size * 0.55), role: "group", "aria-label": t("노드 지도") });
     const corner = size * 0.94;
     const points = Array.from({ length: 6 }, (_, index) => {
       const angle = (Math.PI / 3) * index - Math.PI / 2;

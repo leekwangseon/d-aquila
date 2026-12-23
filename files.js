@@ -52,10 +52,10 @@ function reloadFiles() {
 }
 
 function filesNote(data) {
-  if (data.blocked) return data.blocked;
-  if (data.read_only) return "D-aquila가 읽기만 할 수 있는 저장소입니다. 쓰려면 관리자가 이 저장소를 쓰기 가능하게 연결해야 합니다.";
-  if (!data.writable) return "이 폴더에는 쓸 권한이 없습니다. 보거나 받을 수는 있습니다.";
-  return "파일이나 폴더를 이 화면에 끌어다 놓아도 올라갑니다.";
+  if (data.blocked) return fromServer(data.blocked);
+  if (data.read_only) return t("D-aquila가 읽기만 할 수 있는 저장소입니다. 쓰려면 관리자가 이 저장소를 쓰기 가능하게 연결해야 합니다.");
+  if (!data.writable) return t("이 폴더에는 쓸 권한이 없습니다. 보거나 받을 수는 있습니다.");
+  return t("파일이나 폴더를 이 화면에 끌어다 놓아도 올라갑니다.");
 }
 
 function renderFiles() {
@@ -73,16 +73,16 @@ function renderFiles() {
   document.querySelector("#filesPathForm").elements.path.value = data.path;
 
   const rows = data.entries.map((entry, index) => {
-    const kind = `${entry.folder ? "폴더" : "파일"}${entry.link ? " 링크" : ""}`;
+    const kind = `${entry.folder ? t("폴더") : t("파일", "one")}${entry.link ? t(" 링크") : ""}`;
     const label = `<span class="picker-kind">${kind}</span><strong>${escapeHtml(entry.name)}</strong>`;
     const name = entry.odd_name
-      ? `<span class="file-name" title="파일 이름이 UTF-8이 아니라 여기서 다룰 수 없습니다">${label}</span>`
+      ? `<span class="file-name" title="${t("파일 이름이 UTF-8이 아니라 여기서 다룰 수 없습니다")}">${label}</span>`
       : `<button class="file-name" type="button" data-file-action="open">${label}</button>`;
     const actions = [];
     if (!entry.odd_name) {
-      if (!entry.folder && JOB_SCRIPT_NAME.test(entry.name)) actions.push(["submit", "작업 제출"]);
-      if (!entry.folder && !data.blocked) actions.push(["download", "받기"]);
-      if (canChange) actions.push(["rename", "이름 바꾸기"], ["delete", "지우기"]);
+      if (!entry.folder && JOB_SCRIPT_NAME.test(entry.name)) actions.push(["submit", t("작업 제출")]);
+      if (!entry.folder && !data.blocked) actions.push(["download", t("받기", "file")]);
+      if (canChange) actions.push(["rename", t("이름 바꾸기")], ["delete", t("지우기")]);
     }
     return `<tr data-file-index="${index}">
       <td>${name}</td>
@@ -91,9 +91,9 @@ function renderFiles() {
       <td class="file-actions">${actions.map(([action, text]) => `<button type="button" data-file-action="${action}">${text}</button>`).join("")}</td>
     </tr>`;
   });
-  if (!rows.length) rows.push(`<tr><td colspan="4" class="files-empty">빈 폴더입니다.</td></tr>`);
+  if (!rows.length) rows.push(`<tr><td colspan="4" class="files-empty">${t("빈 폴더입니다.")}</td></tr>`);
   if (data.total > data.entries.length) {
-    rows.push(`<tr><td colspan="4" class="files-empty">항목 ${data.total}개 중 ${data.entries.length}개만 표시합니다. 나머지는 위에 경로를 직접 적어 열 수 있습니다.</td></tr>`);
+    rows.push(`<tr><td colspan="4" class="files-empty">${t`항목 ${data.total}개 중 ${data.entries.length}개만 표시합니다. 나머지는 위에 경로를 직접 적어 열 수 있습니다.`}</td></tr>`);
   }
   table.innerHTML = rows.join("");
 }
@@ -110,10 +110,10 @@ function runFileAction(action, entry) {
     submitFromFile(path);
   } else if (action === "rename") {
     askName({
-      title: "이름 바꾸기",
-      label: "새 이름",
+      title: t("이름 바꾸기"),
+      label: t("새 이름"),
       value: entry.name,
-      note: "다른 폴더로 옮기려면 경로까지 적으세요. 예: results/log.txt",
+      note: t("다른 폴더로 옮기려면 경로까지 적으세요. 예: results/log.txt"),
       run: (value) => apiPost("/api/files/move", { path, new_path: value })
     });
   } else if (action === "delete") {
@@ -129,11 +129,11 @@ function downloadFile(path) {
 }
 
 async function deleteEntry(path, entry) {
-  const what = entry.link ? `'${entry.name}' 링크를 지울까요? 링크가 가리키는 원본은 그대로 둡니다.`
-    : entry.folder ? `'${entry.name}' 폴더와 그 안의 모든 파일을 지울까요? 되돌릴 수 없습니다.`
-      : `'${entry.name}' 파일을 지울까요? 되돌릴 수 없습니다.`;
+  const what = entry.link ? t`'${entry.name}' 링크를 지울까요? 링크가 가리키는 원본은 그대로 둡니다.`
+    : entry.folder ? t`'${entry.name}' 폴더와 그 안의 모든 파일을 지울까요? 되돌릴 수 없습니다.`
+      : t`'${entry.name}' 파일을 지울까요? 되돌릴 수 없습니다.`;
   if (!window.confirm(`${what}\n\n${path}`)) return;
-  setText("#filesNote", `'${entry.name}' 지우는 중`);
+  setText("#filesNote", t`'${entry.name}' 지우는 중`);
   let failure = "";
   try {
     await apiPost("/api/files/delete", { path, recursive: entry.folder && !entry.link });
@@ -196,14 +196,14 @@ function putFile(path, body, { overwrite = false, version = "", parents = false,
         resolve(request.response);
         return;
       }
-      if (request.status === 401) showLogin("세션이 만료되었습니다. 다시 로그인하세요.");
+      if (request.status === 401) showLogin(t("세션이 만료되었습니다. 다시 로그인하세요."));
       const fallback = request.status === 413
-        ? "D-aquila 앞에 있는 프록시가 큰 파일을 막았습니다. 관리자에게 업로드 크기 제한을 늘려 달라고 하세요."
-        : `올리지 못했습니다 (${request.status})`;
+        ? t("D-aquila 앞에 있는 프록시가 큰 파일을 막았습니다. 관리자에게 업로드 크기 제한을 늘려 달라고 하세요.")
+        : t`올리지 못했습니다 (${request.status})`;
       fail(errorDetail(request.response, fallback), request.status);
     });
-    request.addEventListener("error", () => fail("연결이 끊겨 올리지 못했습니다."));
-    request.addEventListener("abort", () => fail("취소했습니다."));
+    request.addEventListener("error", () => fail(t("연결이 끊겨 올리지 못했습니다.")));
+    request.addEventListener("abort", () => fail(t("취소했습니다.")));
     if (onStart) onStart(request);
     request.send(body);
   });
@@ -215,7 +215,7 @@ async function uploadFiles(items) {
   const existing = new Set(filesData.entries.map((entry) => entry.name));
   const clashes = [...new Set(items.map((item) => item.name.split("/")[0]))].filter((name) => existing.has(name));
   const overwrite = clashes.length > 0 && window.confirm(
-    `이미 있는 이름입니다: ${clashes.slice(0, 5).join(", ")}${clashes.length > 5 ? ` 외 ${clashes.length - 5}개` : ""}\n\n확인: 같은 이름의 파일을 덮어씁니다.\n취소: 이미 있는 파일은 건너뛰고 나머지만 올립니다.`
+    t`이미 있는 이름입니다: ${clashes.slice(0, 5).join(", ")}${clashes.length > 5 ? t` 외 ${clashes.length - 5}개` : ""}\n\n확인: 같은 이름의 파일을 덮어씁니다.\n취소: 이미 있는 파일은 건너뛰고 나머지만 올립니다.`
   );
 
   const total = items.reduce((sum, item) => sum + item.file.size, 0);
@@ -227,7 +227,7 @@ async function uploadFiles(items) {
   const skipped = [];
   const failures = [];
   const show = (item, loaded) => {
-    setText("#uploadText", `${items.length}개 중 ${done + 1}번째 · ${item.name} · ${formatBytes(sent + loaded)} / ${formatBytes(total)}`);
+    setText("#uploadText", t`${items.length}개 중 ${done + 1}번째 · ${item.name} · ${formatBytes(sent + loaded)} / ${formatBytes(total)}`);
     document.querySelector("#uploadBar").value = total ? (sent + loaded) / total : done / items.length;
   };
   document.querySelector("#uploadPanel").hidden = false;
@@ -239,7 +239,7 @@ async function uploadFiles(items) {
     if (current.cancelled) break;
     show(item, 0);
     try {
-      if (item.file.size > limit) throw new Error(`파일 하나에 최대 ${formatBytes(limit)}까지 올릴 수 있습니다.`);
+      if (item.file.size > limit) throw new Error(t`파일 하나에 최대 ${formatBytes(limit)}까지 올릴 수 있습니다.`);
       await putFile(joinPath(folder, item.name), item.file, {
         overwrite,
         parents: item.name.includes("/"),
@@ -259,12 +259,12 @@ async function uploadFiles(items) {
   }
 
   upload = null;
-  const summary = [`${stored}개 올렸습니다`];
-  if (current.cancelled) summary.unshift("취소했습니다");
-  if (skipped.length) summary.push(`이미 있어 건너뜀 ${skipped.length}개`);
-  if (failures.length) summary.push(`실패 ${failures.length}개`);
+  const summary = [t`${stored}개 올렸습니다`];
+  if (current.cancelled) summary.unshift(t("취소했습니다"));
+  if (skipped.length) summary.push(t`이미 있어 건너뜀 ${skipped.length}개`);
+  if (failures.length) summary.push(t`실패 ${failures.length}개`);
   setText("#uploadText", summary.join(" · "));
-  setText("#uploadFailures", [...failures.slice(0, 20), failures.length > 20 ? `외 ${failures.length - 20}개` : ""].filter(Boolean).join("\n"));
+  setText("#uploadFailures", [...failures.slice(0, 20), failures.length > 20 ? t`외 ${failures.length - 20}개` : ""].filter(Boolean).join("\n"));
   document.querySelector("#uploadCancel").hidden = true;
   document.querySelector("#uploadBar").hidden = true;
   if (filesData?.path === folder) await reloadFiles();
@@ -321,8 +321,8 @@ function showEditor({ path, version, writable, content }) {
   setText("#editorPath", path);
   setText("#editorError", "");
   setText("#editorNote", writable
-    ? (editor.windowsLines ? "Windows 줄바꿈(CRLF) 파일입니다. 그대로 저장됩니다." : "")
-    : "읽기 전용입니다. 고칠 권한이 없습니다.");
+    ? (editor.windowsLines ? t("Windows 줄바꿈(CRLF) 파일입니다. 그대로 저장됩니다.") : "")
+    : t("읽기 전용입니다. 고칠 권한이 없습니다."));
   document.querySelector("#editorSave").hidden = !writable;
   document.querySelector("#editorSubmit").hidden = !JOB_SCRIPT_NAME.test(path);
   document.querySelector("#editorDialog").showModal();
@@ -345,12 +345,12 @@ async function saveEditor() {
       result = await putFile(current.path, body, { overwrite: Boolean(current.version), version: current.version });
     } catch (error) {
       if (error.status !== 412) throw error;
-      if (!window.confirm("이 파일을 연 뒤에 다른 곳에서 내용이 바뀌었습니다. 지금 화면의 내용으로 덮어쓸까요?")) throw error;
+      if (!window.confirm(t("이 파일을 연 뒤에 다른 곳에서 내용이 바뀌었습니다. 지금 화면의 내용으로 덮어쓸까요?"))) throw error;
       result = await putFile(current.path, body, { overwrite: true });
     }
     current.version = result.version;
     current.saved = value;
-    setText("#editorNote", `저장했습니다 (${new Date().toLocaleTimeString("ko-KR")})`);
+    setText("#editorNote", t`저장했습니다 (${new Date().toLocaleTimeString(LOCALE)})`);
     reloadFiles();
     return true;
   } catch (error) {
@@ -362,7 +362,7 @@ async function saveEditor() {
 }
 
 function closeEditor() {
-  if (editorChanged() && !window.confirm("저장하지 않은 내용이 있습니다. 버리고 닫을까요?")) return;
+  if (editorChanged() && !window.confirm(t("저장하지 않은 내용이 있습니다. 버리고 닫을까요?"))) return;
   document.querySelector("#editorDialog").close();
 }
 
@@ -387,16 +387,16 @@ document.querySelector("#filesSubmitHere").addEventListener("click", () => {
   openSubmitForm({ request: { workdir: filesData.path } });
 });
 document.querySelector("#filesNewFolder").addEventListener("click", () => askName({
-  title: "새 폴더",
-  label: "폴더 이름",
+  title: t("새 폴더"),
+  label: t("폴더 이름"),
   run: (value) => apiPost("/api/files/folder", { path: joinPath(filesData.path, value) })
 }));
 document.querySelector("#filesNewFile").addEventListener("click", () => askName({
-  title: "새 파일",
-  label: "파일 이름",
+  title: t("새 파일"),
+  label: t("파일 이름"),
   value: "job.sh",
   run: async (value) => {
-    if (filesData.entries.some((entry) => entry.name === value)) throw new Error("같은 이름이 이미 있습니다.");
+    if (filesData.entries.some((entry) => entry.name === value)) throw new Error(t("같은 이름이 이미 있습니다."));
     const content = JOB_SCRIPT_NAME.test(value) ? "#!/bin/bash -l\n\n" : "";
     showEditor({ path: joinPath(filesData.path, value), version: "", writable: true, content });
     editor.saved = null;
@@ -434,7 +434,7 @@ filesPanel.addEventListener("drop", async (event) => {
   try {
     await uploadFiles(await droppedFiles(event.dataTransfer));
   } catch (error) {
-    setText("#filesError", `끌어다 놓은 파일을 읽지 못했습니다. ${error.message}`);
+    setText("#filesError", t`끌어다 놓은 파일을 읽지 못했습니다. ${error.message}`);
   }
 });
 

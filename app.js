@@ -31,16 +31,16 @@ const apiState = document.querySelector("#apiState");
 const viewTitle = document.querySelector("#viewTitle");
 
 const viewTitles = {
-  overview: "운영 개요",
-  resources: "리소스 사용량",
-  graphs: "그래프",
-  hardware: "하드웨어 랙",
-  jobs: "작업",
-  files: "파일",
-  nodes: "클러스터 노드",
-  power: "전력/온도",
-  logs: "로그 관제",
-  settings: "설정 / 연결 진단"
+  overview: t("운영 개요"),
+  resources: t("리소스 사용량"),
+  graphs: t("그래프"),
+  hardware: t("하드웨어 랙"),
+  jobs: t("작업"),
+  files: t("파일"),
+  nodes: t("클러스터 노드"),
+  power: t("전력/온도"),
+  logs: t("로그 관제"),
+  settings: t("설정 / 연결 진단")
 };
 
 function showLogin(message = "") {
@@ -72,8 +72,21 @@ function showApp(auth) {
   if (isNewUser) filesData = null;
   if (isNewUser) resetRacks();
   if (isNewUser) document.querySelectorAll(SETTINGS_FORMS).forEach((form) => { form.reset(); delete form.dataset.changed; });
-  if (isNewUser) openView(can("ops.view") ? "overview" : "jobs");
+  if (isNewUser) openView(startView());
 }
+
+// Changing the language loads the page again. It opens where the reader was.
+function startView() {
+  const view = sessionStorage.getItem("openAgain");
+  sessionStorage.removeItem("openAgain");
+  if (view && document.querySelector(`.nav-item[data-view="${CSS.escape(view)}"]:not([hidden])`)) return view;
+  return can("ops.view") ? "overview" : "jobs";
+}
+
+document.querySelectorAll(".language").forEach((button) => button.addEventListener("click", () => {
+  if (currentUser.username) sessionStorage.setItem("openAgain", currentView);
+  switchLanguage(button.dataset.language);
+}));
 
 async function startSession(auth) {
   showApp(auth);
@@ -82,9 +95,17 @@ async function startSession(auth) {
   refreshTimer = setInterval(refreshData, 15000);
 }
 
-function errorDetail(data, fallback) {
-  if (Array.isArray(data?.detail)) return data.detail.map((item) => `${(item.loc || []).slice(-1)[0] || ""} ${item.msg || ""}`.trim()).join(", ");
-  return data?.detail || fallback;
+function errorDetail(data, fallback = t("서버가 요청을 처리하지 못했습니다.")) {
+  if (Array.isArray(data?.detail)) return t`입력한 값을 확인하세요: ${data.detail.map((item) => `${(item.loc || []).slice(-1)[0] || ""} (${item.msg || ""})`.trim()).join(", ")}`;
+  return fromServer(data?.detail) || fallback;
+}
+
+// What the browser says about a failed request is always in English.
+function connectionError(error) {
+  if (error.name === "AbortError") return new Error(t("서버의 응답이 늦습니다."));
+  if (error instanceof TypeError) return new Error(t("서버에 연결하지 못했습니다."));
+  if (error instanceof SyntaxError) return new Error(t("서버가 보낸 답을 읽을 수 없습니다."));
+  return error;
 }
 
 function setApiState(text, ok = true) {
@@ -98,14 +119,16 @@ async function apiGet(path, timeoutMs = 5000) {
   try {
     const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", credentials: "same-origin", signal: controller.signal });
     if (response.status === 401) {
-      showLogin("세션이 만료되었습니다. 다시 로그인하세요.");
-      throw new Error("Login required");
+      showLogin(t("세션이 만료되었습니다. 다시 로그인하세요."));
+      throw new Error(t("로그인이 필요합니다."));
     }
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(errorDetail(data, `${path} returned ${response.status}`));
+      throw new Error(errorDetail(data));
     }
-    return response.json();
+    return await response.json();
+  } catch (error) {
+    throw connectionError(error);
   } finally {
     clearTimeout(timeout);
   }
@@ -117,10 +140,10 @@ async function apiPost(path, payload) {
     headers: { "Content-Type": "application/json" },
     credentials: "same-origin",
     body: JSON.stringify(payload)
-  });
+  }).catch((error) => { throw connectionError(error); });
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401) showLogin("로그인이 필요합니다.");
-  if (!response.ok) throw new Error(errorDetail(data, `${path} returned ${response.status}`));
+  if (response.status === 401) showLogin(t("로그인이 필요합니다."));
+  if (!response.ok) throw new Error(errorDetail(data));
   return data;
 }
 
@@ -130,10 +153,10 @@ async function checkAuth() {
     if (auth.authenticated) {
       await startSession(auth);
     } else {
-      showLogin(auth.auth_mode === "pam" ? "운영 노드 OS 계정으로 로그인하세요." : "로그인이 필요합니다.");
+      showLogin(auth.auth_mode === "pam" ? t("운영 노드 OS 계정으로 로그인하세요.") : t("로그인이 필요합니다."));
     }
   } catch (error) {
-    showLogin("인증 상태를 확인할 수 없습니다.");
+    showLogin(t("인증 상태를 확인할 수 없습니다."));
   }
 }
 
@@ -166,19 +189,19 @@ function nodeFarmType(node) {
 function renderNodeCards(nodes) {
   const list = document.querySelector("#nodeCardList");
   if (!nodes.length) {
-    renderEmptyInline("#nodeCardList", latestNodes.length ? "해당하는 노드가 없습니다" : "노드 데이터 없음", latestNodes.length ? "위에서 다른 조건을 고르세요." : "Slurm이 연결되면 노드가 표시됩니다.");
+    renderEmptyInline("#nodeCardList", latestNodes.length ? t("해당하는 노드가 없습니다") : t("노드 데이터 없음"), latestNodes.length ? t("위에서 다른 조건을 고르세요.") : t("Slurm이 연결되면 노드가 표시됩니다."));
     return;
   }
   const bar = (name, note, percent, tone) => `
     <div class="node-bar"><span>${name}<em>${note}</em></span><i style="--part: ${Math.max(0, Math.min(100, percent))}%; --tone: ${tone}"></i></div>`;
-  const titles = { login: "로그인·관리 노드", cpu: "CPU 노드", gpu: "GPU 노드" };
+  const titles = { login: t("로그인·관리 노드"), cpu: t("CPU 노드"), gpu: t("GPU 노드") };
   list.innerHTML = Object.keys(titles).map((type) => {
     const group = sortedNodes(nodes).filter((node) => nodeFarmType(node) === type);
     if (!group.length) return "";
     const gpus = sumOf(group, "gpu_total");
     return `
       <section class="node-group">
-        <h3>${titles[type]} <span>${group.length}대 · CPU ${sumOf(group, "cpu_alloc")}/${sumOf(group, "cpu_total")}${gpus ? ` · GPU ${sumOf(group, "gpu_alloc")}/${gpus}` : ""}</span></h3>
+        <h3>${titles[type]} <span>${t`${group.length}대 · CPU ${sumOf(group, "cpu_alloc")}/${sumOf(group, "cpu_total")}${gpus ? ` · GPU ${sumOf(group, "gpu_alloc")}/${gpus}` : ""}`}</span></h3>
         <div class="node-cards">
           ${group.map((node) => {
             const health = nodeHealthType(node);
@@ -189,10 +212,10 @@ function renderNodeCards(nodes) {
             return `
               <article class="node-card ${health}" data-node="${escapeHtml(node.name)}">
                 <header><strong title="${escapeHtml(node.name)}">${escapeHtml(node.name)}</strong><b>${escapeHtml(node.state || "-")}</b></header>
-                ${bar("CPU 할당", `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, used, TONE.cpu)}
-                ${Number.isFinite(load) ? bar("CPU 사용률", `${Math.round(load)}%`, load, TONE.receive) : ""}
-                ${Number.isFinite(memory) ? bar("메모리", `${Math.round(memory)}%`, memory, TONE.memory) : ""}
-                ${Number(node.gpu_total || 0) ? bar("GPU 할당", `${node.gpu_alloc || 0} / ${node.gpu_total}`, nodeUsagePercent(node.gpu_alloc, node.gpu_total), TONE.gpu) : ""}
+                ${bar(t("CPU 할당"), `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, used, TONE.cpu)}
+                ${Number.isFinite(load) ? bar(t("CPU 사용률"), `${Math.round(load)}%`, load, TONE.receive) : ""}
+                ${Number.isFinite(memory) ? bar(t("메모리"), `${Math.round(memory)}%`, memory, TONE.memory) : ""}
+                ${Number(node.gpu_total || 0) ? bar(t("GPU 할당"), `${node.gpu_alloc || 0} / ${node.gpu_total}`, nodeUsagePercent(node.gpu_alloc, node.gpu_total), TONE.gpu) : ""}
                 ${["warn", "down"].includes(health) && node.reason ? `<p>${escapeHtml(node.reason)}</p>` : ""}
                 <footer>${partitions.slice(0, 3).map((name) => `<span>${escapeHtml(name)}</span>`).join("")}${partitions.length > 3 ? `<span>+${partitions.length - 3}</span>` : ""}</footer>
               </article>`;
@@ -205,25 +228,25 @@ function renderNodeCards(nodes) {
 // What needs attention now, most important first.
 function renderAlerts() {
   const events = [
-    ...latestNodes.filter((node) => nodeHealthType(node) === "down").map((node) => ({ level: "bad", title: `${node.name} 꺼짐`, detail: node.reason || node.state })),
-    ...latestNodes.filter((node) => nodeHealthType(node) === "warn").map((node) => ({ level: "warn", title: `${node.name} ${node.state}`, detail: node.reason || "Slurm 상태를 확인하세요" })),
+    ...latestNodes.filter((node) => nodeHealthType(node) === "down").map((node) => ({ level: "bad", title: t`${node.name} 꺼짐`, detail: node.reason || node.state })),
+    ...latestNodes.filter((node) => nodeHealthType(node) === "warn").map((node) => ({ level: "warn", title: `${node.name} ${node.state}`, detail: node.reason || t("Slurm 상태를 확인하세요") })),
     ...latestTargets.filter((target) => target.health !== "up").map((target) => ({
       level: "warn",
-      title: `${target.job || "prometheus"} 수집 대상이 응답하지 않음`,
+      title: t`${target.job || "prometheus"} 수집 대상이 응답하지 않음`,
       detail: `${target.instance || target.scrapeUrl || "-"} ${String(target.lastError || "").replace(/^.*(dial tcp|lookup) /, "$1 ")}`.trim(),
       raw: `${target.instance || ""} ${target.lastError || ""}`.trim()
     }))
   ];
   const now = currentNumbers();
-  [["디스크", now.disk], ["메모리", now.memory]].forEach(([name, value]) => {
-    if (value >= 80) events.push({ level: value >= 90 ? "bad" : "warn", title: `${name} 사용률 ${Math.round(value)}%`, detail: "공간을 비우거나 늘려야 할 수 있습니다." });
+  [[t("디스크"), now.disk], [t("메모리"), now.memory]].forEach(([name, value]) => {
+    if (value >= 80) events.push({ level: value >= 90 ? "bad" : "warn", title: t`${name} 사용률 ${Math.round(value)}%`, detail: t("공간을 비우거나 늘려야 할 수 있습니다.") });
   });
-  if (now.pending) events.push({ level: "info", title: `작업 ${now.pending}개가 기다리는 중`, detail: "자원이 비면 순서대로 시작합니다." });
-  if (!latestNodes.length && !jobs.length && latestSystem?.edition !== "windows") events.push({ level: "info", title: "Slurm이 연결되지 않음", detail: "이 서버의 상태만 표시합니다." });
-  if (!events.length) events.push({ level: "ok", title: "확인할 것 없음", detail: "노드와 저장 공간이 모두 정상입니다." });
+  if (now.pending) events.push({ level: "info", title: t`작업 ${now.pending}개가 기다리는 중`, detail: t("자원이 비면 순서대로 시작합니다.") });
+  if (!latestNodes.length && !jobs.length && latestSystem?.edition !== "windows") events.push({ level: "info", title: t("Slurm이 연결되지 않음"), detail: t("이 서버의 상태만 표시합니다.") });
+  if (!events.length) events.push({ level: "ok", title: t("확인할 것 없음"), detail: t("노드와 저장 공간이 모두 정상입니다.") });
   const order = { bad: 0, warn: 1, info: 2, ok: 3 };
   events.sort((a, b) => order[a.level] - order[b.level]);
-  alertList.innerHTML = eventRows(events.slice(0, 6)) + (events.length > 6 ? `<p class="more-events">외 ${events.length - 6}건</p>` : "");
+  alertList.innerHTML = eventRows(events.slice(0, 6)) + (events.length > 6 ? `<p class="more-events">${t`외 ${events.length - 6}건`}</p>` : "");
 }
 
 function nodeUsagePercent(alloc, total) {
@@ -286,12 +309,12 @@ function formatClock(value) {
   if (!value) return "-";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "-";
-  return date.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+  return date.toLocaleTimeString(LOCALE, { hour: "2-digit", minute: "2-digit" });
 }
 
 function formatDateShort(value) {
   const date = new Date(value || NaN);
-  return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString("ko-KR", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return Number.isNaN(date.getTime()) ? "-" : date.toLocaleString(LOCALE, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 function formatOs(osInfo) {
@@ -304,26 +327,26 @@ function formatOs(osInfo) {
 }
 
 function logLevelLabel(level) {
-  if (level === "error") return "오류";
-  if (level === "warn") return "경고";
-  return "정보";
+  if (level === "error") return t("오류");
+  if (level === "warn") return t("경고");
+  return t("정보");
 }
 
 function logCategoryLabel(category) {
   const labels = {
-    system: "시스템",
-    security: "보안",
-    hardware: "하드웨어",
-    service: "서비스"
+    system: t("시스템"),
+    security: t("보안"),
+    hardware: t("하드웨어"),
+    service: t("서비스")
   };
-  return labels[category] || category || "기타";
+  return labels[category] || category || t("기타");
 }
 
 function formatLogTime(value) {
   if (!value) return "-";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString("ko-KR", {
+  return date.toLocaleString(LOCALE, {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -358,7 +381,7 @@ function renderLogFocus(selector, logs, emptyText) {
   const visible = logs.slice(0, 5);
   target.innerHTML = visible.length
     ? visible.map((log) => renderLogItem(log, true)).join("")
-    : `<div class="empty-inline"><strong>표시할 로그 없음</strong><span>${escapeHtml(emptyText)}</span></div>`;
+    : `<div class="empty-inline"><strong>${t("표시할 로그 없음")}</strong><span>${escapeHtml(emptyText)}</span></div>`;
 }
 
 function renderLogSources(sources = []) {
@@ -370,11 +393,11 @@ function renderLogSources(sources = []) {
           <span></span>
           <div>
             <strong>${escapeHtml(source.name || "-")}</strong>
-            <small>${escapeHtml(source.type || "-")} · ${escapeHtml(source.detail || source.status || "-")}</small>
+            <small>${escapeHtml(source.type || "-")} · ${escapeHtml(fromServer(source.detail) || source.status || "-")}</small>
           </div>
         </div>
       `).join("")
-    : `<div class="empty-inline"><strong>로그 소스 없음</strong><span>journalctl 또는 /var/log 접근 권한을 확인하세요.</span></div>`;
+    : `<div class="empty-inline"><strong>${t("로그 소스 없음")}</strong><span>${t("journalctl 또는 /var/log 접근 권한을 확인하세요.")}</span></div>`;
 }
 
 function renderLogs() {
@@ -395,23 +418,23 @@ function renderLogs() {
   setText("#logSecurityMetric", String(summary.security ?? logs.filter((log) => log.category === "security").length));
   setText("#logHardwareMetric", String(summary.hardware ?? logs.filter((log) => log.category === "hardware").length));
   setText("#logSourceMetric", `${summary.sources_ok ?? 0}/${(summary.sources_ok ?? 0) + (summary.sources_limited ?? 0)}`);
-  setText("#logSourceDetail", `${summary.sources_limited ?? 0} limited · ${formatDateShort(data.generated_at)}`);
-  setText("#logHostMetric", data.host || "master server");
+  setText("#logSourceDetail", t`제한됨 ${summary.sources_limited ?? 0}개 · ${formatDateShort(data.generated_at)}`);
+  setText("#logHostMetric", data.host || t("마스터 서버"));
 
   const timeline = document.querySelector("#logTimeline");
   if (timeline) {
     timeline.innerHTML = visible.length
       ? visible.slice(0, 160).map((log) => renderLogItem(log)).join("")
-      : `<div class="empty-state"><strong>조건에 맞는 로그 없음</strong><span>필터를 바꾸거나 새로고침을 눌러 다시 확인하세요.</span></div>`;
+      : `<div class="empty-state"><strong>${t("조건에 맞는 로그 없음")}</strong><span>${t("필터를 바꾸거나 새로고침을 눌러 다시 확인하세요.")}</span></div>`;
   }
 
-  renderLogFocus("#securityLogList", logs.filter((log) => log.category === "security"), "SSH, sudo, PAM 이벤트가 감지되면 표시됩니다.");
-  renderLogFocus("#hardwareLogList", logs.filter((log) => log.category === "hardware"), "커널, 디스크, GPU, 센서 이벤트가 감지되면 표시됩니다.");
+  renderLogFocus("#securityLogList", logs.filter((log) => log.category === "security"), t("SSH, sudo, PAM 이벤트가 감지되면 표시됩니다."));
+  renderLogFocus("#hardwareLogList", logs.filter((log) => log.category === "hardware"), t("커널, 디스크, GPU, 센서 이벤트가 감지되면 표시됩니다."));
   renderLogSources(data.sources || []);
 }
 
 function okText(ok) {
-  return ok ? "OK" : "확인 필요";
+  return ok ? "OK" : t("확인 필요");
 }
 
 function checkRow(level, title, detail) {
@@ -438,23 +461,23 @@ function renderSettings(discovery) {
   const submitEnabled = !!discovery?.submit_enabled;
   const targetCounts = discovery?.prometheus?.targets_by_job || {};
 
-  setText("#settingsSlurmMetric", slurmClientOk && slurmConfigOk ? "OK" : "주의");
-  setText("#settingsSlurmDetail", `${commandValues.filter(Boolean).length}/5 commands · ${(discovery?.slurm_config_paths || []).length} config`);
+  setText("#settingsSlurmMetric", slurmClientOk && slurmConfigOk ? "OK" : t("주의"));
+  setText("#settingsSlurmDetail", t`명령 ${commandValues.filter(Boolean).length}/5 · 설정 ${(discovery?.slurm_config_paths || []).length}개`);
   setText("#settingsMungeMetric", okText(mungeOk));
-  setText("#settingsMungeDetail", mungeOk ? `${discovery.munge_sockets.length} socket` : "socket 없음");
-  setText("#settingsPromMetric", promReady ? "OK" : "미연결");
-  setText("#settingsPromDetail", discovery?.prometheus?.url || "Prometheus URL 없음");
-  setText("#settingsAuthMetric", auth.mode === "disabled" ? "Disabled" : okText(pamOk));
+  setText("#settingsMungeDetail", mungeOk ? t`소켓 ${discovery.munge_sockets.length}개` : t("소켓 없음"));
+  setText("#settingsPromMetric", promReady ? "OK" : t("미연결"));
+  setText("#settingsPromDetail", discovery?.prometheus?.url || t("Prometheus 주소 없음"));
+  setText("#settingsAuthMetric", auth.mode === "disabled" ? t("사용 안 함") : okText(pamOk));
   setText("#settingsAuthDetail", `${auth.mode || "-"} · ${auth.pam_service || (auth.shadow_fallback_available ? "shadow" : "off")} · ${auth.session_seconds || "-"}s`);
-  setText("#settingsSubmitMetric", submitEnabled ? "Enabled" : "Disabled");
+  setText("#settingsSubmitMetric", submitEnabled ? t("사용") : t("사용 안 함"));
 
   const checks = [
-    [slurmClientOk ? "ok" : "warn", "Slurm client", slurmClientOk ? "sinfo, squeue, scontrol 명령을 사용할 수 있습니다." : "필수 Slurm 명령 일부가 감지되지 않았습니다."],
-    [slurmConfigOk ? "ok" : "warn", "Slurm config", slurmConfigOk ? discovery.slurm_config_paths.join(", ") : "/etc/slurm 또는 /etc/slurm-llnl 마운트를 확인하세요."],
-    [mungeOk ? "ok" : "warn", "Munge socket", mungeOk ? discovery.munge_sockets.join(", ") : "/run/munge 또는 /var/run/munge 마운트를 확인하세요."],
-    [promReady ? "ok" : "warn", "Prometheus", promReady ? `${discovery.prometheus.url} 응답 확인` : `${discovery?.prometheus?.url || "Prometheus"} 연결 실패`],
-    [pamOk ? "ok" : "warn", "OS account login", auth.mode === "disabled" ? "개발 모드: 인증이 비활성화되어 있습니다." : auth.pam_available ? `서버의 PAM 설정(${auth.pam_service})으로 확인합니다. 서버에 연결된 LDAP, AD 계정도 로그인할 수 있습니다.` : auth.shadow_fallback_available ? "서버의 PAM을 쓸 수 없어 로컬 계정만 로그인할 수 있습니다. 서버에 python3가 있는지 확인하세요." : "서버의 PAM을 쓸 수 없습니다. 서버에 python3가 있는지, 컨테이너에 /host가 연결됐는지 확인하세요."],
-    [submitEnabled ? "warn" : "ok", "Job submission", submitEnabled ? "작업 제출이 켜져 있습니다. 정책 제한을 확인하세요." : "작업 제출은 비활성화되어 있습니다."]
+    [slurmClientOk ? "ok" : "warn", t("Slurm 클라이언트"), slurmClientOk ? t("sinfo, squeue, scontrol 명령을 사용할 수 있습니다.") : t("필수 Slurm 명령 일부가 감지되지 않았습니다.")],
+    [slurmConfigOk ? "ok" : "warn", t("Slurm 설정"), slurmConfigOk ? discovery.slurm_config_paths.join(", ") : t("/etc/slurm 또는 /etc/slurm-llnl 마운트를 확인하세요.")],
+    [mungeOk ? "ok" : "warn", t("Munge 소켓"), mungeOk ? discovery.munge_sockets.join(", ") : t("/run/munge 또는 /var/run/munge 마운트를 확인하세요.")],
+    [promReady ? "ok" : "warn", "Prometheus", promReady ? t`${discovery.prometheus.url} 응답 확인` : t`${discovery?.prometheus?.url || "Prometheus"} 연결 실패`],
+    [pamOk ? "ok" : "warn", t("OS 계정 로그인"), auth.mode === "disabled" ? t("개발 모드: 인증이 비활성화되어 있습니다.") : auth.pam_available ? t`서버의 PAM 설정(${auth.pam_service})으로 확인합니다. 서버에 연결된 LDAP, AD 계정도 로그인할 수 있습니다.` : auth.shadow_fallback_available ? t("서버의 PAM을 쓸 수 없어 로컬 계정만 로그인할 수 있습니다. 서버에 python3가 있는지 확인하세요.") : t("서버의 PAM을 쓸 수 없습니다. 서버에 python3가 있는지, 컨테이너에 /host가 연결됐는지 확인하세요.")],
+    [submitEnabled ? "warn" : "ok", t("작업 제출", "feature"), submitEnabled ? t("작업 제출이 켜져 있습니다. 정책 제한을 확인하세요.") : t("작업 제출은 비활성화되어 있습니다.")]
   ];
   const checkList = document.querySelector("#connectionChecks");
   if (checkList) checkList.innerHTML = checks.map(([level, title, detail]) => checkRow(level, title, detail)).join("");
@@ -464,7 +487,7 @@ function renderSettings(discovery) {
     commandList.innerHTML = Object.entries(commands).map(([name, path]) => `
       <div class="config-row">
         <span>${escapeHtml(name)}</span>
-        <strong>${escapeHtml(path || "missing")}</strong>
+        <strong>${escapeHtml(path || t("없음"))}</strong>
       </div>
     `).join("");
   }
@@ -476,21 +499,21 @@ function renderSettings(discovery) {
       ? entries.map(([job, count]) => `
           <div class="target-row">
             <strong>${escapeHtml(job)}</strong>
-            <span>${count} targets</span>
+            <span>${t`${count}개`}</span>
           </div>
         `).join("")
-      : `<div class="empty-inline"><strong>Target 없음</strong><span>Prometheus target이 감지되면 여기에 표시됩니다.</span></div>`;
+      : `<div class="empty-inline"><strong>${t("수집 대상 없음")}</strong><span>${t("Prometheus 수집 대상이 감지되면 여기에 표시됩니다.")}</span></div>`;
   }
 
   const runtime = document.querySelector("#settingsRuntime");
   if (runtime) {
     const rows = [
-      ["Auth mode", auth.mode || "-"],
-      ["PAM available", String(!!auth.pam_available)],
-      ["Session", auth.session_seconds ? `${auth.session_seconds}s` : "-"],
-      ["Disk path", discovery?.runtime?.disk_path || "-"],
-      ["Command timeout", discovery?.runtime?.command_timeout ? `${discovery.runtime.command_timeout}s` : "-"],
-      ["Prometheus URL", discovery?.prometheus?.url || "-"]
+      [t("인증 방식"), auth.mode || "-"],
+      [t("PAM 사용"), auth.pam_available ? t("가능") : t("불가능")],
+      [t("로그인 유지 시간"), auth.session_seconds ? t`${auth.session_seconds}초` : "-"],
+      [t("디스크 기준 경로"), discovery?.runtime?.disk_path || "-"],
+      [t("명령 제한 시간"), discovery?.runtime?.command_timeout ? t`${discovery.runtime.command_timeout}초` : "-"],
+      [t("Prometheus 주소"), discovery?.prometheus?.url || "-"]
     ];
     runtime.innerHTML = rows.map(([key, value]) => `
       <div class="config-row">
@@ -501,13 +524,13 @@ function renderSettings(discovery) {
   }
 
   const actions = [];
-  if (!slurmClientOk) actions.push({ level: "warn", title: "Slurm client 확인", detail: "컨테이너에 slurm-client가 설치됐는지, 명령 PATH가 맞는지 확인하세요." });
-  if (!slurmConfigOk) actions.push({ level: "warn", title: "Slurm 설정 마운트", detail: "/etc/slurm 또는 /etc/slurm-llnl을 읽기 전용으로 마운트하세요." });
-  if (!mungeOk) actions.push({ level: "warn", title: "Munge socket 마운트", detail: "Slurm 명령 인증을 위해 /run/munge/munge.socket.2가 필요할 수 있습니다." });
-  if (!promReady) actions.push({ level: "warn", title: "Prometheus URL 확인", detail: "D_AQUILA_PROMETHEUS_URL 또는 localhost:9090 접근성을 확인하세요." });
-  if (!pamOk) actions.push({ level: "warn", title: "PAM 인증 확인", detail: "pamela 패키지, PAM 모듈, /etc/shadow 마운트 정책을 점검하세요." });
-  if (submitEnabled) actions.push({ level: "busy", title: "작업 제출 정책 확인", detail: "허용 파티션, 최대 CPU/GPU/메모리/시간 제한을 정하세요." });
-  if (!actions.length) actions.push({ level: "ok", title: "주요 조치 없음", detail: "핵심 연결 진단이 안정적으로 보입니다." });
+  if (!slurmClientOk) actions.push({ level: "warn", title: t("Slurm 클라이언트 확인"), detail: t("컨테이너에 slurm-client가 설치됐는지, 명령 PATH가 맞는지 확인하세요.") });
+  if (!slurmConfigOk) actions.push({ level: "warn", title: t("Slurm 설정 마운트"), detail: t("/etc/slurm 또는 /etc/slurm-llnl을 읽기 전용으로 마운트하세요.") });
+  if (!mungeOk) actions.push({ level: "warn", title: t("Munge 소켓 마운트"), detail: t("Slurm 명령 인증을 위해 /run/munge/munge.socket.2가 필요할 수 있습니다.") });
+  if (!promReady) actions.push({ level: "warn", title: t("Prometheus 주소 확인"), detail: t("D_AQUILA_PROMETHEUS_URL 또는 localhost:9090 접근성을 확인하세요.") });
+  if (!pamOk) actions.push({ level: "warn", title: t("PAM 인증 확인"), detail: t("pamela 패키지, PAM 모듈, /etc/shadow 마운트 정책을 점검하세요.") });
+  if (submitEnabled) actions.push({ level: "busy", title: t("작업 제출 정책 확인"), detail: t("허용 파티션, 최대 CPU/GPU/메모리/시간 제한을 정하세요.") });
+  if (!actions.length) actions.push({ level: "ok", title: t("주요 조치 없음"), detail: t("핵심 연결 진단이 안정적으로 보입니다.") });
   const actionList = document.querySelector("#settingsActions");
   if (actionList) {
     actionList.innerHTML = actions.map((event) => `
@@ -542,7 +565,7 @@ function renderJobPolicy(policy = {}) {
   setValue("#policyMaxTime", policy.max_time_hours ?? 24);
   setChecked("#policyCustomScript", policy.allow_custom_script !== false);
   setChecked("#policyAutoSubmitApproved", !!policy.auto_submit_approved);
-  setText("#policyStatusBadge", enabled ? "제출 허용" : "제출 차단");
+  setText("#policyStatusBadge", enabled ? t("제출 허용") : t("제출 차단"));
 }
 
 function renderPrometheusWizard(config = {}) {
@@ -555,7 +578,7 @@ function renderPrometheusWizard(config = {}) {
   setValue("#prometheusNodeTargets", (config.node_targets || []).join("\n"));
   setValue("#prometheusDcgmTargets", (config.dcgm_targets || []).join("\n"));
   setValue("#prometheusIpmiTargets", (config.ipmi_targets || []).join("\n"));
-  setText("#promWizardStatus", latestDiscovery?.prometheus?.ready ? "연결됨" : "확인 필요");
+  setText("#promWizardStatus", latestDiscovery?.prometheus?.ready ? t("연결됨") : t("확인 필요"));
 }
 
 function sensorRow(item, unit = "") {
@@ -574,13 +597,13 @@ function sensorRow(item, unit = "") {
 
 function renderIpmiDetails(data = {}) {
   const summary = data.summary || {};
-  setText("#ipmiDetailBadge", summary.targets ? `${summary.up || 0}/${summary.targets} up` : "IPMI 없음");
+  setText("#ipmiDetailBadge", summary.targets ? t`${summary.targets}개 중 ${summary.up || 0}개 응답` : t("IPMI 없음"));
   const summaryTarget = document.querySelector("#ipmiSummary");
   if (summaryTarget) {
     summaryTarget.innerHTML = `
-      <div><span>Targets</span><strong>${summary.targets ?? 0}</strong></div>
-      <div><span>흡기 최고</span><strong>${summary.inlet_max == null ? "N/A" : `${Math.round(summary.inlet_max)}°C`}</strong></div>
-      <div><span>전력 합계</span><strong>${summary.power_sum ? `${Math.round(summary.power_sum)} W` : "N/A"}</strong></div>
+      <div><span>${t("수집 대상")}</span><strong>${summary.targets ?? 0}</strong></div>
+      <div><span>${t("흡기 최고")}</span><strong>${summary.inlet_max == null ? "N/A" : `${Math.round(summary.inlet_max)}°C`}</strong></div>
+      <div><span>${t("전력 합계")}</span><strong>${summary.power_sum ? `${Math.round(summary.power_sum)} W` : "N/A"}</strong></div>
     `;
   }
   const inlet = data.inlet_temperatures || [];
@@ -590,12 +613,12 @@ function renderIpmiDetails(data = {}) {
   if (inletTarget) {
     inletTarget.innerHTML = inlet.length
       ? inlet.slice(0, 12).map((item) => sensorRow(item, "°C")).join("")
-      : `<div class="empty-inline"><strong>흡기 온도 없음</strong><span>IPMI exporter의 inlet/intake/ambient 센서가 감지되면 표시됩니다.</span></div>`;
+      : `<div class="empty-inline"><strong>${t("흡기 온도 없음")}</strong><span>${t("IPMI exporter의 inlet/intake/ambient 센서가 감지되면 표시됩니다.")}</span></div>`;
   }
   if (powerTarget) {
     powerTarget.innerHTML = power.length
       ? power.slice(0, 12).map((item) => sensorRow(item, " W")).join("")
-      : `<div class="empty-inline"><strong>전력 센서 없음</strong><span>IPMI power/watt 센서가 감지되면 표시됩니다.</span></div>`;
+      : `<div class="empty-inline"><strong>${t("전력 센서 없음")}</strong><span>${t("IPMI power/watt 센서가 감지되면 표시됩니다.")}</span></div>`;
   }
 }
 
@@ -613,7 +636,7 @@ function renderAuditLogs(data = {}) {
           </div>
         </div>
       `).join("")
-    : `<div class="empty-inline"><strong>감사 로그 없음</strong><span>로그인, 제출, 취소, 정책 변경 시 기록됩니다.</span></div>`;
+    : `<div class="empty-inline"><strong>${t("감사 로그 없음")}</strong><span>${t("로그인, 제출, 취소, 정책 변경 시 기록됩니다.")}</span></div>`;
 }
 
 // The screens refresh every 15 seconds. What someone is typing into a settings form has to survive that.
@@ -644,7 +667,7 @@ function setCsv(selector, items = []) {
 function renderAccessModel(data = {}) {
   const model = data.access_model || {};
   latestAccessModel = model;
-  setText("#currentRoleBadge", data.current_role ? `현재 ${data.current_role}` : "Role");
+  setText("#currentRoleBadge", data.current_role ? t`현재 ${data.current_role}` : t("역할"));
   setCsv("#accessAdminUsers", model.admin_users);
   setCsv("#accessOperatorUsers", model.operator_users);
   setCsv("#accessViewerUsers", model.viewer_users);
@@ -665,14 +688,16 @@ function renderTemplates(data = {}) {
     ? latestTemplates.map((item) => `
         <div class="ops-row">
           <div>
-            <strong>${escapeHtml(item.name)}</strong>
+            <strong>${escapeHtml(ownName(item.name))}</strong>
             <small>${escapeHtml(item.partition)} · CPU ${escapeHtml(item.cpu)} · GPU ${escapeHtml(item.gpu)} · ${escapeHtml(item.time)}</small>
           </div>
-          <button class="ghost-action request-template" type="button" data-template-id="${escapeHtml(item.id)}">승인 요청</button>
+          <button class="ghost-action request-template" type="button" data-template-id="${escapeHtml(item.id)}">${t("승인 요청")}</button>
         </div>
       `).join("")
-    : `<div class="empty-inline"><strong>템플릿 없음</strong><span>반복 작업 템플릿을 저장하면 표시됩니다.</span></div>`;
+    : `<div class="empty-inline"><strong>${t("템플릿 없음")}</strong><span>${t("반복 작업 템플릿을 저장하면 표시됩니다.")}</span></div>`;
 }
+
+const APPROVAL_LABELS = { pending: t("대기"), approved: t("승인됨"), rejected: t("반려됨"), submitted: t("제출됨") };
 
 function renderApprovals(data = {}) {
   latestApprovals = data.approvals || [];
@@ -683,23 +708,23 @@ function renderApprovals(data = {}) {
     ? pending.map((item) => `
         <div class="ops-row ${item.status}">
           <div>
-            <strong>${escapeHtml(item.template_name || item.template_id)}</strong>
-            <small>${escapeHtml(item.requester || "-")} · ${escapeHtml(item.status)} · ${escapeHtml(formatDateShort(item.created_at))}${item.job_id ? ` · 작업 ${escapeHtml(item.job_id)}` : ""}</small>
+            <strong>${escapeHtml(ownName(item.template_name) || item.template_id)}</strong>
+            <small>${escapeHtml(item.requester || "-")} · ${escapeHtml(APPROVAL_LABELS[item.status] || item.status)} · ${escapeHtml(formatDateShort(item.created_at))}${item.job_id ? t` · 작업 ${escapeHtml(item.job_id)}` : ""}</small>
             ${approvalRequestSummary(item)}
           </div>
           ${item.status === "pending" ? `
-            <button class="ghost-action approval-decision" type="button" data-approval-id="${escapeHtml(item.id)}" data-action="reject">반려</button>
-            <button class="primary-action approval-decision" type="button" data-approval-id="${escapeHtml(item.id)}" data-action="approve">승인</button>
+            <button class="ghost-action approval-decision" type="button" data-approval-id="${escapeHtml(item.id)}" data-action="reject">${t("반려")}</button>
+            <button class="primary-action approval-decision" type="button" data-approval-id="${escapeHtml(item.id)}" data-action="approve">${t("승인")}</button>
           ` : ""}
         </div>
       `).join("")
-    : `<div class="empty-inline"><strong>승인 요청 없음</strong><span>템플릿 승인 요청이 들어오면 표시됩니다.</span></div>`;
+    : `<div class="empty-inline"><strong>${t("승인 요청 없음")}</strong><span>${t("템플릿 승인 요청이 들어오면 표시됩니다.")}</span></div>`;
 }
 
 function approvalRequestSummary(item) {
   const request = item.parameters || {};
   if (!request.partition) return "";
-  const size = `${request.partition} · CPU ${request.cpu} · GPU ${request.gpu} · ${request.memory} · ${request.time}${request.nodes > 1 ? ` · 노드 ${request.nodes}` : ""}${request.array ? ` · 배열 ${request.array}` : ""}`;
+  const size = `${request.partition} · CPU ${request.cpu} · GPU ${request.gpu} · ${request.memory} · ${request.time}${request.nodes > 1 ? t` · 노드 ${request.nodes}` : ""}${request.array ? t` · 배열 ${request.array}` : ""}`;
   return `<details class="approval-request"><summary>${escapeHtml(size)}</summary><pre>${escapeHtml(request.script || "")}</pre></details>`;
 }
 
@@ -717,7 +742,7 @@ function renderFacilityLayout(data = {}) {
   if (target) {
     target.innerHTML = `
       <div class="ops-row">
-        <div><strong>${(layout.rooms || []).length} rooms</strong><small>${(layout.racks || []).length} racks / ${(layout.devices || []).length} devices configured</small></div>
+        <div><strong>${t`전산실 ${(layout.rooms || []).length}곳`}</strong><small>${t`랙 ${(layout.racks || []).length}개, 장비 ${(layout.devices || []).length}대를 등록했습니다`}</small></div>
       </div>
     `;
   }
@@ -726,14 +751,14 @@ function renderFacilityLayout(data = {}) {
 function renderChoices(selector, names, labels, chosen) {
   const box = document.querySelector(selector);
   if (!box || !mayFill(box)) return;
-  box.innerHTML = names.map((name) => `<label class="toggle-row"><input type="checkbox" value="${escapeHtml(name)}" ${chosen.includes(name) ? "checked" : ""} /> ${escapeHtml(labels[name])}</label>`).join("");
+  box.innerHTML = names.map((name) => `<label class="toggle-row"><input type="checkbox" value="${escapeHtml(name)}" ${chosen.includes(name) ? "checked" : ""} /> ${escapeHtml(fromServer(labels[name]))}</label>`).join("");
 }
 
 function resultRow(tone, title, detail) {
   return `<div class="check-row ${tone}"><span></span><div><strong>${escapeHtml(title)}</strong><small>${escapeHtml(detail)}</small></div></div>`;
 }
 
-const CHANNEL_NAMES = { mail: "이메일", webhook: "Webhook", slack: "Slack", teams: "Teams" };
+const CHANNEL_NAMES = { mail: t("이메일"), webhook: "Webhook", slack: "Slack", teams: "Teams" };
 
 function renderAlertChannels(data = {}) {
   const channels = data.alert_channels || {};
@@ -756,17 +781,18 @@ function renderAlertChannels(data = {}) {
   fill("#alertSmtpTls", channels.smtp_tls !== false);
   fill("#alertSmtpVerify", channels.smtp_verify !== false);
   fill("#alertEmails", (channels.email_recipients || []).join(", "));
-  document.querySelector("#alertSmtpPassword").placeholder = channels.smtp_password_set ? "저장되어 있음. 바꿀 때만 입력" : "";
+  fill("#alertLanguage", channels.language || "ko");
+  document.querySelector("#alertSmtpPassword").placeholder = channels.smtp_password_set ? t("저장되어 있음. 바꿀 때만 입력") : "";
   const problems = data.problem_events || [];
   const chosen = channels.enabled_events || [];
   renderChoices("#alertProblems", problems, events, chosen);
   renderChoices("#alertEvents", Object.keys(events).filter((name) => !problems.includes(name)), events, chosen);
   const status = data.status || { problems: [], last: {} };
-  const rows = status.problems.map((item) => resultRow("bad", item.title, `${formatWhen(item.since * 1000)}부터. ${item.detail}`));
+  const rows = status.problems.map((item) => resultRow("bad", fromServer(item.title), t`${formatWhen(item.since * 1000)}부터. ${fromServer(item.detail)}`));
   Object.entries(status.last).forEach(([name, item]) => {
-    rows.push(resultRow(item.ok ? "ok" : "bad", `${CHANNEL_NAMES[name] || name} ${item.ok ? "보냄" : "보내지 못함"}`, `${formatWhen(item.time * 1000)}${item.detail ? `. ${item.detail}` : ""}`));
+    rows.push(resultRow(item.ok ? "ok" : "bad", `${CHANNEL_NAMES[name] || name} ${item.ok ? t("보냄") : t("보내지 못함")}`, `${formatWhen(item.time * 1000)}${item.detail ? `. ${fromServer(item.detail)}` : ""}`));
   });
-  document.querySelector("#alertStatus").innerHTML = rows.length ? `<h3>지금 상태</h3>${rows.join("")}` : "";
+  document.querySelector("#alertStatus").innerHTML = rows.length ? `<h3>${t("지금 상태")}</h3>${rows.join("")}` : "";
 }
 
 function alertPayload() {
@@ -785,6 +811,7 @@ function alertPayload() {
     smtp_tls: document.querySelector("#alertSmtpTls").checked,
     smtp_verify: document.querySelector("#alertSmtpVerify").checked,
     email_recipients: csvValue("#alertEmails"),
+    language: value("#alertLanguage"),
     // Kinds that this screen does not list stay as they were.
     enabled_events: [...boxes.filter((box) => box.checked).map((box) => box.value), ...(latestAlertChannels.enabled_events || []).filter((name) => !shown.includes(name))]
   };
@@ -792,7 +819,7 @@ function alertPayload() {
 
 function setJsonInput(selector, value) {
   const element = document.querySelector(selector);
-  if (mayFill(element)) element.value = JSON.stringify(value ?? {}, null, 2);
+  if (mayFill(element)) element.value = JSON.stringify(value ?? {}, (_, item) => (typeof item === "string" ? ownName(item) : item), 2);
 }
 
 function adminStatusClass(status = "") {
@@ -803,7 +830,7 @@ function adminStatusClass(status = "") {
   return "info";
 }
 
-function renderAdminRows(selector, rows = [], emptyText = "표시할 데이터가 없습니다.") {
+function renderAdminRows(selector, rows = [], emptyText = t("표시할 데이터가 없습니다.")) {
   const target = document.querySelector(selector);
   if (!target) return;
   target.innerHTML = rows.length
@@ -817,7 +844,7 @@ function renderAdminRows(selector, rows = [], emptyText = "표시할 데이터�
           <b>${escapeHtml(row.value || row.desired || row.status || "")}</b>
         </div>
       `).join("")
-    : `<div class="empty-inline"><strong>${escapeHtml(emptyText)}</strong><span>관리 데이터가 연결되면 자동으로 표시됩니다.</span></div>`;
+    : `<div class="empty-inline"><strong>${escapeHtml(emptyText)}</strong><span>${t("관리 데이터가 연결되면 자동으로 표시됩니다.")}</span></div>`;
 }
 
 function renderAdminConsole(data = {}) {
@@ -828,56 +855,56 @@ function renderAdminConsole(data = {}) {
   const gpuNodes = Number(summary.gpu_nodes || 0);
   const risk = Number(summary.down_nodes || 0) + Number(summary.drained_nodes || 0);
   setText("#adminManagedNodes", managed ? `${managed}` : "-");
-  setText("#adminManagedDetail", `${gpuNodes} GPU nodes · ${summary.ipmi_targets_up || 0} IPMI up`);
+  setText("#adminManagedDetail", t`GPU 노드 ${gpuNodes}대 · IPMI ${summary.ipmi_targets_up || 0}대 응답`);
   setText("#adminNodeMetric", managed ? `${managed}` : "-");
-  setText("#adminNodeDetail", `${gpuNodes} GPU / ${Math.max(managed - gpuNodes, 0)} CPU or login`);
+  setText("#adminNodeDetail", t`GPU ${gpuNodes}대 · CPU와 로그인 ${Math.max(managed - gpuNodes, 0)}대`);
   setText("#adminRiskMetric", String(risk));
-  setText("#adminRiskDetail", `${summary.down_nodes || 0} down · ${summary.drained_nodes || 0} drain`);
+  setText("#adminRiskDetail", t`꺼짐 ${summary.down_nodes || 0} · 점검 ${summary.drained_nodes || 0}`);
   setText("#adminTargetMetric", String(summary.target_down || 0));
   setText("#adminWarrantyMetric", String(summary.warranty_expiring_90d || 0));
   setText("#adminIpmiMetric", String(summary.ipmi_targets_up || 0));
 
   renderAdminRows("#adminComplianceList", (data.compliance || []).map((item) => ({
-    title: item.name || item.id,
-    detail: item.detail,
-    value: item.status,
+    title: ownName(item.name) || item.id,
+    detail: fromServer(item.detail),
+    value: { ok: t("정상"), warn: t("주의"), observe: t("관찰"), disabled: t("사용 안 함") }[item.status] || item.status,
     status: item.status
-  })), "준수 규칙 없음");
+  })), t("준수 규칙 없음"));
 
   renderAdminRows("#adminFirmwareList", (data.firmware || []).map((item) => ({
     title: item.name,
-    detail: item.source,
-    value: item.desired,
-    status: item.desired && item.desired !== "not set" ? "ok" : "observe"
-  })), "펌웨어 기준 없음");
+    detail: fromServer(item.source),
+    value: item.desired || t("정하지 않음"),
+    status: item.desired ? "ok" : "observe"
+  })), t("펌웨어 기준 없음"));
 
   renderAdminRows("#adminWarrantyList", (data.warranty_inventory || []).map((item) => ({
     title: item.node || item.service_tag || item.asset || "asset",
     detail: [item.service_tag, item.vendor, item.model].filter(Boolean).join(" · "),
     value: item.expires || "-",
     status: item.expires ? "ok" : "observe"
-  })), "보증 정보 없음");
+  })), t("보증 정보 없음"));
 
   renderAdminRows("#adminPowerProfiles", (data.power_profiles || []).map((item) => ({
-    title: item.name,
-    detail: item.description,
-    value: Number(item.cap_watts || 0) > 0 ? `${item.cap_watts} W` : "no cap",
+    title: ownName(item.name),
+    detail: ownName(item.description),
+    value: Number(item.cap_watts || 0) > 0 ? `${item.cap_watts} W` : t("제한 없음"),
     status: "info"
-  })), "전원 프로파일 없음");
+  })), t("전원 프로파일 없음"));
 
   renderAdminRows("#adminAutomationList", (data.automation_actions || []).map((item) => ({
-    title: item.name,
+    title: ownName(item.name),
     detail: item.trigger,
     value: item.action,
     status: "ok"
-  })), "자동화 액션 없음");
+  })), t("자동화 액션 없음"));
 
   renderAdminRows("#adminSensorPreview", (data.sensor_preview || []).map((item) => ({
     title: item.name || item.sensor || item.instance || "sensor",
     detail: item.instance || item.job || "",
     value: item.value !== undefined ? String(item.value) : "",
     status: "info"
-  })), "센서 데이터 없음");
+  })), t("센서 데이터 없음"));
 
   setJsonInput("#adminFirmwareBaseline", lifecycle.firmware_baseline || {});
   setJsonInput("#adminWarrantyInventory", lifecycle.warranty_inventory || []);
@@ -923,7 +950,7 @@ async function refreshData() {
   latestAudit = auditData.unavailable ? { audit: [], summary: {} } : auditData;
   latestNodes = nodeData.nodes || [];
   latestTargets = targetData.targets || [];
-  latestJobError = jobData.unavailable ? (jobData.error || "Slurm squeue request failed") : "";
+  latestJobError = jobData.unavailable ? (jobData.error || t("Slurm이 응답하지 않습니다.")) : "";
   jobs = jobData.jobs || [];
 
   drawDashboard();
@@ -946,14 +973,14 @@ async function refreshData() {
   renderAdminConsole(adminData);
 
   const connected = !summary.unavailable || !system.unavailable || !nodeData.unavailable || !jobData.unavailable || !targetData.unavailable || !discoveryData.unavailable || !logData.unavailable || !ipmiData.unavailable;
-  setApiState(connected ? "Live API" : "No API", connected);
+  setApiState(connected ? t("실시간 연결") : t("연결 끊김"), connected);
 }
 
 function switchView(view) {
   document.querySelectorAll(".view").forEach((panel) => {
     panel.classList.toggle("active", panel.dataset.viewPanel === view);
   });
-  viewTitle.textContent = view === "admin" ? "관리자 콘솔" : viewTitles[view] || "D-aquila";
+  viewTitle.textContent = view === "admin" ? t("관리자 콘솔") : viewTitles[view] || "D-aquila";
   document.querySelector(".main").scrollTop = 0;
   if (view === "hardware") loadRacks();
   if (view === "files") openFilesView();
@@ -978,7 +1005,7 @@ document.querySelector("#policyForm")?.addEventListener("submit", async (event) 
     renderJobPolicy(data.policy || payload);
     await refreshData();
   } catch (error) {
-    alert(`정책 저장 실패: ${error.message}`);
+    alert(t`정책 저장 실패: ${error.message}`);
   }
 });
 
@@ -999,7 +1026,7 @@ function showPrometheusWizardResult(result) {
     <div class="check-row ${ok ? "ok" : "warn"}">
       <span></span>
       <div>
-        <strong>${ok ? "Prometheus 연결 성공" : "Prometheus 연결 확인 필요"}</strong>
+        <strong>${ok ? t("Prometheus 연결 성공") : t("Prometheus 연결 확인 필요")}</strong>
         <small>${escapeHtml(result?.test?.detail || "-")}</small>
       </div>
     </div>
@@ -1011,7 +1038,7 @@ document.querySelector("#testPrometheusWizard")?.addEventListener("click", async
     const result = await apiPost("/api/prometheus/test", prometheusWizardPayload());
     showPrometheusWizardResult(result);
   } catch (error) {
-    alert(`Prometheus 테스트 실패: ${error.message}`);
+    alert(t`Prometheus 테스트 실패: ${error.message}`);
   }
 });
 
@@ -1021,7 +1048,7 @@ document.querySelector("#applyPrometheusWizard")?.addEventListener("click", asyn
     showPrometheusWizardResult({ test: result.reload || {} });
     await refreshData();
   } catch (error) {
-    alert(`Prometheus 반영 실패: ${error.message}`);
+    alert(t`Prometheus 반영 실패: ${error.message}`);
   }
 });
 
@@ -1033,7 +1060,7 @@ document.querySelector("#prometheusWizardForm")?.addEventListener("submit", asyn
     showPrometheusWizardResult(result);
     await refreshData();
   } catch (error) {
-    alert(`Prometheus 설정 저장 실패: ${error.message}`);
+    alert(t`Prometheus 설정 저장 실패: ${error.message}`);
   }
 });
 
@@ -1053,7 +1080,7 @@ document.querySelector("#accessModelForm")?.addEventListener("submit", async (ev
     formSaved("#accessModelForm");
     renderAccessModel(result);
   } catch (error) {
-    alert(`권한 저장 실패: ${error.message}`);
+    alert(t`권한 저장 실패: ${error.message}`);
   }
 });
 
@@ -1073,7 +1100,7 @@ document.querySelector("#templateForm")?.addEventListener("submit", async (event
     const result = await apiPost("/api/job-templates", payload);
     renderTemplates(result);
   } catch (error) {
-    alert(`템플릿 저장 실패: ${error.message}`);
+    alert(t`템플릿 저장 실패: ${error.message}`);
   }
 });
 
@@ -1084,7 +1111,7 @@ document.querySelector("#templateList")?.addEventListener("click", async (event)
     await apiPost("/api/approvals", { template_id: button.dataset.templateId, parameters: {} });
     await refreshData();
   } catch (error) {
-    alert(`승인 요청 실패: ${error.message}`);
+    alert(t`승인 요청 실패: ${error.message}`);
   }
 });
 
@@ -1098,7 +1125,7 @@ document.querySelector("#approvalList")?.addEventListener("click", async (event)
     });
     await refreshData();
   } catch (error) {
-    alert(`승인 처리 실패: ${error.message}`);
+    alert(t`승인 처리 실패: ${error.message}`);
   }
 });
 
@@ -1115,7 +1142,7 @@ document.querySelector("#facilityForm")?.addEventListener("submit", async (event
     formSaved("#facilityForm");
     renderFacilityLayout(result);
   } catch (error) {
-    alert(`배치 저장 실패: ${error.message}`);
+    alert(t`배치 저장 실패: ${error.message}`);
   }
 });
 
@@ -1126,9 +1153,9 @@ document.querySelector("#alertChannelForm")?.addEventListener("submit", async (e
     const result = await apiPost("/api/alert-channels", alertPayload());
     formSaved("#alertChannelForm");
     renderAlertChannels(result);
-    target.innerHTML = resultRow("ok", "저장했습니다", "시험 알림을 보내 잘 도착하는지 확인하세요.");
+    target.innerHTML = resultRow("ok", t("저장했습니다"), t("시험 알림을 보내 잘 도착하는지 확인하세요."));
   } catch (error) {
-    target.innerHTML = resultRow("bad", "저장하지 못했습니다", error.message);
+    target.innerHTML = resultRow("bad", t("저장하지 못했습니다"), error.message);
   }
 });
 
@@ -1145,10 +1172,10 @@ document.querySelector("#adminLifecycleForm")?.addEventListener("submit", async 
     const result = await apiPost("/api/admin", payload);
     formSaved("#adminLifecycleForm");
     renderAdminConsole(result);
-    setText("#adminSaveStatus", "저장됨");
+    setText("#adminSaveStatus", t("저장됨"));
   } catch (error) {
-    setText("#adminSaveStatus", "오류");
-    alert(`관리자 설정 저장 실패: ${error.message}`);
+    setText("#adminSaveStatus", t("오류"));
+    alert(t`관리자 설정 저장 실패: ${error.message}`);
   }
 });
 
@@ -1156,17 +1183,17 @@ document.querySelector("#testAlertChannel")?.addEventListener("click", async (ev
   const button = event.currentTarget;
   const target = document.querySelector("#alertChannelResult");
   button.disabled = true;
-  button.textContent = "보내는 중";
+  button.textContent = t("보내는 중");
   target.innerHTML = "";
   try {
     const { results } = await apiPost("/api/alert-channels/test", alertPayload());
-    target.innerHTML = results.map((item) => resultRow(item.ok ? "ok" : "bad", `${item.label} ${item.ok ? "보냈습니다" : "보내지 못했습니다"}`,
-      item.ok ? `${item.detail ? `${item.detail}: ` : ""}도착했는지 확인하세요. 안 보이면 스팸함도 보세요.` : item.detail)).join("");
+    target.innerHTML = results.map((item) => resultRow(item.ok ? "ok" : "bad", `${CHANNEL_NAMES[item.channel] || item.label} ${item.ok ? t("보냄") : t("보내지 못함")}`,
+      item.ok ? `${item.detail ? `${item.detail}: ` : ""}${t("도착했는지 확인하세요. 안 보이면 스팸함도 보세요.")}` : fromServer(item.detail))).join("");
   } catch (error) {
-    target.innerHTML = resultRow("bad", "보내지 못했습니다", error.message);
+    target.innerHTML = resultRow("bad", t("시험 알림을 보내지 못했습니다"), error.message);
   } finally {
     button.disabled = false;
-    button.textContent = "시험 알림 보내기";
+    button.textContent = t("시험 알림 보내기");
   }
 });
 
@@ -1182,7 +1209,14 @@ document.querySelector("#logCategoryFilter")?.addEventListener("change", renderL
 document.querySelector("#logLevelFilter")?.addEventListener("change", renderLogs);
 
 function openView(view) {
-  document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === view));
+  document.querySelectorAll(".nav-item").forEach((item) => {
+    const chosen = item.dataset.view === view;
+    item.classList.toggle("active", chosen);
+    if (!chosen) return;
+    // On a phone the menu is one row that scrolls sideways: bring the chosen item to its middle.
+    const row = item.parentElement;
+    row.scrollLeft += item.getBoundingClientRect().left - row.getBoundingClientRect().left - (row.clientWidth - item.offsetWidth) / 2;
+  });
   switchView(view);
 }
 
@@ -1195,7 +1229,7 @@ searchInput.addEventListener("input", (event) => renderJobs(event.target.value))
 loginForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = new FormData(loginForm);
-  loginMessage.textContent = "로그인 확인 중입니다.";
+  loginMessage.textContent = t("로그인 확인 중입니다.");
   try {
     await apiPost("/api/auth/login", {
       username: data.get("username"),
@@ -1204,7 +1238,7 @@ loginForm?.addEventListener("submit", async (event) => {
     loginForm.reset();
     await startSession(await apiGet("/api/auth/me"));
   } catch (error) {
-    loginMessage.textContent = `로그인 실패: ${error.message}`;
+    loginMessage.textContent = t`로그인 실패: ${error.message}`;
   }
 });
 
@@ -1212,7 +1246,7 @@ document.querySelector("#logoutButton")?.addEventListener("click", async () => {
   try {
     await apiPost("/api/auth/logout", {});
   } finally {
-    showLogin("로그아웃되었습니다.");
+    showLogin(t("로그아웃되었습니다."));
   }
 });
 

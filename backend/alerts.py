@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from backend import messages
+from backend import language, messages
 
 
 log = logging.getLogger("uvicorn.error")
@@ -109,7 +109,7 @@ def judge_nodes(rows: Iterable[dict[str, Any]]) -> Findings:
             continue  # Planned work. What was wrong before stays as it was.
         condition = node_condition(state)
         reason = str(row.get("reason") or "").replace("_", " ")
-        detail = f"Slurm 상태 {state}" + (f", 사유: {reason}" if reason and reason != "(null)" else "")
+        detail = f"Slurm 상태 {state}, 사유: {reason}" if reason and reason != "(null)" else f"Slurm 상태 {state}"
         if condition == "down":
             found.bad.append(Problem("node.down", name, f"{name} 꺼짐", detail))
         elif condition == "warn":
@@ -141,7 +141,8 @@ def judge_targets(targets: Iterable[dict[str, Any]], names: dict[str, str], sile
             continue
         jobs = ", ".join(sorted({str(item.get("job") or "exporter") for item in stopped}))
         why = re.sub(r"^.*(?:dial tcp|lookup) ", "", str(stopped[0].get("lastError") or ""))[:160]
-        found.bad.append(Problem("target.down", host, f"{name} 수집 중단", f"{jobs} 응답 없음" + (f" ({why})" if why else "")))
+        detail = f"{jobs} 응답 없음 ({why})" if why else f"{jobs} 응답 없음"
+        found.bad.append(Problem("target.down", host, f"{name} 수집 중단", detail))
     return found
 
 
@@ -218,8 +219,11 @@ def span_text(seconds: float) -> str:
     minutes = max(int(seconds // 60), 1)
     days, minutes = divmod(minutes, 1440)
     hours, minutes = divmod(minutes, 60)
-    parts = [f"{days}일" if days else "", f"{hours}시간" if hours else "", f"{minutes}분" if minutes and not days else ""]
-    return " ".join(part for part in parts if part)
+    if days:
+        return f"{days}일 {hours}시간" if hours else f"{days}일"
+    if hours:
+        return f"{hours}시간 {minutes}분" if minutes else f"{hours}시간"
+    return f"{minutes}분"
 
 
 class Retry:
@@ -320,61 +324,75 @@ class ProblemBook:
 
 
 def _several(items: list[dict[str, Any]]) -> str:
-    return items[0]["title"] + (f" 외 {len(items) - 1}건" if len(items) > 1 else "")
+    title = items[0]["title"]
+    return f"{title} 외 {len(items) - 1}건" if len(items) > 1 else title
 
 
 class Writer:
-    """Puts the messages into words."""
+    """Puts the messages into words, in the language of whoever gets them."""
 
     def __init__(self, place: str, zone: ZoneInfo | None = None) -> None:
         self.place = place
         self.zone = zone
+        self.language = "ko"
+
+    def say(self, text: str) -> str:
+        return language.say(text, self.language)
 
     def when(self, seconds: float) -> str:
         return datetime.fromtimestamp(seconds, self.zone).strftime("%Y-%m-%d %H:%M")
 
     def started(self, items: list[dict[str, Any]], others: int) -> tuple[str, str]:
-        lines = [f"{self.place}에서 장애 {len(items)}건이 시작됐습니다.", ""]
+        say = self.say
+        lines = [say(f"{self.place}에서 장애 {len(items)}건이 시작됐습니다."), ""]
         for item in items:
-            lines += [f"- {item['title']}", f"  {item['detail']}", f"  시작: {self.when(item['since'])}", ""]
+            lines += [f"- {say(item['title'])}", f"  {say(item['detail'])}", f"  {say('시작')}: {self.when(item['since'])}", ""]
         if others:
-            lines += [f"전에 알려 드린 장애 {others}건도 아직 이어지고 있습니다.", ""]
-        lines += ["해결되면 한 번 더 알려 드립니다.", self.footer()]
-        return f"장애: {_several(items)}", "\n".join(lines)
+            lines += [say(f"전에 알려 드린 장애 {others}건도 아직 이어지고 있습니다."), ""]
+        lines += [say("해결되면 한 번 더 알려 드립니다."), self.footer()]
+        return f"{say('장애')}: {say(_several(items))}", "\n".join(lines)
 
     def ended(self, items: list[dict[str, Any]], others: int) -> tuple[str, str]:
-        lines = [f"{self.place}에서 장애 {len(items)}건이 해결됐습니다.", ""]
+        say = self.say
+        lines = [say(f"{self.place}에서 장애 {len(items)}건이 해결됐습니다."), ""]
         for item in items:
-            lines += [f"- {item['title']}", f"  {self.when(item['since'])}부터 {self.when(item['ended'])}까지, {span_text(item['ended'] - item['since'])}", ""]
-        lines += [f"아직 남은 장애가 {others}건 있습니다." if others else "지금 남은 장애는 없습니다.", self.footer()]
-        return f"해결: {_several(items)}", "\n".join(lines)
+            lasted = span_text(item["ended"] - item["since"])
+            lines += [f"- {say(item['title'])}", "  " + say(f"{self.when(item['since'])}부터 {self.when(item['ended'])}까지, {lasted}"), ""]
+        lines += [say(f"아직 남은 장애가 {others}건 있습니다." if others else "지금 남은 장애는 없습니다."), self.footer()]
+        return f"{say('해결')}: {say(_several(items))}", "\n".join(lines)
 
     def footer(self) -> str:
-        return f"\n{self.place}의 D-aquila가 보냈습니다. 설정 화면의 장애 알림에서 받을 내용을 바꿀 수 있습니다."
+        return "\n" + self.say(f"{self.place}의 D-aquila가 보냈습니다. 설정 화면의 장애 알림에서 받을 내용을 바꿀 수 있습니다.")
 
     def jobs(self, items: list[dict[str, Any]]) -> tuple[str, str]:
+        say = self.say
         lines: list[str] = []
         for item in items:
-            lines += [f"{item['name']} (작업 {item['id']})"]
+            lines += [say(f"{item['name']} (작업 {item['id']})")]
             if item.get("lost"):
-                lines += ["  끝났지만 Slurm에 기록이 없어 성공했는지 확인하지 못했습니다. 출력 파일을 확인하세요."]
+                lines += ["  " + say("끝났지만 Slurm에 기록이 없어 성공했는지 확인하지 못했습니다. 출력 파일을 확인하세요.")]
             news = item["news"]
             for task in news[:20]:
                 name = f"{task['id']} " if task["id"] != item["id"] else ""
-                more = [f"실행 시간 {task['elapsed']}" if task.get("elapsed") else "", f"노드 {task['nodelist']}" if task.get("nodelist") else "", exit_text(task.get("exit_code") or "")]
-                lines += [f"  {name}{FAILURES[task['status']]}" + "".join(f", {part}" for part in more if part)]
+                more = [
+                    FAILURES[task["status"]],
+                    f"실행 시간 {task['elapsed']}" if task.get("elapsed") else "",
+                    f"노드 {task['nodelist']}" if task.get("nodelist") else "",
+                    exit_text(task.get("exit_code") or ""),
+                ]
+                lines += [f"  {name}{', '.join(say(part) for part in more if part)}"]
             if len(news) > 20:
-                lines += [f"  그 밖에 {len(news) - 20}개"]
+                lines += ["  " + say(f"그 밖에 {len(news) - 20}개")]
             if len(news) == 1 and news[0]["status"] in ADVICE:
-                lines += [f"  {ADVICE[news[0]['status']]}"]
+                lines += ["  " + say(ADVICE[news[0]["status"]])]
             if item.get("running"):
-                lines += ["  작업 배열의 나머지는 아직 실행 중입니다. 더 실패하면 모두 끝난 뒤에 한 번 더 알려 드립니다."]
+                lines += ["  " + say("작업 배열의 나머지는 아직 실행 중입니다. 더 실패하면 모두 끝난 뒤에 한 번 더 알려 드립니다.")]
             lines += [""]
-        lines += [f"{self.place}의 D-aquila에서 작업을 제출할 때 실패 알림을 켜서 보내 드렸습니다."]
+        lines += [say(f"{self.place}의 D-aquila에서 작업을 제출할 때 실패 알림을 켜서 보내 드렸습니다.")]
         first = items[0]
         status = first["news"][0]["status"] if first["news"] else ""
         what = "작업 결과 확인 필요" if first.get("lost") else "작업 실패" if status == "failed" else FAILURES[status]
-        subject = f"작업 {len(items)}개 실패: {first['name']} 외" if len(items) > 1 else f"{what}: {first['name']} ({first['id']})"
+        subject = say(f"작업 {len(items)}개 실패: {first['name']} 외") if len(items) > 1 else f"{say(what)}: {first['name']} ({first['id']})"
         return subject, "\n".join(lines)
 
 
@@ -416,9 +434,12 @@ class JobBook:
         self.items: dict[str, dict[str, Any]] = _load(path).get("jobs") or {}
         self._lock = threading.Lock()
 
-    def add(self, job_id: str, name: str, user: str, email: str) -> None:
+    def add(self, job_id: str, name: str, user: str, email: str, language: str = "ko") -> None:
         with self._lock:
-            self.items[job_id] = {"id": job_id, "name": name, "user": user, "email": email, "quiet": 0, "failed": {}, "told": [], "ended": None}
+            self.items[job_id] = {
+                "id": job_id, "name": name, "user": user, "email": email, "language": language,
+                "quiet": 0, "failed": {}, "told": [], "ended": None,
+            }
             _save(self.path, {"jobs": self.items})
 
     def save(self) -> None:
@@ -547,6 +568,7 @@ class Watcher:
 
     def tell_problems(self, now: float) -> None:
         settings, writer = self.settings(), self.writer()
+        writer.language = settings.get("language") or "ko"
         channels = messages.channels_in_use(settings)
         for channel in channels:
             started, ended = self.problems.news(channel, settings.get("enabled_events") or [], now)
@@ -555,12 +577,12 @@ class Watcher:
             going_on = sum(1 for item in self.problems.items.values() if item["opened"] and not item.get("closed") and channel in item["told"])
             if started:
                 subject, text = writer.started(started, going_on)
-                if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.started", {"problems": self._payload(started)})):
+                if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.started", {"problems": self._payload(started, writer)})):
                     for item in started:
                         item["told"].append(channel)
             if ended and self.retry.ready(channel, now):
                 subject, text = writer.ended(ended, going_on + len(started))
-                if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.ended", {"problems": self._payload(ended)})):
+                if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.ended", {"problems": self._payload(ended, writer)})):
                     for item in ended:
                         item["told"].remove(channel)
         self.problems.clean(channels)
@@ -578,8 +600,11 @@ class Watcher:
         return True
 
     @staticmethod
-    def _payload(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [{key: item.get(key) for key in ("kind", "title", "detail", "since", "ended")} for item in items]
+    def _payload(items: list[dict[str, Any]], writer: Writer) -> list[dict[str, Any]]:
+        return [
+            {"kind": item["kind"], "title": writer.say(item["title"]), "detail": writer.say(item["detail"]), "since": item["since"], "ended": item.get("ended")}
+            for item in items
+        ]
 
     def tell_jobs(self, now: float) -> None:
         settings = self.settings()
@@ -592,7 +617,9 @@ class Watcher:
                 for task in item["news"][:20]:
                     if task["status"] == "failed" and not task["exit_code"]:
                         task["exit_code"] = self.job_exit(task["id"])
-            subject, text = self.writer().jobs(items)
+            writer = self.writer()
+            writer.language = items[-1].get("language") or "ko"
+            subject, text = writer.jobs(items)
             if self._send(address, now, lambda: messages.send_mail(settings, [address], f"[D-aquila] {subject}", text)):
                 self.jobs.told(items)
         # Nobody needs to see who gets mail about jobs.
