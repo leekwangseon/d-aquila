@@ -1,0 +1,288 @@
+"""Checks of the rack view: heights, racks found from names and switches, and places. They need neither root nor Slurm."""
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from fastapi import HTTPException  # noqa: E402
+
+from backend import d_aquila, hardware  # noqa: E402
+
+
+def server(name, units=2, group=None, seat=None):
+    return {"name": name, "units": units, "units_from": "guess", "group": group, "seat": seat}
+
+
+def standing(servers):
+    return {row["name"]: (row["rack"], row["start_u"]) for row in servers}
+
+
+class Heights(unittest.TestCase):
+    def test_known_models(self):
+        for vendor, model, units in (
+            ("Dell Inc.", "PowerEdge R650", 1), ("Dell Inc.", "PowerEdge R750xa", 2), ("Dell Inc.", "PowerEdge R7525", 2), ("Dell Inc.", "PowerEdge R6525", 1),
+            ("Dell Inc.", "PowerEdge XE9680", 6), ("Dell Inc.", "PowerEdge XE9680L", 4), ("Dell Inc.", "PowerEdge R940", 3), ("Dell Inc.", "PowerEdge R940xa", 4),
+            ("HPE", "ProLiant DL360 Gen10", 1), ("HPE", "ProLiant DL380 Gen10 Plus", 2), ("Lenovo", "ThinkSystem SR650 -[7X06CTO1WW]-", 2), ("Lenovo", "ThinkSystem SR670 V2", 3),
+            ("NVIDIA", "DGXA100 920-23687-2530-000", 6), ("NVIDIA", "DGXH100", 8),
+            ("Supermicro", "SYS-420GP-TNAR", 4), ("Supermicro", "SYS-821GE-TNHR", 8), ("Supermicro", "AS -4124GO-NART", 4), ("Supermicro", "SYS-620P-TRT", 2),
+            ("Supermicro", "SYS-6019P-WTR", 1), ("Supermicro", "SYS-6029P-TRT", 2), ("Supermicro", "SYS-2029BT-HNC0R", 1), ("Supermicro", "SYS-521GE-TNRT", 5),
+            ("ASUSTeK COMPUTER INC.", "RS720A-E11-RS24U", 2), ("ASUSTeK COMPUTER INC.", "ESC8000A-E11", 4), ("GIGABYTE", "G593-SD0-AAX1", 5), ("GIGABYTE", "R182-Z90-00", 1),
+        ):
+            self.assertEqual(hardware.height_of(vendor, model), (units, "model"), model)
+
+    def test_unknown_models_are_guessed_and_say_so(self):
+        self.assertEqual(hardware.height_of("", ""), (2, "guess"))
+        self.assertEqual(hardware.height_of("Somebody", "Box 9000", 8, "a100"), (4, "guess"))
+        self.assertEqual(hardware.height_of("Somebody", "Box 9000", 8, "NVIDIA H200"), (8, "guess"))
+        self.assertEqual(hardware.height_of("Somebody", "Box 9000", 8, "NVIDIA H100 NVL"), (4, "guess"))
+        self.assertEqual(hardware.height_of("QEMU", "Standard PC (Q35 + ICH9, 2009)", 8), (1, "guess"))
+
+    def test_texts_of_mainboard_makers_are_no_names(self):
+        for text in ("To Be Filled By O.E.M.", "Default string", "System Product Name", "", None, "Not Specified"):
+            self.assertEqual(hardware.clean(text), "", text)
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in (("sys_vendor", "ASUSTeK COMPUTER INC.\n"), ("product_name", "System Product Name\n"), ("board_name", "Pro WS W790E-SAGE\n")):
+                Path(folder, name).write_text(text)
+            self.assertEqual(hardware.own_model(Path(folder)), {"vendor": "ASUSTeK COMPUTER INC.", "model": "Pro WS W790E-SAGE"})
+        self.assertEqual(hardware.own_model(Path("/does/not/exist")), {"vendor": "", "model": ""})
+
+    def test_only_disks_count(self):
+        self.assertEqual(hardware.count_disks(["sda", "sdb", "nvme0n1", "nvme0c0n1", "dm-0", "loop3", "sr0", "md127", "sdaa"]), 4)
+
+
+class Names(unittest.TestCase):
+    def test_racks_in_names(self):
+        for name, found in (
+            ("rack03-gpu1", ("03", None)), ("r03u12", ("03", 12)), ("r3n07", ("3", None)), ("r1i0n4", ("1", None)), ("gpu-r12-03", ("12", None)),
+            ("node-rack2-05", ("2", None)), ("a01u12", ("A01", 12)), ("a01-u7.example.org", ("A01", 7)),
+        ):
+            self.assertEqual(hardware.rack_of_name(name), found, name)
+
+    def test_other_names_have_no_rack(self):
+        for name in ("gpu01", "cpu16", "login1", "r740-1", "node001", "tracker1", "rocky9", "n1", "dgx-a100-03", "server-r2d2"):
+            self.assertIsNone(hardware.rack_of_name(name), name)
+
+    def test_hosts_of_slurm(self):
+        self.assertEqual(hardware.expand_hosts("gpu[01-03,07],login1"), ["gpu01", "gpu02", "gpu03", "gpu07", "login1"])
+        self.assertEqual(hardware.expand_hosts("r[1-2]n[1-2]"), ["r1n1", "r1n2", "r2n1", "r2n2"])
+        self.assertEqual(hardware.expand_hosts("n[1-999999999]"), [])
+
+    def test_only_leaf_switches_count(self):
+        text = "SwitchName=leaf1 Level=0 LinkSpeed=1 Nodes=n[1-2]\nSwitchName=leaf2 Level=0 LinkSpeed=1 Nodes=n3\nSwitchName=top Level=1 LinkSpeed=1 Nodes=n[1-3] Switches=leaf[1-2]\n"
+        self.assertEqual(hardware.leaf_switches(text), {"n1": "leaf1", "n2": "leaf1", "n3": "leaf2"})
+
+
+class Places(unittest.TestCase):
+    def test_servers_stand_in_the_order_of_their_names(self):
+        servers = [server(f"n{number}") for number in (10, 2, 1)]
+        racks = hardware.arrange(servers)
+        self.assertEqual(standing(servers), {"n1": ("auto-1", 1), "n2": ("auto-1", 3), "n10": ("auto-1", 5)})
+        self.assertEqual([(rack["name"], rack["units"]) for rack in racks], [("랙 1", 12)])
+
+    def test_nothing_overlaps_in_a_large_cluster(self):
+        servers = [server(f"cpu{number:03}", 1 + number % 3) for number in range(300)] + [server(f"gpu{number:02}", 8) for number in range(20)]
+        racks = {rack["id"]: rack for rack in hardware.arrange(servers)}
+        taken = set()
+        for row in servers:
+            self.assertLessEqual(row["start_u"] + row["units"] - 1, racks[row["rack"]]["units"])
+            for unit in range(row["start_u"], row["start_u"] + row["units"]):
+                self.assertNotIn((row["rack"], unit), taken)
+                taken.add((row["rack"], unit))
+
+    def test_moving_one_server_leaves_the_others_alone(self):
+        before = [server(f"n{number:02}") for number in range(30)]
+        hardware.arrange(before)
+        after = [server(f"n{number:02}") for number in range(30)]
+        hardware.arrange(after, [], [{"name": "n03", "rack": "auto-2", "start_u": 30, "units": 2}])
+        changed = {name for name, place in standing(after).items() if place != standing(before)[name]}
+        self.assertEqual(changed, {"n03"})
+        self.assertEqual(standing(after)["n03"], ("auto-2", 30))
+        self.assertEqual([row["name"] for row in after if row["pinned"]], ["n03"])
+
+    def test_a_server_makes_way_for_a_chosen_place(self):
+        servers = [server("a"), server("b"), server("c")]
+        hardware.arrange(servers, [], [{"name": "c", "rack": "auto-1", "start_u": 1, "units": 2}])
+        self.assertEqual(standing(servers), {"c": ("auto-1", 1), "b": ("auto-1", 3), "a": ("auto-1", 5)})
+
+    def test_places_that_cannot_be_are_ignored(self):
+        saved = [{"id": "x", "name": "X", "units": 10}]
+        for pin in ({"rack": "gone", "start_u": 1}, {"rack": "x", "start_u": 10}, {"rack": "x"}, {}):
+            servers = [server("a")]
+            hardware.arrange(servers, saved, [{"name": "a", "units": 2, **pin}, "nonsense", {"name": "missing", "rack": "x", "start_u": 1}])
+            self.assertEqual((servers[0]["rack"], servers[0]["start_u"], servers[0]["pinned"]), ("x", 1, False), pin)
+
+    def test_places_of_older_versions_are_read(self):
+        servers = [server("a"), server("b")]
+        hardware.arrange(servers, [], [{"name": "b", "node": "b", "units": 4, "startU": 20, "rackIndex": 0}])
+        self.assertEqual(standing(servers)["b"], ("auto-1", 20))
+        saved = [{"id": "x", "name": "X", "units": 42}, {"id": "y", "name": "Y", "units": 42}]
+        servers = [server("a"), server("b")]
+        hardware.arrange(servers, saved, [{"name": "b", "units": 4, "startU": 20, "rackIndex": 1}])
+        self.assertEqual((servers[1]["rack"], servers[1]["start_u"], servers[1]["units"], servers[1]["units_from"]), ("y", 20, 4, "saved"))
+
+    def test_a_guessed_rack_is_high_enough_for_the_chosen_places(self):
+        servers = [server("a"), server("b")]
+        racks = hardware.arrange(servers, [], [{"name": "a", "rack": "auto-1", "start_u": 13, "units": 2}])
+        self.assertEqual((standing(servers)["a"], racks[0]["units"]), (("auto-1", 13), 24))
+
+    def test_groups_get_their_own_racks(self):
+        servers = [server("r1u5", 2, {"name": "1", "from": "name"}, 5), server("r2n1", 2, {"name": "2", "from": "name"}), server("login", 2)]
+        racks = hardware.arrange(servers)
+        self.assertEqual(standing(servers), {"r1u5": ("name-1", 5), "r2n1": ("name-2", 1), "login": ("auto-3", 1)})
+        self.assertEqual([rack["name"] for rack in racks], ["랙 1", "랙 2", "랙 3"])
+
+    def test_a_switch_with_more_servers_than_a_rack_holds(self):
+        servers = [server(f"n{number:02}", 2, {"name": "leaf1", "from": "switch"}) for number in range(50)]
+        racks = hardware.arrange(servers)
+        self.assertEqual([rack["name"] for rack in racks], ["leaf1", "leaf1 (2)", "leaf1 (3)"])
+
+    def test_saved_racks_stay_even_when_empty(self):
+        servers = [server("a", 8)]
+        racks = hardware.arrange(servers, [{"id": "low", "name": "Low", "units": 6}, {"id": "b", "name": "B", "units": 20, "pdu_watts": 5000}])
+        self.assertEqual([(rack["id"], rack["units"], rack["watts_max"]) for rack in racks], [("low", 6, 0), ("b", 20, 5000)])
+        self.assertEqual(standing(servers), {"a": ("b", 1)})
+
+
+class Saving(unittest.TestCase):
+    def setUp(self):
+        self.config = {"facility_layout": d_aquila.default_facility_layout(), "access_model": d_aquila.default_access_model()}
+        self.names = ["a", "b", "c"]
+        for patch in (
+            mock.patch.object(d_aquila, "RUNTIME_CONFIG", self.config), mock.patch.object(d_aquila, "save_runtime_config"), mock.patch.object(d_aquila, "audit"),
+            mock.patch.object(d_aquila, "session_user", side_effect=lambda cookie: cookie), mock.patch.object(d_aquila, "has_permission", side_effect=lambda user, _key: user == "root"),
+            mock.patch.object(d_aquila, "hardware_servers", side_effect=lambda: [{**server(name), "watts": None, "watts_from": ""} for name in self.names]),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def save(self, moves=None, user="root", version=None, **values):
+        """Sends what the screen shows, with some servers moved."""
+        view = d_aquila.hardware_view()
+        servers = [{key: row[key] for key in ("name", "rack", "start_u", "units", "pinned")} for row in view["servers"]]
+        for row in servers:
+            row.update({**(moves or {}).get(row["name"], {}), **({"pinned": True} if row["name"] in (moves or {}) else {})})
+        return d_aquila.set_hardware_layout(d_aquila.RackLayoutRequest(version=version or view["version"], servers=servers, **values), user)
+
+    def refused(self, status, *args, **values):
+        with self.assertRaises(HTTPException) as caught:
+            self.save(*args, **values)
+        self.assertEqual(caught.exception.status_code, status, caught.exception.detail)
+        return caught.exception.detail
+
+    def test_only_administrators_may_move_servers(self):
+        self.refused(403, {"b": {"start_u": 9}}, user="operator")
+        self.assertEqual(d_aquila.default_permission_matrix()["racks.arrange"], ["admin"])
+        self.assertEqual(self.config["facility_layout"]["devices"], [])
+
+    def test_a_place_is_kept_and_shown_to_everyone(self):
+        shown = self.save({"b": {"start_u": 9}})
+        self.assertEqual(standing(shown["servers"]), {"a": ("auto-1", 1), "b": ("auto-1", 9), "c": ("auto-1", 5)})
+        self.assertEqual(standing(d_aquila.hardware_view()["servers"]), standing(shown["servers"]))
+        self.assertEqual([row["name"] for row in self.config["facility_layout"]["devices"]], ["b"])
+
+    def test_two_people_do_not_overwrite_each_other(self):
+        old = d_aquila.hardware_view()["version"]
+        self.save({"b": {"start_u": 9}})
+        self.refused(409, {"a": {"start_u": 7}}, version=old)
+
+    def test_servers_that_are_away_keep_their_place_and_name(self):
+        self.config["facility_layout"].update(devices=[{"name": "away", "rack": "auto-1", "start_u": 7, "units": 2}], labels={"away": "Repair"})
+        self.save({"b": {"start_u": 9}}, labels={"a": "First"})
+        self.assertEqual([row["name"] for row in self.config["facility_layout"]["devices"]], ["b", "away"])
+        self.assertEqual(self.config["facility_layout"]["labels"], {"away": "Repair", "a": "First"})
+
+    def test_bad_places_are_refused(self):
+        racks = [{"id": "auto-1", "name": "X", "units": 20}]
+        for moves in ({"a": {"start_u": 4}}, {"a": {"start_u": 20}}, {"a": {"start_u": 0}}, {"a": {"start_u": 1000}}, {"a": {"start_u": "7"}}, {"a": {"rack": ""}}, {"a": {"units": 0}}):
+            self.refused(422, moves, racks=racks)
+        self.refused(422, racks=[{"id": "x"}, {"id": "x"}])
+
+    def test_other_fields_of_a_rack_stay(self):
+        self.config["facility_layout"]["racks"] = [{"id": "x", "name": "X", "units": 42, "room_id": "room-a", "pdu_watts": 1}]
+        self.save(racks=[{"id": "x", "name": "Y", "units": 20, "pdu_watts": 9000}, {"id": "z", "name": "Z", "units": 42}])
+        self.assertEqual(self.config["facility_layout"]["racks"][0], {"id": "x", "name": "Y", "units": 20, "room_id": "room-a", "pdu_watts": 9000})
+        self.assertEqual(self.config["facility_layout"]["rooms"], d_aquila.default_facility_layout()["rooms"])
+
+    def test_what_is_on_the_screen_is_what_stays(self):
+        # A lower first rack would push servers into the next one. They stay where the administrator saw them.
+        self.names = [f"n{number:02}" for number in range(25)]
+        view = d_aquila.hardware_view()
+        before = standing(view["servers"])
+        self.assertEqual(before["n20"], ("auto-1", 41))
+        shown = self.save(racks=[{"id": "auto-1", "name": "A", "units": 60}, {"id": "auto-2", "name": "B", "units": 42}])
+        self.assertEqual(standing(shown["servers"]), before)
+        self.assertEqual({row["name"] for row in shown["servers"] if row["pinned"]}, {"n21", "n22", "n23", "n24"})
+
+    def test_a_changed_height_does_not_move_the_others(self):
+        shown = self.save({"b": {"start_u": 7, "units": 4}})
+        self.assertEqual(standing(shown["servers"]), {"a": ("auto-1", 1), "b": ("auto-1", 7), "c": ("auto-1", 5)})
+        again = self.save({"a": {"start_u": 3}})
+        self.assertEqual({row["name"]: row["units"] for row in again["servers"]}, {"a": 2, "b": 4, "c": 2})
+        self.assertEqual([row["name"] for row in self.config["facility_layout"]["devices"]], ["a", "b"])
+
+    def test_names_for_the_picture(self):
+        shown = self.save(labels={"a": "  Big \u202e one\n", "b": "b", "c": ""})
+        self.assertEqual({row["name"]: row["label"] for row in shown["servers"]}, {"a": "Big one", "b": "b", "c": "c"})
+        self.assertEqual(self.config["facility_layout"]["labels"], {"a": "Big one"})
+        shown = self.save(labels={})
+        self.assertEqual(shown["servers"][0]["label"], "a")
+
+    def test_no_name_is_used_twice(self):
+        self.assertIn("b", self.refused(422, labels={"a": "B"}))
+        self.refused(422, labels={"a": "Same", "b": "same"})
+
+    def test_the_settings_form_neither_moves_servers_without_the_right_nor_loses_names(self):
+        self.config["facility_layout"].update(devices=[{"name": "b", "rack": "auto-1", "start_u": 9, "units": 2}], labels={"a": "First"})
+        with mock.patch.object(d_aquila, "require_permission"):
+            d_aquila.set_facility_layout(d_aquila.FacilityLayoutRequest(devices=[]), "operator")
+            self.assertEqual(len(self.config["facility_layout"]["devices"]), 1)
+            d_aquila.set_facility_layout(d_aquila.FacilityLayoutRequest(devices=[]), "root")
+        self.assertEqual(self.config["facility_layout"]["devices"], [])
+        self.assertEqual(self.config["facility_layout"]["labels"], {"a": "First"})
+
+
+class Finding(unittest.TestCase):
+    def test_servers_are_put_together_from_every_source(self):
+        answers = {
+            "last_over_time(node_uname_info[1d])": [({"instance": f"10.0.0.{last}:9100", "nodename": name}, 1) for last, name in ((1, "gpu01.example.org"), (9, "store1"), (8, "store2"), (7, "sold"))],
+            "last_over_time(node_dmi_info[1d])": [({"instance": "10.0.0.1:9100", "system_vendor": "Dell Inc.", "product_name": "PowerEdge XE9680"}, 1)],
+            "group by (instance, device) (last_over_time(node_disk_info[1d]))": [({"instance": "10.0.0.1:9100", "device": device}, 1) for device in ("nvme0n1", "nvme1n1", "dm-0")],
+            "max by (instance) (up)": [({"instance": "10.0.0.1:9100"}, 1), ({"instance": "10.0.0.9:9100"}, 0), ({"instance": "10.0.0.8:9100"}, 1), ({"instance": "10.0.0.8:9400"}, 0)],
+            "max by (instance, Hostname, gpu, modelName) (DCGM_FI_DEV_GPU_UTIL)": [({"instance": "10.0.0.1:9400", "Hostname": "3f2a", "gpu": str(index), "modelName": "NVIDIA H100"}, 50 + index) for index in (0, 1, 10)],
+            "max by (instance, Hostname, gpu, modelName) (DCGM_FI_DEV_POWER_USAGE)": [({"instance": "10.0.0.1:9400", "gpu": "0", "modelName": "NVIDIA H100"}, 300)],
+            "max by (instance) (ipmi_dcmi_power_consumption_watts)": [({"instance": "gpu01-bmc"}, 4200)],
+        }
+
+        def answer(_path, params=None):
+            return {"result": [{"metric": labels, "value": [0, str(value)]} for labels, value in answers.get(params["query"], [])]}
+
+        slurm = {"nodes": [{"name": "gpu01", "hostname": "gpu01", "addr": "gpu01", "state": "MIXED", "gres": "gpu:h100:8(S:0-1)", "gpu_total": 8, "gpu_alloc": 3, "cpu_total": 96}]}
+        with mock.patch.object(d_aquila, "prometheus", side_effect=answer), mock.patch.object(d_aquila, "nodes", return_value=slurm), mock.patch.object(
+            d_aquila, "run_command", return_value=""
+        ), mock.patch.object(d_aquila.socket, "gethostname", return_value="head"), mock.patch.object(d_aquila, "HARDWARE_FACTS", {"at": 0.0, "servers": {}, "switches": {}}):
+            found = {row["name"]: row for row in d_aquila.hardware_servers()}
+        self.assertEqual(set(found), {"gpu01", "store1", "store2", "head"})
+        gpu01 = found["gpu01"]
+        self.assertEqual((gpu01["model"], gpu01["units"], gpu01["units_from"], gpu01["disks"], gpu01["condition"]), ("PowerEdge XE9680", 6, "model", 2, "busy"))
+        self.assertEqual([gpu["index"] for gpu in gpu01["gpus"]], ["0", "1", "10"])
+        self.assertEqual((gpu01["watts"], gpu01["watts_from"], gpu01["gpu_model"]), (4200, "server", "NVIDIA H100"))
+        self.assertEqual((found["store1"]["kind"], found["store1"]["condition"]), ("watched", "down"))
+        self.assertEqual(found["store2"]["condition"], "watched")
+        self.assertEqual(found["head"]["kind"], "self")
+
+    def test_without_slurm_and_prometheus_the_own_server_is_left(self):
+        failing = HTTPException(status_code=503, detail="away")
+        with mock.patch.object(d_aquila, "prometheus", side_effect=failing), mock.patch.object(d_aquila, "nodes", side_effect=failing), mock.patch.object(
+            d_aquila, "run_command", side_effect=failing
+        ), mock.patch.object(d_aquila.socket, "gethostname", return_value="alone.example.org"), mock.patch.object(d_aquila, "HARDWARE_FACTS", {"at": 0.0, "servers": {}, "switches": {}}):
+            view = d_aquila.hardware_view()
+        self.assertEqual([row["name"] for row in view["servers"]], ["alone"])
+        self.assertEqual(len(view["racks"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

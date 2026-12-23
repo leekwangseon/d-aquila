@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, alerts, file_transfer, host_mounts, jupyter, login_guard, messages, metrics_history, request_origin, slurm_jobs
+from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, login_guard, messages, metrics_history, request_origin, slurm_jobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +65,8 @@ OPS_PATHS = {
     "/api/alert-channels",
     "/api/audit",
     "/api/discovery",
+    "/api/hardware",
+    "/api/hardware/layout",
     "/api/history/nodes",
     "/api/ipmi",
     "/api/logs",
@@ -282,6 +284,7 @@ def default_permission_matrix() -> dict[str, list[str]]:
         "approvals.decide": ["admin", "operator"],
         "prometheus.manage": ["admin", "operator"],
         "facility.manage": ["admin", "operator"],
+        "racks.arrange": ["admin"],
         "alerts.manage": ["admin"],
         "access.manage": ["admin"],
         "admin.manage": ["admin"],
@@ -2733,10 +2736,270 @@ def set_facility_layout(request: FacilityLayoutRequest, username: str = Cookie(d
     user = session_user(username)
     require_permission(user, "facility.manage")
     layout = request.model_dump() if hasattr(request, "model_dump") else request.dict()
+    saved = RUNTIME_CONFIG.get("facility_layout") or {}
+    if not has_permission(user, "racks.arrange"):
+        layout["devices"] = saved.get("devices") or []
+    layout["labels"] = saved.get("labels") or {}
     RUNTIME_CONFIG["facility_layout"] = layout
     save_runtime_config()
     audit("facility.update", user, {"rooms": len(layout.get("rooms", [])), "racks": len(layout.get("racks", [])), "devices": len(layout.get("devices", []))}, "ok")
     return {"facility_layout": layout}
+
+
+# ---------------------------------------------------------------------------
+# The rack view: what the servers are, how busy they are and where they stand. See hardware.py.
+# ---------------------------------------------------------------------------
+
+HARDWARE_FACTS: dict[str, Any] = {"at": 0.0, "servers": {}, "switches": {}}
+HARDWARE_FACTS_SECONDS = 300
+GPU_LABELS = "max by (instance, Hostname, gpu, modelName) "
+
+
+def hardware_facts(names: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """Model and disks of the servers. What was found stays known while Prometheus does not answer."""
+    if time.monotonic() - HARDWARE_FACTS["at"] < HARDWARE_FACTS_SECONDS and HARDWARE_FACTS["at"]:
+        return HARDWARE_FACTS["servers"]
+    servers = HARDWARE_FACTS["servers"]
+    if names:
+        # Asked for the last day, so that a server that is off now is still known.
+        for row in prom_vector("last_over_time(node_dmi_info[1d])"):
+            name = names.get(host_of_instance(row.get("metric", {})))
+            if name:
+                servers.setdefault(name, {}).update(hardware.labels_model(row["metric"]))
+        disks: dict[str, set[str]] = {}
+        for row in prom_vector("group by (instance, device) (last_over_time(node_disk_info[1d]))"):
+            name = names.get(host_of_instance(row.get("metric", {})))
+            if name:
+                disks.setdefault(name, set()).add(str(row["metric"].get("device") or ""))
+        for name, devices in disks.items():
+            servers.setdefault(name, {})["disks"] = hardware.count_disks(devices)
+    own = hardware.own_windows_model() if IS_WINDOWS else hardware.own_model()
+    mine = servers.setdefault(socket.gethostname().split(".")[0], {})
+    mine.update(own if own["model"] else {})
+    mine.setdefault("disks", hardware.own_disks())
+    if not IS_WINDOWS:
+        try:
+            HARDWARE_FACTS["switches"] = hardware.leaf_switches(run_command(["scontrol", "show", "topology"]))
+        except HTTPException:
+            pass  # Most clusters have no topology.
+    HARDWARE_FACTS["at"] = time.monotonic()
+    return servers
+
+
+def hardware_names() -> dict[str, str] | None:
+    """Address of an exporter -> name of the server. None when Prometheus does not answer."""
+    if IS_WINDOWS:
+        return None
+    try:
+        rows = prometheus("/api/v1/query", {"query": "last_over_time(node_uname_info[1d])"}).get("result", [])
+    except HTTPException:
+        return None
+    return {host_of_instance(row["metric"]): str(row["metric"].get("nodename") or "").split(".")[0] for row in rows if row.get("metric", {}).get("nodename")}
+
+
+def hardware_gpus(names: dict[str, str]) -> dict[str, dict[str, dict[str, Any]]]:
+    found: dict[str, dict[str, dict[str, Any]]] = {}
+    for key, metric in (("usage", "DCGM_FI_DEV_GPU_UTIL"), ("temp", "DCGM_FI_DEV_GPU_TEMP"), ("watts", "DCGM_FI_DEV_POWER_USAGE")):
+        for row in prom_series_value(f"{GPU_LABELS}({metric})"):
+            labels, host = row["metric"], host_of_instance(row["metric"])
+            name = names.get(host) or str(labels.get("Hostname") or host).split(".")[0]
+            if row["value"] is None:
+                continue
+            gpu = found.setdefault(name, {}).setdefault(str(labels.get("gpu") or "0"), {"model": labels.get("modelName") or ""})
+            gpu[key] = round(row["value"], 1)
+    return found
+
+
+def hardware_power(names: dict[str, str]) -> dict[str, float]:
+    """Power of whole servers. The exporter names the board management, often "gpu01-bmc"."""
+    found = {}
+    for row in prom_series_value("max by (instance) (ipmi_dcmi_power_consumption_watts)"):
+        host = host_of_instance(row["metric"])
+        name = names.get(host) or re.sub(r"[-_.](ipmi|bmc|idrac|ilo|xcc|mgmt|oob)$", "", host.split(".")[0] if not re.fullmatch(r"[\d.]+", host) else host, flags=re.I)
+        if row["value"]:
+            found[name] = round(row["value"])
+    return found
+
+
+def own_server_row() -> dict[str, Any]:
+    memory = psutil.virtual_memory()
+    gpus = read_nvidia_smi()["gpus"]
+    return {
+        "name": socket.gethostname(),
+        "state": "MONITORED",
+        "cpu_total": psutil.cpu_count(logical=True) or 0,
+        "cpu_usage_percent": psutil.cpu_percent(interval=0.1),
+        "memory_usage_percent": round(memory.percent, 1),
+        "mem_total_mb": int(memory.total / 1024 / 1024),
+        "gpu_total": len(gpus),
+        "boot_time": datetime.fromtimestamp(psutil.boot_time()).isoformat(timespec="seconds"),
+    }
+
+
+def hardware_servers() -> list[dict[str, Any]]:
+    try:
+        rows = nodes()["nodes"]
+    except HTTPException:
+        rows = []
+    names = hardware_names()
+    facts = hardware_facts(names or {})
+    gpus = hardware_gpus(names) if names is not None else {}
+    power = hardware_power(names) if names is not None else {}
+    servers = {row["name"]: {**row, "kind": "windows" if IS_WINDOWS else "slurm"} for row in rows}
+    # The same server can be known by its Slurm name, its host name and its address.
+    known = {str(row.get(key) or "").split(".")[0] if key != "addr" else row.get(key): row["name"] for row in rows for key in ("name", "hostname", "addr")}
+
+    own = socket.gethostname().split(".")[0]
+    if names:
+        usage = None
+        answers: dict[str, bool] = {}
+        for row in prom_series_value("max by (instance) (up)"):
+            host = host_of_instance(row["metric"])
+            answers[host] = answers.get(host, False) or bool(row["value"])
+        for host, name in names.items():
+            # A server that Prometheus no longer asks was taken away. One that does not answer is down.
+            if name in known or host in known or host not in answers:
+                continue
+            known[name] = name
+            usage = node_exporter_usage_by_name() if usage is None else usage
+            servers[name] = {"name": name, "kind": "watched", "state": "MONITORED" if answers[host] else "DOWN", "gpu_total": len(gpus.get(name, {})), **usage.get(name, {})}
+    # A container that does not share the network of the server is named after its id.
+    if own not in known and not re.fullmatch(r"[0-9a-f]{12}", own):
+        known[own] = own
+        servers[own] = {**own_server_row(), "name": own, "kind": "self"}
+    if known.get(own) and not gpus.get(own):
+        for gpu in read_nvidia_smi()["gpus"]:
+            gpus.setdefault(own, {})[str(gpu["index"])] = {"model": gpu["name"], "usage": gpu["utilization_percent"], "temp": gpu["temperature_celsius"], "watts": gpu["power_watts"]}
+
+    def of(table: dict[str, Any], row: dict[str, Any]) -> Any:
+        for key in (row["name"].split(".")[0], str(row.get("hostname") or "").split(".")[0], row.get("addr")):
+            if key and table.get(key):
+                return table[key]
+        return None
+
+    result = []
+    for row in servers.values():
+        fact, cards = of(facts, row) or {}, of(gpus, row) or {}
+        cards = [{"index": index, **cards[index]} for index in sorted(cards, key=hardware.natural)]
+        total = max(int(row.get("gpu_total") or 0), len(cards))
+        named = re.search(r"gpu:([^:,(\s]*[a-z][^:,(\s]*)", str(row.get("gres") or ""), re.I)
+        gpu_model = next((card["model"] for card in cards if card["model"]), "") or (named.group(1) if named else "")
+        vendor, model = fact.get("vendor", ""), fact.get("model", "")
+        units, units_from = hardware.height_of(vendor, model, total, gpu_model)
+        whole_power, gpu_power = of(power, row), sum(card.get("watts") or 0 for card in cards)
+        state = str(row.get("state") or "")
+        condition = alerts.node_condition(state)
+        by_name, switch = hardware.rack_of_name(row["name"]), HARDWARE_FACTS["switches"].get(row["name"])
+        result.append(
+            {
+                "name": row["name"],
+                "kind": row["kind"],
+                "state": state,
+                "condition": "watched" if state == "MONITORED" else condition,
+                "reason": "" if row.get("reason") in (None, "(null)") else str(row["reason"]),
+                "partitions": row.get("partitions") or "",
+                "vendor": vendor,
+                "model": model,
+                "virtual": hardware.is_virtual(vendor, model),
+                "units": units,
+                "units_from": units_from,
+                "cpu_total": row.get("cpu_total") or 0,
+                "cpu_alloc": row.get("cpu_alloc") or 0,
+                "cpu_usage_percent": row.get("cpu_usage_percent"),
+                "memory_usage_percent": row.get("memory_usage_percent"),
+                "mem_total_mb": row.get("mem_total_mb") or 0,
+                "gpu_total": total,
+                "gpu_alloc": row.get("gpu_alloc") or 0,
+                "gpu_model": gpu_model,
+                "gpus": [{key: card.get(key) for key in ("index", "usage", "temp", "watts")} for card in cards],
+                "disks": fact.get("disks"),
+                "watts": whole_power or round(gpu_power) or None,
+                "watts_from": "server" if whole_power else "gpu" if gpu_power else "",
+                "boot_time": row.get("boot_time") or "",
+                "group": {"name": by_name[0], "from": "name"} if by_name else {"name": switch, "from": "switch"} if switch else None,
+                "seat": by_name[1] if by_name else None,
+            }
+        )
+    return result
+
+
+def saved_racks(layout: dict[str, Any]) -> list[dict[str, Any]]:
+    # The rack of a new installation is an example, nobody measured it.
+    racks = layout.get("racks") or []
+    return [] if racks == default_facility_layout()["racks"] else racks
+
+
+def rack_layout() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
+    layout = RUNTIME_CONFIG.get("facility_layout") or default_facility_layout()
+    devices = [row for row in layout.get("devices") or [] if isinstance(row, dict)]
+    return layout, saved_racks(layout), devices, hardware.clean_labels(layout.get("labels"))
+
+
+def hardware_view(servers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    _layout, racks, devices, labels = rack_layout()
+    servers = hardware_servers() if servers is None else servers
+    shown = hardware.arrange(servers, racks, devices)
+    for rack in shown:
+        inside = [server for server in servers if server["rack"] == rack["id"]]
+        measured = [server for server in inside if server["watts"]]
+        rack["watts"] = sum(server["watts"] for server in measured) or None
+        rack["watts_from"] = "server" if measured and len(measured) == len(inside) and all(server["watts_from"] == "server" for server in inside) else "part" if measured else ""
+    for server in servers:
+        server["label"] = labels.get(server["name"], server["name"])
+    hidden = {"group", "seat"}
+    return {
+        "servers": [{key: value for key, value in server.items() if key not in hidden} for server in servers],
+        "racks": shown,
+        "version": hardware.version_of(racks, devices, labels),
+    }
+
+
+class RackLayoutRequest(BaseModel):
+    version: str = Field(max_length=64)
+    racks: list[dict[str, Any]] | None = Field(default=None, max_length=hardware.MOST_RACKS)
+    # Every server on the screen and where it was shown. "pinned" is false for those that nobody moved.
+    servers: list[dict[str, Any]] = Field(default_factory=list, max_length=20000)
+    labels: dict[str, str] = Field(default_factory=dict, max_length=20000)
+
+
+@app.get("/api/hardware")
+def get_hardware() -> dict[str, Any]:
+    return hardware_view()
+
+
+@app.post("/api/hardware/layout")
+def set_hardware_layout(request: RackLayoutRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    if not has_permission(user, "racks.arrange"):
+        raise HTTPException(status_code=403, detail="랙 배치와 서버 이름은 관리자만 바꿀 수 있습니다.")
+    layout, racks, devices, labels = rack_layout()
+    if request.version != hardware.version_of(racks, devices, labels):
+        raise HTTPException(status_code=409, detail="그 사이에 다른 사람이 랙 배치를 바꿨습니다. 편집을 취소하고 새 배치를 확인한 뒤 다시 하세요.")
+    # Places and names of servers that were not on the screen, such as one that is away for repair, are kept.
+    names = {str(server.get("name") or "") for server in request.servers}
+    away = [row for row in devices if row.get("name") not in names]
+    try:
+        kept, places = hardware.check_layout(request.racks if request.racks is not None else racks, request.servers)
+        labels = hardware.check_labels({**{name: label for name, label in labels.items() if name not in names}, **request.labels}, names)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if request.racks is not None:
+        # Rooms and other fields of a rack come from the settings screen and stay.
+        before = {str(rack.get("id")): rack for rack in layout.get("racks") or [] if isinstance(rack, dict)}
+        racks = [{**before.get(rack["id"], {}), "id": rack["id"], "name": rack["name"], "units": rack["units"], "pdu_watts": rack["watts_max"]} for rack in kept]
+        layout = {**layout, "racks": racks}
+    pinned = {str(server["name"]) for server in request.servers if server.get("pinned")}
+    chosen = [place for place in places if place["name"] in pinned]
+    # What was on the screen is what stays: a server that would stand elsewhere after the change keeps its place too.
+    servers = hardware_servers()
+    trial = [dict(server) for server in servers]
+    hardware.arrange(trial, racks, [*chosen, *away])
+    stands = {server["name"]: {key: server[key] for key in ("name", "rack", "start_u", "units")} for server in trial}
+    chosen = [place for place in places if place["name"] in pinned or stands.get(place["name"], place) != place]
+    RUNTIME_CONFIG["facility_layout"] = {**layout, "devices": [*chosen, *away], "labels": labels}
+    save_runtime_config()
+    audit("racks.arrange", user, {"racks": len(racks), "devices": len(chosen), "labels": len(labels)}, "ok")
+    return hardware_view(servers)
 
 
 def alert_settings(user: str | None) -> dict[str, Any]:
@@ -2925,7 +3188,7 @@ def set_admin_console(request: AdminLifecycleRequest, username: str = Cookie(def
     return admin_console(username)
 
 
-PAGE_FILES = {"index.html", "app.js", "charts.js", "cluster3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "styles.css"}
+PAGE_FILES = {"index.html", "app.js", "charts.js", "cluster3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "racks.js", "scene-kit.js", "styles.css"}
 
 
 @app.get("/", include_in_schema=False)

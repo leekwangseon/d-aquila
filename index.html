@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261223-switch1" />
+    <link rel="stylesheet" href="./styles.css?v=20261223-rack1" />
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
@@ -376,81 +376,96 @@
         </section>
 
         <section class="view" data-view-panel="hardware">
-          <section class="hardware-layout">
-            <div class="hardware-stage" id="hardwareStage">
-              <div class="hardware-overlay">
-                <div>
-                  <strong>3D Rack View</strong>
-                  <span id="hardwareRackSummary">노드 데이터를 기다리는 중</span>
+          <section class="rack-layout">
+            <div class="rack-stage" id="rackStage">
+              <p class="rack-no3d" id="rackNo3d">입체 그림을 준비하는 중입니다. 이 브라우저가 3D를 지원하지 않으면 옆의 목록에서 서버를 고르세요.</p>
+              <div class="rack-signs" id="rackSigns"></div>
+              <div class="rack-title" id="rackTitle">
+                <h2>3D 랙</h2>
+                <p id="rackSummary" role="status">서버 정보를 불러오는 중</p>
+              </div>
+              <div class="rack-tools" id="rackTools">
+                <div class="segmented" id="rackMode" role="group" aria-label="보기와 편집 전환" data-permission="racks.arrange">
+                  <button type="button" data-mode="view" aria-pressed="true">보기</button>
+                  <button type="button" data-mode="edit" aria-pressed="false">편집</button>
                 </div>
-                <div class="hardware-controls">
-                  <span>Drag rotate</span>
-                  <span>Wheel zoom</span>
-                  <span>Click inspect</span>
+                <button class="ghost-action" type="button" id="rackWhole">전체 보기</button>
+                <button class="ghost-action" type="button" id="rackFlip">앞뒤 돌리기</button>
+              </div>
+              <form class="rack-name" id="rackNameForm" hidden>
+                <label for="rackNameInput">화면에 표시할 이름</label>
+                <input id="rackNameInput" name="label" maxlength="40" autocomplete="off" spellcheck="false" />
+                <small>Enter 적용 · Esc 취소 · 비우면 원래 이름</small>
+              </form>
+              <div class="rack-foot">
+                <div class="rack-edit-bar" id="rackEditBar" hidden>
+                  <p id="rackEditNote" role="status"></p>
+                  <div>
+                    <button class="ghost-action" type="button" id="rackUndo">되돌리기</button>
+                    <button class="ghost-action" type="button" id="rackAutoAll">모두 자동 위치로</button>
+                    <button class="ghost-action" type="button" id="rackCancel">취소</button>
+                    <button class="primary-action" type="button" id="rackSave">저장</button>
+                  </div>
+                </div>
+                <div class="rack-legend">
+                  <span class="busy">사용 중</span>
+                  <span class="idle">비어 있음</span>
+                  <span class="watched">감시 중</span>
+                  <span class="warn">점검/오류</span>
+                  <span class="down">꺼짐</span>
+                  <small>끌면 돌아가고, 휠이나 두 손가락으로 확대됩니다.</small>
                 </div>
               </div>
             </div>
 
-            <aside class="hardware-detail">
-              <div class="panel-header">
-                <div>
-                  <h2>장비 상세</h2>
-                  <p>가상 랙의 장비를 클릭하면 하드웨어 정보가 표시됩니다.</p>
-                </div>
+            <aside class="rack-side">
+              <div class="rack-numbers">
+                <div><span>랙</span><strong id="rackCount">–</strong></div>
+                <div><span>서버</span><strong id="rackServerCount">–</strong></div>
+                <div><span>GPU</span><strong id="rackGpuCount">–</strong></div>
+                <div><span>확인할 서버</span><strong id="rackTroubleCount">–</strong></div>
               </div>
-              <div class="hardware-selected" id="hardwareSelected">
-                <strong>선택된 장비 없음</strong>
-                <span>랙 안의 서버 오브젝트를 클릭하세요.</span>
-              </div>
-              <div class="hardware-metrics">
-                <div><span>Rack Units</span><strong id="hardwareRackUnits">42U</strong></div>
-                <div><span>Devices</span><strong id="hardwareDeviceCount">-</strong></div>
-                <div><span>GPU Nodes</span><strong id="hardwareGpuCount">-</strong></div>
-                <div><span>Warnings</span><strong id="hardwareWarnCount">-</strong></div>
-              </div>
-              <div class="rack-placement disabled" id="rackPlacementPanel">
-                <div class="mini-panel-header">
-                  <strong>랙 배치</strong>
-                  <span id="hardwareSelectedName">서버를 선택하세요</span>
-                </div>
-                <div class="rack-form-grid">
-                  <label>Unit
-                    <input id="hardwareUnitInput" type="number" min="1" max="8" value="2" />
+              <section class="rack-card">
+                <label>서버 고르기
+                  <select id="rackServerPick"></select>
+                </label>
+                <form class="rack-form" id="rackServerForm" hidden>
+                  <h3>이름과 위치</h3>
+                  <label class="wide">표시할 이름
+                    <input name="label" maxlength="40" autocomplete="off" spellcheck="false" />
                   </label>
-                  <label>Start U
-                    <input id="hardwareStartUInput" type="number" min="1" max="42" value="1" />
+                  <label class="wide">랙
+                    <select name="rack"></select>
                   </label>
-                </div>
-                <div class="rack-actions">
-                  <button class="ghost-action" type="button" id="hardwareMoveDown">아래로</button>
-                  <button class="ghost-action" type="button" id="hardwareMoveUp">위로</button>
-                  <button class="primary-action" type="button" id="hardwareApplyLayout">적용</button>
-                  <button class="ghost-action" type="button" id="hardwareSaveLayout">중앙 저장</button>
-                </div>
-              </div>
-              <div class="pdu-panel">
-                <div class="mini-panel-header">
-                  <strong>후면 PDU</strong>
-                  <span id="pduUsageText">0 W / 6.0 kW · 0%</span>
-                </div>
-                <div class="pdu-meter"><i id="pduUsageBar"></i></div>
-                <div class="rack-form-grid">
-                  <label>공급 용량 W
-                    <input id="pduCapacityInput" type="number" min="1" value="6000" />
+                  <label>시작 칸 (U)
+                    <input name="start" type="number" min="1" max="60" required />
                   </label>
-                  <label>할당 전력 W
-                    <input id="pduAllocatedInput" type="number" min="0" value="0" />
+                  <label>높이 (U)
+                    <input name="units" type="number" min="1" max="60" required />
                   </label>
-                </div>
-                <button class="ghost-action" type="button" id="pduApply">PDU 저장</button>
-              </div>
-              <div class="hardware-legend">
-                <span class="idle">Idle</span>
-                <span class="busy">Allocated/Mixed</span>
-                <span class="gpu">GPU</span>
-                <span class="warn">Drain/Fail</span>
-                <span class="down">Down</span>
-              </div>
+                  <button class="ghost-action" type="button" id="rackServerAuto">자동 위치로</button>
+                  <button class="ghost-action" type="submit">적용</button>
+                </form>
+                <div class="rack-detail" id="rackDetail" aria-live="polite"></div>
+              </section>
+              <form class="rack-card rack-form" id="rackForm" hidden>
+                <h3>랙 설정</h3>
+                <label class="wide">랙 고르기
+                  <select name="rack"></select>
+                </label>
+                <label class="wide">랙 이름
+                  <input name="name" maxlength="60" autocomplete="off" required />
+                </label>
+                <label>높이 (U)
+                  <input name="units" type="number" min="1" max="60" required />
+                </label>
+                <label>전력 용량 (W)
+                  <input name="watts" type="number" min="0" max="1000000" placeholder="모름" />
+                </label>
+                <button class="ghost-action" type="button" id="rackRemove">빈 랙 지우기</button>
+                <button class="ghost-action" type="submit">적용</button>
+                <button class="ghost-action wide" type="button" id="rackAdd">랙 더하기</button>
+              </form>
             </aside>
           </section>
         </section>
@@ -1355,12 +1370,13 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261223-switch1"></script>
-    <script type="module" src="./cluster3d.js?v=20261223-switch1"></script>
-    <script src="./charts.js?v=20261223-switch1"></script>
-    <script src="./dashboards.js?v=20261223-switch1"></script>
-    <script src="./jobs.js?v=20261223-switch1"></script>
-    <script src="./files.js?v=20261223-switch1"></script>
-    <script src="./app.js?v=20261223-switch1"></script>
+    <script type="module" src="./hardware3d.js?v=20261223-rack1"></script>
+    <script type="module" src="./cluster3d.js?v=20261223-rack1"></script>
+    <script src="./charts.js?v=20261223-rack1"></script>
+    <script src="./dashboards.js?v=20261223-rack1"></script>
+    <script src="./racks.js?v=20261223-rack1"></script>
+    <script src="./jobs.js?v=20261223-rack1"></script>
+    <script src="./files.js?v=20261223-rack1"></script>
+    <script src="./app.js?v=20261223-rack1"></script>
   </body>
 </html>

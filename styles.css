@@ -606,8 +606,7 @@ body.windows-edition [data-view-panel="graphs"] .panel {
 
 .panel,
 .stat,
-.metric,
-.hardware-detail {
+.metric {
   position: relative;
   min-width: 0;
   border: 1px solid var(--line);
@@ -1902,7 +1901,6 @@ tbody tr:last-child td {
 .ops-grid label,
 .wizard-grid label,
 .form-grid label,
-.rack-form-grid label,
 .setup-field,
 .script-field,
 .name-field,
@@ -1962,8 +1960,7 @@ label.toggle-row {
 }
 
 .wizard-actions,
-.dialog-actions,
-.rack-actions {
+.dialog-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -2274,165 +2271,422 @@ label.toggle-row {
 
 /* --- 3D racks --- */
 
-.hardware-layout {
+.rack-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 330px;
   align-items: start;
   gap: 16px;
 }
 
-.hardware-stage {
+.rack-stage {
   position: relative;
   height: calc(100vh - 128px);
-  min-height: 460px;
+  min-height: 480px;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: #0a0f1a;
+  background: radial-gradient(90% 70% at 50% 30%, #0d1a33, #060912 70%);
+  box-shadow: var(--shadow), 0 0 90px rgba(59, 147, 247, 0.10);
 }
 
-.hardware-stage canvas {
+.rack-stage canvas {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
   cursor: grab;
 }
 
-.hardware-stage canvas:active {
+.rack-stage canvas:active {
   cursor: grabbing;
 }
 
-.hardware-overlay {
+.rack-no3d {
   position: absolute;
-  z-index: 1;
-  inset: 0 0 auto;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 14px 16px;
-  background: linear-gradient(180deg, rgba(8, 11, 19, 0.85), transparent);
+  left: 22px;
+  right: 22px;
+  top: 45%;
+  color: var(--soft);
+  text-align: center;
+}
+
+.rack-signs {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
   pointer-events: none;
 }
 
-.hardware-overlay strong,
-.hardware-overlay span {
-  display: block;
+.rack-signs button {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  justify-items: center;
+  padding: 4px 11px 5px;
+  border: 1px solid color-mix(in srgb, var(--tone) 55%, transparent);
+  border-radius: 9px;
+  background: rgba(6, 10, 20, 0.72);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--tone) 30%, transparent), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
+  color: #dbe7fb;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: auto;
 }
 
-.hardware-overlay span {
+.rack-signs button:hover,
+.rack-signs button[aria-pressed="true"] {
+  border-color: var(--tone);
+  background: rgba(14, 24, 46, 0.9);
+  color: #ffffff;
+}
+
+.rack-signs strong {
+  font-size: 13px;
+}
+
+.rack-signs span {
   color: var(--soft);
-  font-size: 12px;
+  font-size: 11px;
 }
 
-.hardware-controls {
+.rack-title {
+  position: absolute;
+  left: 20px;
+  right: 330px;
+  top: 16px;
+  pointer-events: none;
+  text-shadow: 0 0 10px #04060d, 0 2px 14px #04060d;
+}
+
+.rack-title h2 {
+  font-size: 20px;
+}
+
+.rack-title p {
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.rack-tools {
+  position: absolute;
+  right: 14px;
+  top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.rack-tools .segmented,
+.rack-tools .ghost-action {
+  background: rgba(6, 9, 17, 0.72);
+}
+
+.rack-tools .ghost-action {
+  min-height: 38px;
+  font-size: 13px;
+}
+
+.rack-foot {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 12px;
+  display: grid;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.rack-edit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 12px 10px 16px;
+  border: 1px solid rgba(90, 169, 255, 0.5);
+  border-radius: 12px;
+  background: rgba(8, 16, 34, 0.88);
+  box-shadow: 0 0 34px rgba(59, 147, 247, 0.22);
+  pointer-events: auto;
+}
+
+.rack-edit-bar p {
+  flex: 1 1 220px;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.rack-edit-bar p.bad {
+  color: #ffb1ae;
+}
+
+.rack-edit-bar div {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
 
-.hardware-controls span {
-  height: 26px;
-  padding: 3px 10px;
-  border: 1px solid var(--line);
-  border-radius: 99px;
-  background: rgba(8, 11, 19, 0.6);
+.rack-edit-bar button {
+  min-height: 36px;
 }
 
-.hardware-detail {
-  display: grid;
-  gap: 14px;
-  padding: 16px 18px;
+.rack-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  padding: 0 6px;
+  color: var(--soft);
+  font-size: 12px;
+  text-shadow: 0 0 6px #04060d, 0 0 10px #04060d;
 }
 
-.hardware-detail .panel-header {
-  margin: 0;
-}
-
-.hardware-selected,
-.rack-placement,
-.pdu-panel {
-  display: grid;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel-2);
-}
-
-.hardware-selected {
-  gap: 4px;
-  overflow-wrap: anywhere;
-}
-
-.hardware-selected span,
-.mini-panel-header span,
-.hardware-metrics span {
-  color: var(--muted);
+.rack-legend small {
+  margin-left: auto;
   font-size: 12px;
 }
 
-.rack-placement.disabled {
-  opacity: 0.55;
+.rack-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 13px;
+  margin-right: 7px;
+  border-radius: 2px;
+  background: var(--tone);
+  box-shadow: 0 0 9px var(--tone);
+  vertical-align: -2px;
 }
 
-.hardware-metrics,
-.rack-form-grid {
+.rack-legend .busy { --tone: #3b93f7; }
+.rack-legend .idle { --tone: #2fb95d; }
+.rack-legend .watched { --tone: #12b5a5; }
+.rack-legend .warn { --tone: #f5b01b; }
+.rack-legend .down { --tone: #f0504f; }
+
+.rack-name {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 5px;
+  width: min(260px, calc(100% - 16px));
+  padding: 10px 12px;
+  border: 1px solid var(--info);
+  border-radius: 12px;
+  background: rgba(8, 16, 34, 0.96);
+  box-shadow: 0 0 40px rgba(59, 147, 247, 0.4);
+  transform: translateX(-50%);
+}
+
+.rack-name label,
+.rack-name small {
+  color: var(--soft);
+  font-size: 12px;
+}
+
+.rack-side {
+  display: grid;
+  gap: 14px;
+}
+
+@media (max-width: 700px) {
+  .rack-tools {
+    left: 10px;
+    right: 10px;
+    top: 10px;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .rack-tools .ghost-action,
+  .rack-edit-bar button {
+    min-height: 36px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .rack-title {
+    left: 14px;
+    right: 14px;
+    top: 58px;
+  }
+
+  .rack-title h2,
+  .rack-signs span {
+    display: none;
+  }
+
+  .rack-title p {
+    font-size: 12px;
+  }
+
+  .rack-foot {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+  }
+
+  .rack-edit-bar {
+    padding: 8px 10px;
+  }
+
+  .rack-edit-bar p {
+    flex-basis: 100%;
+    font-size: 12px;
+  }
+
+  .rack-edit-bar div {
+    flex: 1;
+    flex-wrap: nowrap;
+  }
+
+  .rack-edit-bar button {
+    flex: 1 1 auto;
+  }
+
+  .rack-legend small {
+    margin-left: 0;
+  }
+}
+
+.rack-numbers {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
-.hardware-metrics strong {
-  display: block;
-  font-size: 19px;
+.rack-numbers div,
+.rack-card {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
 }
 
-.mini-panel-header {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px 10px;
-}
-
-.pdu-meter {
-  height: 8px;
-  overflow: hidden;
-  border-radius: 4px;
-  background: rgba(148, 163, 196, 0.14);
-}
-
-.pdu-meter i {
-  display: block;
-  width: 0;
-  height: 100%;
-  background: linear-gradient(90deg, #0fb5a6, #cb8f08, #f0713a);
-}
-
-.hardware-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  color: var(--soft);
+.rack-numbers span {
+  color: var(--muted);
   font-size: 12px;
 }
 
-.hardware-legend span::before {
-  content: "";
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: 6px;
-  border-radius: 3px;
-  background: var(--tone);
-  vertical-align: -1px;
+.rack-numbers strong {
+  display: block;
+  font-size: 20px;
 }
 
-.hardware-legend .idle { --tone: #6f8495; }
-.hardware-legend .busy { --tone: #0b8f9d; }
-.hardware-legend .gpu { --tone: #5b74d6; }
-.hardware-legend .warn { --tone: #e5a423; }
-.hardware-legend .down { --tone: #d9534b; }
+.rack-card {
+  display: grid;
+  gap: 14px;
+}
+
+.rack-card label {
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rack-card h3 {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 14px;
+}
+
+.rack-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.rack-form .wide {
+  grid-column: 1 / -1;
+}
+
+.rack-card > .rack-form {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.rack-detail p {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.rack-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rack-detail-head strong {
+  min-width: 0;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.rack-state {
+  flex: none;
+  padding: 2px 10px;
+  border: 1px solid var(--tone);
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--tone) 18%, transparent);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.rack-detail dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 14px;
+  margin: 12px 0 0;
+  font-size: 13px;
+}
+
+.rack-detail dt {
+  color: var(--muted);
+}
+
+.rack-detail dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.rack-gpus {
+  display: grid;
+  gap: 5px;
+  margin: 12px 0 0;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  list-style: none;
+}
+
+.rack-gpus li {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) 126px;
+  align-items: center;
+  gap: 8px;
+}
+
+.rack-gpus span {
+  color: var(--muted);
+}
+
+.rack-gpus i {
+  height: 7px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #f0713a, #ffb05c) 0 0 / var(--part) 100% no-repeat, rgba(148, 163, 196, 0.14);
+}
+
+.rack-gpus b {
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
 
 /* --- login --- */
 
@@ -3147,12 +3401,12 @@ button.file-name:hover strong {
   .wide-9 { grid-column: 1 / -1; }
 
   .log-layout,
-  .hardware-layout {
+  .rack-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .hardware-stage {
-    height: 62vh;
+  .rack-stage {
+    height: 74vh;
   }
 }
 

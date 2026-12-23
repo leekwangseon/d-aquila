@@ -15,7 +15,6 @@ let latestPrometheusConfig = null;
 let latestAccessModel = null;
 let latestTemplates = [];
 let latestApprovals = [];
-let latestFacilityLayout = null;
 let latestAlertChannels = null;
 let latestAdminConsole = null;
 let refreshTimer = null;
@@ -71,6 +70,7 @@ function showApp(auth) {
   });
   // Do not show one person's folder to the next one who logs in here.
   if (isNewUser) filesData = null;
+  if (isNewUser) resetRacks();
   if (isNewUser) document.querySelectorAll(SETTINGS_FORMS).forEach((form) => { form.reset(); delete form.dataset.changed; });
   if (isNewUser) openView(can("ops.view") ? "overview" : "jobs");
 }
@@ -301,40 +301,6 @@ function formatOs(osInfo) {
   const kernel = osInfo.kernel_release ? `kernel ${osInfo.kernel_release}` : "";
   if (distro && kernel) return `${distro}${codename} · ${kernel}`;
   return distro || [osInfo.system, osInfo.kernel_release].filter(Boolean).join(" ") || "-";
-}
-
-function estimateHardwareRackCount(nodes) {
-  if (!nodes.length) return 1;
-  let racks = 1;
-  let used = 0;
-  nodes.forEach((node) => {
-    const units = Number(node.gpu_total || 0) > 0 ? 4 : 2;
-    if (used + units > 42) {
-      racks += 1;
-      used = 0;
-    }
-    used += units;
-  });
-  return racks;
-}
-
-function renderHardwareView() {
-  const gpuNodes = latestNodes.filter((node) => Number(node.gpu_total || 0) > 0).length;
-  const warnNodes = latestNodes.filter((node) => ["warn", "down"].includes(nodeHealthType(node))).length;
-  const deviceCount = latestNodes.length || 1;
-  const rackEstimate = estimateHardwareRackCount(latestNodes);
-  setText("#hardwareDeviceCount", String(deviceCount));
-  setText("#hardwareGpuCount", String(gpuNodes));
-  setText("#hardwareWarnCount", String(warnNodes));
-  setText("#hardwareRackSummary", latestNodes.length ? `${latestNodes.length} nodes mapped across ${rackEstimate} rack${rackEstimate > 1 ? "s" : ""}` : "단독 서버 1대 기준 가상 랙");
-  if (window.DAquilaHardware3D?.update) {
-    window.DAquilaHardware3D.update({
-      nodes: latestNodes,
-      system: latestSystem,
-      summary: latestSummary,
-      facility: latestFacilityLayout
-    });
-  }
 }
 
 function logLevelLabel(level) {
@@ -739,7 +705,6 @@ function approvalRequestSummary(item) {
 
 function renderFacilityLayout(data = {}) {
   const layout = data.facility_layout || {};
-  latestFacilityLayout = layout;
   const roomsInput = document.querySelector("#facilityRooms");
   const racksInput = document.querySelector("#facilityRacks");
   const devicesInput = document.querySelector("#facilityDevices");
@@ -963,7 +928,7 @@ async function refreshData() {
 
   drawDashboard();
   loadGraphs();
-  renderHardwareView();
+  if (inRacks()) loadRacks();
   renderJobs(searchInput.value);
   renderAlerts();
   renderSettings(latestDiscovery);
@@ -990,37 +955,10 @@ function switchView(view) {
   });
   viewTitle.textContent = view === "admin" ? "관리자 콘솔" : viewTitles[view] || "D-aquila";
   document.querySelector(".main").scrollTop = 0;
-  if (view === "hardware") {
-    requestAnimationFrame(renderHardwareView);
-  }
+  if (view === "hardware") loadRacks();
   if (view === "files") openFilesView();
   openDashboard(view);
 }
-
-window.addEventListener("d-aquila-hardware-ready", renderHardwareView);
-window.addEventListener("d-aquila-hardware-layout-change", async (event) => {
-  const detail = event.detail || {};
-  const layout = detail.layout || {};
-  const devices = Object.entries(layout).map(([name, value]) => ({
-    name,
-    node: name,
-    units: Number(value.units || 2),
-    startU: Number(value.startU || 1),
-    rackIndex: Number(value.rackIndex || 0),
-  }));
-  const payload = {
-    rooms: latestFacilityLayout?.rooms || [],
-    racks: latestFacilityLayout?.racks || [],
-    devices,
-    pdu: detail.pdu || latestFacilityLayout?.pdu || {}
-  };
-  try {
-    const result = await apiPost("/api/facility-layout", payload);
-    renderFacilityLayout(result);
-  } catch (error) {
-    console.warn("Failed to save hardware layout", error);
-  }
-});
 
 document.querySelector("#policyForm")?.addEventListener("submit", async (event) => {
   event.preventDefault();
