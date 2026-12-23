@@ -119,7 +119,9 @@ def _buckets(rows: list[tuple[int, str]], start: int, step: int, count: int) -> 
         if not 0 <= place < count:
             continue
         for key, value in json.loads(text).items():
-            cell = totals.setdefault(key, [[0.0, 0] for _ in range(count)])[place]
+            if key not in totals:  # setdefault would build all these cells again for every single value.
+                totals[key] = [[0.0, 0] for _ in range(count)]
+            cell = totals[key][place]
             cell[0] += value
             cell[1] += 1
     return {key: [round(total / number, 3) if number else None for total, number in cells] for key, cells in totals.items()}
