@@ -623,6 +623,8 @@ export D_AQUILA_HOST_SLURM_FALLBACK=false
 - `viewer`: 조회 중심 접근. 로그와 설정까지 볼 수 있지만 제출은 할 수 없습니다.
 - `user`: 위 목록에 없는 모든 계정. 본인 작업을 제출하고 다루며, 로그·전력·관리자·설정 화면은 보이지 않습니다.
 
+볼 수는 있지만 바꿀 권한이 없는 설정은 읽기만 되고, 저장 버튼이 나오지 않습니다.
+
 기본 설정은 `root` 또는 `wheel` 그룹을 admin으로 봅니다. 설정은 `generated/d-aquila-config.json`에 저장됩니다.
 
 이전 버전에서는 목록에 없는 계정이 `viewer`였습니다. 권한 매트릭스를 저장해 둔 서버를 업데이트하면 `jobs.submit`은 저장된 값 그대로 유지되므로, 일반 사용자에게 제출을 열려면 `jobs.submit`에 `user`를 추가하세요.

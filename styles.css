@@ -1907,6 +1907,23 @@ tbody tr:last-child td {
 /* --- forms on the settings and administrator screens --- */
 
 .policy-grid,
+fieldset[data-manage] {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Someone who may only look has nothing to press here. */
+fieldset[data-manage]:disabled button {
+  display: none;
+}
+
+fieldset[data-manage]:disabled :is(input, textarea, select) {
+  border-style: dashed;
+  color: var(--soft);
+}
+
 .ops-grid,
 .wizard-grid,
 .form-grid {

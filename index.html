@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261223-lang1" />
-    <script src="./english.js?v=20261223-lang1"></script>
-    <script src="./lang.js?v=20261223-lang1"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261223-lang2" />
+    <script src="./english.js?v=20261223-lang2"></script>
+    <script src="./lang.js?v=20261223-lang2"></script>
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
@@ -984,13 +984,15 @@
                 </div>
                 <span class="badge soft" id="adminSaveStatus">관리자</span>
               </div>
-              <form class="ops-grid" id="adminLifecycleForm">
-                <label class="ops-wide">펌웨어 기준 (JSON)<textarea id="adminFirmwareBaseline" rows="6"></textarea></label>
-                <label class="ops-wide">보증 목록 (JSON)<textarea id="adminWarrantyInventory" rows="6"></textarea></label>
-                <label class="ops-wide">전원 프로파일 (JSON)<textarea id="adminPowerProfileInput" rows="5"></textarea></label>
-                <label class="ops-wide">준수 규칙 (JSON)<textarea id="adminComplianceRules" rows="5"></textarea></label>
-                <label class="ops-wide">자동화 액션 (JSON)<textarea id="adminAutomationActions" rows="5"></textarea></label>
-                <button class="primary-action" type="submit">관리자 설정 저장</button>
+              <form id="adminLifecycleForm">
+                <fieldset class="ops-grid" data-manage="admin.manage">
+                  <label class="ops-wide">펌웨어 기준 (JSON)<textarea id="adminFirmwareBaseline" rows="6"></textarea></label>
+                  <label class="ops-wide">보증 목록 (JSON)<textarea id="adminWarrantyInventory" rows="6"></textarea></label>
+                  <label class="ops-wide">전원 프로파일 (JSON)<textarea id="adminPowerProfileInput" rows="5"></textarea></label>
+                  <label class="ops-wide">준수 규칙 (JSON)<textarea id="adminComplianceRules" rows="5"></textarea></label>
+                  <label class="ops-wide">자동화 액션 (JSON)<textarea id="adminAutomationActions" rows="5"></textarea></label>
+                  <button class="primary-action" type="submit">관리자 설정 저장</button>
+                </fieldset>
               </form>
             </article>
           </section>
@@ -1055,16 +1057,18 @@
                 </div>
                 <span class="badge soft" id="promWizardStatus">확인 중</span>
               </div>
-              <form class="wizard-grid" id="prometheusWizardForm">
-                <label>Prometheus 주소<input id="prometheusUrlInput" placeholder="http://localhost:9090" /></label>
-                <label>node_exporter 대상<textarea id="prometheusNodeTargets" rows="3" placeholder="node01:9100&#10;node02:9100"></textarea></label>
-                <label>dcgm_exporter 대상<textarea id="prometheusDcgmTargets" rows="3" placeholder="gpu01:9400"></textarea></label>
-                <label>ipmi_exporter 대상<textarea id="prometheusIpmiTargets" rows="3" placeholder="bmc01:9290"></textarea></label>
-                <div class="wizard-actions">
-                  <button class="ghost-action" id="testPrometheusWizard" type="button">연결 시험</button>
-                  <button class="ghost-action" id="applyPrometheusWizard" type="button">Prometheus에 반영</button>
-                  <button class="primary-action" type="submit">설정 저장</button>
-                </div>
+              <form id="prometheusWizardForm">
+                <fieldset class="wizard-grid" data-manage="prometheus.manage">
+                  <label>Prometheus 주소<input id="prometheusUrlInput" placeholder="http://localhost:9090" /></label>
+                  <label>node_exporter 대상<textarea id="prometheusNodeTargets" rows="3" placeholder="node01:9100&#10;node02:9100"></textarea></label>
+                  <label>dcgm_exporter 대상<textarea id="prometheusDcgmTargets" rows="3" placeholder="gpu01:9400"></textarea></label>
+                  <label>ipmi_exporter 대상<textarea id="prometheusIpmiTargets" rows="3" placeholder="bmc01:9290"></textarea></label>
+                  <div class="wizard-actions">
+                    <button class="ghost-action" id="testPrometheusWizard" type="button">연결 시험</button>
+                    <button class="ghost-action" id="applyPrometheusWizard" type="button">Prometheus에 반영</button>
+                    <button class="primary-action" type="submit">설정 저장</button>
+                  </div>
+                </fieldset>
               </form>
               <div class="wizard-result" id="prometheusWizardResult"></div>
             </article>
@@ -1077,15 +1081,17 @@
                 </div>
                 <span class="badge soft" id="currentRoleBadge">역할</span>
               </div>
-              <form class="ops-grid" id="accessModelForm">
-                <label>관리자 (admin)<input id="accessAdminUsers" placeholder="root,admin1" /></label>
-                <label>운영자 (operator)<input id="accessOperatorUsers" placeholder="ops1,ops2" /></label>
-                <label>보기 전용 (viewer)<input id="accessViewerUsers" placeholder="guest1" /></label>
-                <label>관리자 그룹<input id="accessAdminGroups" placeholder="root,wheel" /></label>
-                <label>운영자 그룹<input id="accessOperatorGroups" placeholder="hpc-ops" /></label>
-                <label>보기 전용 그룹<input id="accessViewerGroups" placeholder="hpc-users" /></label>
-                <label class="ops-wide">권한 표 (JSON)<textarea id="accessPermissions" rows="8"></textarea></label>
-                <button class="primary-action" type="submit">권한 저장</button>
+              <form id="accessModelForm">
+                <fieldset class="ops-grid" data-manage="access.manage">
+                  <label>관리자 (admin)<input id="accessAdminUsers" placeholder="root,admin1" /></label>
+                  <label>운영자 (operator)<input id="accessOperatorUsers" placeholder="ops1,ops2" /></label>
+                  <label>보기 전용 (viewer)<input id="accessViewerUsers" placeholder="guest1" /></label>
+                  <label>관리자 그룹<input id="accessAdminGroups" placeholder="root,wheel" /></label>
+                  <label>운영자 그룹<input id="accessOperatorGroups" placeholder="hpc-ops" /></label>
+                  <label>보기 전용 그룹<input id="accessViewerGroups" placeholder="hpc-users" /></label>
+                  <label class="ops-wide">권한 표 (JSON)<textarea id="accessPermissions" rows="8"></textarea></label>
+                  <button class="primary-action" type="submit">권한 저장</button>
+                </fieldset>
               </form>
             </article>
 
@@ -1096,7 +1102,7 @@
                   <p>반복 작업 템플릿을 만들고, 승인 큐에서 제출 요청을 검토합니다.</p>
                 </div>
               </div>
-              <form class="ops-grid" id="templateForm">
+              <form class="ops-grid" id="templateForm" data-permission="templates.manage">
                 <label>템플릿 이름<input id="templateName" placeholder="GPU 학습 기본" /></label>
                 <label>파티션<input id="templatePartition" placeholder="gpu" /></label>
                 <label>CPU<input id="templateCpu" type="number" min="1" value="8" /></label>
@@ -1118,17 +1124,19 @@
                   <p>전산실, 층, 랙, PDU 용량을 운영 메타데이터로 관리합니다.</p>
                 </div>
               </div>
-              <form class="ops-grid" id="facilityForm">
-                <label class="ops-wide">전산실 (JSON)<textarea id="facilityRooms" rows="5"></textarea></label>
-                <label class="ops-wide">랙 (JSON)<textarea id="facilityRacks" rows="5"></textarea></label>
-                <label class="ops-wide">장비 (JSON)<textarea id="facilityDevices" rows="5"></textarea></label>
-                <label class="ops-wide">PDU 용량 (JSON)<textarea id="facilityPdu" rows="4"></textarea></label>
-                <button class="primary-action" type="submit">배치 저장</button>
+              <form id="facilityForm">
+                <fieldset class="ops-grid" data-manage="facility.manage">
+                  <label class="ops-wide">전산실 (JSON)<textarea id="facilityRooms" rows="5"></textarea></label>
+                  <label class="ops-wide">랙 (JSON)<textarea id="facilityRacks" rows="5"></textarea></label>
+                  <label class="ops-wide">장비 (JSON)<textarea id="facilityDevices" rows="5"></textarea></label>
+                  <label class="ops-wide">PDU 용량 (JSON)<textarea id="facilityPdu" rows="4"></textarea></label>
+                  <button class="primary-action" type="submit">배치 저장</button>
+                </fieldset>
               </form>
               <div class="ops-list" id="facilitySummary"></div>
             </article>
 
-            <article class="panel settings-panel ops-admin-panel">
+            <article class="panel settings-panel ops-admin-panel" data-permission="alerts.manage">
               <div class="panel-header">
                 <div>
                   <h2>장애 알림</h2>
@@ -1382,13 +1390,13 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261223-lang1"></script>
-    <script type="module" src="./cluster3d.js?v=20261223-lang1"></script>
-    <script src="./charts.js?v=20261223-lang1"></script>
-    <script src="./dashboards.js?v=20261223-lang1"></script>
-    <script src="./racks.js?v=20261223-lang1"></script>
-    <script src="./jobs.js?v=20261223-lang1"></script>
-    <script src="./files.js?v=20261223-lang1"></script>
-    <script src="./app.js?v=20261223-lang1"></script>
+    <script type="module" src="./hardware3d.js?v=20261223-lang2"></script>
+    <script type="module" src="./cluster3d.js?v=20261223-lang2"></script>
+    <script src="./charts.js?v=20261223-lang2"></script>
+    <script src="./dashboards.js?v=20261223-lang2"></script>
+    <script src="./racks.js?v=20261223-lang2"></script>
+    <script src="./jobs.js?v=20261223-lang2"></script>
+    <script src="./files.js?v=20261223-lang2"></script>
+    <script src="./app.js?v=20261223-lang2"></script>
   </body>
 </html>

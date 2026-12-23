@@ -68,6 +68,8 @@ function showApp(auth) {
   document.querySelectorAll("[data-permission]").forEach((element) => {
     element.hidden = !can(element.dataset.permission);
   });
+  // Settings that a person may see but not change.
+  document.querySelectorAll("fieldset[data-manage]").forEach((fields) => { fields.disabled = !can(fields.dataset.manage); });
   // Do not show one person's folder to the next one who logs in here.
   if (isNewUser) filesData = null;
   if (isNewUser) resetRacks();
@@ -712,7 +714,7 @@ function renderApprovals(data = {}) {
             <small>${escapeHtml(item.requester || "-")} · ${escapeHtml(APPROVAL_LABELS[item.status] || item.status)} · ${escapeHtml(formatDateShort(item.created_at))}${item.job_id ? t` · 작업 ${escapeHtml(item.job_id)}` : ""}</small>
             ${approvalRequestSummary(item)}
           </div>
-          ${item.status === "pending" ? `
+          ${item.status === "pending" && can("approvals.decide") ? `
             <button class="ghost-action approval-decision" type="button" data-approval-id="${escapeHtml(item.id)}" data-action="reject">${t("반려")}</button>
             <button class="primary-action approval-decision" type="button" data-approval-id="${escapeHtml(item.id)}" data-action="approve">${t("승인")}</button>
           ` : ""}
