@@ -976,7 +976,8 @@ async function refreshData() {
     () => renderIpmiDetails(latestIpmi),
     () => {
       renderJobPolicy(policyData.policy || latestDiscovery?.job_policy || {});
-      renderPrometheusWizard(promConfigData.prometheus || latestDiscovery?.prometheus || {});
+      // Without an answer the lists would look empty, and saving them would remove all nodes.
+      if (!promConfigData.unavailable) renderPrometheusWizard(promConfigData.prometheus);
       renderAccessModel(accessData);
       renderTemplates(templateData);
       renderApprovals(approvalData);

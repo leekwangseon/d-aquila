@@ -75,6 +75,7 @@ OPS_PATHS = {
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    keep_added_targets()
     if not IS_WINDOWS:
         host_mounts.start_watching(accounts.host_root())
     metrics_history.start(HISTORY, collect_metrics)
@@ -576,21 +577,42 @@ def slug(value: str) -> str:
     return clean or secrets.token_hex(4)
 
 
-def write_file_sd_config(config: dict[str, Any]) -> dict[str, Any]:
-    file_sd_dir = GENERATED_DIR / "prometheus" / "file_sd"
-    file_sd_dir.mkdir(parents=True, exist_ok=True)
-    jobs = {
-        "node-exporter": parse_target_lines(config.get("node_targets", [])),
-        "dcgm-exporter": parse_target_lines(config.get("dcgm_targets", [])),
-        "ipmi-exporter": parse_target_lines(config.get("ipmi_targets", [])),
-    }
+EXPORTERS = {"node_targets": "node-exporter", "dcgm_targets": "dcgm-exporter", "ipmi_targets": "ipmi-exporter"}
+
+
+def target_file(job: str) -> Path:
+    return GENERATED_DIR / "prometheus" / "file_sd" / f"{job}.json"
+
+
+def watched_targets() -> dict[str, list[str]]:
+    """The lists that Prometheus reads. The installer writes the nodes of Slurm into them."""
+    lists = {}
+    for key, job in EXPORTERS.items():
+        try:
+            groups = json.loads(target_file(job).read_text(encoding="utf-8"))
+            lists[key] = parse_target_lines([target for group in groups for target in group["targets"]])
+        except (OSError, ValueError, KeyError, TypeError):
+            lists[key] = []
+    return lists
+
+
+def write_targets(lists: dict[str, list[str]]) -> dict[str, str]:
+    """Write these lists. The others stay as they are."""
     written = {}
-    for job, targets in jobs.items():
-        payload = [{"labels": {"job": job}, "targets": targets}] if targets else []
-        path = file_sd_dir / f"{job}.json"
-        path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    for key, targets in lists.items():
+        job = EXPORTERS[key]
+        path = target_file(job)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        targets = parse_target_lines(targets)
+        path.write_text(json.dumps([{"labels": {"job": job}, "targets": targets}] if targets else [], indent=2), encoding="utf-8")
         written[job] = str(path)
     return written
+
+
+def keep_added_targets() -> None:
+    """An update writes the nodes of Slurm into the lists again. What an administrator added on the screen comes back here."""
+    now, saved = watched_targets(), RUNTIME_CONFIG.get("prometheus") or {}
+    write_targets({key: now[key] + saved[key] for key in EXPORTERS if set(saved.get(key) or []) - set(now[key])})
 
 
 def reload_prometheus() -> dict[str, Any]:
@@ -2551,21 +2573,20 @@ def set_job_policy(request: JobPolicyRequest, username: str = Cookie(default=Non
 
 @app.get("/api/prometheus/config")
 def get_prometheus_config() -> dict[str, Any]:
-    return {"prometheus": {"url": prometheus_base_url(), **(RUNTIME_CONFIG.get("prometheus") or {})}}
+    return {"prometheus": {"url": prometheus_base_url(), **watched_targets()}}
 
 
 @app.post("/api/prometheus/config")
 def set_prometheus_config(request: PrometheusConfigRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
     require_permission(user, "prometheus.manage")
-    config = {
-        "url": request.url.rstrip("/"),
-        "node_targets": parse_target_lines(request.node_targets),
-        "dcgm_targets": parse_target_lines(request.dcgm_targets),
-        "ipmi_targets": parse_target_lines(request.ipmi_targets),
-    }
-    RUNTIME_CONFIG["prometheus"] = chosen_prometheus(config)
-    written = write_file_sd_config(config)
+    lists = {key: parse_target_lines(getattr(request, key)) for key in EXPORTERS}
+    config = {"url": request.url.rstrip("/"), **lists}
+    now, saved = watched_targets(), RUNTIME_CONFIG.get("prometheus") or {}
+    # Only what was added is remembered. The nodes of Slurm come from the installer, and change with the next update.
+    added = {key: sorted((set(saved.get(key) or []) | set(lists[key]) - set(now[key])) & set(lists[key])) for key in EXPORTERS}
+    RUNTIME_CONFIG["prometheus"] = chosen_prometheus({"url": config["url"], **added})
+    written = write_targets({key: lists[key] for key in EXPORTERS if lists[key] != now[key]})
     save_runtime_config()
     result = prometheus_test(config["url"])
     audit("prometheus.update", user, {**config, "written": written, "test": result}, "ok" if result["ok"] else "warn")
@@ -2585,11 +2606,10 @@ def test_prometheus_config(request: PrometheusConfigRequest, username: str = Coo
 def apply_prometheus_config(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
     require_permission(user, "prometheus.manage")
-    written = write_file_sd_config(RUNTIME_CONFIG.get("prometheus") or {})
     reload_result = reload_prometheus()
     status = "ok" if reload_result.get("ok") else "warn"
-    audit("prometheus.apply", user, {"written": written, "reload": reload_result}, status)
-    return {"written": written, "reload": reload_result}
+    audit("prometheus.apply", user, {"reload": reload_result}, status)
+    return {"reload": reload_result}
 
 
 @app.get("/api/access-model")

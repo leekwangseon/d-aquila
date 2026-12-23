@@ -473,6 +473,8 @@ sudo D_AQUILA_BUNDLED_PROMETHEUS=true bash scripts/install.sh
 - file_sd 설정 파일 반영
 - Prometheus `/-/reload` 호출
 
+target 칸에는 지금 수집하는 목록이 나옵니다. 설치할 때 찾은 Slurm 노드가 들어 있고, 업데이트할 때 Slurm에 맞춰 다시 만들어집니다. 직접 더한 target은 업데이트해도 남습니다.
+
 저장된 설정은 `generated/d-aquila-config.json`에 보관됩니다.
 
 Prometheus reload가 동작하려면 Prometheus lifecycle API가 활성화되어 있어야 합니다. 외부 Prometheus를 사용할 때는 `--web.enable-lifecycle` 설정을 확인하세요.
