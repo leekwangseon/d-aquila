@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import re
 import shutil
 import ssl
@@ -8,7 +9,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from fastapi import HTTPException
+import uvicorn
+from fastapi import HTTPException, WebSocket
+from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidMessage
+from websockets.legacy.server import WebSocketServerProtocol
 
 from backend import jupyter
 from backend.accounts import Account
@@ -178,6 +183,68 @@ class NodeAddresses(unittest.TestCase):
                 mock.patch.object(jupyter.accounts, "on_server", return_value=answer) as lookup:
             self.assertEqual(jupyter._node_address("node1"), "192.0.2.9")
         self.assertEqual(lookup.call_args.args[0], ["getent", "ahostsv4", "--", "node1-ib"])
+
+
+class LiveConnection(unittest.IsolatedAsyncioTestCase):
+    """Kernels and terminals talk over a connection that stays open. Tried with the real web server, which has rules of its own."""
+
+    async def asyncSetUp(self):
+        target = jupyter.Target("192.0.2.7", 20123, TOKEN, None, "secret")
+
+        async def app(scope, receive, send):
+            await jupyter.pass_websocket(WebSocket(scope, receive, send), target, lambda: True)
+
+        self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, lifespan="off", log_config=None))
+        self.running = asyncio.create_task(self.server.serve())
+        while not self.server.started:
+            await asyncio.sleep(0.01)
+        self.address = "ws://127.0.0.1:%d/" % self.server.servers[0].sockets[0].getsockname()[1]
+
+    async def asyncTearDown(self):
+        self.server.should_exit = True
+        await self.running
+
+    @contextlib.asynccontextmanager
+    async def page(self, kernel_needs=0.0, **options):
+        """A page that is connected to a kernel, which comes up after a while and then talks without a pause."""
+        async def talk(_):
+            while True:
+                yield "x" * 10_000
+                await asyncio.sleep(0)
+
+        async def kernel(*_, **__):
+            await asyncio.sleep(kernel_needs)
+            return mock.MagicMock(subprotocol=None, close=mock.AsyncMock(), send=mock.AsyncMock(), __aiter__=talk)
+
+        with mock.patch("websockets.asyncio.client.connect", kernel):
+            async with connect(self.address, **options) as page:
+                yield page
+
+    async def test_a_kernel_may_need_longer_than_the_web_server_waits(self):
+        limits = WebSocketServerProtocol.__init__.__kwdefaults__
+        self.assertGreater(limits["open_timeout"], jupyter.SOCKET_SECONDS)
+        with mock.patch.dict(limits, open_timeout=0.2):
+            with self.assertRaises(InvalidMessage):
+                async with self.page(kernel_needs=0.6):
+                    pass
+            jupyter.wait_for_slow_kernels()
+            async with self.page(kernel_needs=0.6) as page:
+                self.assertEqual(len(await page.recv()), 10_000)
+
+    async def test_a_page_closed_while_the_kernel_comes_up_is_no_error(self):
+        with self.assertNoLogs("uvicorn.error", level="ERROR"):
+            with self.assertRaises(TimeoutError):
+                async with self.page(kernel_needs=0.4, open_timeout=0.1):
+                    pass
+            await asyncio.sleep(0.6)
+
+    async def test_a_page_closed_while_the_kernel_talks_is_no_error(self):
+        with self.assertNoLogs("uvicorn.error", level="ERROR"):
+            for _ in range(5):
+                async with self.page() as page:
+                    await page.recv()
+                    page.transport.abort()
+                await asyncio.sleep(0.05)
 
 
 if __name__ == "__main__":

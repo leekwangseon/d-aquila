@@ -11,6 +11,7 @@ port after the job ended can neither read nor answer anything.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import socket
@@ -19,9 +20,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Iterator, Mapping
 
-from fastapi import HTTPException, Request, WebSocket
+from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
+from fastapi.websockets import WebSocketState
 
 from backend import accounts, language, slurm_jobs
 from backend.accounts import Account
@@ -363,6 +365,18 @@ async def pass_request(request: Request, target: Target) -> StreamingResponse:
     return response
 
 
+def wait_for_slow_kernels() -> None:
+    """uvicorn drops a browser that is not let in within 10 seconds, and has no setting for it. A kernel may need longer."""
+    try:
+        from websockets.legacy.server import WebSocketServerProtocol
+    except ImportError:  # Without it the web server has no live connections at all.
+        return
+    WebSocketServerProtocol.__init__.__kwdefaults__["open_timeout"] = 2 * SOCKET_SECONDS
+
+
+wait_for_slow_kernels()
+
+
 async def pass_websocket(browser: WebSocket, target: Target, still_allowed: Callable[[], bool]) -> None:
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed, WebSocketException
@@ -405,14 +419,14 @@ async def pass_websocket(browser: WebSocket, target: Target, still_allowed: Call
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
-            if task.exception() and not isinstance(task.exception(), (ConnectionClosed, RuntimeError)):
+            # A page or a kernel that went away is how these connections usually end.
+            if task.exception() and not isinstance(task.exception(), (ConnectionClosed, WebSocketDisconnect, RuntimeError)):
                 raise task.exception()
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         await server.close()
-        try:
-            await browser.close()
-        except RuntimeError:
-            pass  # The browser was first.
+        if browser.client_state is WebSocketState.CONNECTED:
+            with contextlib.suppress(RuntimeError):  # The browser was first.
+                await browser.close()
