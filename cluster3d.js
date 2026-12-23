@@ -475,7 +475,7 @@ function cover() {
 function render() {
   shared.time.value = clock;
   aim();
-  glow.render(scene, camera);
+  pace.draw(() => glow.render(scene, camera));
   name();
 }
 
@@ -502,7 +502,7 @@ function tick(now) {
   if (!running()) return;
   frame = requestAnimationFrame(tick);
   const gap = now - last;
-  if (gap < 14) return;
+  if (gap < pace.gap) return;
   last = now;
   const seconds = Math.min(gap / 1000, 0.1);
   clock += seconds;
@@ -611,7 +611,10 @@ function start() {
   build();
   glow = new Glow(renderer, shared.time);
   renderer.domElement.addEventListener("webglcontextlost", (event) => event.preventDefault());
-  renderer.domElement.addEventListener("webglcontextrestored", () => resize());
+  renderer.domElement.addEventListener("webglcontextrestored", () => {
+    pace.renew();
+    resize();
+  });
   new ResizeObserver(resize).observe(host);
   const heading = new ResizeObserver(cover);
   [host, ...document.querySelectorAll("#clusterHero .hero-title, #clusterHero .hero-actions")].forEach((part) => heading.observe(part));

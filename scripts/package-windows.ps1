@@ -31,6 +31,7 @@ $addData = @(
   "hardware3d.js;.",
   "racks.js;.",
   "scene-kit.js;.",
+  "space3d.js;.",
   "assets;assets",
   "vendor;vendor",
   "backend;backend",

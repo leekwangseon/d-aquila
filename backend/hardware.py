@@ -18,7 +18,6 @@ from typing import Any, Iterable
 
 RACK_UNITS = 42
 MOST_UNITS = 60
-USUAL_UNITS = (12, 24, RACK_UNITS, MOST_UNITS)
 MOST_RACKS = 500
 LONGEST_LABEL = 40
 DMI_FOLDER = Path("/sys/class/dmi/id")
@@ -328,11 +327,6 @@ class Room:
         return Room(self.racks.values())
 
 
-def usual_units(needed: int) -> int:
-    # A handful of servers does not stand in a full rack in the picture. Nobody can tell from inside a server.
-    return 12 if needed <= 8 else 24 if needed <= 18 else RACK_UNITS
-
-
 def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "x"
 
@@ -361,15 +355,13 @@ def line_up(servers: list[dict[str, Any]], racks: list[dict[str, Any]]) -> tuple
                 break
 
     # The others fill the remaining racks from the bottom, without going back to a gap, so the names stay in order.
-    lonely = not racks and not places
-    size = usual_units(sum(server["units"] for server in rest)) if lonely else RACK_UNITS
     line = [key for key in room.racks if not room.taken[key]]
     at, next_unit = 0, 1
     for server in rest:
         units = server["units"]
         while True:
             if at >= len(line):
-                line.append(room.one_more(max(size, units)))
+                line.append(room.one_more(max(RACK_UNITS, units)))
             if next_unit + units - 1 <= room.racks[line[at]]["units"]:
                 break
             at, next_unit = at + 1, 1
@@ -398,11 +390,11 @@ def arrange(servers: list[dict[str, Any]], saved_racks: Iterable[Any] = (), save
         units = (pin or {}).get("units") or server["units"]
         if pin and re.fullmatch(r"auto-\d{1,3}", pin["rack"]):
             final.add(pin["rack"], f"랙 {pin['rack'][5:]}", RACK_UNITS, "auto")
-            # The height of such a rack is a guess, and the chosen place knows better.
+            # Most racks have 42 units. A place above that shows that this one has more.
             rack = final.racks[pin["rack"]]
             top = pin["start_u"] + units - 1
-            if rack["from"] == "auto" and rack["units"] < top <= MOST_UNITS:
-                rack["units"] = min(size for size in USUAL_UNITS if size >= top)
+            if rack["from"] == "auto" and top <= MOST_UNITS:
+                rack["units"] = max(rack["units"], top)
         if pin and final.fits(pin["rack"], pin["start_u"], units):
             final.put(server["name"], pin["rack"], pin["start_u"], units)
             if units != server["units"]:

@@ -104,7 +104,7 @@ const ENGLISH = {
     "감시 중": "Watched",
     "점검/오류": "Drained/Error",
     "꺼짐": "Down",
-    "끌면 돌아가고, 휠이나 두 손가락으로 확대됩니다.": "Drag to turn it. Zoom with the wheel or two fingers.",
+    "끌면 돌아가고, 휠이나 두 손가락으로 확대됩니다. 계속 멀어지면 우주로 나갑니다.": "Drag to turn it. Zoom with the wheel or two fingers. Keep zooming out to fly into space.",
     "랙|count": "Racks",
     "서버|count": "Servers",
     "확인할 서버": "To check",

@@ -2,9 +2,9 @@
 // and how busy they are. racks.js decides what stands where; this file draws it and tells what was clicked or dragged.
 import * as THREE from "./vendor/three/three.module.min.js";
 import { FULL_VERTEX, Glow, HEAD, instanced, LIGHT, Pace, POINT_FRAGMENT, points, random, shade, SKY_FRAGMENT } from "./scene-kit.js";
+import { BEND, bend, Space, TILE } from "./space3d.js";
 
 // One unit of length is 60 cm, the width of a rack. The tiles of the floor are half of that, so every rack covers whole tiles.
-const TILE = 0.5;
 const DEEP = 1.5; // depth of a rack
 const BODY = 1.22; // depth of a server
 const FACE = 0.86; // width of a server
@@ -21,13 +21,14 @@ const { motion } = Charts;
 const host = document.querySelector("#rackStage");
 const signs = document.querySelector("#rackSigns");
 const head = [document.querySelector("#rackTitle"), document.querySelector("#rackTools")];
-const shared = { time: { value: 0 }, pixels: { value: 800 }, screen: { value: new THREE.Vector2(1, 1) }, load: { value: 0.3 }, away: { value: 9 }, editing: { value: 0 }, rise: { value: Array(MOST_ROWS).fill(1) } };
+const shared = { time: { value: 0 }, pixels: { value: 800 }, screen: { value: new THREE.Vector2(1, 1) }, load: { value: 0.3 }, away: { value: 9 }, editing: { value: 0 }, globe: { value: new THREE.Vector4(0, 0, 0, 0) }, deep: { value: 0 }, rise: { value: Array(MOST_ROWS).fill(1) } };
 
 let renderer = null;
 let scene = null;
 let camera = null;
 let glow = null;
 let parts = {};
+let space = null;
 let shown = { servers: [], racks: [], editing: false, picked: null, rack: null };
 let spots = new Map(); // rack id -> { x, z, tall }
 let now = []; // where every server is drawn at this moment
@@ -45,6 +46,8 @@ let labelled = null;
 let touched = false;
 let focused = null;
 let whole = 9;
+let spin = 0;
+let spun = 0;
 let roof = 70; // pixels at the top of the stage that the title and the buttons take
 const view = { x: 0, y: 1.4, z: 0, yaw: 0.42, tilt: 0.2, far: 9 };
 const wish = { ...view };
@@ -55,6 +58,7 @@ let act = null; // what the pointer does: { kind: "turn" | "pan" | "pinch" | "mo
 
 // How far the racks of a row stand out of the floor. Rows that would hide the chosen rack sink into it.
 const RISE = `
+  ${BEND}
   uniform float rise[${MOST_ROWS}];
   float riseAt(float z) { return rise[int(clamp(0.5 - z / ${AISLE.toFixed(1)}, 0.0, ${(MOST_ROWS - 1).toFixed(1)}))]; }
 `;
@@ -86,7 +90,8 @@ const SERVER_VERTEX = `
   void main() {
     float tall = info.x * ${UNIT.toFixed(4)} - 0.006;
     float up = riseAt(spot.z);
-    vec3 at = vec3(position.x * ${FACE.toFixed(2)} + spot.x, (position.y * tall + spot.y) * up * side, position.z * ${BODY.toFixed(2)} + spot.z);
+    vec3 place = vec3(position.x * ${FACE.toFixed(2)} + spot.x, (position.y * tall + spot.y) * up * side, position.z * ${BODY.toFixed(2)} + spot.z);
+    vec3 at = bend(place);
     vUv = uv;
     vNormal = vec3(normal.x, normal.y * side, normal.z);
     vView = cameraPosition - at;
@@ -99,7 +104,7 @@ const SERVER_VERTEX = `
     vGpuC = gpuC;
     vGpuD = gpuD;
     vec4 seen = viewMatrix * vec4(at, 1.0);
-    vPlace = vec2(at.y, -seen.z);
+    vPlace = vec2(place.y, -seen.z);
     gl_Position = up < 0.02 ? vec4(2.0) : projectionMatrix * seen;
   }
 `;
@@ -126,6 +131,9 @@ const SERVER_FRAGMENT = `
   const vec3 CPU = vec3(0.0060, 0.4621, 0.3763);
   const vec3 MEMORY = vec3(0.3231, 0.2384, 0.9131);
   const vec3 GPU = vec3(0.8714, 0.1651, 0.0423);
+  const vec3 GREEN = vec3(0.08, 0.95, 0.30);
+  const vec3 AMBER = vec3(1.0, 0.42, 0.04);
+  const vec3 BLUE = vec3(0.03, 0.30, 0.95);
 
   float hash(float n) { return fract(sin(n * 91.3458) * 47453.5453); }
   float box(vec2 p, vec2 low, vec2 high, float soft) {
@@ -155,7 +163,18 @@ const SERVER_FRAGMENT = `
     float lit = part < 0.0 ? 0.0 : 1.0 - step(max(ceil(part * 12.0) / 12.0, 0.04), along);
     return color * box(p, low, high, soft) * steps * (0.07 + 1.25 * lit);
   }
-  vec3 disks(vec2 p, vec2 low, vec2 high, float count, float number, float soft, float fine) {
+  // Lights of real servers flicker in short bursts, and more often the more there is to do.
+  float flicker(float seed, float work) {
+    float burst = step(hash(floor(time * 1.9 + seed * 5.0) + seed * 31.0), 0.30 + 0.70 * work);
+    return burst * step(0.42, hash(floor(time * (8.0 + 7.0 * hash(seed))) + seed * 17.0));
+  }
+  // One small light and its shine. From afar it keeps about the size of a pixel, so it does not get lost.
+  vec3 led(vec2 p, vec2 at, float size, vec3 color, float power, float soft) {
+    float d = length(p - at);
+    size = max(size, soft * 0.75);
+    return color * power * (1.9 * (1.0 - smoothstep(size, size + soft, d)) + 0.30 * exp(-max(d - size, 0.0) * 9.0));
+  }
+  vec3 disks(vec2 p, vec2 low, vec2 high, float count, float number, float work, float soft, float fine) {
     if (p.x < low.x || p.x > high.x || p.y < low.y || p.y > high.y) return vec3(0.0);
     float wide = clamp((high.x - low.x) / count, 0.25, 0.62);
     float index = floor((p.x - low.x) / wide);
@@ -165,14 +184,21 @@ const SERVER_FRAGMENT = `
     if (index >= count) return vec3(0.010, 0.013, 0.021) * body * (0.6 + 0.4 * step(0.5, fract(q.y * 7.0)) * fine);
     vec3 color = vec3(0.030, 0.037, 0.055) * body * (0.7 + 0.6 * q.y);
     color += vec3(0.05, 0.06, 0.09) * box(q, vec2(0.22, 0.12), vec2(0.78, 0.66), soft / wide) * (0.4 + 0.6 * step(0.5, fract(q.y * 9.0)) * fine);
-    float beat = step(0.45, hash(floor(time * (3.0 + 5.0 * hash(index + number * 7.0)) + index * 3.7) + index + number * 13.0));
-    color += vec3(0.05, 0.75, 0.42) * box(q, vec2(0.30, 0.76), vec2(0.70, 0.90), soft / wide) * mix(0.35, 1.5, beat);
+    // One light says that the disk is there, the other one that it works. Without power (work below zero) both are out.
+    body *= step(0.0, work);
+    float up = low.y + 0.83 * (high.y - low.y);
+    vec2 spot = vec2(p.x - low.x - (index + 0.5) * wide, p.y);
+    float size = min(0.055, wide * 0.13);
+    color += led(spot, vec2(-0.17 * wide, up), size, BLUE, 0.55, soft) * body;
+    color += led(spot, vec2(0.17 * wide, up), size, GREEN, 0.10 + 1.15 * flicker(index + number * 13.0, work), soft) * body;
     return color;
   }
 
   vec3 front(vec2 p, float tall, float soft, float fine) {
     float number = vInfo.w;
     float off = vMark.y;
+    vec4 four = max(max(vGpuA, vGpuB), max(vGpuC, vGpuD));
+    float work = clamp(max(vBusy.x, max(max(four.x, four.y), max(four.z, four.w))), 0.0, 1.0);
     vec3 color = vec3(0.012, 0.016, 0.026) * (0.75 + 0.5 * p.y / tall);
     float ear = 1.0 - box(p, vec2(0.60, -1.0), vec2(${(WIDE - 0.6).toFixed(2)}, tall + 1.0), soft);
     color += vec3(0.010, 0.013, 0.020) * ear;
@@ -224,11 +250,12 @@ const SERVER_FRAGMENT = `
         color += vec3(0.020, 0.024, 0.036) * body * (1.0 - holes * 0.6);
         color += lamp * body * holes * (0.045 + lit * power * flow * (0.42 + 0.36 * level)) * (1.0 - off);
         color += vec3(1.0, 0.62, 0.35) * body * (1.0 - smoothstep(0.0, 0.035, abs(r.y - level))) * step(0.01, use) * 0.9 * (1.0 - off);
+        color += led(p, vec2(start + (index + 0.5) * wide, roof - 0.17), 0.055, GREEN, 0.25 + 0.9 * flicker(index * 3.1 + number * 11.0, level), soft) * body * (1.0 - off);
       }
     }
     if (drives > 0.0 && (gpus <= 0.0 || both)) {
       float top = tall > 2.5 ? 0.94 : roof;
-      color += disks(p, vec2(start, ground), vec2(right, top), drives, number, soft, fine) * (1.0 - 0.75 * off);
+      color += disks(p, vec2(start, ground), vec2(right, top), drives, number, off > 0.5 ? -1.0 : work, soft, fine) * (1.0 - 0.75 * off);
       if (!both && tall > 2.5 && within && p.y > 1.06) color += CPU * grille(p, 0.2, fine) * (0.03 + 0.25 * max(vBusy.x, 0.0)) * (1.0 - off);
     } else if (gpus <= 0.0 && within && p.y > ground) {
       // Disks unknown: a closed grille, lit from behind by the work of the processors.
@@ -236,11 +263,26 @@ const SERVER_FRAGMENT = `
       color += vec3(0.016, 0.020, 0.030) + CPU * grille(p, 0.17, fine) * (0.03 + 0.42 * max(vBusy.x, 0.0) * flow) * (1.0 - off);
     }
 
+    // The lights on the right ear, from the top: power, state, disks and network. Below them the button.
+    float x = ${(WIDE - 0.33).toFixed(2)};
+    float gap = flat_ ? 0.21 : 0.27;
+    float first = flat_ ? 0.815 : tall - 0.30;
+    float on = 1.0 - off;
+    color += led(p, vec2(x, first), 0.06, GREEN, 0.8 * on, soft);
+    color += led(p, vec2(x, first - gap), 0.06, vTint, mix(0.9, 1.4 * step(0.5, fract(time * 1.1 + number * 0.37)), vMark.z), soft);
+    color += led(p, vec2(x, first - 2.0 * gap), 0.06, AMBER, on * (0.05 + 1.1 * flicker(number * 7.0 + 0.3, work)), soft);
+    color += led(p, vec2(x, first - 3.0 * gap), 0.06, GREEN, on * (0.05 + 1.1 * flicker(number * 7.0 + 0.6, work)), soft);
+    if (!flat_) {
+      color += led(p, vec2(x, first - 4.0 * gap), 0.06, GREEN, on * (0.05 + 1.1 * flicker(number * 7.0 + 0.9, work)), soft);
+      float button = abs(length(p - vec2(x, 0.33)) - 0.13);
+      color += mix(vec3(0.05, 0.06, 0.08), GREEN * 0.55, on) * (1.0 - smoothstep(0.015, 0.03 + soft, button));
+    }
+
     // The state: a bar of light on the left.
     float beat = 1.0 + vMark.z * 0.85 * sin(time * 3.4 + number);
     color += vTint * box(p, vec2(0.14, 0.16), vec2(0.34, tall - 0.16), soft) * 1.55 * beat * mix(1.0, 0.75, off);
     color += vTint * exp(-max(p.x - 0.34, 0.0) * 2.6) * 0.10 * beat;
-    float pin = abs(p.x - ${(WIDE - 0.3).toFixed(2)}) + abs(p.y - line);
+    float pin = abs(p.x - 0.47) + abs(p.y - line);
     color += vec3(0.7, 0.85, 1.0) * (1.0 - smoothstep(0.12, 0.12 + soft * 2.0, pin)) * 1.2 * step(0.5, vMark.w);
     return color;
   }
@@ -309,12 +351,13 @@ const FRAME_VERTEX = `
   varying float vFar;
   void main() {
     float up = riseAt(place.y);
-    vec3 at = vec3(position.x + place.x, (position.y + part.x * place.z) * up * side, position.z + place.y);
+    float high = (position.y + part.x * place.z) * up * side;
+    vec3 at = bend(vec3(position.x + place.x, high, position.z + place.y));
     vNormal = vec3(normal.x, normal.y * side, normal.z);
     vView = cameraPosition - at;
     vTint = tint;
     vState = state;
-    vPart = vec4(position.x, abs(at.y), part.y, place.z);
+    vPart = vec4(position.x, abs(high), part.y, place.z);
     vec4 seen = viewMatrix * vec4(at, 1.0);
     vFar = -seen.z;
     gl_Position = up < 0.02 ? vec4(2.0) : projectionMatrix * seen;
@@ -360,7 +403,7 @@ const SLOT_VERTEX = `
   void main() {
     vSpot = vec2(position.x, position.y * place.z);
     float up = riseAt(place.y);
-    vec4 seen = viewMatrix * vec4(position.x + place.x, (${FOOT.toFixed(2)} + vSpot.y) * up, place.y - 0.07, 1.0);
+    vec4 seen = viewMatrix * vec4(bend(vec3(position.x + place.x, (${FOOT.toFixed(2)} + vSpot.y) * up, place.y - 0.07)), 1.0);
     vFar = -seen.z;
     gl_Position = up < 0.02 ? vec4(2.0) : projectionMatrix * seen;
   }
@@ -405,7 +448,7 @@ const PAD_VERTEX = `
     vSpot = position.xz;
     vTint = tint * riseAt(place.y);
     vState = vec3(state.x, state.y, riseAt(place.y));
-    gl_Position = projectionMatrix * viewMatrix * vec4(position.x + place.x, 0.0, position.z + place.y, 1.0);
+    gl_Position = projectionMatrix * viewMatrix * vec4(bend(vec3(position.x + place.x, 0.008, position.z + place.y)), 1.0);
   }
 `;
 
@@ -429,36 +472,6 @@ const PAD_FRAGMENT = `
   }
 `;
 
-const FLOOR_VERTEX = `
-  varying vec2 vSpot;
-  void main() {
-    vSpot = position.xz;
-    gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0);
-  }
-`;
-
-const FLOOR_FRAGMENT = `
-  ${HEAD}
-  uniform vec4 room;   // middle and half size of the racks
-  varying vec2 vSpot;
-  void main() {
-    vec2 p = vSpot / ${TILE.toFixed(1)};
-    vec2 wide = fwidth(p) * 1.2 + 0.012;
-    vec2 near = 0.5 - abs(fract(p) - 0.5);
-    vec2 lines = (1.0 - smoothstep(vec2(0.0), wide, near)) * clamp(1.4 - wide * 2.2, 0.0, 1.0);
-    vec2 cross_ = 1.0 - smoothstep(vec2(0.0), wide * 3.0, near);
-    float far = length(max(abs(vSpot - room.xy) - room.zw, 0.0));
-    float wave = fract(time * 0.10) * 9.0;
-    float later = fract(time * 0.10 + 0.5) * 9.0;
-    float pulse = exp(-abs(far - wave) * 2.4) * exp(-wave * 0.22) + exp(-abs(far - later) * 2.4) * exp(-later * 0.22);
-    pulse *= smoothstep(0.0, 0.4, far);
-    float fall = exp(-far * far * 0.035);
-    vec3 color = mix(vec3(0.02, 0.50, 0.46), vec3(0.05, 0.16, 0.75), smoothstep(0.0, 6.0, far));
-    float light = max(lines.x, lines.y) * (0.13 + 1.2 * pulse) * fall + cross_.x * cross_.y * 0.55 * fall + pulse * 0.05 * fall;
-    gl_FragColor = vec4(color * light, 1.0);
-  }
-`;
-
 // Air: cool from the floor into the front, warm out of the back.
 const AIR_VERTEX = `
   ${HEAD}
@@ -475,7 +488,7 @@ const AIR_VERTEX = `
     float high = ${FOOT.toFixed(2)} + seed.x * place.z;
     vec3 cool = vec3((seed.z - 0.5) * 0.9, high * (1.0 - (1.0 - t) * (1.0 - t)), 0.55 * (1.0 - t * t) + 0.02);
     vec3 hot = vec3((seed.z - 0.5) * 0.9, high + t * t * 0.9, -${DEEP.toFixed(1)} - t * 0.9);
-    vec4 seen = viewMatrix * vec4((warm ? hot : cool) + vec3(place.x, 0.0, place.y), 1.0);
+    vec4 seen = viewMatrix * vec4(bend((warm ? hot : cool) + vec3(place.x, 0.0, place.y)), 1.0);
     vTint = warm ? mix(vec3(0.10, 0.30, 0.9), vec3(1.0, 0.20, 0.03), state.y) : vec3(0.04, 0.42, 0.95);
     vLight = sin(t * 3.1416) * (0.25 + 0.5 * state.x) * riseAt(place.y);
     gl_Position = projectionMatrix * seen;
@@ -486,6 +499,7 @@ const AIR_VERTEX = `
 const DUST_VERTEX = `
   ${HEAD}
   uniform float pixels;
+  uniform float deep;
   attribute vec4 seed;
   varying vec3 vTint;
   varying float vLight;
@@ -493,7 +507,7 @@ const DUST_VERTEX = `
     float up = fract(seed.y + time * (0.008 + seed.w * 0.014));
     vec4 seen = viewMatrix * vec4((seed.x - 0.5) * 26.0, up * 6.0, (seed.z - 0.5) * 18.0, 1.0);
     vTint = mix(vec3(0.08, 0.75, 0.65), vec3(0.25, 0.4, 1.0), seed.w);
-    vLight = 0.4 * sin(up * 3.1416);
+    vLight = 0.4 * sin(up * 3.1416) * (1.0 - deep);
     gl_Position = projectionMatrix * seen;
     gl_PointSize = pixels * (0.018 + seed.w * 0.03) / -seen.z;
   }
@@ -627,21 +641,22 @@ function build() {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(34, 1, 0.05, 300);
   parts.sky = add(new THREE.PlaneGeometry(2, 2), material(FULL_VERTEX, SKY_FRAGMENT, { yaw: { value: 0 } }, { depthTest: false, depthWrite: false }), -10);
-  parts.floor = add(new THREE.PlaneGeometry(200, 160).rotateX(-Math.PI / 2), material(FLOOR_VERTEX, FLOOR_FRAGMENT, { room: { value: new THREE.Vector4(0, 0, 1, 1) } }, LIGHT), 2);
+  space = new Space(add, material, shared);
 
   parts.servers = copies(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, -0.5), ["position", "normal", "uv"]);
   parts.names = { labels: { value: null }, cells: { value: new THREE.Vector2(1, 1) } };
-  add(parts.servers, material(SERVER_VERTEX, SERVER_FRAGMENT, { ...parts.names, side: { value: -1 } }, { side: THREE.BackSide }), 0);
+  // Everything that stands on the floor is there twice: the second one is what the floor mirrors.
+  parts.mirrored = [add(parts.servers, material(SERVER_VERTEX, SERVER_FRAGMENT, { ...parts.names, side: { value: -1 } }, { side: THREE.BackSide }), 0)];
   add(parts.servers, material(SERVER_VERTEX, SERVER_FRAGMENT, { ...parts.names, side: { value: 1 } }), 3);
 
   parts.frames = copies(rackShape(), ["position", "normal", "part"]);
-  add(parts.frames, material(FRAME_VERTEX, FRAME_FRAGMENT, { side: { value: -1 } }, { side: THREE.BackSide }), 0);
+  parts.mirrored.push(add(parts.frames, material(FRAME_VERTEX, FRAME_FRAGMENT, { side: { value: -1 } }, { side: THREE.BackSide }), 0));
   add(parts.frames, material(FRAME_VERTEX, FRAME_FRAGMENT, { side: { value: 1 } }), 3);
 
   parts.slots = copies(new THREE.PlaneGeometry(FACE + 0.02, 1).translate(0, 0.5, 0), ["position"]);
   add(parts.slots, material(SLOT_VERTEX, SLOT_FRAGMENT, { numbers: { value: paintNumbers() } }, { side: THREE.DoubleSide }), 3);
 
-  parts.pads = copies(new THREE.PlaneGeometry(5, DEEP + 4).rotateX(-Math.PI / 2).translate(0, 0, -DEEP / 2), ["position"]);
+  parts.pads = copies(new THREE.PlaneGeometry(5, DEEP + 4, 10, 11).rotateX(-Math.PI / 2).translate(0, 0, -DEEP / 2), ["position"]);
   add(parts.pads, material(PAD_VERTEX, PAD_FRAGMENT, {}, LIGHT), 2);
 
   parts.air = add(points({}, 1), material(AIR_VERTEX, POINT_FRAGMENT, {}, LIGHT), 6, THREE.Points);
@@ -684,7 +699,7 @@ function arrange(racks) {
   const [left, right] = [Math.min(...all.map((spot) => spot.x)), Math.max(...all.map((spot) => spot.x))];
   const far = Math.min(...all.map((spot) => spot.z));
   extent = { x: (left + right) / 2, z: (far - DEEP) / 2, wide: right - left + 1, deep: DEEP - far, tall: Math.max(...all.map((spot) => spot.tall)) + FOOT + 0.1 };
-  parts.floor.material.uniforms.room.value.set(extent.x, extent.z, extent.wide / 2, extent.deep / 2);
+  space.fit(extent);
 }
 
 function seatOf(server) {
@@ -743,6 +758,7 @@ function paint(fresh) {
     airPlaces.set([x, z, tall], index * 3);
     airStates.set([Math.max(share(racks[owner].load), 0), Math.max(share(racks[owner].heat), 0)], index * 2);
   }
+  space.paint(servers);
   parts.air.geometry = points({ seed: parts.seeds, place: new THREE.BufferAttribute(airPlaces, 3), state: new THREE.BufferAttribute(airStates, 2) }, count);
   light();
 }
@@ -821,16 +837,37 @@ function clearSight(part) {
 }
 
 function aim(part) {
+  const before = view.far;
   Object.keys(view).forEach((key) => { view[key] += (wish[key] - view[key]) * part; });
+  // From one end of space to the other the camera flies as fast near the racks as far away from them.
+  if (part < 1) view.far = before * Math.exp(Math.min(Math.max(Math.log(wish.far / before) * part, -part * 0.75), part * 0.75));
   clearSight(part);
   const calm = motion.paused || touched || shown.editing || act;
   sway += ((calm ? 0 : Math.sin(clock * 0.16) * 0.1) - sway) * Math.min(part, 0.04);
-  const yaw = view.yaw + sway;
-  const { tilt, far } = view;
+  const { far } = view;
+  const slope = Math.tan((camera.fov * Math.PI) / 360);
+  const stage = space.stage(far, whole, slope);
+  const { bent, star } = stage;
+  // A planet turns by itself. On the way back to the racks the turn is undone.
+  if (bent < 1) spin -= Math.round(spin / (Math.PI * 2)) * Math.PI * 2;
+  else if (!act) spin += (clock - spun) * 0.07;
+  spun = clock;
+  const yaw = view.yaw + sway + spin * bent;
+  const tilt = Math.min(view.tilt + bent * 0.22, 1.4);
+  // The camera looks at the racks, then at the middle of the planet. The star stands above the middle of the picture.
+  const middle = -space.radius * 0.94 - star * far * slope * 0.24;
+  const [x, y, z] = [view.x + (extent.x - view.x) * bent, view.y + (middle - view.y) * bent * bent, view.z + (extent.z - view.z) * bent];
   shared.away.value = Math.max(far * 1.15, 5);
-  camera.position.set(view.x + Math.sin(yaw) * Math.cos(tilt) * far, Math.max(view.y + Math.sin(tilt) * far, 0.08), view.z + Math.cos(yaw) * Math.cos(tilt) * far);
-  camera.lookAt(view.x, view.y, view.z);
+  camera.position.set(x + Math.sin(yaw) * Math.cos(tilt) * far, y + Math.sin(tilt) * far, z + Math.cos(yaw) * Math.cos(tilt) * far);
+  if (!bent) camera.position.y = Math.max(camera.position.y, 0.08);
+  camera.near = 0.05 + bent * far * 0.02;
+  camera.far = 300 + bent * far * 3;
+  camera.updateProjectionMatrix();
+  camera.lookAt(x, y, z);
   camera.updateMatrixWorld();
+  space.show(stage, camera);
+  parts.mirrored.forEach((thing) => { thing.visible = bent < 0.25; });
+  glow.final.uniforms.split.value = 0.010 - 0.009 * bent;
   parts.sky.material.uniforms.yaw.value = yaw * 0.6;
 }
 
@@ -839,17 +876,20 @@ const point = new THREE.Vector3();
 // The names of the racks are buttons above them. The nearest names win where several would lie on top of each other.
 function name() {
   const { clientWidth, clientHeight } = host;
+  // On a planet the racks are too small for names.
+  signs.style.opacity = Math.max(1 - space.bent * 2.5, 0).toFixed(2);
+  signs.style.visibility = space.bent > 0.4 ? "hidden" : "";
   const taken = [];
   [...signs.children].filter((sign) => spots.has(sign.dataset.rack)).map((sign) => {
     const spot = spots.get(sign.dataset.rack);
-    point.set(spot.x, spot.tall + FOOT + 0.2, spot.z - 0.2);
+    bend(point.set(spot.x, spot.tall + FOOT + 0.2, spot.z - 0.2), shared.globe.value);
     const away = sign.dataset.rack === shown.rack ? 0 : point.distanceTo(camera.position);
     point.project(camera);
     return { sign, away, seen: point.z < 1, x: ((point.x + 1) / 2) * clientWidth, y: Math.max(((1 - point.y) / 2) * clientHeight, 0) };
   }).sort((a, b) => a.away - b.away).forEach(({ sign, seen, x, y }) => {
     const [half, tall] = [sign.offsetWidth / 2 + 3, sign.offsetHeight + 2];
     const place = Math.max(y, roof + tall);
-    const free = seen && !sunk(sign.dataset.rack) && x > 0 && x < clientWidth && y < clientHeight && taken.every((other) => Math.abs(other.x - x) > other.half + half || Math.abs(other.y - place) > tall);
+    const free = seen && space.bent < 0.4 && !sunk(sign.dataset.rack) && x > 0 && x < clientWidth && y < clientHeight && taken.every((other) => Math.abs(other.x - x) > other.half + half || Math.abs(other.y - place) > tall);
     if (free) taken.push({ x, y: place, half });
     sign.style.visibility = free ? "visible" : "hidden";
     sign.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${place.toFixed(1)}px)`;
@@ -859,7 +899,7 @@ function name() {
 function render(part = 1) {
   shared.time.value = clock;
   aim(part);
-  glow.render(scene, camera);
+  pace.draw(() => glow.render(scene, camera));
   name();
 }
 
@@ -900,7 +940,7 @@ function tick(time) {
   if (!running()) return;
   frame = requestAnimationFrame(tick);
   const gap = time - last;
-  if (gap < 14) return;
+  if (gap < pace.gap) return;
   last = time;
   const seconds = Math.min(gap / 1000, 0.1);
   clock += seconds;
@@ -948,6 +988,7 @@ function onWall(z) {
 }
 
 function find(event) {
+  if (space.bent > 0.02) return -1;
   shoot(event);
   let best = -1;
   let nearest = Infinity;
@@ -964,6 +1005,7 @@ function find(event) {
 
 // The rack under the pointer. Of several rows the nearest one wins, and a near miss counts too.
 function rackAt(event) {
+  if (space.bent > 0.02) return null;
   shoot(event);
   let best = null;
   shown.racks.filter((rack) => !sunk(rack.id)).forEach((rack) => {
@@ -1020,8 +1062,11 @@ function endMove(keep) {
   redraw();
 }
 
+// Beyond the racks there is space, and it takes longer steps. Servers can only be moved near the racks.
 function zoom(part) {
-  wish.far = Math.min(Math.max(wish.far * part, 0.9), Math.max(whole * 1.8, 6));
+  const slope = Math.tan((camera.fov * Math.PI) / 360);
+  const { bent } = space.stage(wish.far, whole, slope);
+  wish.far = Math.min(Math.max(wish.far * part ** (1 + bent), 0.9), shown.editing ? Math.max(whole * 1.8, 6) : space.end(slope));
   touched = true;
   // Far enough away the other rows come back.
   if (focused && wish.far > farFor(1.1, spots.get(focused).tall + 0.5, DEEP, wish.yaw, wish.tilt) * 1.7) focused = null;
@@ -1176,7 +1221,10 @@ function start() {
   build();
   glow = new Glow(renderer, shared.time);
   renderer.domElement.addEventListener("webglcontextlost", (event) => event.preventDefault());
-  renderer.domElement.addEventListener("webglcontextrestored", () => resize());
+  renderer.domElement.addEventListener("webglcontextrestored", () => {
+    pace.renew();
+    resize();
+  });
   new ResizeObserver(resize).observe(host);
   const measure = new ResizeObserver(clearHead);
   head.forEach((part) => measure.observe(part));

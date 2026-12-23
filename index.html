@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261223-racks2" />
-    <script src="./english.js?v=20261223-racks2"></script>
-    <script src="./lang.js?v=20261223-racks2"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261223-space" />
+    <script src="./english.js?v=20261223-space"></script>
+    <script src="./lang.js?v=20261223-space"></script>
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
@@ -126,7 +126,7 @@
               <div class="hero-names" id="clusterSceneNames" aria-hidden="true"></div>
             </div>
             <div class="hero-title">
-              <h2 id="heroTitle">라이브 클러스터</h2>
+              <h2><i class="live" aria-hidden="true"></i><span id="heroTitle">라이브 클러스터</span></h2>
               <p id="heroText"></p>
             </div>
             <div class="hero-actions">
@@ -137,6 +137,7 @@
               <button class="ghost-action" type="button" id="scenePause" aria-pressed="false">움직임 멈춤</button>
             </div>
             <div class="hero-key" id="heroKey"></div>
+            <span class="edge" aria-hidden="true"></span>
           </section>
           <div id="overviewStats"></div>
           <div class="dash">
@@ -419,7 +420,7 @@
                   <span class="watched">감시 중</span>
                   <span class="warn">점검/오류</span>
                   <span class="down">꺼짐</span>
-                  <small>끌면 돌아가고, 휠이나 두 손가락으로 확대됩니다.</small>
+                  <small>끌면 돌아가고, 휠이나 두 손가락으로 확대됩니다. 계속 멀어지면 우주로 나갑니다.</small>
                 </div>
               </div>
             </div>
@@ -1390,13 +1391,13 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261223-racks2"></script>
-    <script type="module" src="./cluster3d.js?v=20261223-racks2"></script>
-    <script src="./charts.js?v=20261223-racks2"></script>
-    <script src="./dashboards.js?v=20261223-racks2"></script>
-    <script src="./racks.js?v=20261223-racks2"></script>
-    <script src="./jobs.js?v=20261223-racks2"></script>
-    <script src="./files.js?v=20261223-racks2"></script>
-    <script src="./app.js?v=20261223-racks2"></script>
+    <script type="module" src="./hardware3d.js?v=20261223-space"></script>
+    <script type="module" src="./cluster3d.js?v=20261223-space"></script>
+    <script src="./charts.js?v=20261223-space"></script>
+    <script src="./dashboards.js?v=20261223-space"></script>
+    <script src="./racks.js?v=20261223-space"></script>
+    <script src="./jobs.js?v=20261223-space"></script>
+    <script src="./files.js?v=20261223-space"></script>
+    <script src="./app.js?v=20261223-space"></script>
   </body>
 </html>

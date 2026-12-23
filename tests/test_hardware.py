@@ -82,7 +82,10 @@ class Places(unittest.TestCase):
         servers = [server(f"n{number}") for number in (10, 2, 1)]
         racks = hardware.arrange(servers)
         self.assertEqual(standing(servers), {"n1": ("auto-1", 1), "n2": ("auto-1", 3), "n10": ("auto-1", 5)})
-        self.assertEqual([(rack["name"], rack["units"]) for rack in racks], [("랙 1", 12)])
+        self.assertEqual([(rack["name"], rack["units"]) for rack in racks], [("랙 1", 42)])
+
+    def test_a_single_server_also_stands_in_a_full_rack(self):
+        self.assertEqual([rack["units"] for rack in hardware.arrange([server("a")])], [42])
 
     def test_nothing_overlaps_in_a_large_cluster(self):
         servers = [server(f"cpu{number:03}", 1 + number % 3) for number in range(300)] + [server(f"gpu{number:02}", 8) for number in range(20)]
@@ -126,9 +129,10 @@ class Places(unittest.TestCase):
         self.assertEqual((servers[1]["rack"], servers[1]["start_u"], servers[1]["units"], servers[1]["units_from"]), ("y", 20, 4, "saved"))
 
     def test_a_guessed_rack_is_high_enough_for_the_chosen_places(self):
-        servers = [server("a"), server("b")]
-        racks = hardware.arrange(servers, [], [{"name": "a", "rack": "auto-1", "start_u": 13, "units": 2}])
-        self.assertEqual((standing(servers)["a"], racks[0]["units"]), (("auto-1", 13), 24))
+        for start, units in ((13, 42), (41, 42), (44, 45)):
+            servers = [server("a"), server("b")]
+            racks = hardware.arrange(servers, [], [{"name": "a", "rack": "auto-1", "start_u": start, "units": 2}])
+            self.assertEqual((standing(servers)["a"], racks[0]["units"]), (("auto-1", start), units))
 
     def test_groups_get_their_own_racks(self):
         servers = [server("r1u5", 2, {"name": "1", "from": "name"}, 5), server("r2n1", 2, {"name": "2", "from": "name"}), server("login", 2)]

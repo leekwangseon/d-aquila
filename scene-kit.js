@@ -31,6 +31,7 @@ export const SKY_FRAGMENT = `
   ${HEAD}
   uniform vec2 screen;
   uniform float yaw;
+  uniform float deep;   // 0: over the ground with its northern lights, 1: out in space
   varying vec2 vUv;
   float hash(vec2 p) {
     p = fract(p * vec2(123.34, 345.45));
@@ -43,6 +44,21 @@ export const SKY_FRAGMENT = `
     f = f * f * (3.0 - 2.0 * f);
     return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
   }
+  vec3 stars(vec2 p, float least, float size) {
+    vec2 cell = floor(p);
+    float chance = hash(cell);
+    if (chance < least) return vec3(0.0);
+    vec2 spot = fract(p) - 0.5 - (vec2(hash(cell + 3.1), hash(cell + 7.7)) - 0.5) * 0.7;
+    float twinkle = 0.55 + 0.45 * sin(time * (0.6 + chance * 2.0) + chance * 90.0);
+    return mix(vec3(0.75, 0.88, 1.0), vec3(1.0, 0.80, 0.62), step(0.8, hash(cell + 5.3)) * deep) * exp(-dot(spot, spot) * size) * twinkle * (chance - least + 0.02) * 6.0;
+  }
+  // Many dim stars and very few bright ones.
+  vec3 faint(vec2 p, float size) {
+    vec2 cell = floor(p);
+    float chance = hash(cell + 17.0);
+    vec2 spot = fract(p) - 0.5 - (vec2(hash(cell + 1.3), hash(cell + 9.1)) - 0.5) * 0.8;
+    return mix(vec3(0.70, 0.84, 1.0), vec3(1.0, 0.78, 0.58), step(0.72, hash(cell + 4.7))) * exp(-dot(spot, spot) * size) * (0.05 + 1.5 * pow(chance, 14.0)) * step(0.35, chance);
+  }
   void main() {
     vec2 p = vec2((vUv.x - 0.5) * screen.x / screen.y + yaw * 0.9, vUv.y);
     vec3 color = mix(vec3(0.0016, 0.0030, 0.0090), vec3(0.0018, 0.0036, 0.0150), vUv.y);
@@ -54,15 +70,19 @@ export const SKY_FRAGMENT = `
       float rays = 0.5 + 0.5 * noise(vec2(p.x * 16.0 + n * 9.0, time * 0.22));
       float veil = smoothstep(-0.02, 0.20, up) * exp(-max(up, 0.0) * (8.5 - n * 1.2)) * rays * rays;
       vec3 shade = i == 0 ? vec3(0.01, 0.34, 0.27) : i == 1 ? vec3(0.03, 0.12, 0.50) : vec3(0.24, 0.05, 0.44);
-      color += shade * veil * 0.62;
+      color += shade * veil * 0.62 * (1.0 - deep);
     }
-    vec2 tile = p * 34.0;
-    vec2 cell = floor(tile);
-    float chance = hash(cell);
-    if (chance > 0.80) {
-      vec2 spot = fract(tile) - 0.5 - (vec2(hash(cell + 3.1), hash(cell + 7.7)) - 0.5) * 0.7;
-      float twinkle = 0.55 + 0.45 * sin(time * (0.6 + chance * 2.0) + chance * 90.0);
-      color += vec3(0.75, 0.88, 1.0) * exp(-dot(spot, spot) * 900.0) * twinkle * (chance - 0.78) * 6.0 * smoothstep(0.25, 0.6, vUv.y);
+    color += stars(p * 34.0, 0.80, 900.0) * mix(smoothstep(0.25, 0.6, vUv.y), 1.0, deep);
+    if (deep > 0.0) {
+      // The Milky Way, and the many faint stars that nobody sees from the ground.
+      vec2 q = vec2(p.x * 0.84 + p.y * 0.54, p.y * 0.84 - p.x * 0.54);
+      float bend = noise(q * 1.6 + 2.0);
+      float cloud = noise(q * vec2(3.0, 4.6) + bend * 1.6) * 0.46 + noise(q * vec2(7.0, 10.5) - bend) * 0.28 + noise(q * vec2(17.0, 25.0)) * 0.16 + noise(q * vec2(39.0, 55.0)) * 0.10;
+      float across = (q.y - 0.36 + 0.16 * (bend - 0.5)) * 3.2;
+      float band = exp(-across * across);
+      float lane = 1.0 - 0.55 * exp(-across * across * 14.0) * smoothstep(0.35, 0.65, noise(q * vec2(5.0, 12.0) + 5.0));
+      color += deep * band * lane * mix(0.30, 1.0, smoothstep(0.28, 0.72, cloud)) * mix(vec3(0.009, 0.019, 0.050), vec3(0.040, 0.018, 0.050), smoothstep(0.3, 0.7, noise(q * 2.2 + 8.0)));
+      color += deep * (faint(p * 58.0, 420.0) + faint(p * 97.0 + 31.0, 190.0) * 0.55) * (0.35 + 0.65 * band);
     }
     gl_FragColor = vec4(color, 1.0);
   }
@@ -101,9 +121,10 @@ const FINAL_FRAGMENT = `
   uniform sampler2D picture;
   uniform sampler2D halo;
   uniform float time;
+  uniform float split;  // how far the colours part towards the edges, as in a camera
   varying vec2 vUv;
   void main() {
-    vec2 off = (vUv - 0.5) * dot(vUv - 0.5, vUv - 0.5) * 0.010;
+    vec2 off = (vUv - 0.5) * dot(vUv - 0.5, vUv - 0.5) * split;
     vec3 c = vec3(texture2D(picture, vUv + off).r, texture2D(picture, vUv).g, texture2D(picture, vUv - off).b);
     c += texture2D(halo, vUv).rgb;
     c = 1.0 - exp(-c * 1.35);
@@ -133,21 +154,68 @@ export function instanced(values, size) {
   return new THREE.InstancedBufferAttribute(Float32Array.from(values), size);
 }
 
-// Watches how long one picture takes. A slow computer gets a coarser picture, and at last one that stands still.
+// What a slow graphics card gets: fewer pictures first, because those stay sharp, and only then coarser ones.
+// "gap" is the least time from one picture to the next in milliseconds.
+const PACES = [{ quality: 1, gap: 14 }, { quality: 1, gap: 30 }, { quality: 0.8, gap: 30 }, { quality: 0.6, gap: 30 }];
+
+// Watches how long the pictures take. When everything else on the computer is what takes the time, a coarser picture
+// would not come any sooner, so the graphics card is asked how long it really worked where the browser allows that.
 export class Pace {
   constructor(renderer) {
-    const gl = renderer.getContext();
-    const about = gl.getExtension("WEBGL_debug_renderer_info");
+    this.gl = renderer.getContext();
+    const about = this.gl.getExtension("WEBGL_debug_renderer_info");
     // Drawn by the processor, as on many remote desktops: one picture for every new state is enough.
-    this.weak = /swiftshader|llvmpipe|software|basic render/i.test(about ? gl.getParameter(about.UNMASKED_RENDERER_WEBGL) : "");
-    this.quality = this.weak ? 0.6 : 1;
-    this.tries = 2;
+    this.weak = /swiftshader|llvmpipe|software|basic render/i.test(about ? this.gl.getParameter(about.UNMASKED_RENDERER_WEBGL) : "");
+    this.level = this.weak ? 3 : 0;
+    this.tries = 4;
+    this.renew();
     this.rest();
+  }
+
+  get quality() { return PACES[this.level].quality; }
+
+  get gap() { return PACES[this.level].gap; }
+
+  // The browser took the picture away and gave a new one.
+  renew() {
+    this.watch = this.gl.getExtension("EXT_disjoint_timer_query_webgl2");
+    this.asked = null;
+    this.cost = null;
   }
 
   // The first pictures after a pause are slow on every computer and say nothing.
   rest() {
-    [this.skip, this.mean, this.smooth] = [30, 16, 0];
+    [this.skip, this.mean, this.smooth] = [30, this.gap, 0];
+  }
+
+  // Draws a picture, and measures it unless the answer for an earlier one is still on its way.
+  draw(paint) {
+    const { gl, watch } = this;
+    if (!watch || gl.isContextLost()) {
+      paint();
+      return;
+    }
+    if (this.asked && gl.getQueryParameter(this.asked, gl.QUERY_RESULT_AVAILABLE)) {
+      const took = gl.getQueryParameter(this.asked, gl.QUERY_RESULT) / 1e6;
+      // Other programs use the graphics card too. What they add comes and goes, so a short time counts more than a long one.
+      if (!gl.getParameter(watch.GPU_DISJOINT_EXT)) this.cost = this.cost === null ? took : this.cost + (took - this.cost) * (took < this.cost ? 0.3 : 0.03);
+      gl.deleteQuery(this.asked);
+      this.asked = null;
+    }
+    const measure = !this.asked;
+    if (measure) {
+      this.asked = gl.createQuery();
+      gl.beginQuery(watch.TIME_ELAPSED_EXT, this.asked);
+    }
+    paint();
+    if (measure) gl.endQuery(watch.TIME_ELAPSED_EXT);
+  }
+
+  turn(level) {
+    this.level = level;
+    this.cost = null;
+    this.rest();
+    return true;
   }
 
   // Takes the milliseconds since the last picture. True when the quality changed or the movement has to stop.
@@ -157,17 +225,20 @@ export class Pace {
       return false;
     }
     this.mean += (Math.min(gap, 120) - this.mean) * 0.025;
-    this.smooth = this.mean < 19 ? this.smooth + 1 : 0;
-    if (this.mean > (this.quality > 0.8 ? 25 : 40)) {
-      if (this.quality > 0.55) this.quality -= 0.22;
-      else this.weak = true;
-    } else if (this.quality < 1 && this.tries && this.smooth > 900) {
-      // Smooth for a quarter of a minute: something else may have kept the computer busy before.
-      this.tries -= 1;
-      this.quality = Math.min(this.quality + 0.22, 1);
-    } else return false;
-    this.rest();
-    return true;
+    const late = this.mean > this.gap * 1.35 + 6;
+    this.smooth = late ? 0 : this.smooth + 1;
+    if (late) {
+      if (this.cost !== null && this.cost < this.mean * 0.45) return false;
+      if (this.level < PACES.length - 1) return this.turn(this.level + 1);
+      this.weak = true;
+      return true;
+    }
+    if (!this.level || !this.tries || this.smooth < 450) return false;
+    // Smooth for a while: something else may have kept the graphics card busy before.
+    const finer = PACES[this.level - 1];
+    if (this.cost !== null && this.cost * (finer.quality / this.quality) ** 2 > finer.gap * 0.75) return false;
+    this.tries -= 1;
+    return this.turn(this.level - 1);
   }
 }
 
@@ -184,7 +255,7 @@ export class Glow {
     const make = (fragmentShader, uniforms, options = {}) => new THREE.ShaderMaterial({ vertexShader: FULL_VERTEX, fragmentShader, uniforms, ...flat, ...options });
     this.shrink = make(SHRINK_FRAGMENT, { picture: { value: null }, texel: { value: new THREE.Vector2() }, floorLight: { value: 0 } });
     this.grow = make(GROW_FRAGMENT, { picture: { value: null }, texel: { value: new THREE.Vector2() }, strength: { value: 1 } }, { transparent: true, blending: THREE.AdditiveBlending });
-    this.final = make(FINAL_FRAGMENT, { picture: { value: null }, halo: { value: null }, time });
+    this.final = make(FINAL_FRAGMENT, { picture: { value: null }, halo: { value: null }, time, split: { value: 0.010 } });
     const fine = renderer.extensions.has("EXT_color_buffer_float") || renderer.extensions.has("EXT_color_buffer_half_float");
     const kind = { type: fine ? THREE.HalfFloatType : THREE.UnsignedByteType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
     this.full = new THREE.WebGLRenderTarget(4, 4, { ...kind, samples: 4 });

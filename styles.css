@@ -661,36 +661,40 @@ body.windows-edition [data-view-panel="graphs"] .panel {
   pointer-events: none;
 }
 
-/* Light that runs around the edge. */
-@property --turn {
-  syntax: "<angle>";
-  inherits: false;
-  initial-value: 0deg;
-}
-
-@keyframes around {
-  to { --turn: 360deg; }
-}
-
-.hero::after,
-.stat::after {
-  content: "";
+/* Light that runs around the edge. The picture inside only turns, so nothing has to be painted again for it. */
+.edge {
   position: absolute;
   z-index: 2;
   inset: 0;
   padding: 1.5px;
+  overflow: hidden;
   border-radius: inherit;
-  background: conic-gradient(from var(--turn), transparent 62%, var(--tone, #2dd4bf) 88%, #ffffff 98%, transparent);
   mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
   pointer-events: none;
-  animation: around 7s linear infinite;
 }
 
-.stat:nth-child(2)::after { animation-delay: -1.2s; }
-.stat:nth-child(3)::after { animation-delay: -2.4s; }
-.stat:nth-child(4)::after { animation-delay: -3.6s; }
-.stat:nth-child(5)::after { animation-delay: -4.8s; }
-.stat:nth-child(6)::after { animation-delay: -6s; }
+.edge::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 40%;
+  aspect-ratio: 1;
+  background: conic-gradient(transparent 62%, var(--tone, #2dd4bf) 88%, #ffffff 98%, transparent);
+  animation: around 7s linear infinite;
+  transform: translate(-50%, -50%) scale(3.6);
+}
+
+@keyframes around {
+  from { transform: translate(-50%, -50%) rotate(0deg) scale(3.6); }
+  to { transform: translate(-50%, -50%) rotate(360deg) scale(3.6); }
+}
+
+.stat:nth-child(2) .edge::before { animation-delay: -1.2s; }
+.stat:nth-child(3) .edge::before { animation-delay: -2.4s; }
+.stat:nth-child(4) .edge::before { animation-delay: -3.6s; }
+.stat:nth-child(5) .edge::before { animation-delay: -4.8s; }
+.stat:nth-child(6) .edge::before { animation-delay: -6s; }
 
 /* A line of light along the upper edge. */
 .panel::before {
@@ -806,6 +810,30 @@ body.windows-edition [data-view-panel="graphs"] .panel {
 
 .hero-title p {
   color: var(--soft);
+}
+
+/* The red light of a camera that is recording: what is shown happens right now. It goes out without a connection. */
+.live {
+  display: inline-block;
+  vertical-align: 1px;
+  width: 12px;
+  height: 12px;
+  margin-right: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 34%, #ff8f8a, #ff2b2b 48%, #d80f16);
+  box-shadow: 0 0 6px #ff3b3b, 0 0 18px rgba(255, 43, 43, 0.75);
+  animation: record 1.3s ease-in-out infinite;
+}
+
+body:has(.cluster-health .offline) .live {
+  background: #5b6477;
+  box-shadow: none;
+  animation: none;
+}
+
+@keyframes record {
+  0%, 48%, 100% { opacity: 1; }
+  58%, 90% { opacity: 0.12; }
 }
 
 .hero-actions {
@@ -929,7 +957,7 @@ body.windows-edition [data-view-panel="graphs"] .panel {
   box-shadow: 0 0 16px var(--tone);
 }
 
-.stat > *:not(canvas) {
+.stat > *:not(canvas, .edge) {
   position: relative;
   z-index: 1;
 }

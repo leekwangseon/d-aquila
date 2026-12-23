@@ -908,6 +908,7 @@ const Charts = (() => {
         const line = box.lastChild;
         line.setAttribute("aria-hidden", "true");
         new Light(box, null);
+        box.append(element("span", "edge"));
         box.chart = { resize: () => sparkline(line, box.points || [], box.color) };
         resized.observe(box);
       }
@@ -1231,7 +1232,7 @@ const Charts = (() => {
   motion.show();
 
   return {
-    sky, spread, motion, LineChart, HeatMap, stats, gauge, bars, donut, honeycomb, format, clock, fade, ramp, showTip, hideTip,
+    AQUILA, sky, spread, motion, LineChart, HeatMap, stats, gauge, bars, donut, honeycomb, format, clock, fade, ramp, showTip, hideTip,
     onZoom: (callback) => { onZoom = callback; }
   };
 })();
