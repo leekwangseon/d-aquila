@@ -200,8 +200,11 @@ D-aquila는 로그인 노드 또는 마스터 노드에 설치하는 것을 기�
 | 운영체제 | Slurm |
 | --- | --- |
 | Ubuntu 24.04 | 23.11 |
+| Rocky Linux 10 (SELinux 켜짐) | 26.05 |
 | Rocky Linux 9 (SELinux 켜짐) | 22.05 |
 | Rocky Linux 8 | 20.11 |
+
+어느 Slurm 버전이든 서버에 설치된 Slurm 명령을 그대로 쓰므로, 컨테이너의 버전을 맞출 필요가 없습니다. ([Slurm 연동](#slurm-연동))
 
 Docker가 없으면 `install.sh`가 설치하고, 설치만 되고 꺼져 있으면 켭니다. Podman은 지원하지 않습니다. `podman-docker` 패키지가 있으면 `docker` 명령이 Podman을 실행하므로, 지운 뒤 설치하세요.
 
@@ -222,6 +225,19 @@ Rocky Linux는 방화벽이 기본으로 켜져 있어 다른 PC에서 열리지
 ```bash
 sudo firewall-cmd --permanent --add-port=8000/tcp && sudo firewall-cmd --reload
 ```
+
+### 운영 중인 서버에 처음 설치할 때
+
+D-aquila는 컨테이너 안에서 돌지만, Docker 자체는 서버의 네트워크와 방화벽을 건드립니다. `install.sh`는 Docker를 켜기 전에 다음을 확인합니다. 통신이 끊길 수 있으면 아무것도 바꾸지 않고 멈춘 뒤, 먼저 실행할 명령을 알려 줍니다.
+
+| 확인하는 것 | 이유 |
+| --- | --- |
+| 네트워크 대역 | Docker는 `172.17.0.0/16`을 자기 것으로 씁니다. 라우터 너머에 같은 대역이 있으면 그쪽과 통신이 끊깁니다. |
+| 저장하지 않은 방화벽 설정 | Docker가 처음 켜질 때 firewalld가 설정 파일을 다시 읽습니다. `--permanent` 없이 열어 둔 포트가 닫힙니다. |
+| 통신 전달 (`net.ipv4.ip_forward`) | 계산 노드가 이 서버를 거쳐 밖으로 나가는데 이 설정이 파일에 없으면, 서버를 다시 켠 뒤 Docker가 전달을 막을 수 있습니다. 설치는 계속하고 마지막에 알려 줍니다. |
+| 커널 부품 | Rocky Linux 10은 Docker에 필요한 부품을 `kernel-modules-extra`에 따로 둡니다. 실행 중인 커널에 맞는 것을 설치합니다. |
+
+이미 Docker를 쓰고 있는 서버에서는 Docker를 바꾸지 않습니다.
 
 ## 설치 모드
 
@@ -276,14 +292,23 @@ sudo bash scripts/install.sh deploy
 
 ## 디스크리스 클러스터
 
-디스크리스 노드는 재부팅 후 로컬에 설치된 exporter가 사라질 수 있습니다. 이 경우 마스터 노드에서 다시 배포하면 됩니다.
+디스크 없이 이미지로 부팅하는 노드는 다시 켜면 `deploy`로 설치한 exporter가 사라집니다. `deploy`는 그런 노드를 찾아 이름을 알려 줍니다. node_exporter는 노드 이미지에 넣어 두세요. Warewulf에서는 다음과 같이 합니다. 4.6보다 오래된 버전에서는 `image` 대신 `container`를 씁니다.
 
 ```bash
 cd /opt/d-aquila
-sudo bash scripts/install.sh deploy
+sudo bash scripts/setup-exporters.sh generate-scripts
+sudo wwctl image list
+sudo wwctl image exec --bind /opt/d-aquila/generated/exporters/scripts:/mnt <이미지> /bin/bash /mnt/install-node-exporter-remote.sh
 ```
 
-Slurm 설정을 다시 읽고 필요한 exporter 환경을 복원하는 구조입니다.
+노드를 다시 켜면 새 이미지가 적용됩니다. 지금 켜져 있는 노드에는 `deploy`로 바로 설치할 수 있습니다.
+
+DCGM exporter는 설치할 때 GPU가 있어야 해서 이미지에 넣는 스크립트가 없습니다. GPU 노드를 다시 켠 뒤 마스터 노드에서 다시 배포하세요.
+
+```bash
+cd /opt/d-aquila
+sudo bash scripts/setup-exporters.sh deploy
+```
 
 ## 업데이트
 
@@ -420,6 +445,8 @@ http://localhost:9090
 ```
 
 이미 운영 중인 Prometheus가 `localhost:9090`에 있으면 D-aquila가 이를 자동 감지해서 사용합니다. 이 경우 bundled Prometheus는 시작하지 않습니다. Docker로 실행 중인 Prometheus가 호스트 `9090` 포트에 매핑되어 있어도 동일하게 감지됩니다.
+
+Rocky Linux에서는 관리 도구 Cockpit이 `9090` 포트를 쓰는 경우가 많습니다. `install.sh`는 그 포트에서 실제로 Prometheus가 답하는지 확인하고, 다른 프로그램이 쓰고 있으면 bundled Prometheus를 `9091`부터 비어 있는 포트로 띄웁니다. D-aquila의 주소도 함께 맞춥니다. 원하는 포트가 있으면 `D_AQUILA_PROMETHEUS_URL=http://localhost:<포트>`로 정하세요.
 
 다른 주소를 사용하려면 환경 변수를 지정합니다.
 
@@ -585,21 +612,15 @@ map $http_upgrade $connection_upgrade {
 
 ## Slurm 연동
 
-D-aquila는 로그인 노드의 Slurm 명령을 사용합니다.
+D-aquila는 설치된 서버(로그인 노드 또는 마스터 노드)의 Slurm 명령을 사용합니다. 클러스터와 버전이 같아서 새 Slurm에서도 그대로 동작합니다.
 
 - `sinfo`, `squeue`, `scontrol`
 - `sbatch`, `scancel`
 - `sacct`, `sacctmgr`: 작업 기록과 계정 목록. 없어도 나머지는 동작합니다.
 
-Docker 컨테이너에 포함된 Slurm client가 호스트의 Slurm controller와 버전 또는 OpenHPC/Rocky 계열 라이브러리 차이로 통신하지 못하는 경우가 있습니다. 예를 들어 컨테이너 안에서 `squeue` 실행 시 `slurm_load_jobs error: Zero Bytes were transmitted or received`가 발생할 수 있습니다.
+서버의 명령은 읽기 전용으로 연결된 `/host`에서 `chroot` 방식으로 실행합니다. `/usr/bin`, `/usr/local/bin`, `/opt/slurm/bin`에서 찾습니다. 서버의 명령이 없거나 컨트롤러와 통신하지 못할 때만 컨테이너에 포함된 Slurm client를 씁니다. 이것은 버전이 오래되어 새 클러스터에서는 `Zero Bytes were transmitted or received` 같은 오류가 날 수 있습니다. 작업이 두 번 제출되지 않도록, 통신이 되는 쪽을 먼저 확인한 뒤 `sbatch`는 한 번만 실행합니다.
 
-이를 위해 D-aquila는 기본적으로 컨테이너 Slurm client가 컨트롤러와 통신하지 못하면 호스트에 마운트된 실제 Slurm 명령을 `chroot /host` 방식으로 사용합니다. 작업이 두 번 제출되지 않도록, 통신이 되는 쪽을 먼저 확인한 뒤 `sbatch`는 한 번만 실행합니다.
-
-```text
-D_AQUILA_HOST_SLURM_FALLBACK=true
-```
-
-이 방식은 `/`가 `/host`로 읽기 전용 마운트되어 있고, 호스트의 `/usr/bin/squeue`, `/usr/bin/sinfo`, `/usr/bin/scontrol` 등이 존재할 때 동작합니다. 운영 정책상 이 fallback을 끄려면 다음 값을 사용합니다.
+서버의 명령을 쓰지 않으려면 다음 값을 사용합니다.
 
 ```bash
 export D_AQUILA_HOST_SLURM_FALLBACK=false

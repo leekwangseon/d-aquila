@@ -68,9 +68,12 @@ class Limits(unittest.TestCase):
 
 
 class ManyAtOnce(unittest.TestCase):
-    def together(self, guard, count, status):
-        """Start `count` checks at once and return their statuses and how many ran side by side."""
-        results, running, most, lock = [], 0, 0, threading.Lock()
+    def together(self, guard, count, status, expected=1):
+        """Start `count` checks at once and return their statuses and how many ran side by side.
+
+        Each check takes until `expected` of them are running, so a slow machine gives the same answer.
+        """
+        results, running, most, lock, enough = [], 0, 0, threading.Lock(), threading.Event()
 
         def one():
             nonlocal running, most
@@ -79,7 +82,10 @@ class ManyAtOnce(unittest.TestCase):
                     with lock:
                         running += 1
                         most = max(most, running)
-                    time.sleep(0.1)
+                        if most >= expected:
+                            enough.set()
+                    enough.wait(10)
+                    time.sleep(0.1)  # One too many would come in now.
                     with lock:
                         running -= 1
                     if status != 200:
@@ -94,19 +100,19 @@ class ManyAtOnce(unittest.TestCase):
         return sorted(results), most
 
     def test_a_shared_account(self):
-        self.assertEqual(self.together(login_guard.LoginGuard(), 30, 200), ([200] * 30, 30))
+        self.assertEqual(self.together(login_guard.LoginGuard(), 30, 200, expected=30), ([200] * 30, 30))
 
     def test_right_passwords_wait_for_their_turn_after_a_mistake(self):
         guard = login_guard.LoginGuard()
         self.together(guard, 1, 401)
-        results, most = self.together(guard, 20, 200)
+        results, most = self.together(guard, 20, 200, expected=4)
         self.assertEqual(results, [200] * 20)
         self.assertGreaterEqual(most, 4)
 
     def test_guessing(self):
         guard = login_guard.LoginGuard()
         self.together(guard, 1, 401)
-        self.assertEqual(self.together(guard, 10, 401), ([401] * 4 + [429] * 6, 4))
+        self.assertEqual(self.together(guard, 10, 401, expected=4), ([401] * 4 + [429] * 6, 4))
         self.assertEqual(self.together(guard, 3, 200)[0], [429] * 3)
 
 

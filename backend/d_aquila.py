@@ -47,7 +47,6 @@ IS_WINDOWS = platform.system().lower() == "windows"
 if IS_WINDOWS and AUTH_MODE == "pam":
     AUTH_MODE = "disabled"
 AUTH_SESSION_SECONDS = int(os.getenv("D_AQUILA_AUTH_SESSION_SECONDS", "28800"))
-HOST_SLURM_FALLBACK = os.getenv("D_AQUILA_HOST_SLURM_FALLBACK", "true").lower() in {"1", "true", "yes", "on"}
 SITE_NAME = os.getenv("D_AQUILA_SITE_NAME", "")
 SITE_FACILITY = os.getenv("D_AQUILA_SITE_FACILITY", "")
 SITE_LATITUDE = os.getenv("D_AQUILA_SITE_LATITUDE", "")
@@ -449,11 +448,22 @@ def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
     return {**default_alert_channels(), **stored, "enabled_events": events, "known_problems": sorted(alerts.PROBLEMS)}
 
 
+def chosen_prometheus(saved: dict[str, Any]) -> dict[str, Any]:
+    """What an administrator set on the settings screen.
+
+    The address of the installation is not part of it, because the installer may find another one with the next update.
+    Older versions wrote that address down along with any other setting.
+    """
+    if set(saved) <= {"url"} or saved.get("url") == PROMETHEUS_URL:
+        return {key: value for key, value in saved.items() if key != "url"}
+    return saved
+
+
 def load_runtime_config() -> dict[str, Any]:
     GENERATED_DIR.mkdir(parents=True, exist_ok=True)
     if not CONFIG_PATH.exists():
         return {
-            "prometheus": {"url": PROMETHEUS_URL},
+            "prometheus": {},
             "job_policy": default_policy(),
             "access_model": default_access_model(),
             "job_templates": default_templates(),
@@ -469,7 +479,7 @@ def load_runtime_config() -> dict[str, Any]:
     access_model = {**default_access_model(), **(data.get("access_model") or {})}
     access_model["permissions"] = complete_permissions(access_model.get("permissions") or {})
     return {
-        "prometheus": {"url": PROMETHEUS_URL, **(data.get("prometheus") or {})},
+        "prometheus": chosen_prometheus(data.get("prometheus") or {}),
         "job_policy": {**default_policy(), **(data.get("job_policy") or {})},
         "access_model": access_model,
         "job_templates": data.get("job_templates") or default_templates(),
@@ -743,10 +753,6 @@ def me(d_aquila_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)
     }
 
 
-# Read-only commands for the monitoring pages. Jobs go through slurm_jobs, as the signed-in user.
-SLURM_COMMANDS = {"sinfo", "squeue", "scontrol"}
-
-
 def hidden_subprocess_kwargs() -> dict[str, Any]:
     if not IS_WINDOWS:
         return {}
@@ -758,64 +764,11 @@ def hidden_subprocess_kwargs() -> dict[str, Any]:
     }
 
 
-def run_subprocess(args: list[str], timeout: int | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        args,
-        check=False,
-        text=True,
-        capture_output=True,
-        timeout=timeout or COMMAND_TIMEOUT,
-        **hidden_subprocess_kwargs(),
-    )
-
-
-def host_slurm_command(args: list[str]) -> list[str] | None:
-    if not HOST_SLURM_FALLBACK or not args or args[0] not in SLURM_COMMANDS:
-        return None
-    chroot = shutil.which("chroot") or "/usr/sbin/chroot"
-    if not Path(chroot).exists() and not shutil.which("chroot"):
-        return None
-    command = args[0]
-    for host_path in [f"/usr/bin/{command}", f"/usr/sbin/{command}", f"/bin/{command}", f"/sbin/{command}"]:
-        if Path("/host", host_path.lstrip("/")).exists():
-            return [chroot, "/host", host_path, *args[1:]]
-    return None
-
-
-def command_error(args: list[str], proc: subprocess.CompletedProcess[str]) -> HTTPException:
-    detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
-    return HTTPException(status_code=502, detail=f"{args[0]} 명령이 실패했습니다: {detail}")
-
-
 def run_command(args: list[str]) -> str:
-    try:
-        proc = run_subprocess(args)
-    except FileNotFoundError as exc:
-        fallback = host_slurm_command(args)
-        if not fallback:
-            raise HTTPException(status_code=503, detail=f"이 서버에서 {args[0]} 명령을 찾을 수 없습니다.") from exc
-        try:
-            host_proc = run_subprocess(fallback)
-        except (FileNotFoundError, subprocess.TimeoutExpired) as host_exc:
-            raise HTTPException(status_code=503, detail=f"서버의 Slurm 명령을 실행하지 못했습니다: {host_exc}") from host_exc
-        if host_proc.returncode != 0:
-            raise command_error(args, host_proc)
-        return host_proc.stdout
-    except subprocess.TimeoutExpired as exc:
-        raise HTTPException(status_code=504, detail=f"{args[0]} 응답이 늦어 중단했습니다.") from exc
-
-    if proc.returncode != 0:
-        fallback = host_slurm_command(args)
-        if fallback:
-            try:
-                host_proc = run_subprocess(fallback)
-            except (FileNotFoundError, subprocess.TimeoutExpired) as host_exc:
-                raise HTTPException(status_code=503, detail=f"서버의 Slurm 명령을 실행하지 못했습니다: {host_exc}") from host_exc
-            if host_proc.returncode == 0:
-                return host_proc.stdout
-            raise command_error(args, host_proc)
-        raise command_error(args, proc)
-    return proc.stdout
+    """Ask Slurm for the monitoring pages, the same way as for jobs: with the client that is known to reach the controller."""
+    if IS_WINDOWS:
+        raise HTTPException(status_code=503, detail=f"이 서버에서 {args[0]} 명령을 찾을 수 없습니다.")
+    return slurm_jobs.run_slurm(args)
 
 
 def run_command_optional(args: list[str], timeout: int | None = None) -> tuple[str, str | None]:
@@ -1619,13 +1572,7 @@ def discovery() -> dict[str, Any]:
                 "gpu_count": gpu.get("summary", {}).get("count", 0),
             },
         }
-    commands = {
-        "sinfo": shutil.which("sinfo"),
-        "squeue": shutil.which("squeue"),
-        "scontrol": shutil.which("scontrol"),
-        "sbatch": shutil.which("sbatch"),
-        "scancel": shutil.which("scancel"),
-    }
+    commands = {name: slurm_jobs.command_path(name) for name in ("sinfo", "squeue", "scontrol", "sbatch", "scancel")}
     slurm_config_paths = [path for path in ["/etc/slurm", "/etc/slurm-llnl"] if Path(path).exists()]
     munge_sockets = [
         path
@@ -1671,7 +1618,7 @@ def discovery() -> dict[str, Any]:
         "runtime": {
             "disk_path": os.getenv("D_AQUILA_DISK_PATH", "/"),
             "command_timeout": COMMAND_TIMEOUT,
-            "host_slurm_fallback": HOST_SLURM_FALLBACK,
+            "host_slurm_fallback": slurm_jobs.HOST_FALLBACK,
         },
     }
 
@@ -2604,8 +2551,7 @@ def set_job_policy(request: JobPolicyRequest, username: str = Cookie(default=Non
 
 @app.get("/api/prometheus/config")
 def get_prometheus_config() -> dict[str, Any]:
-    config = RUNTIME_CONFIG.get("prometheus") or {"url": prometheus_base_url()}
-    return {"prometheus": {"url": prometheus_base_url(), **config}}
+    return {"prometheus": {"url": prometheus_base_url(), **(RUNTIME_CONFIG.get("prometheus") or {})}}
 
 
 @app.post("/api/prometheus/config")
@@ -2618,7 +2564,7 @@ def set_prometheus_config(request: PrometheusConfigRequest, username: str = Cook
         "dcgm_targets": parse_target_lines(request.dcgm_targets),
         "ipmi_targets": parse_target_lines(request.ipmi_targets),
     }
-    RUNTIME_CONFIG["prometheus"] = config
+    RUNTIME_CONFIG["prometheus"] = chosen_prometheus(config)
     written = write_file_sd_config(config)
     save_runtime_config()
     result = prometheus_test(config["url"])
@@ -2639,8 +2585,7 @@ def test_prometheus_config(request: PrometheusConfigRequest, username: str = Coo
 def apply_prometheus_config(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
     require_permission(user, "prometheus.manage")
-    config = RUNTIME_CONFIG.get("prometheus") or {"url": prometheus_base_url()}
-    written = write_file_sd_config(config)
+    written = write_file_sd_config(RUNTIME_CONFIG.get("prometheus") or {})
     reload_result = reload_prometheus()
     status = "ok" if reload_result.get("ok") else "warn"
     audit("prometheus.apply", user, {"written": written, "reload": reload_result}, status)

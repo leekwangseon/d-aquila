@@ -15,8 +15,22 @@ NODE_EXPORTER_PORT="${D_AQUILA_NODE_EXPORTER_PORT:-9100}"
 DCGM_EXPORTER_PORT="${D_AQUILA_DCGM_EXPORTER_PORT:-9400}"
 DCGM_EXPORTER_IMAGE="${D_AQUILA_DCGM_EXPORTER_IMAGE:-nvcr.io/nvidia/k8s/dcgm-exporter:3.3.8-3.6.0-ubuntu22.04}"
 
+# sudo looks in fewer places. Slurm built from source is usually in one of these.
+export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
+
 log() {
   printf '[%s] %s\n' "$APP_NAME" "$*"
+}
+
+# What an administrator should know or do: in English, in Korean, then commands to copy.
+note() {
+  log "NOTE: $1"
+  log "참고: $2"
+  shift 2
+  local line
+  for line in "$@"; do
+    log "      $line"
+  done
 }
 
 die() {
@@ -53,7 +67,8 @@ normalize_mode() {
 remote() {
   local node="$1"
   shift
-  ssh $SSH_OPTS "${SSH_USER}@${node}" "$@"
+  # -n: without it ssh would swallow the list of nodes that the caller is reading, and only the first one would be served.
+  ssh -n $SSH_OPTS "${SSH_USER}@${node}" "$@"
 }
 
 detect_nodes() {
@@ -125,6 +140,29 @@ json_targets() {
   } > "$output"
 }
 
+# How to put the exporter into the image that nodes start from.
+image_commands() {
+  local word=image
+  if command -v wwctl >/dev/null 2>&1; then
+    # Warewulf before 4.6 calls its images containers.
+    wwctl image --help >/dev/null 2>&1 || word=container
+    echo "sudo wwctl $word exec --bind $REPORT_DIR/scripts:/mnt IMAGE /bin/bash /mnt/install-node-exporter-remote.sh"
+    echo "(IMAGE: a name that \"wwctl $word list\" shows)"
+  else
+    echo "Run $REPORT_DIR/scripts/install-node-exporter-remote.sh inside the image, for example with chroot."
+  fi
+}
+
+# Such a node keeps its system in memory.
+starts_from_image() {
+  local check='[ -e /warewulf ] || case "$(findmnt -no FSTYPE /)" in rootfs|ramfs|tmpfs|overlay|squashfs) true ;; *) false ;; esac'
+  if [ "$1" = "localhost" ]; then
+    bash -c "$check"
+  else
+    remote "$1" "bash -c '$check'"
+  fi
+}
+
 write_plan() {
   mkdir -p "$FILE_SD_DIR" "$REPORT_DIR"
   json_targets "$REPORT_DIR/all-nodes.txt" "$NODE_EXPORTER_PORT" "node" "$FILE_SD_DIR/node-exporter.json"
@@ -156,8 +194,10 @@ Generated Prometheus file_sd:
   $FILE_SD_DIR/dcgm-exporter.json
   $FILE_SD_DIR/ipmi-exporter.json
 
-Diskless recovery:
-  Re-run scripts/install.sh or scripts/setup-exporters.sh deploy after compute nodes reboot.
+Nodes that start from an image (no disk):
+  An exporter installed by "deploy" is gone after the next start of such a node. Put it into the image:
+$(image_commands | sed 's/^/    /')
+  The DCGM exporter needs the GPU while it is installed. Run "deploy" again after GPU nodes restarted.
 EOF
 
   cat > "$REPORT_DIR/exporter-plan.json" <<EOF
@@ -214,8 +254,13 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 SERVICE
-systemctl daemon-reload
-systemctl enable --now node-exporter
+if [ -d /run/systemd/system ]; then
+  systemctl daemon-reload
+  systemctl enable --now node-exporter
+else
+  # Inside an image nothing is running. The node starts it when it boots.
+  systemctl enable node-exporter
+fi
 EOF
 
   cat > "$REPORT_DIR/scripts/install-dcgm-exporter-remote.sh" <<'EOF'
@@ -271,12 +316,14 @@ deploy_dcgm_exporter() {
 deploy() {
   write_generated_scripts
   : > "$REPORT_DIR/deploy-results.txt"
+  local forgetful=""
 
   while IFS= read -r node; do
     [ -n "$node" ] || continue
     if ssh_check "$node"; then
       if deploy_node_exporter "$node"; then
         printf 'node-exporter %s OK\n' "$node" >> "$REPORT_DIR/deploy-results.txt"
+        ! starts_from_image "$node" || forgetful="$forgetful $node"
       else
         printf 'node-exporter %s FAILED\n' "$node" >> "$REPORT_DIR/deploy-results.txt"
       fi
@@ -297,6 +344,13 @@ deploy() {
   done < "$REPORT_DIR/gpu-nodes.txt"
 
   log "Deployment results: $REPORT_DIR/deploy-results.txt"
+  if [ -n "$forgetful" ]; then
+    local commands
+    mapfile -t commands < <(image_commands)
+    note "these nodes start from an image and forget the exporter at their next start:$forgetful. Put it into their image as well:" \
+      "다음 노드는 이미지로 부팅하므로, 다시 켜면 설치한 exporter가 사라집니다:$forgetful. 노드 이미지에도 넣어 주세요." \
+      "${commands[@]}"
+  fi
 }
 
 main() {
@@ -304,10 +358,18 @@ main() {
   detect_nodes
   write_plan
   case "$MODE" in
-    plan)
-      ;;
-    generate-scripts)
-      write_generated_scripts
+    plan|generate-scripts)
+      # Neither logs in to a node, but Warewulf on this server says enough.
+      if command -v wwctl >/dev/null 2>&1; then
+        write_generated_scripts
+        local commands
+        mapfile -t commands < <(image_commands)
+        note "Warewulf starts nodes of this cluster from an image. For the graphs of these nodes, put the exporter into the image:" \
+          "이 클러스터의 노드는 Warewulf 이미지로 부팅합니다. 노드 그래프를 보려면 이미지에 exporter를 넣으세요." \
+          "${commands[@]}"
+      elif [ "$MODE" = "generate-scripts" ]; then
+        write_generated_scripts
+      fi
       ;;
     deploy)
       deploy

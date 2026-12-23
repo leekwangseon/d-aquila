@@ -87,12 +87,17 @@ def _switch_target(account: Account | None) -> Account | None:
 
 
 def _host_binary(command: str) -> str | None:
-    if not HOST_ROOT:
+    if not HOST_ROOT or not HOST_FALLBACK or os.geteuid() != 0:
         return None
     for folder in ("/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/local/bin", "/opt/slurm/bin"):
         if os.path.lexists(f"{HOST_ROOT}{folder}/{command}"):  # A link may only lead somewhere inside the chroot.
             return f"{folder}/{command}"
     return None
+
+
+def command_path(command: str) -> str | None:
+    """Where a command is found, in the order of active_client()."""
+    return _host_binary(command) or shutil.which(command)
 
 
 def _clean_environment(account: Account | None, command: str) -> dict[str, str]:
@@ -165,7 +170,7 @@ def active_client() -> str:
         return str(_client_cache["name"])
 
     candidates = []
-    if HOST_FALLBACK and os.geteuid() == 0 and _host_binary("sinfo"):
+    if _host_binary("sinfo"):
         candidates.append("host")
     if shutil.which("sinfo"):
         candidates.append("local")
