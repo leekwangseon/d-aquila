@@ -1,13 +1,14 @@
 // The living picture at the top of the overview. Every column is a node: its height is the CPU in use
 // and the lights above it are its GPUs. Streams of light are running jobs, the swarm around the core
 // is jobs that wait. dashboards.js decides what is shown; without WebGL the picture stays hidden.
+// The core and the signals are in core3d.js.
 import * as THREE from "./vendor/three/three.module.min.js";
+import { Core, CORE } from "./core3d.js";
 import { FULL_VERTEX, Glow, HEAD, instanced, LIGHT, Pace, POINT_FRAGMENT, points, random, shade, SKY_FRAGMENT } from "./scene-kit.js";
 
 const STEP = 1.5; // from one cell of the floor to the next
 const ROW = STEP * 0.8660254; // from one row of cells to the next
 const TALL = 3; // height of a column at 100%
-const CORE = 2.5; // height of the core above the floor
 const MOST_STREAMS = 160;
 const MOST_WAITING = 240;
 const MOST_NAMES = 60;
@@ -26,7 +27,10 @@ let places = [];
 let levels = [];
 let names = [];
 let streams = [];
+let rings = [];
+let load = 0;
 let picked = -1;
+let covered = []; // where the heading and the buttons are, no name is written there
 let frame = 0;
 let last = 0;
 let clock = 0;
@@ -202,76 +206,6 @@ const GPU_VERTEX = `
   }
 `;
 
-const CURVE = `
-  vec3 along(float t, vec3 goal, float seed) {
-    vec3 start = vec3(0.0, ${CORE.toFixed(2)}, 0.0);
-    float gap = length(goal.xz);
-    vec3 middle = vec3(goal.x * 0.42 - goal.z * (seed - 0.5) * 0.35, max(goal.y, start.y) + 0.9 + gap * 0.24, goal.z * 0.42 + goal.x * (seed - 0.5) * 0.35);
-    return mix(mix(start, middle, t), mix(middle, goal, t), t);
-  }
-`;
-
-const STREAM_VERTEX = `
-  ${HEAD}
-  uniform vec2 screen;
-  attribute float edge;
-  attribute vec3 goal;
-  attribute vec3 tint;
-  attribute float seed;
-  varying vec3 vTint;
-  varying float vPart;
-  varying float vSeed;
-  varying float vEdge;
-  ${CURVE}
-  void main() {
-    float t = position.x;
-    vec4 here = projectionMatrix * viewMatrix * vec4(along(t, goal, seed), 1.0);
-    vec4 next = projectionMatrix * viewMatrix * vec4(along(t + 0.01, goal, seed), 1.0);
-    vec2 way = normalize((next.xy / next.w - here.xy / here.w) * screen + 1e-5);
-    here.xy += vec2(-way.y, way.x) * edge * 2.4 / screen * 2.0 * here.w;
-    vTint = tint;
-    vPart = t;
-    vSeed = seed;
-    vEdge = edge;
-    gl_Position = here;
-  }
-`;
-
-const STREAM_FRAGMENT = `
-  ${HEAD}
-  varying vec3 vTint;
-  varying float vPart;
-  varying float vSeed;
-  varying float vEdge;
-  void main() {
-    float speed = 0.16 + vSeed * 0.12;
-    float behind = fract(time * speed + vSeed * 7.0 - vPart);
-    float second = fract(time * speed + vSeed * 7.0 + 0.5 - vPart);
-    float light = 0.09 + 1.1 * exp(-behind * 11.0) + 0.5 * exp(-second * 15.0);
-    light *= smoothstep(0.0, 0.05, vPart) * (1.0 - 0.75 * abs(vEdge));
-    gl_FragColor = vec4(vTint * light * 1.5, 1.0);
-  }
-`;
-
-const COMET_VERTEX = `
-  ${HEAD}
-  uniform float pixels;
-  attribute vec3 goal;
-  attribute vec3 tint;
-  attribute float seed;
-  varying vec3 vTint;
-  varying float vLight;
-  ${CURVE}
-  void main() {
-    float t = fract(time * (0.16 + seed * 0.12) + seed * 7.0);
-    vec4 seen = viewMatrix * vec4(along(t, goal, seed), 1.0);
-    vTint = tint;
-    vLight = 1.5 * smoothstep(0.0, 0.08, t);
-    gl_Position = projectionMatrix * seen;
-    gl_PointSize = pixels * 0.26 / -seen.z;
-  }
-`;
-
 const SWARM_VERTEX = `
   ${HEAD}
   uniform float pixels;
@@ -341,69 +275,6 @@ const FLOOR_FRAGMENT = `
   }
 `;
 
-const CORE_VERTEX = `
-  ${HEAD}
-  varying vec3 vNormal;
-  varying vec3 vView;
-  varying float vBump;
-  void main() {
-    vec3 p = position;
-    float bump = sin(p.x * 4.0 + time * 1.3) * sin(p.y * 5.0 - time * 1.1) * sin(p.z * 4.0 + time * 0.9);
-    bump += 0.5 * sin(p.y * 11.0 + time * 2.1) * sin(p.x * 9.0 - time * 1.7);
-    vBump = bump;
-    vec3 spot = p * (1.0 + bump * (0.05 + 0.07 * load)) + vec3(0.0, ${CORE.toFixed(2)}, 0.0);
-    vNormal = normalize(p);
-    vView = cameraPosition - spot;
-    gl_Position = projectionMatrix * viewMatrix * vec4(spot, 1.0);
-  }
-`;
-
-const CORE_FRAGMENT = `
-  ${HEAD}
-  varying vec3 vNormal;
-  varying vec3 vView;
-  varying float vBump;
-  void main() {
-    float rim = pow(max(1.0 - max(dot(normalize(vNormal), normalize(vView)), 0.0), 0.0), 2.2);
-    vec3 calm = vec3(0.02, 0.62, 0.55);
-    vec3 busy = vec3(0.03, 0.20, 1.0);
-    vec3 full = vec3(1.0, 0.12, 0.10);
-    vec3 color = load < 0.6 ? mix(calm, busy, load / 0.6) : mix(busy, full, (load - 0.6) / 0.4);
-    float veins = pow(max(1.0 - abs(sin(vBump * 5.0 + time * 0.7)), 0.0), 5.0);
-    vec3 light = color * (0.14 + rim * 1.9 + veins * 0.75) + vec3(0.6, 0.9, 1.0) * (rim * 0.09 + veins * 0.035);
-    gl_FragColor = vec4(light * (0.9 + 0.12 * sin(time * 2.0)), 1.0);
-  }
-`;
-
-const RING_VERTEX = `
-  varying vec2 vUv;
-  void main() {
-    vUv = uv;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  }
-`;
-
-const RING_FRAGMENT = `
-  ${HEAD}
-  uniform vec3 tint;
-  uniform float pace;
-  varying vec2 vUv;
-  void main() {
-    float tail = fract(vUv.x - time * pace);
-    float light = 0.14 + 2.0 * pow(tail, 6.0) + 0.5 * step(0.62, fract(vUv.x * 48.0)) * 0.4;
-    gl_FragColor = vec4(tint * light, 1.0);
-  }
-`;
-
-const BEAM_FRAGMENT = `
-  ${HEAD}
-  varying vec2 vUv;
-  void main() {
-    float flow = 0.7 + 0.3 * sin(vUv.y * 26.0 + time * 5.0);
-    gl_FragColor = vec4(vec3(0.04, 0.55, 0.75) * flow * (0.10 + 0.5 * pow(abs(vUv.y - 0.45), 1.5)), 1.0);
-  }
-`;
-
 // --- building -----------------------------------------------------------------
 
 function material(vertexShader, fragmentShader, uniforms = {}, options = {}) {
@@ -447,40 +318,12 @@ function build() {
   parts.beacons.setAttribute("position", cone.attributes.position);
   add(parts.beacons, material(BEACON_VERTEX, BEACON_FRAGMENT, {}, { ...LIGHT, side: THREE.DoubleSide }), 5);
 
-  add(new THREE.IcosahedronGeometry(0.8, 22), material(CORE_VERTEX, CORE_FRAGMENT), 0);
-  parts.cage = add(new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(1.18, 1)), new THREE.LineBasicMaterial({ color: 0x1f6f8a, ...LIGHT }), 3, THREE.LineSegments);
-  parts.cage.position.y = CORE;
-  parts.rings = [[1.62, "#12b5a5", 0.16, 0.5], [1.86, "#3b93f7", -0.12, 1.25], [2.12, "#9a5af5", 0.09, 0.15]].map(([radius, color, pace, lean]) => {
-    const ring = add(new THREE.TorusGeometry(radius, 0.014, 6, 200), material(RING_VERTEX, RING_FRAGMENT, { tint: { value: new THREE.Color(color) }, pace: { value: pace } }, LIGHT), 3);
-    ring.position.y = CORE;
-    ring.lean = lean;
-    return ring;
-  });
-  const beam = add(new THREE.CylinderGeometry(0.07, 0.34, CORE, 20, 1, true), material(RING_VERTEX, BEAM_FRAGMENT, {}, { ...LIGHT, side: THREE.DoubleSide }), 3);
-  beam.position.y = CORE / 2;
+  parts.core = new Core(add, material);
 
   parts.gpus = add(points({}, 1), material(GPU_VERTEX, POINT_FRAGMENT, {}, LIGHT), 6, THREE.Points);
-  parts.comets = add(points({}, 1), material(COMET_VERTEX, POINT_FRAGMENT, {}, LIGHT), 6, THREE.Points);
   parts.swarm = add(points({ seed: random(MOST_WAITING, 4) }, MOST_WAITING), material(SWARM_VERTEX, POINT_FRAGMENT, {}, LIGHT), 6, THREE.Points);
   parts.swarm.geometry.setDrawRange(0, 0);
   add(points({ seed: random(420, 4) }, 420), material(DUST_VERTEX, POINT_FRAGMENT, {}, LIGHT), 6, THREE.Points);
-
-  // One ribbon, repeated for every stream.
-  const pieces = 40;
-  const spots = [];
-  const edges = [];
-  const index = [];
-  for (let i = 0; i <= pieces; i += 1) {
-    spots.push(i / pieces, 0, 0, i / pieces, 0, 0);
-    edges.push(-1, 1);
-    if (i < pieces) index.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 1, i * 2 + 3, i * 2 + 2);
-  }
-  parts.streams = new THREE.InstancedBufferGeometry();
-  parts.streams.setIndex(index);
-  parts.streams.setAttribute("position", new THREE.Float32BufferAttribute(spots, 3));
-  parts.streams.setAttribute("edge", new THREE.Float32BufferAttribute(edges, 1));
-  parts.streams.instanceCount = 0;
-  add(parts.streams, material(STREAM_VERTEX, STREAM_FRAGMENT, {}, { ...LIGHT, side: THREE.DoubleSide }), 5);
 }
 
 // --- what is shown --------------------------------------------------------------
@@ -529,7 +372,7 @@ function rebuild() {
 
 // Three.js remembers how many copies the first drawing had. Without dispose() a new node or job would stay invisible.
 function paint() {
-  [parts.columns, parts.pads, parts.beacons, parts.streams].forEach((geometry) => geometry.dispose());
+  [parts.columns, parts.pads, parts.beacons].forEach((geometry) => geometry.dispose());
   const tint = instanced(items.flatMap((item) => shade(item.color)), 3);
   const alarm = instanced(items.map((item) => Number(!!item.alarm)), 1);
   [parts.columns, parts.pads, parts.beacons].forEach((geometry) => {
@@ -550,17 +393,10 @@ function paint() {
     lit: new THREE.Float32BufferAttribute(seats.map((seat) => Number(seat.lit)), 1)
   }, seats.length);
 
-  const seeds = streams.map((stream) => stream.seed);
-  const tints = streams.flatMap((stream) => shade(stream.color));
-  const goals = streams.flatMap((stream) => [places[stream.to].x, levels[stream.to], places[stream.to].z]);
-  parts.streams.setAttribute("goal", instanced(goals, 3));
-  parts.streams.setAttribute("tint", instanced(tints, 3));
-  parts.streams.setAttribute("seed", instanced(seeds, 1));
-  parts.streams.instanceCount = streams.length;
-  parts.comets.geometry.dispose();
-  parts.comets.geometry = points({
-    goal: new THREE.Float32BufferAttribute(goals, 3), tint: new THREE.Float32BufferAttribute(tints, 3), seed: new THREE.Float32BufferAttribute(seeds, 1)
-  }, streams.length);
+  parts.core.connect(streams.map(({ to, color, seed, out, back }) => {
+    const { name, value } = items[to];
+    return { key: `${name} ${seed}`, to, color, seed, ...places[to], out: out ?? value, back: back ?? value };
+  }), rings);
   raise(1, true);
 }
 
@@ -580,10 +416,7 @@ function raise(part, always = false) {
   const seats = parts.gpus.geometry.attributes.position;
   parts.gpus.owners.forEach((owner, index) => seats.setY(index, levels[owner]));
   seats.needsUpdate = true;
-  [parts.streams, parts.comets.geometry].forEach((geometry) => {
-    streams.forEach((stream, index) => geometry.attributes.goal.setY(index, levels[stream.to] + 0.1));
-    geometry.attributes.goal.needsUpdate = true;
-  });
+  parts.core.lift((stream) => levels[stream.to]);
 }
 
 function aim() {
@@ -599,8 +432,7 @@ function aim() {
   camera.lookAt(0, 0.4, 0);
   camera.updateMatrixWorld();
   parts.sky.material.uniforms.yaw.value = yaw;
-  parts.rings.forEach((ring, index) => ring.rotation.set(Math.PI / 2 + Math.sin(clock * 0.35 + index * 2) * 0.35 * ring.lean + ring.lean * 0.5, Math.cos(clock * 0.28 + index) * 0.3 * ring.lean, clock * 0.1));
-  parts.cage.rotation.set(clock * 0.16, clock * 0.23, 0);
+  parts.core.turn(yaw, shared.pixels.value / view.far);
 }
 
 const spot = new THREE.Vector3();
@@ -623,11 +455,20 @@ function name() {
   spots.sort((a, b) => a.away - b.away).forEach(({ index, away, x, y }) => {
     const label = labels[index];
     const hidden = away > middle && Math.hypot(x - ((heart.x + 1) / 2) * clientWidth, y - ((1 - heart.y) / 2) * clientHeight) < wide;
-    const free = !hidden && shown.every((other) => Math.abs(other.x - x) > 34 || Math.abs(other.y - y) > 15);
+    const under = covered.some((box) => x > box.left && x < box.right && y < box.bottom);
+    const free = !hidden && !under && shown.every((other) => Math.abs(other.x - x) > 34 || Math.abs(other.y - y) > 15);
     if (free) shown.push({ x, y });
     label.style.opacity = free ? 0.92 : 0;
     label.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
     label.classList.toggle("picked", picked === index);
+  });
+}
+
+function cover() {
+  const box = host.getBoundingClientRect();
+  covered = [".hero-title", ".hero-actions"].map((part) => {
+    const { left, right, bottom } = document.querySelector(`#clusterHero ${part}`).getBoundingClientRect();
+    return { left: left - box.left - 16, right: right - box.left + 16, bottom: bottom - box.top + 16 };
   });
 }
 
@@ -666,7 +507,10 @@ function tick(now) {
   const seconds = Math.min(gap / 1000, 0.1);
   clock += seconds;
   step = seconds;
-  raise(1 - Math.exp(-seconds * 2.6));
+  const part = 1 - Math.exp(-seconds * 2.6);
+  raise(part);
+  shared.load.value += (load - shared.load.value) * part;
+  parts.core.move(seconds, shared.load.value, part);
   render();
   if (!pace.slower(gap)) return;
   if (pace.weak) {
@@ -680,6 +524,8 @@ function settle() {
   if (!renderer || !items.length || !host.clientWidth) return;
   levels = items.map(wanted);
   raise(1, true);
+  shared.load.value = load;
+  parts.core.move(0, load, 1);
   render();
 }
 
@@ -767,6 +613,8 @@ function start() {
   renderer.domElement.addEventListener("webglcontextlost", (event) => event.preventDefault());
   renderer.domElement.addEventListener("webglcontextrestored", () => resize());
   new ResizeObserver(resize).observe(host);
+  const heading = new ResizeObserver(cover);
+  [host, ...document.querySelectorAll("#clusterHero .hero-title, #clusterHero .hero-actions")].forEach((part) => heading.observe(part));
   new IntersectionObserver((entries) => {
     visible = entries[entries.length - 1].isIntersecting;
     wake();
@@ -778,13 +626,15 @@ function start() {
   return true;
 }
 
-// items: [{ name, short, value 0..1, color, lights, lit, alarm, off, rows, open }], streams: [{ to, color, seed }]
+// items: [{ name, short, value 0..1, color, lights, lit, alarm, off, rows, open }], streams: [{ to, color, seed, out, back }],
+// rings: [{ value 0..1, color }] on the dial around the core
 function update(next) {
   if (!renderer) return;
   const same = next.items.length === names.length && next.items.every((item, index) => item.name === names[index]);
   items = next.items;
   streams = next.streams.slice(0, MOST_STREAMS);
-  shared.load.value = Math.min(Math.max(next.load || 0, 0), 1);
+  rings = next.rings || [];
+  load = Math.min(Math.max(next.load || 0, 0), 1);
   if (!same) rebuild();
   paint();
   parts.swarm.geometry.setDrawRange(0, Math.min(next.waiting || 0, MOST_WAITING));

@@ -22,6 +22,7 @@ $addData = @(
   "app.js;.",
   "charts.js;.",
   "cluster3d.js;.",
+  "core3d.js;.",
   "dashboards.js;.",
   "jobs.js;.",
   "files.js;.",

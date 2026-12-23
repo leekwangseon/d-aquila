@@ -267,9 +267,10 @@ function networkUse(wire) {
   const [received, sent, link] = ["rx", "tx", "link"].map((way) => Number(wire?.[`${way}_bytes_per_sec`] || 0));
   const before = !link && wire === latestSystem?.network ? [...(graphData?.series?.server_net_rx || []), ...(graphData?.series?.server_net_tx || [])] : [];
   busiestNetwork = Math.max(busiestNetwork, received, sent, ...before);
-  const percent = (100 * Math.max(received, sent)) / (link || busiestNetwork);
+  const [receivedPercent, sentPercent] = [received, sent].map((bytes) => (100 * bytes) / (link || busiestNetwork));
+  const percent = Math.max(receivedPercent, sentPercent);
   return {
-    percent, received, sent, link,
+    percent, receivedPercent, sentPercent,
     rows: [
       { name: "받는 속도", value: Charts.format(received, "B/s"), color: TONE.receive },
       { name: "보내는 속도", value: Charts.format(sent, "B/s"), color: TONE.send },
@@ -297,8 +298,10 @@ function drawScene(now) {
   picker.hidden = !slurm;
   picker.querySelectorAll("button").forEach((button) => button.setAttribute("aria-pressed", String((button.dataset.scene === "nodes") === cluster)));
   let items;
+  let rings;
   const streams = [];
   if (cluster) {
+    rings = [{ value: share(now.cpuAlloc, now.cpuTotal) / 100, color: TONE.cpu }, ...(now.gpuTotal ? [{ value: share(now.gpuAlloc, now.gpuTotal) / 100, color: TONE.gpu }] : [])];
     items = sortedNodes(latestNodes).map((node) => {
       const type = nodeHealthType(node);
       const { name, short, rows } = nodeCell(node, "state");
@@ -321,11 +324,12 @@ function drawScene(now) {
       { name: "메모리", value: now.memory, color: TONE.memory },
       { name: many ? "서버 디스크" : "디스크", value: now.disk, color: FULL_LEVELS.reduce((tone, [from, color]) => (now.disk >= from ? color : tone), TONE.disk) },
       ...(now.gpuTotal ? [{ name: "GPU", value: now.gpu, color: TONE.gpu, lights: now.gpuTotal, lit: many ? now.gpuAlloc : gpus.filter((gpu) => Number(gpu.utilization_percent) > 5).length }] : []),
-      ...(now.wire ? [{ name: "네트워크", value: network.percent, color: TONE.receive, rows: network.rows }] : [])
+      ...(now.wire ? [{ name: "네트워크", value: network.percent, color: TONE.receive, rows: network.rows, out: network.sentPercent / 100, back: network.receivedPercent / 100 }] : [])
     ].map((item) => ({ rows: [{ name: "사용률", value: Charts.format(item.value, "%"), color: item.color }], ...item, value: (item.value || 0) / 100 }));
-    items.forEach((item, to) => streams.push({ to, color: item.color, seed: 0.2 + to * 0.23 }));
+    items.forEach((item, to) => streams.push({ to, color: item.color, seed: 0.2 + to * 0.23, out: item.out, back: item.back }));
+    rings = items.map(({ value, color }) => ({ value, color }));
   }
-  window.ClusterScene.update({ items, streams, waiting: now.pending, load: (cluster ? share(now.cpuAlloc, now.cpuTotal) : now.cpu) / 100 });
+  window.ClusterScene.update({ items, streams, rings, waiting: now.pending, load: (cluster ? share(now.cpuAlloc, now.cpuTotal) : now.cpu) / 100 });
   // Without exporters on the nodes only this server is measured.
   const whole = many && Number(latestSummary?.cluster_core_total || 0) > 0;
   setText("#heroTitle", cluster || whole ? "라이브 클러스터" : "라이브 서버");
@@ -334,9 +338,10 @@ function drawScene(now) {
     : whole ? `노드 ${now.nodes}대가 지금 쓰는 자원입니다.` : "이 서버가 지금 쓰는 자원입니다.");
   const waiting = ["dot", TONE.pending, "가운데 떼: 대기 중인 작업"];
   const keys = cluster ? [
-    ["bar", TONE.busy, "기둥 높이: CPU 사용률"], ["stream", TONE.cpu, "빛줄기: 실행 중인 작업"], ...(now.gpuTotal ? [["stream", TONE.gpu, "GPU 작업"], ["dot", TONE.gpu, "기둥 위 불빛: 할당된 GPU"]] : []), waiting
+    ["bar", TONE.busy, "기둥 높이: CPU 사용률"], ["stream", TONE.cpu, "빛줄기: 실행 중인 작업"], ...(now.gpuTotal ? [["stream", TONE.gpu, "GPU 작업"], ["dot", TONE.gpu, "기둥 위 불빛: 할당된 GPU"]] : []),
+    ["ring", TONE.cpu, now.gpuTotal ? "가운데 고리: 할당된 CPU와 GPU" : "가운데 고리: 할당된 CPU"], waiting
   ] : [
-    ["bar", TONE.plain, "기둥 높이: 사용률"], ...(now.gpuTotal ? [["dot", TONE.gpu, `기둥 위 불빛: ${many ? "할당된" : "사용 중인"} GPU`]] : []), ...(now.pending ? [waiting] : [])
+    ["bar", TONE.plain, "기둥 높이와 가운데 고리: 사용률"], ...(now.gpuTotal ? [["dot", TONE.gpu, `기둥 위 불빛: ${many ? "할당된" : "사용 중인"} GPU`]] : []), ...(now.pending ? [waiting] : [])
   ];
   document.querySelector("#heroKey").replaceChildren(...keys.map(([kind, color, text]) => {
     const item = document.createElement("span");

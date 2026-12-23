@@ -772,6 +772,7 @@ body.windows-edition [data-view-panel="graphs"] .panel {
   left: 22px;
   right: 240px;
   top: 18px;
+  width: fit-content;
   pointer-events: none;
   text-shadow: 0 0 10px #04060d, 0 2px 14px #04060d;
 }
@@ -845,6 +846,11 @@ body.windows-edition [data-view-panel="graphs"] .panel {
   border-radius: 50%;
   background: var(--tone);
   box-shadow: 0 0 10px var(--tone);
+}
+
+.hero-key .ring {
+  border: 2px solid var(--tone);
+  background: none;
 }
 
 .hero-key .bar {
