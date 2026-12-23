@@ -1,7 +1,7 @@
-// The language of the screen. D-aquila is written in Korean, and english.js holds the English for all of it.
+// The language of the screen: English, until the reader chooses Korean. D-aquila is written in Korean, and english.js holds the English for all of it.
 // A text there can have values: {0} is the first one, and {0:job|jobs} the word that goes with it as a number.
 
-const LANGUAGE = /(?:^|;\s*)d_aquila_language=en(?:;|$)/.test(document.cookie) ? "en" : "ko";
+const LANGUAGE = /(?:^|;\s*)d_aquila_language=ko(?:;|$)/.test(document.cookie) ? "ko" : "en";
 const LOCALE = LANGUAGE === "en" ? "en-US" : "ko-KR";
 const KOREAN = /[가-힣]/;
 // What stands before one of these is a number: "{}일" are days, while a job can be called "매월 1일".

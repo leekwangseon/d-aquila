@@ -133,7 +133,7 @@ class SubmitRequest(BaseModel):
     # Where to write when the job fails. Empty: nobody is told.
     notify_email: str = Field(default="", max_length=254)
     # The language of the screen that this came from, for that mail.
-    language: Language = "ko"
+    language: Language = "en"
 
 
 class JupyterRequest(BaseModel):
@@ -148,7 +148,7 @@ class JupyterRequest(BaseModel):
     workdir: str = Field(default="", max_length=1000)
     setup: str = Field(default="", max_length=4000)
     install: bool = False
-    language: Language = "ko"
+    language: Language = "en"
 
 
 class LoginRequest(BaseModel):

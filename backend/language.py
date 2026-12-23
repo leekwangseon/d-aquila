@@ -25,7 +25,8 @@ UNITS = re.compile("일|시간|분|개|건|대|장|GB|%|°C")
 
 
 def of_reader(cookies: Mapping[str, str]) -> Language:
-    return "en" if cookies.get(COOKIE) == "en" else "ko"
+    """Return the language that this browser chose. It is English until somebody chooses, as in lang.js."""
+    return "ko" if cookies.get(COOKIE) == "ko" else "en"
 
 
 @lru_cache(maxsize=1)

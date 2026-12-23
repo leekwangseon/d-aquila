@@ -213,10 +213,11 @@ class SayTests(unittest.TestCase):
         self.assertEqual(profiles, [{"name": "균형", "cap_watts": 0}, {"name": "우리 랩", "cap_watts": 900}])
         self.assertTrue(set(d_aquila.FORMER_NAMES.values()) <= set(english()["server"]))
 
-    def test_only_the_cookie_of_the_page_chooses_english(self):
+    def test_it_is_english_until_the_reader_chooses_korean(self):
+        self.assertEqual(language.of_reader({"d_aquila_language": "ko"}), "ko")
         self.assertEqual(language.of_reader({"d_aquila_language": "en"}), "en")
-        self.assertEqual(language.of_reader({"d_aquila_language": "de"}), "ko")
-        self.assertEqual(language.of_reader({}), "ko")
+        self.assertEqual(language.of_reader({"d_aquila_language": "de"}), "en")
+        self.assertEqual(language.of_reader({}), "en")
 
 
 if __name__ == "__main__":
