@@ -947,10 +947,8 @@ function tick(time) {
   slide(1 - Math.exp(-seconds * 7));
   render(1 - Math.exp(-seconds * (act ? 24 : 6)));
   if (!pace.slower(gap)) return;
-  if (pace.weak) {
-    motion.limit();
-    still();
-  } else resize();
+  if (pace.weak) still();
+  else resize();
 }
 
 // One picture without movement.
@@ -1214,12 +1212,12 @@ function start() {
   } catch {
     return false;
   }
-  pace = new Pace(renderer);
-  if (pace.weak) motion.limit();
+  pace = new Pace(renderer, "racks");
   renderer.domElement.setAttribute("aria-hidden", "true");
   host.prepend(renderer.domElement);
   build();
   glow = new Glow(renderer, shared.time);
+  glow.under(parts.sky);
   renderer.domElement.addEventListener("webglcontextlost", (event) => event.preventDefault());
   renderer.domElement.addEventListener("webglcontextrestored", () => {
     pace.renew();

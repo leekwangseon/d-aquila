@@ -492,6 +492,7 @@ function resize() {
   camera.updateProjectionMatrix();
   shared.screen.value.set(width, height);
   shared.pixels.value = height / Math.tan((camera.fov * Math.PI) / 360) / 2;
+  glow.final.uniforms.edge.value.set(width, height, 17 * ratio, ratio);
   if (!running()) render();
 }
 
@@ -513,10 +514,8 @@ function tick(now) {
   parts.core.move(seconds, shared.load.value, part);
   render();
   if (!pace.slower(gap)) return;
-  if (pace.weak) {
-    motion.limit();
-    settle();
-  } else resize();
+  if (pace.weak) wake();
+  else resize();
 }
 
 // Shows the final state without movement.
@@ -532,6 +531,9 @@ function settle() {
 function wake() {
   const button = document.querySelector("#scenePause");
   button.setAttribute("aria-pressed", String(motion.paused));
+  const note = document.querySelector("#sceneNote");
+  note.textContent = motion.paused ? "" : pace.excuse;
+  note.hidden = !note.textContent;
   if (running() && !frame) {
     last = performance.now();
     pace.rest();
@@ -604,12 +606,12 @@ function start() {
   } catch {
     return false;
   }
-  pace = new Pace(renderer);
-  if (pace.weak) motion.limit();
+  pace = new Pace(renderer, "overview");
   renderer.domElement.setAttribute("aria-hidden", "true");
   host.prepend(renderer.domElement);
   build();
   glow = new Glow(renderer, shared.time);
+  glow.under(parts.sky);
   renderer.domElement.addEventListener("webglcontextlost", (event) => event.preventDefault());
   renderer.domElement.addEventListener("webglcontextrestored", () => {
     pace.renew();
@@ -624,7 +626,9 @@ function start() {
   }).observe(host);
   document.addEventListener("visibilitychange", wake);
   window.addEventListener("motion-change", wake);
-  document.querySelector("#scenePause").addEventListener("click", () => motion.set(!motion.paused));
+  const button = document.querySelector("#scenePause");
+  button.addEventListener("click", () => motion.set(!motion.paused));
+  button.addEventListener("pointerenter", () => { button.title = pace.report; });
   bindPointer();
   return true;
 }

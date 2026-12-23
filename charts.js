@@ -37,9 +37,10 @@ const Charts = (() => {
   // start where the system asks for less movement.
   const MOTION_KEY = "sceneStill";
   const less = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const tired = new Set(); // the 3D pictures that come too slowly
   const motion = {
     paused: localStorage.getItem(MOTION_KEY) === "true" || (less.matches && localStorage.getItem(MOTION_KEY) !== "false"),
-    slow: false,
+    quiet: false,
     show() {
       document.body.classList.toggle("calm", motion.paused);
       wakeLights();
@@ -50,9 +51,13 @@ const Charts = (() => {
       localStorage.setItem(MOTION_KEY, String(paused));
       motion.show();
     },
-    // For computers without a graphics card.
-    limit() {
-      motion.slow = true;
+    // Lets everything around the 3D pictures rest while one of them needs the time for itself.
+    hush(picture, on) {
+      if (on) tired.add(picture);
+      else tired.delete(picture);
+      motion.quiet = tired.size > 0;
+      document.body.classList.toggle("quiet", motion.quiet);
+      wakeLights();
     }
   };
 
@@ -60,13 +65,14 @@ const Charts = (() => {
   let looping = false;
   let painted = 0;
   let backdrop = null;
+  let due = 0;
 
   const watched = new IntersectionObserver((entries) => {
     entries.forEach((entry) => { entry.target.light.near = entry.isIntersecting; });
     wakeLights();
   });
 
-  const lightsMove = () => !motion.paused && !motion.slow && !document.hidden;
+  const lightsMove = () => !motion.paused && !motion.quiet && !document.hidden;
 
   function wakeLights() {
     if (looping || !lightsMove()) return;
@@ -85,7 +91,8 @@ const Charts = (() => {
     if (now - painted < 30) return;
     painted = now;
     active.forEach((light) => light.paint(now / 1000));
-    backdrop?.(now / 1000);
+    // The sparks cover the whole page and move slowly: only a shooting star needs every picture.
+    if (backdrop && now >= due) due = now + (backdrop(now / 1000) ? 0 : 60);
   }
 
   const lamps = new Map();
@@ -209,7 +216,7 @@ const Charts = (() => {
         context.globalAlpha = (0.16 + 0.3 * Math.abs(Math.sin(time * 0.7 + spark.phase))) * Math.sin(y * Math.PI);
         context.drawImage(lamp(spark.color), x * width - spark.size / 2, y * height - spark.size / 2, spark.size, spark.size);
       });
-      if (!star && Math.random() < 0.004) star = { x: Math.random() * width * 0.8, y: Math.random() * height * 0.4, begin: time };
+      if (!star && Math.random() < 0.008) star = { x: Math.random() * width * 0.8, y: Math.random() * height * 0.4, begin: time };
       if (star) {
         const part = (time - star.begin) / 1.1;
         const [x, y] = [star.x + part * 460, star.y + part * 190];
@@ -227,6 +234,7 @@ const Charts = (() => {
       }
       context.globalAlpha = 1;
       context.globalCompositeOperation = "source-over";
+      return !!star;
     };
     wakeLights();
   }
@@ -850,9 +858,7 @@ const Charts = (() => {
   // --- small pictures ----------------------------------------------------
 
   // The faint line behind a big number.
-  function sparkline(canvas, values, color) {
-    const width = canvas.parentElement.clientWidth;
-    const height = canvas.parentElement.clientHeight * 0.36;
+  function sparkline(canvas, values, color, width = canvas.parentElement.clientWidth, height = canvas.parentElement.clientHeight * 0.36) {
     if (!width || !height) return;
     const context = fit(canvas, width, height);
     const light = canvas.parentElement.light;
@@ -899,7 +905,7 @@ const Charts = (() => {
   function stats(host, items) {
     host.classList.add("stat-row");
     const kept = new Map([...host.children].map((box) => [box.dataset.key, box]));
-    items.forEach((item) => {
+    const boxes = items.map((item) => {
       let box = kept.get(item.key);
       if (!box) {
         box = element("article", "stat");
@@ -913,7 +919,7 @@ const Charts = (() => {
         resized.observe(box);
       }
       kept.delete(item.key);
-      const [label, value, note, canvas] = box.children;
+      const [label, value, note] = box.children;
       box.style.setProperty("--tone", item.color);
       label.textContent = item.label;
       note.textContent = item.note || "";
@@ -936,8 +942,7 @@ const Charts = (() => {
       box.number = number;
       box.points = item.points || [];
       box.color = item.color;
-      host.append(box);
-      sparkline(canvas, box.points, item.color);
+      return box;
     });
     kept.forEach((box) => {
       resized.unobserve(box);
@@ -945,6 +950,12 @@ const Charts = (() => {
       box.light.remove();
       box.remove();
     });
+    boxes.forEach((box, index) => {
+      if (host.children[index] !== box) host.insertBefore(box, host.children[index] || null);
+    });
+    // Asking for a size makes the browser lay out the page, so all sizes are asked for at once.
+    const sizes = boxes.map((box) => [box.clientWidth, box.clientHeight * 0.36]);
+    boxes.forEach((box, index) => sparkline(box.querySelector("canvas"), box.points, box.color, ...sizes[index]));
   }
 
   // Three quarters of a circle. levels: [[from, color], ...] draws the thin outer ring.
@@ -1140,6 +1151,7 @@ const Charts = (() => {
     let width = 0;
     let height = 0;
     let context = null;
+    let drawn = 0;
     const measure = () => {
       width = window.innerWidth;
       height = window.innerHeight;
@@ -1162,6 +1174,10 @@ const Charts = (() => {
       context.fill(path);
     };
     const paint = (now) => {
+      if (!running) return;
+      if (!motion.paused) requestAnimationFrame(paint);
+      if (now - drawn < (motion.quiet ? 90 : 30)) return;
+      drawn = now;
       const time = now / 1000;
       context.clearRect(0, 0, width, height);
       ribbon(time, 0.52, "#12b5a5", 0);
@@ -1198,7 +1214,7 @@ const Charts = (() => {
           context.restore();
         });
       }
-      if (!shooting && Math.random() < 0.0025) shooting = { x: Math.random() * width * 0.7, y: Math.random() * height * 0.3, begin: now };
+      if (!shooting && Math.random() < 0.005) shooting = { x: Math.random() * width * 0.7, y: Math.random() * height * 0.3, begin: now };
       if (shooting) {
         const part = (now - shooting.begin) / 900;
         const x = shooting.x + part * 420;
@@ -1214,10 +1230,10 @@ const Charts = (() => {
         context.stroke();
         if (part >= 1) shooting = null;
       }
-      if (running && !motion.paused) requestAnimationFrame(paint);
     };
     const again = () => {
       measure();
+      drawn = 0;
       if (motion.paused) paint(4000);
     };
     window.addEventListener("resize", again);

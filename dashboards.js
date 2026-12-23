@@ -39,19 +39,24 @@ function rangeQuery() {
   return graphRange.start === null ? `range=${graphRange.name}` : `start=${graphRange.start}&end=${graphRange.end}`;
 }
 
-async function loadGraphs() {
-  if (!RANGE_VIEWS.has(currentView) && currentView !== "jobs") return;
+// The history for the screen that is open. True when it is new.
+async function fetchGraphs() {
+  if (!RANGE_VIEWS.has(currentView) && currentView !== "jobs") return false;
   const request = ++graphRequest;
   const query = rangeQuery();
   const jobsToDo = [apiGet(`/api/history?${query}`, 15000)];
   const metric = { graphs: nodeMetric, power: "gpu_temp" }[currentView];
   if (metric && can("ops.view")) jobsToDo.push(apiGet(`/api/history/nodes?metric=${metric}&${query}`, 20000));
   const [cluster, nodes] = await Promise.allSettled(jobsToDo);
-  if (request !== graphRequest) return;
+  if (request !== graphRequest) return false;
   if (cluster.status === "fulfilled") graphData = cluster.value;
   if (nodes?.status === "fulfilled") nodeGraphs.set(metric, nodes.value);
   document.querySelector(".main").classList.remove("loading-graphs");
-  drawDashboard();
+  return true;
+}
+
+async function loadGraphs() {
+  if (await fetchGraphs()) await drawInPieces();
 }
 
 function setRange(name, start = null, end = null) {
@@ -355,10 +360,11 @@ function drawScene(now) {
 
 window.addEventListener("cluster-scene-ready", () => drawDashboard());
 
-function drawOverview() {
+function* drawOverview() {
   const now = currentNumbers();
   const slurm = now.nodes > 0 && !onWindows();
   drawScene(now);
+  yield;
   const upNodes = now.nodes - now.states.warn - now.states.down;
   Charts.stats(document.querySelector("#overviewStats"), [
     { key: "cpu", label: t("CPU 사용률"), value: now.cpu, unit: "%", color: TONE.cpu, points: track("cpu"), note: slurm ? t`${now.cpuAlloc.toLocaleString(LOCALE)} / ${now.cpuTotal.toLocaleString(LOCALE)} 코어 할당` : t`${now.cores} 코어` },
@@ -373,11 +379,11 @@ function drawOverview() {
       { key: "load", label: t("시스템 부하"), value: measured(latestSystem?.cpu?.load1), unit: "load", color: TONE.plain, points: serverTrack("load1"), note: t`${latestSystem?.cpu?.logical_count || "-"} 코어` }
     ])
   ]);
-
+  yield;
   drawLines("#usageChart", { unit: "%", min: 0, max: 100, label: t("사용률 추이") }, [
     { key: "cpu", name: "CPU", color: TONE.cpu }, { key: "gpu", name: "GPU", color: TONE.gpu }, { key: "memory", name: t("메모리"), color: TONE.memory }
   ], { cpu: track("cpu"), gpu: track("gpu"), memory: track("memory") });
-
+  yield;
   const gauges = document.querySelector("#overviewGauges");
   const shown = [
     ...(slurm ? [{ key: "cpu", label: t("CPU 할당"), value: share(now.cpuAlloc, now.cpuTotal), note: `${now.cpuAlloc} / ${now.cpuTotal}`, color: TONE.cpu }] : [{ key: "cpu", label: "CPU", value: now.cpu, note: t`${now.cores} 코어`, color: TONE.cpu }]),
@@ -389,12 +395,14 @@ function drawOverview() {
     const host = gauges.children[index] || gauges.appendChild(document.createElement("div"));
     Charts.gauge(host, item);
   });
-
+  yield;
   drawNodeMap("#overviewNodes", latestNodes, nodeMapMode, { height: 280, maxSize: 34 });
   drawNodeKey("#overviewNodeKey", latestNodes, nodeMapMode);
+  yield;
   drawLines("#jobFlowChart", { unit: "count", min: 0, stacked: true, label: t("작업 수 추이"), empty: t("Slurm 작업 기록이 아직 없습니다.") }, [
     { key: "jobs_running", name: t("실행 중"), color: TONE.running }, { key: "jobs_pending", name: t("대기 중"), color: TONE.pending }
   ]);
+  yield;
   drawHealth(now);
   const site = latestSummary?.site || {};
   facts("#serverProfile", [
@@ -425,7 +433,7 @@ function drawHealth(now) {
   document.querySelector("#healthSignals").innerHTML = signals.map(([name, on]) => `<div class="${on ? "on" : ""}"><i></i><span>${name}</span><strong>${on ? t("연결됨") : t("연결 안 됨")}</strong></div>`).join("");
 }
 
-function drawResources() {
+function* drawResources() {
   const system = latestSystem;
   const network = Number(system?.network?.rx_bytes_per_sec || 0) + Number(system?.network?.tx_bytes_per_sec || 0);
   const load = measured(system?.cpu?.load1);
@@ -439,17 +447,23 @@ function drawResources() {
     { key: "disk", label: t("디스크 사용률"), value: measured(system?.disk?.usage_percent), unit: "%", color: TONE.disk, points: serverTrack("disk"), note: system?.disk ? t`${formatBytes(system.disk.free_bytes)} 남음` : "" },
     { key: "temp", label: t("서버 온도"), value: temperature || null, text: t("센서 없음"), unit: "°C", color: TONE.heat, points: serverTrack("temp"), note: t("가장 뜨거운 센서") }
   ]);
+  yield;
   drawLines("#serverCpuChart", { unit: "%", min: 0, max: 100, label: t("CPU 사용률") }, [{ key: "server_cpu", name: "CPU", color: TONE.cpu }]);
+  yield;
   drawLines("#serverLoadChart", { unit: "load", min: 0, label: t("시스템 부하"), limits: cores ? [{ value: cores, name: t("코어 수"), color: "#8b97ad" }] : [] }, [
     { key: "server_load1", name: t("1분"), color: "#9ccbff" }, { key: "server_load5", name: t("5분"), color: "#5aa5f7" }, { key: "server_load15", name: t("15분"), color: "#2f6fcb" }
   ]);
+  yield;
   drawLines("#serverMemoryChart", { unit: "%", min: 0, max: 100, label: t("메모리 사용률") }, [{ key: "server_memory", name: t("메모리"), color: TONE.memory }]);
+  yield;
   drawLines("#serverNetworkChart", { unit: "B/s", label: t("네트워크") }, [
     { key: "server_net_rx", name: t("받기"), color: TONE.receive }, { key: "server_net_tx", name: t("보내기 (아래쪽)"), color: TONE.send, below: true }
   ]);
+  yield;
   drawLines("#serverDiskChart", { unit: "B/s", label: t("디스크 입출력") }, [
     { key: "server_disk_read", name: t("읽기"), color: TONE.receive }, { key: "server_disk_write", name: t("쓰기 (아래쪽)"), color: TONE.send, below: true }
   ]);
+  yield;
   Charts.bars(document.querySelector("#filesystemList"), (system?.filesystems || []).map((disk) => ({
     name: disk.label ? `${disk.label} (${disk.mountpoint || "-"})` : disk.mountpoint || "-",
     note: `${formatBytes(disk.used_bytes)} / ${formatBytes(disk.total_bytes)}`,
@@ -466,7 +480,7 @@ function drawResources() {
   ]);
 }
 
-function drawGraphs() {
+function* drawGraphs() {
   const now = currentNumbers();
   const metric = NODE_METRICS[nodeMetric];
   const data = nodeGraphs.get(nodeMetric);
@@ -476,6 +490,7 @@ function drawGraphs() {
     const kind = nodeMetric.startsWith("gpu") ? "dcgm-exporter" : "node-exporter";
     const chart = host.chart || new Charts.HeatMap(host, { label: t("노드별 추이") });
     chart.set(data, { unit: metric.unit, min: metric.min ?? 0, max: metric.max, ramp: metric.ramp, empty: data.error ? t("Prometheus에 연결하지 못했습니다. 설정 화면에서 주소를 확인하세요.") : t`이 구간에 기록이 없습니다. 노드에 ${kind}가 설치되어 있어야 합니다.` });
+    yield;
     const rows = Object.entries(data.nodes);
     const at = (index, pick) => {
       const values = rows.map(([, line]) => line[index]).filter((value) => value !== null);
@@ -493,21 +508,27 @@ function drawGraphs() {
     const options = { unit: metric.unit, min: metric.min === undefined ? 0 : undefined, max: metric.unit === "%" ? 100 : undefined, label: t("노드 사이의 차이") };
     const series = [{ key: "high", name: t("가장 높은 노드"), color: "#d5dceb" }, { key: "mean", name: t("평균"), color: metric.tone }, { key: "low", name: t("가장 낮은 노드"), color: "#7c89a3" }];
     (lines.chart || new Charts.LineChart(lines, { series })).set(spread, series, options);
+    yield;
     const latest = rows.map(([name, line]) => ({ name, value: line[line.length - 1] ?? line[line.length - 2] })).filter((row) => Number.isFinite(row.value)).sort((a, b) => b.value - a.value).slice(0, 10);
     const top = metric.max || Math.max(...latest.map((row) => row.value), 1);
     Charts.bars(document.querySelector("#busiestNodes"), latest.map((row) => ({ name: row.name, value: (row.value / top) * 100, text: Charts.format(row.value, metric.unit), color: metric.tone })), t("표시할 노드가 없습니다."));
     setText("#busiestTitle", t`${metric.most} 가장 높은 노드`);
   }
+  yield;
   drawLines("#clusterUsageChart", { unit: "%", min: 0, max: 100, label: t("실제 사용률") }, [
     { key: "cpu", name: "CPU", color: TONE.cpu }, { key: "gpu", name: "GPU", color: TONE.gpu }, { key: "memory", name: t("메모리"), color: TONE.memory }, { key: "gpu_memory", name: t("GPU 메모리"), color: TONE.power }
   ], { cpu: track("cpu"), gpu: track("gpu"), memory: track("memory"), gpu_memory: graphData?.series?.gpu_memory || [] });
+  yield;
   drawLines("#allocationChart", { unit: "%", min: 0, max: 100, label: t("Slurm 할당률"), empty: t("Slurm 기록이 아직 없습니다.") }, [
     { key: "cpu_alloc", name: t("CPU 할당"), color: TONE.cpu }, { key: "gpu_alloc", name: t("GPU 할당"), color: TONE.gpu }
   ]);
+  yield;
   drawNodeStates("#nodeStateChart");
+  yield;
   drawLines("#jobCountChart", { unit: "count", min: 0, stacked: true, label: t("작업 수"), empty: t("Slurm 작업 기록이 아직 없습니다.") }, [
     { key: "jobs_running", name: t("실행 중"), color: TONE.running }, { key: "jobs_pending", name: t("대기 중"), color: TONE.pending }
   ]);
+  yield;
   drawLines("#gpuPowerChart", { unit: "W", min: 0, label: t("GPU 전력"), empty: t("GPU 기록이 없습니다. 노드에 dcgm-exporter가 설치되어 있어야 합니다.") }, [{ key: "gpu_power", name: t("GPU 전력 합계"), color: TONE.power }]);
   Charts.donut(document.querySelector("#nodeStateDonut"), NODE_STATES.map(([type, name]) => ({ name, value: now.states[type], color: TONE[type] })), t("노드", "total"));
 }
@@ -516,7 +537,7 @@ function drawNodeStates(selector) {
   drawLines(selector, { unit: "count", min: 0, stacked: true, label: t("노드 상태"), empty: t("Slurm 노드 기록이 아직 없습니다.") }, NODE_STATES.map(([type, name]) => ({ key: `nodes_${type}`, name, color: TONE[type] })));
 }
 
-function drawNodes() {
+function* drawNodes() {
   const now = currentNumbers();
   const series = graphData?.series || {};
   Charts.stats(document.querySelector("#nodeStats"), [
@@ -527,15 +548,18 @@ function drawNodes() {
     { key: "cpu", label: t("CPU 할당률"), value: share(now.cpuAlloc, now.cpuTotal), unit: "%", color: TONE.cpu, points: series.cpu_alloc || [], note: t`${now.cpuAlloc} / ${now.cpuTotal} 코어` },
     { key: "gpu", label: t("GPU 할당률"), value: share(now.gpuAlloc, now.gpuTotal), text: t("없음"), unit: "%", color: TONE.gpu, points: series.gpu_alloc || [], note: now.gpuTotal ? t`${now.gpuAlloc} / ${now.gpuTotal}장` : "" }
   ]);
+  yield;
   const visible = latestNodes.filter((node) => nodeFilter === "all" || (nodeFilter === "gpu" ? Number(node.gpu_total || 0) > 0 : ["warn", "down"].includes(nodeHealthType(node))));
   document.querySelectorAll("#nodeFilter button").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.filter === nodeFilter)));
   drawNodeMap("#nodeMap", visible, nodeMapMode, { height: 420, maxSize: 44 });
   drawNodeKey("#nodeMapKey", visible, nodeMapMode);
+  yield;
   drawNodeStates("#nodeHistoryChart");
+  yield;
   renderNodeCards(visible);
 }
 
-function drawPower() {
+function* drawPower() {
   const now = currentNumbers();
   const series = graphData?.series || {};
   const exporters = (name) => {
@@ -552,11 +576,15 @@ function drawPower() {
     { key: "server", label: t("이 서버 온도"), value: now.serverTemp || null, text: t("센서 없음"), unit: "°C", color: TONE.send, points: series.server_temp || [], note: sensors.length ? t`센서 ${sensors.length}개 중 최고` : "" },
     { key: "room", label: t("85°C까지 여유"), value: now.hottest ? Math.max(0, 85 - now.hottest) : null, unit: "°C", color: { ok: TONE.idle, warn: TONE.warn, bad: TONE.down, unknown: TONE.other }[level], note: t("가장 뜨거운 곳 기준") }
   ]);
+  yield;
   Charts.gauge(document.querySelector("#thermalGauge"), { value: now.hottest || Number.NaN, max: 100, unit: "°C", label: { ok: t("정상"), warn: t("주의"), bad: t("위험"), unknown: t("센서 없음") }[level], note: t("75°C부터 주의, 85°C부터 위험"), color: TONE.idle, levels: HEAT_LEVELS });
+  yield;
   drawLines("#thermalChart", { unit: "°C", min: 20, label: t("온도 추이"), empty: t("온도 기록이 없습니다."), limits: [{ value: 75, name: t("주의"), color: TONE.warn }, { value: 85, name: t("위험"), color: TONE.down }] }, [
     { key: "gpu_temp", name: t("GPU 최고"), color: TONE.heat }, { key: "server_temp", name: t("이 서버"), color: TONE.send }
   ]);
+  yield;
   drawLines("#powerChart", { unit: "W", min: 0, label: t("GPU 전력 추이"), empty: t("GPU 기록이 없습니다. 노드에 dcgm-exporter가 설치되어 있어야 합니다.") }, [{ key: "gpu_power", name: t("GPU 전력 합계"), color: TONE.power }]);
+  yield;
   const heat = nodeGraphs.get("gpu_temp");
   if (heat) {
     const host = document.querySelector("#thermalMap");
@@ -579,7 +607,7 @@ function drawPower() {
   document.querySelector("#powerEventList").innerHTML = eventRows(events);
 }
 
-function drawJobQueue() {
+function* drawJobQueue() {
   const now = currentNumbers();
   const series = graphData?.series || {};
   const running = jobs.filter((job) => ["running", "completing"].includes(job.status));
@@ -589,6 +617,7 @@ function drawJobQueue() {
     { key: "cpu", label: t("쓰는 CPU"), value: sumOf(running, "cpus"), unit: "count", color: TONE.cpu, points: series.cpu_alloc || [], note: t("실행 중인 작업의 코어") },
     { key: "gpu", label: t("쓰는 GPU"), value: sumOf(running, "gpus"), unit: "count", color: TONE.gpu, points: series.gpu_alloc || [], note: t("실행 중인 작업의 GPU") }
   ]);
+  yield;
   const kinds = [["running", t("실행 중")], ["pending", t("대기 중")], ["failed", t("실패")], ["completed", t("완료")]].map(([type, name]) => ({ name, value: jobs.filter((job) => jobStatusType(job.status) === type).length, color: TONE[type] }));
   Charts.donut(document.querySelector("#jobStateDonut"), kinds.filter((item, index) => index < 2 || item.value), t("작업", "total"));
   const ranking = (name) => {
@@ -620,8 +649,34 @@ function eventRows(events) {
 
 const DASHBOARDS = { overview: drawOverview, resources: drawResources, graphs: drawGraphs, nodes: drawNodes, power: drawPower, jobs: drawJobQueue };
 
+// Every screen is drawn in pieces (yield). After a click they all come at once.
+let drawing = 0;
+
 function drawDashboard() {
-  DASHBOARDS[currentView]?.();
+  drawing += 1;
+  const pieces = DASHBOARDS[currentView]?.();
+  while (pieces && !pieces.next().done);
+}
+
+// New numbers come by themselves, and nobody waits for them. The live picture and the mouse go first.
+async function drawInPieces() {
+  const turn = ++drawing;
+  const pieces = DASHBOARDS[currentView]?.();
+  while (pieces) {
+    await breath();
+    if (turn !== drawing || pieces.next().done) return;
+  }
+}
+
+// Lets the browser show a picture in between. A page that nobody sees has no pictures to wait for.
+function breath() {
+  return new Promise((done) => {
+    if (document.hidden) done();
+    else {
+      requestAnimationFrame(() => setTimeout(done));
+      setTimeout(done, 200);
+    }
+  });
 }
 
 function openDashboard(view) {

@@ -915,7 +915,11 @@ function renderAdminConsole(data = {}) {
   setJsonInput("#adminAutomationActions", lifecycle.automation_actions || []);
 }
 
+let arrived = 0;
+
 async function refreshData() {
+  let drawn = false;
+  const history = fetchGraphs().then((fresh) => (fresh && drawn ? drawInPieces() : null));
   const [summary, system, nodeData, jobData, targetData, discoveryData, logData, ipmiData, auditData, policyData, promConfigData, accessData, templateData, approvalData, facilityData, alertData, adminData] = await Promise.all([
     loadOptional("/api/summary", {}),
     loadOptional("/api/system", {}),
@@ -954,29 +958,49 @@ async function refreshData() {
   latestTargets = targetData.targets || [];
   latestJobError = jobData.unavailable ? (jobData.error || t("Slurm이 응답하지 않습니다.")) : "";
   jobs = jobData.jobs || [];
-
-  drawDashboard();
-  loadGraphs();
-  if (inRacks()) loadRacks();
-  renderJobs(searchInput.value);
-  renderAlerts();
-  renderSettings(latestDiscovery);
-  renderLogs();
-  renderIpmiDetails(latestIpmi);
-  renderAuditLogs(latestAudit);
-  renderJobPolicy(policyData.policy || latestDiscovery?.job_policy || {});
-  renderPrometheusWizard(promConfigData.prometheus || latestDiscovery?.prometheus || {});
-  renderAccessModel(accessData);
-  renderTemplates(templateData);
-  renderApprovals(approvalData);
-  renderMyApprovals();
-  renderFacilityLayout(facilityData);
-  renderAlertChannels(alertData);
-  renderAdminConsole(adminData);
+  const turn = ++arrived;
 
   const connected = !summary.unavailable || !system.unavailable || !nodeData.unavailable || !jobData.unavailable || !targetData.unavailable || !discoveryData.unavailable || !logData.unavailable || !ipmiData.unavailable;
   setApiState(connected ? t("실시간 연결") : t("연결 끊김"), connected);
+
+  // One piece after the other, so that the live picture does not stop every 15 seconds. The history is there by now in
+  // most cases. When it takes longer the screen is drawn without it first.
+  await Promise.race([history, new Promise((done) => setTimeout(done, 500))]);
+  drawn = true;
+  await drawInPieces();
+  if (inRacks()) loadRacks();
+  const pieces = [
+    () => BIG_LISTS[currentView]?.(),
+    renderAlerts,
+    () => renderSettings(latestDiscovery),
+    () => renderIpmiDetails(latestIpmi),
+    () => {
+      renderJobPolicy(policyData.policy || latestDiscovery?.job_policy || {});
+      renderPrometheusWizard(promConfigData.prometheus || latestDiscovery?.prometheus || {});
+      renderAccessModel(accessData);
+      renderTemplates(templateData);
+      renderApprovals(approvalData);
+      renderMyApprovals();
+    },
+    () => renderFacilityLayout(facilityData),
+    () => renderAlertChannels(alertData),
+    () => renderAdminConsole(adminData)
+  ];
+  for (const piece of pieces) {
+    await breath();
+    if (turn !== arrived) return;
+    piece();
+  }
 }
+
+// Long lists are only written for the screen that shows them.
+const BIG_LISTS = {
+  jobs: () => renderJobs(searchInput.value),
+  logs: () => {
+    renderLogs();
+    renderAuditLogs(latestAudit || {});
+  }
+};
 
 function switchView(view) {
   document.querySelectorAll(".view").forEach((panel) => {
@@ -987,6 +1011,8 @@ function switchView(view) {
   if (view === "hardware") loadRacks();
   if (view === "files") openFilesView();
   openDashboard(view);
+  // There is nothing to list before the first answers.
+  if (latestLogs) BIG_LISTS[view]?.();
 }
 
 document.querySelector("#policyForm")?.addEventListener("submit", async (event) => {
@@ -1226,7 +1252,9 @@ document.querySelectorAll(".nav-item").forEach((button) => {
   button.addEventListener("click", () => openView(button.dataset.view));
 });
 
-searchInput.addEventListener("input", (event) => renderJobs(event.target.value));
+searchInput.addEventListener("input", () => {
+  if (currentView === "jobs") renderJobs(searchInput.value);
+});
 
 loginForm?.addEventListener("submit", async (event) => {
   event.preventDefault();

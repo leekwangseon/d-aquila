@@ -46,7 +46,8 @@ body {
   line-height: 1.5;
 }
 
-/* The slow light behind everything. */
+/* The light behind everything. It stands still: moving it means painting the whole window again for every picture,
+   and that takes a graphics card longer than the live picture on top of it. */
 body::before,
 body::after {
   content: "";
@@ -62,7 +63,6 @@ body::before {
     radial-gradient(34% 40% at 82% 12%, rgba(59, 93, 247, 0.28), transparent 70%),
     radial-gradient(40% 46% at 70% 88%, rgba(154, 90, 245, 0.2), transparent 70%),
     radial-gradient(30% 34% at 12% 92%, rgba(240, 113, 58, 0.16), transparent 70%);
-  animation: drift 48s ease-in-out infinite alternate;
 }
 
 body::after {
@@ -84,11 +84,6 @@ body::after {
 .calm .backdrop,
 .calm .chart-light {
   display: none;
-}
-
-@keyframes drift {
-  from { transform: translate3d(-3%, -2%, 0) scale(1); }
-  to { transform: translate3d(4%, 3%, 0) scale(1.12); }
 }
 
 h1,
@@ -489,8 +484,7 @@ input[type="checkbox"] {
   margin: 0 -24px 18px;
   padding: 14px 24px;
   border-bottom: 1px solid var(--line);
-  background: rgba(8, 11, 19, 0.78);
-  backdrop-filter: blur(16px);
+  background: rgba(8, 11, 19, 0.95);
 }
 
 .topbar::after {
@@ -810,6 +804,13 @@ body.windows-edition [data-view-panel="graphs"] .panel {
 
 .hero-title p {
   color: var(--soft);
+}
+
+#sceneNote {
+  max-width: 320px;
+  margin-top: 6px;
+  color: #ffd88a;
+  font-size: 12px;
 }
 
 /* The red light of a camera that is recording: what is shown happens right now. It goes out without a connection. */
@@ -1275,7 +1276,6 @@ button.chart-legend-row:hover,
   stroke: rgba(255, 255, 255, 0.85);
   stroke-width: 5;
   stroke-linecap: round;
-  filter: blur(1.4px);
   animation: along 4.5s cubic-bezier(0.45, 0, 0.3, 1) infinite;
 }
 
@@ -1396,14 +1396,13 @@ button.chart-legend-row:hover,
   content: "";
   position: absolute;
   inset: 0;
-  width: 90px;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.6), transparent);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.6), transparent) 0 0 / 90px 100% no-repeat;
   animation: glide 3.6s ease-in-out infinite;
 }
 
 @keyframes glide {
-  from { left: -90px; }
-  70%, to { left: 100%; }
+  from { transform: translateX(-90px); }
+  70%, to { transform: translateX(100%); }
 }
 
 /* The dark gaps between the lights. */
@@ -2793,9 +2792,8 @@ label.toggle-row {
   padding: 32px;
   border: 1px solid rgba(148, 197, 233, 0.24);
   border-radius: 20px;
-  background: rgba(11, 16, 28, 0.74);
+  background: rgba(11, 16, 28, 0.9);
   box-shadow: 0 30px 90px rgba(0, 0, 0, 0.6), 0 0 80px rgba(45, 212, 191, 0.12);
-  backdrop-filter: blur(18px);
   animation: rise 0.6s ease-out;
 }
 
@@ -2847,8 +2845,7 @@ dialog[open] {
 }
 
 dialog::backdrop {
-  background: rgba(4, 6, 12, 0.72);
-  backdrop-filter: blur(4px);
+  background: rgba(4, 6, 12, 0.8);
 }
 
 .submit-form {
@@ -3653,6 +3650,30 @@ button.file-name:hover strong {
 
 .calm .gauge-shine {
   display: none;
+}
+
+/* A computer that cannot keep up gives its time to the live picture, and everything around that rests (see Pace in
+   scene-kit.js). What tells something stays: the red light, and what appears or changes once. */
+.quiet .backdrop,
+.quiet .chart-light,
+.quiet .edge,
+.quiet .gauge-shine,
+.quiet .hex-glint {
+  display: none;
+}
+
+.quiet .topbar h1,
+.quiet .pulse::after,
+.quiet .donut-orbit,
+.quiet .led-track i::after,
+.quiet .hex.pulse polygon,
+.quiet .status-pill.running::before {
+  animation: none;
+}
+
+.calm .led-track i::after,
+.quiet .led-track i::after {
+  opacity: 0;
 }
 
 .hero-actions [aria-pressed="true"] {
