@@ -66,8 +66,6 @@ OPS_PATHS = {
     "/api/alert-channels",
     "/api/audit",
     "/api/discovery",
-    "/api/hardware",
-    "/api/hardware/layout",
     "/api/history/nodes",
     "/api/ipmi",
     "/api/logs",
@@ -289,6 +287,7 @@ def default_permission_matrix() -> dict[str, list[str]]:
         "approvals.decide": ["admin", "operator"],
         "prometheus.manage": ["admin", "operator"],
         "facility.manage": ["admin", "operator"],
+        "racks.view": ["admin", "operator", "viewer", "user"],
         "racks.arrange": ["admin"],
         "alerts.manage": ["admin"],
         "access.manage": ["admin"],
@@ -2786,6 +2785,7 @@ def set_facility_layout(request: FacilityLayoutRequest, username: str = Cookie(d
     layout["labels"] = saved.get("labels") or {}
     RUNTIME_CONFIG["facility_layout"] = layout
     save_runtime_config()
+    forget_shared_racks()
     audit("facility.update", user, {"rooms": len(layout.get("rooms", [])), "racks": len(layout.get("racks", [])), "devices": len(layout.get("devices", []))}, "ok")
     return {"facility_layout": layout}
 
@@ -3006,9 +3006,27 @@ class RackLayoutRequest(BaseModel):
     labels: dict[str, str] = Field(default_factory=dict, max_length=20000)
 
 
+# Everybody can look at the racks, and every open page asks again after 15 seconds. They share one answer
+# for a moment, so that many readers do not mean many questions to Slurm and Prometheus.
+RACKS_SHARED: dict[str, Any] = {"at": 0.0, "answer": b""}
+RACKS_SHARED_SECONDS = 5
+RACKS_LOCK = threading.Lock()
+
+
 @app.get("/api/hardware")
-def get_hardware() -> dict[str, Any]:
-    return hardware_view()
+def get_hardware(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> Response:
+    require_permission(session_user(username), "racks.view")
+    with RACKS_LOCK:
+        if not RACKS_SHARED["answer"] or time.monotonic() - RACKS_SHARED["at"] > RACKS_SHARED_SECONDS:
+            RACKS_SHARED["answer"] = JSONResponse(hardware_view()).body
+            RACKS_SHARED["at"] = time.monotonic()
+        return Response(RACKS_SHARED["answer"], media_type="application/json")
+
+
+def forget_shared_racks() -> None:
+    """The next reader sees what was just changed."""
+    with RACKS_LOCK:
+        RACKS_SHARED["answer"] = b""
 
 
 @app.post("/api/hardware/layout")
@@ -3042,6 +3060,7 @@ def set_hardware_layout(request: RackLayoutRequest, username: str = Cookie(defau
     chosen = [place for place in places if place["name"] in pinned or stands.get(place["name"], place) != place]
     RUNTIME_CONFIG["facility_layout"] = {**layout, "devices": [*chosen, *away], "labels": labels}
     save_runtime_config()
+    forget_shared_racks()
     audit("racks.arrange", user, {"racks": len(racks), "devices": len(chosen), "labels": len(labels)}, "ok")
     return hardware_view(servers)
 

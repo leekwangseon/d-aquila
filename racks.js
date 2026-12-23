@@ -18,7 +18,7 @@ const inRacks = () => document.querySelector('[data-view-panel="hardware"]').cla
 // --- data ------------------------------------------------------------------------
 
 async function loadRacks() {
-  if (!can("ops.view")) return;
+  if (!can("racks.view")) return;
   try {
     const data = await apiGet("/api/hardware", 30000);
     if (!rackSaving) rackData = data;

@@ -136,6 +136,7 @@ dist\release\D-aquila-Windows-Setup.exe
 - `approvals.decide`
 - `prometheus.manage`
 - `facility.manage`
+- `racks.view`: 3D 랙 보기 (기본값: 모든 계정)
 - `racks.arrange`: 3D 랙에서 서버 옮기기, 이름 붙이기, 랙 설정
 - `alerts.manage`
 - `access.manage`
@@ -621,7 +622,7 @@ export D_AQUILA_HOST_SLURM_FALLBACK=false
 - `admin`: 권한 모델, 정책, Prometheus 설정, 시설 배치, 알림 채널 관리
 - `operator`: 작업 제출/취소, Prometheus target 반영, 승인 처리
 - `viewer`: 조회 중심 접근. 로그와 설정까지 볼 수 있지만 제출은 할 수 없습니다.
-- `user`: 위 목록에 없는 모든 계정. 본인 작업을 제출하고 다루며, 로그·전력·관리자·설정 화면은 보이지 않습니다.
+- `user`: 위 목록에 없는 모든 계정. 본인 작업을 제출하고 다루며 3D 랙도 볼 수 있습니다. 로그·전력·관리자·설정 화면은 보이지 않습니다.
 
 볼 수는 있지만 바꿀 권한이 없는 설정은 읽기만 되고, 저장 버튼이 나오지 않습니다.
 
@@ -687,7 +688,7 @@ IPMI exporter가 Prometheus에 연결되어 있으면 전력/온도 탭에서 �
 
 ## 3D 랙
 
-하드웨어 화면은 클러스터의 서버를 스스로 찾아 3D 랙에 그립니다. 따로 입력할 것은 없습니다.
+하드웨어 화면은 클러스터의 서버를 스스로 찾아 3D 랙에 그립니다. 따로 입력할 것은 없습니다. 로그인한 사람은 모두 볼 수 있습니다. 일반 사용자에게 보이지 않게 하려면 설정 화면의 권한 표에서 `racks.view`의 `user`를 빼세요.
 
 | 그림 | 알아내는 곳 |
 | --- | --- |

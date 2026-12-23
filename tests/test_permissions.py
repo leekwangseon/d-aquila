@@ -27,6 +27,7 @@ class SavedPermissions(unittest.TestCase):
             self.assertIn("user", table[key], key)
         self.assertNotIn("user", table["jobs.submit"])
         self.assertNotIn("user", table["ops.view"])
+        self.assertIn("user", table["racks.view"])
 
     def test_opening_submitting_later_keeps_viewing(self):
         table = complete_permissions(OLD)

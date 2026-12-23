@@ -9,6 +9,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi import HTTPException  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 
 from backend import d_aquila, hardware  # noqa: E402
 
@@ -145,6 +146,58 @@ class Places(unittest.TestCase):
         racks = hardware.arrange(servers, [{"id": "low", "name": "Low", "units": 6}, {"id": "b", "name": "B", "units": 20, "pdu_watts": 5000}])
         self.assertEqual([(rack["id"], rack["units"], rack["watts_max"]) for rack in racks], [("low", 6, 0), ("b", 20, 5000)])
         self.assertEqual(standing(servers), {"a": ("b", 1)})
+
+
+class Looking(unittest.TestCase):
+    def setUp(self):
+        self.looks = 0
+        self.config = {"facility_layout": d_aquila.default_facility_layout(), "access_model": d_aquila.default_access_model()}
+        for patch in (
+            mock.patch.object(d_aquila, "RUNTIME_CONFIG", self.config), mock.patch.object(d_aquila, "session_user", side_effect=lambda cookie: cookie),
+            mock.patch.object(d_aquila, "user_role", side_effect=lambda user: user), mock.patch.object(d_aquila, "save_runtime_config"), mock.patch.object(d_aquila, "audit"),
+            mock.patch.object(d_aquila, "hardware_servers", side_effect=self.look), mock.patch.dict(d_aquila.RACKS_SHARED, answer=b""),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def look(self):
+        self.looks += 1
+        return [{**server("a"), "watts": None, "watts_from": ""}]
+
+    def ask(self, role, path="/api/hardware", **values):
+        return TestClient(d_aquila.app, cookies={d_aquila.SESSION_COOKIE: role}).request("POST" if values else "GET", path, **values)
+
+    def test_everybody_sees_the_racks(self):
+        for role in ("admin", "operator", "viewer", "user"):
+            answer = self.ask(role)
+            self.assertEqual((answer.status_code, [row["name"] for row in answer.json().get("servers", [])]), (200, ["a"]), role)
+        self.assertEqual(self.ask("").status_code, 401)
+
+    def test_seeing_is_not_moving_and_not_the_other_pages(self):
+        layout = {"version": d_aquila.hardware_view()["version"], "servers": []}
+        self.assertEqual(self.ask("user", "/api/hardware/layout", json=layout).status_code, 403)
+        for path in ("/api/logs", "/api/history/nodes", "/api/admin"):
+            self.assertEqual(self.ask("user", path).status_code, 403, path)
+
+    def test_an_administrator_can_close_the_racks(self):
+        self.config["access_model"]["permissions"]["racks.view"] = ["admin", "operator"]
+        self.assertEqual([self.ask(role).status_code for role in ("admin", "operator", "viewer", "user")], [200, 200, 403, 403])
+
+    def test_many_readers_share_one_answer_until_something_changes(self):
+        for _ in range(5):
+            shown = self.ask("user").json()
+        self.assertEqual(self.looks, 1)
+        moved = [{"name": "a", "rack": "auto-1", "start_u": 9, "units": 2, "pinned": True}]
+        self.assertEqual(self.ask("admin", "/api/hardware/layout", json={"version": shown["version"], "servers": moved}).status_code, 200)
+        self.assertEqual(standing(self.ask("user").json()["servers"]), {"a": ("auto-1", 9)})
+        self.assertEqual(self.ask("admin", "/api/facility-layout", json={"rooms": [], "racks": [{"id": "x", "name": "X", "units": 20}], "devices": []}).status_code, 200)
+        self.assertEqual([rack["name"] for rack in self.ask("user").json()["racks"]], ["X"])
+
+    def test_an_old_answer_is_not_shown_again(self):
+        self.ask("user")
+        d_aquila.RACKS_SHARED["at"] -= d_aquila.RACKS_SHARED_SECONDS + 1
+        self.ask("user")
+        self.assertEqual(self.looks, 2)
 
 
 class Saving(unittest.TestCase):
