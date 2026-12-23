@@ -29,7 +29,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, login_guard, messages, metrics_history, request_origin, slurm_jobs
+from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, login_guard, messages, metrics_history, network, request_origin, slurm_jobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1704,16 +1704,25 @@ def summary() -> dict[str, Any]:
         "max_gpu_temp_celsius": prom_value("max(DCGM_FI_DEV_GPU_TEMP)"),
         "gpu_power_watts": prom_value("sum(DCGM_FI_DEV_POWER_USAGE)"),
         "ipmi_up": prom_value('sum(up{job="ipmi"})'),
+        "network": cluster_network(),
         "site": site_location(),
     }
 
 
+def cluster_network() -> dict[str, float] | None:
+    """The traffic of all nodes together. None when no node_exporter reports it."""
+    received, sent = (prom_value(f"sum({network.rate_query(way, '2m')})", -1) for way in ("receive", "transmit"))
+    if received < 0 or sent < 0:
+        return None
+    return {"rx_bytes_per_sec": bytes_per_second(received), "tx_bytes_per_sec": bytes_per_second(sent), "link_bytes_per_sec": prom_value(network.LINK_QUERY)}
+
+
 @app.get("/api/system")
 def system_metrics() -> dict[str, Any]:
-    net_a = psutil.net_io_counters()
+    received_a, sent_a = network.counters()
     disk_io_a = psutil.disk_io_counters()
     cpu_percent = psutil.cpu_percent(interval=0.2)
-    net_b = psutil.net_io_counters()
+    received_b, sent_b = network.counters()
     disk_io_b = psutil.disk_io_counters()
     memory = psutil.virtual_memory()
     disk_path = os.getenv("D_AQUILA_DISK_PATH") or ((Path.home().anchor or "C:\\") if IS_WINDOWS else "/")
@@ -1773,10 +1782,11 @@ def system_metrics() -> dict[str, Any]:
             "write_count": disk_io_b.write_count if disk_io_b else 0,
         },
         "network": {
-            "rx_bytes_per_sec": bytes_per_second((net_b.bytes_recv - net_a.bytes_recv) / 0.2),
-            "tx_bytes_per_sec": bytes_per_second((net_b.bytes_sent - net_a.bytes_sent) / 0.2),
-            "bytes_recv": net_b.bytes_recv,
-            "bytes_sent": net_b.bytes_sent,
+            "rx_bytes_per_sec": bytes_per_second(max(received_b - received_a, 0) / 0.2),
+            "tx_bytes_per_sec": bytes_per_second(max(sent_b - sent_a, 0) / 0.2),
+            "link_bytes_per_sec": network.link_bytes_per_sec(),
+            "bytes_recv": received_b,
+            "bytes_sent": sent_b,
         },
         "temperature": read_temperature(),
         "gpu": gpu,
@@ -1797,7 +1807,7 @@ HISTORY_QUERIES = {
 NODE_QUERIES = {
     "cpu": ("%", '100 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[{rate}])) * 100'),
     "memory": ("%", "100 * (1 - avg_over_time(node_memory_MemAvailable_bytes[{window}]) / node_memory_MemTotal_bytes)"),
-    "network": ("B/s", 'sum by (instance) (rate(node_network_receive_bytes_total{device!~"lo|veth.*|docker.*|br-.*|virbr.*"}[{rate}]) + rate(node_network_transmit_bytes_total{device!~"lo|veth.*|docker.*|br-.*|virbr.*"}[{rate}]))'),
+    "network": ("B/s", " + ".join(f"sum by (instance) ({network.rate_query(way, '{rate}')})" for way in ("receive", "transmit"))),
     "gpu": ("%", "avg by (instance, Hostname) (avg_over_time(DCGM_FI_DEV_GPU_UTIL[{window}]))"),
     "gpu_temp": ("°C", "max by (instance, Hostname) (max_over_time(DCGM_FI_DEV_GPU_TEMP[{window}]))"),
     "gpu_power": ("W", "sum by (instance, Hostname) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[{window}]))"),

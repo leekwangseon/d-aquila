@@ -19,6 +19,8 @@ from typing import Any, Callable
 
 import psutil
 
+from backend import network
+
 
 INTERVAL = 15
 FINE_SECONDS = 2 * 86400
@@ -134,10 +136,11 @@ class ServerSampler:
         # Guest time is part of user time on Linux.
         total = sum(cpu) - getattr(cpu, "guest", 0) - getattr(cpu, "guest_nice", 0)
         idle = cpu.idle + getattr(cpu, "iowait", 0)
-        network, disk = psutil.net_io_counters(), psutil.disk_io_counters()
+        disk = psutil.disk_io_counters()
+        received, sent = network.counters()
         return {
             "cpu_total": total, "cpu_idle": idle,
-            "net_rx": network.bytes_recv if network else 0, "net_tx": network.bytes_sent if network else 0,
+            "net_rx": received, "net_tx": sent,
             "disk_read": disk.read_bytes if disk else 0, "disk_write": disk.write_bytes if disk else 0,
         }
 

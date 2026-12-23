@@ -31,6 +31,7 @@ let nodeMapMode = "state";
 let sceneMode = localStorage.getItem("sceneMode"); // "nodes" or "resources"; until one is picked the number of nodes decides
 let nodeFilter = "all";
 const nodeGraphs = new Map();
+let busiestNetwork = 1e6; // the most bytes per second seen, for cards that do not tell their speed
 
 // --- history --------------------------------------------------------------
 
@@ -154,6 +155,7 @@ function currentNumbers() {
     memoryUsed: clusterMemory ? summary.cluster_memory_used_bytes : system?.memory?.used_bytes,
     memoryTotal: clusterMemory || system?.memory?.total_bytes,
     disk: measured(system?.disk?.usage_percent),
+    wire: summary?.network || system?.network,
     running: jobs.filter((job) => ["running", "completing"].includes(job.status)).length,
     pending: jobs.filter((job) => jobStatusType(job.status) === "pending").length,
     cores: Number(summary?.cluster_core_total || summary?.cpu_total || system?.cpu?.logical_count || 0),
@@ -260,6 +262,29 @@ function expandHosts(text) {
   return names;
 }
 
+// How much of the network is in use. Cards carry as much in both directions at once, so the busier direction counts.
+function networkUse(wire) {
+  const [received, sent, link] = ["rx", "tx", "link"].map((way) => Number(wire?.[`${way}_bytes_per_sec`] || 0));
+  const before = !link && wire === latestSystem?.network ? [...(graphData?.series?.server_net_rx || []), ...(graphData?.series?.server_net_tx || [])] : [];
+  busiestNetwork = Math.max(busiestNetwork, received, sent, ...before);
+  const percent = (100 * Math.max(received, sent)) / (link || busiestNetwork);
+  return {
+    percent, received, sent, link,
+    rows: [
+      { name: "받는 속도", value: Charts.format(received, "B/s"), color: TONE.receive },
+      { name: "보내는 속도", value: Charts.format(sent, "B/s"), color: TONE.send },
+      link ? { name: wire === latestSystem?.network ? "회선 속도" : "모든 회선 속도", value: linkText(link) } : { name: "최근 최고치", value: Charts.format(busiestNetwork, "B/s") },
+      { name: link ? "사용률" : "최고치 대비", value: Charts.format(percent, "%") }
+    ]
+  };
+}
+
+// Network cards are sold by bits, not by bytes: 1.25 GB/s is 10 Gbps.
+function linkText(bytes) {
+  const [size, unit] = [[1e12, "Tbps"], [1e9, "Gbps"], [1e6, "Mbps"]].find(([least]) => bytes * 8 >= least) || [1e6, "Mbps"];
+  return `${Charts.format((bytes * 8) / size)} ${unit}`;
+}
+
 // The moving picture: the nodes of the cluster, or the resources in use.
 function drawScene(now) {
   const hero = document.querySelector("#clusterHero");
@@ -290,8 +315,14 @@ function drawScene(now) {
     }));
   } else {
     const gpus = latestSystem?.gpu?.gpus || [];
-    items = [["CPU", now.cpu, TONE.cpu], ["메모리", now.memory, TONE.memory], [many ? "서버 디스크" : "디스크", now.disk, FULL_LEVELS.reduce((tone, [from, color]) => (now.disk >= from ? color : tone), TONE.disk)], ...(now.gpuTotal ? [["GPU", now.gpu, TONE.gpu]] : [])]
-      .map(([name, value, color]) => ({ name, value: (value || 0) / 100, color, rows: [{ name: "사용률", value: Charts.format(value, "%"), color }], lights: name === "GPU" ? now.gpuTotal : 0, lit: name !== "GPU" ? 0 : many ? now.gpuAlloc : gpus.filter((gpu) => Number(gpu.utilization_percent) > 5).length }));
+    const network = networkUse(now.wire);
+    items = [
+      { name: "CPU", value: now.cpu, color: TONE.cpu },
+      { name: "메모리", value: now.memory, color: TONE.memory },
+      { name: many ? "서버 디스크" : "디스크", value: now.disk, color: FULL_LEVELS.reduce((tone, [from, color]) => (now.disk >= from ? color : tone), TONE.disk) },
+      ...(now.gpuTotal ? [{ name: "GPU", value: now.gpu, color: TONE.gpu, lights: now.gpuTotal, lit: many ? now.gpuAlloc : gpus.filter((gpu) => Number(gpu.utilization_percent) > 5).length }] : []),
+      ...(now.wire ? [{ name: "네트워크", value: network.percent, color: TONE.receive, rows: network.rows }] : [])
+    ].map((item) => ({ rows: [{ name: "사용률", value: Charts.format(item.value, "%"), color: item.color }], ...item, value: (item.value || 0) / 100 }));
     items.forEach((item, to) => streams.push({ to, color: item.color, seed: 0.2 + to * 0.23 }));
   }
   window.ClusterScene.update({ items, streams, waiting: now.pending, load: (cluster ? share(now.cpuAlloc, now.cpuTotal) : now.cpu) / 100 });
