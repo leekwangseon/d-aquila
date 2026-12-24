@@ -8,9 +8,9 @@
     <link rel="icon" type="image/png" sizes="180x180" href="./assets/d-aquila-180.png" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="./assets/d-aquila.svg" />
     <link rel="apple-touch-icon" href="./assets/d-aquila-180.png" />
-    <link rel="stylesheet" href="./styles.css?v=20261224-alarms" />
-    <script src="./english.js?v=20261224-alarms"></script>
-    <script src="./lang.js?v=20261224-alarms"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261224-parts" />
+    <script src="./english.js?v=20261224-parts"></script>
+    <script src="./lang.js?v=20261224-parts"></script>
   </head>
   <body>
     <div class="update-notice" id="updateNotice" role="status" hidden>
@@ -440,7 +440,14 @@
         </section>
 
         <section class="view" data-view-panel="hardware">
-          <section class="rack-layout">
+          <div class="tab-row slurm-only" role="tablist" aria-label="하드웨어 보기" data-permission="ops.view">
+            <button type="button" role="tab" class="active" aria-selected="true" data-hard-tab="racks">3D 랙</button>
+            <button type="button" role="tab" aria-selected="false" data-hard-tab="parts">부품 상태</button>
+            <button type="button" role="tab" aria-selected="false" data-hard-tab="log">하드웨어 기록</button>
+            <button type="button" role="tab" aria-selected="false" data-hard-tab="stock">부품과 펌웨어</button>
+          </div>
+
+          <section class="rack-layout" data-hard-panel="racks">
             <div class="rack-stage night" id="rackStage">
               <p class="rack-no3d" id="rackNo3d">입체 그림을 준비하는 중입니다. 이 브라우저가 3D를 지원하지 않으면 옆의 목록에서 서버를 고르세요.</p>
               <div class="rack-signs" id="rackSigns"></div>
@@ -542,6 +549,81 @@
               </form>
             </aside>
           </section>
+
+          <div class="part-page" data-hard-panel="parts" hidden>
+            <div class="part-page" id="partAll">
+              <section class="panel part-top">
+                <div id="partTop" aria-live="polite"></div>
+                <div class="part-troubles" id="partTroubles"></div>
+              </section>
+              <div class="care-rows" id="partNotes"></div>
+              <div class="log-choices" id="partChoices" hidden>
+                <label class="log-search">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg>
+                  <input id="partSearch" type="search" placeholder="서버, 모델, 서비스 태그" aria-label="검색" autocomplete="off" spellcheck="false" />
+                </label>
+                <div class="log-chips" id="partBoxes" role="group" aria-label="상태"></div>
+              </div>
+              <section class="panel part-panel" id="partTablePanel" hidden>
+                <div class="table-wrap" id="partRows"></div>
+              </section>
+            </div>
+
+            <div class="part-page" id="partOne" hidden>
+              <div class="part-title">
+                <button class="ghost-action" type="button" id="partBack">← 모든 서버</button>
+                <h2 id="partName"></h2>
+                <span id="partModel"></span>
+              </div>
+              <section class="panel part-top" id="partServerTop" aria-live="polite"></section>
+              <div class="part-page" id="partBody" hidden>
+                <dl class="panel part-facts" id="partWho"></dl>
+                <div class="part-tiles" id="partTiles" role="group" aria-label="부품"></div>
+                <section class="panel part-panel" id="partLists"></section>
+                <section class="panel">
+                  <div class="panel-header">
+                    <div>
+                      <h2>최근 하드웨어 기록</h2>
+                      <p>관리 보드가 스스로 적어 둔 기록입니다. 문장은 제조사가 쓴 그대로입니다.</p>
+                    </div>
+                    <button class="ghost-action" type="button" id="partLogAll">모두 보기</button>
+                  </div>
+                  <div class="log-list" id="partLast"></div>
+                </section>
+                <section class="panel" id="partFirmwarePanel">
+                  <div class="panel-header"><h2>펌웨어 버전</h2></div>
+                  <div class="table-wrap" id="partFirmware"></div>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <div class="part-page" data-hard-panel="log" hidden>
+            <div class="log-bar">
+              <p class="log-about">서버의 관리 보드가 스스로 적어 둔 기록입니다. 관리 보드에서 지워도 여기에는 400일 동안 남습니다. 문장은 제조사가 쓴 그대로입니다.</p>
+              <div class="segmented" id="partLogDays" role="group" aria-label="보여 줄 기간"></div>
+            </div>
+            <div class="log-choices" id="partLogChoices" hidden>
+              <label class="log-search">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg>
+                <input id="partLogSearch" type="search" placeholder="기록에서 찾기" aria-label="검색" autocomplete="off" spellcheck="false" />
+              </label>
+              <select id="partLogServer" aria-label="서버"></select>
+              <select id="partLogKind" aria-label="부품"></select>
+              <div class="log-chips" id="partLogLevels" role="group" aria-label="중요한 정도"></div>
+            </div>
+            <div class="log-list" id="partLogList"></div>
+          </div>
+
+          <div class="part-page" data-hard-panel="stock" hidden>
+            <div class="log-choices" id="storeChoices" hidden>
+              <label class="log-search wide">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg>
+                <input id="storeSearch" type="search" placeholder="서비스 태그, 일련번호, 부품 모델" aria-label="검색" autocomplete="off" spellcheck="false" />
+              </label>
+            </div>
+            <div class="part-page" id="storeBody"></div>
+          </div>
         </section>
 
         <section class="view" data-view-panel="jobs">
@@ -1487,17 +1569,18 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261224-alarms"></script>
-    <script type="module" src="./cluster3d.js?v=20261224-alarms"></script>
-    <script src="./charts.js?v=20261224-alarms"></script>
-    <script src="./dashboards.js?v=20261224-alarms"></script>
-    <script src="./names.js?v=20261224-alarms"></script>
-    <script src="./bays.js?v=20261224-alarms"></script>
-    <script src="./racks.js?v=20261224-alarms"></script>
-    <script src="./settings.js?v=20261224-alarms"></script>
-    <script src="./logs.js?v=20261224-alarms"></script>
-    <script src="./jobs.js?v=20261224-alarms"></script>
-    <script src="./files.js?v=20261224-alarms"></script>
-    <script src="./app.js?v=20261224-alarms"></script>
+    <script type="module" src="./hardware3d.js?v=20261224-parts"></script>
+    <script type="module" src="./cluster3d.js?v=20261224-parts"></script>
+    <script src="./charts.js?v=20261224-parts"></script>
+    <script src="./dashboards.js?v=20261224-parts"></script>
+    <script src="./names.js?v=20261224-parts"></script>
+    <script src="./bays.js?v=20261224-parts"></script>
+    <script src="./racks.js?v=20261224-parts"></script>
+    <script src="./settings.js?v=20261224-parts"></script>
+    <script src="./logs.js?v=20261224-parts"></script>
+    <script src="./parts.js?v=20261224-parts"></script>
+    <script src="./jobs.js?v=20261224-parts"></script>
+    <script src="./files.js?v=20261224-parts"></script>
+    <script src="./app.js?v=20261224-parts"></script>
   </body>
 </html>

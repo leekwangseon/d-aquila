@@ -30,7 +30,7 @@ const viewTitles = {
   overview: t("운영 개요"),
   resources: t("리소스 사용량"),
   graphs: t("그래프"),
-  hardware: t("하드웨어 랙"),
+  hardware: t("하드웨어"),
   jobs: t("작업"),
   files: t("파일"),
   nodes: t("클러스터 노드"),
@@ -91,6 +91,7 @@ function showApp(auth) {
   // Do not show one person's folder to the next one who logs in here.
   if (isNewUser) filesData = null;
   if (isNewUser) resetRacks();
+  if (isNewUser) resetParts();
   if (isNewUser) resetCare();
   if (isNewUser) resetLogs();
   if (isNewUser) selectJobTab(onlyWatches() ? "queue" : "mine");
@@ -478,7 +479,7 @@ let arrived = 0;
 async function refreshData() {
   let drawn = false;
   const history = fetchGraphs().then((fresh) => (fresh && drawn ? drawInPieces() : null));
-  const [summary, system, nodeData, jobData, targetData, ipmiData, policyData, approvalData] = await Promise.all([
+  const [summary, system, nodeData, jobData, targetData, ipmiData, policyData, approvalData, partsData] = await Promise.all([
     loadOptional("/api/summary", {}),
     loadOptional("/api/system", {}),
     loadOptional("/api/nodes", { nodes: [] }),
@@ -486,7 +487,8 @@ async function refreshData() {
     loadOps("/api/targets", { targets: [] }),
     loadOps("/api/ipmi", { targets: [], sensors: [], inlet_temperatures: [], power_readings: [], servers: [], boards: {}, summary: {} }),
     loadWhere(!onlyWatches(), "/api/job-policy", { policy: {} }),
-    loadWhere(!onlyWatches(), "/api/approvals", { approvals: [] })
+    loadWhere(!onlyWatches(), "/api/approvals", { approvals: [] }),
+    loadOps("/api/parts?short=true", {})
   ]);
 
   latestSummary = summary.unavailable ? null : summary;
@@ -504,6 +506,7 @@ async function refreshData() {
   latestOthers = nodeData.others || [];
   latestStorage = nodeData.storage || {};
   latestDisks = nodeData.disks || {};
+  latestParts = partsData;
   latestNodeError = nodeData.error || "";
   learnNames(nodeData.labels);
   latestTargets = targetData.targets || [];
@@ -525,7 +528,8 @@ async function refreshData() {
   await Promise.race([history, new Promise((done) => setTimeout(done, 500))]);
   drawn = true;
   await drawInPieces();
-  if (inRacks()) loadRacks();
+  if (inRacks() && !inParts()) loadRacks();
+  if (inParts()) loadParts();
   if (currentView === "settings") loadCare();
   if (inLogs()) loadLogs();
   const pieces = [
@@ -552,7 +556,7 @@ function switchView(view) {
   });
   viewTitle.textContent = viewTitles[view] || "D-aquila";
   window.scrollTo(0, 0);
-  if (view === "hardware") loadRacks();
+  if (view === "hardware") openHardware();
   if (view === "files") openFilesView();
   openDashboard(view);
   if (view === "settings") showCareList();

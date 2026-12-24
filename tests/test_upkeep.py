@@ -164,7 +164,7 @@ class Screen(unittest.TestCase):
 
     def test_what_needs_attention(self):
         view = self.ask()
-        self.assertEqual([row["id"] for row in view["checks"]], [name for name in upkeep.CHECKS if name not in {"storage-up", "disks-fine"}])
+        self.assertEqual([row["id"] for row in view["checks"]], [name for name in upkeep.CHECKS if name not in {"storage-up", "disks-fine", "parts-fine"}])
         self.assertEqual(self.checks(view), {
             "nodes-up": ("warn", ["gpu03"]), "prometheus-targets-up": ("warn", ["gpu03"]), "ipmi-visible": ("warn", ["gpu01"]), "versions-match": ("warn", ["gpu03"]),
             "warranty-valid": ("todo", []), "alerts-ready": ("todo", []), "audit-enabled": ("ok", []),

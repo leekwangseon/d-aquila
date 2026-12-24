@@ -45,7 +45,7 @@ function put(id, html) {
   written.set(box, html);
   box.innerHTML = html;
   box.querySelectorAll("details").forEach((item, index) => { item.open = !!open[index]; });
-  if (focused) element(focused)?.focus();
+  if (focused) element(focused)?.focus({ preventScroll: true });
 }
 
 // --- forms: what stands in them, and what the server has --------------------------------------
@@ -149,10 +149,16 @@ const CHECKS = {
     warn: ({ wrong }) => t`연결이 끊겼거나 제대로 답하지 않습니다: ${manyNames(wrong)}`
   },
   "disks-fine": {
-    name: t("디스크"), go: ["view:hardware", t("랙에서 보기")],
+    name: t("디스크"), go: ["view:hardware:racks", t("랙에서 보기")],
     ok: ({ count }) => t`디스크 ${count}개에 이상이 없습니다.`,
     warn: ({ wrong }) => t`고장 났거나 곧 고장 날 수 있는 디스크가 ${wrong.length}개 있습니다: ${someOf(wrong)}`,
     todo: () => t("연결된 저장소 장비와 서버에 디스크가 없습니다.")
+  },
+  "parts-fine": {
+    name: t("서버 부품"), go: ["view:hardware:parts", t("부품 상태 보기")],
+    ok: ({ count }) => t`서버 부품 ${count}개에 이상이 없습니다.`,
+    warn: ({ wrong }) => t`고장 났거나 살펴볼 부품이 ${wrong.length}개 있습니다: ${someOf(wrong)}`,
+    todo: () => t("상태를 알려 주는 부품이 아직 없습니다.")
   },
   "prometheus-targets-up": {
     name: t("모니터링 프로그램"), go: ["care:links", t("연결 보기")],
@@ -721,6 +727,7 @@ const PROBLEM_NOTES = {
   "disk.full": t("D-aquila가 설치된 서버의 디스크나 함께 쓰는 저장소가 거의 찼을 때"),
   "storage.down": t("작업이 쓰는 저장소(Lustre)의 연결이 끊기거나 서버가 답하지 않을 때"),
   "disk.failed": t("디스크가 고장 났거나 곧 고장 날 것 같을 때"),
+  "part.failed": t("팬, 전원 장치, 메모리 같은 서버 부품이 고장 났거나 이상할 때"),
   "target.down": t("서버나 GPU의 값이 더 들어오지 않을 때"),
   "aquila.off": t("다시 켜지면 언제부터 꺼져 있었는지 알려 줍니다"),
   "approval.request": t("승인할 작업이 들어왔을 때"),
@@ -1171,6 +1178,7 @@ careForm("placeForm", "place", {
 });
 
 element("arrangeRacks").addEventListener("click", async () => {
+  hardTab = "racks";
   openView("hardware");
   await loadRacks();
   startRackEdit();
@@ -1469,7 +1477,8 @@ document.querySelector(".main").addEventListener("click", ({ target }) => {
     if (currentView !== "settings") openView("settings");
     openCare(place);
   }
-  if (part) logTab = part; // Only the logs have a second tab that something leads to.
+  if (part && place === "logs") logTab = part;
+  if (part && place === "hardware") [hardTab, partServer] = [part, null];
   if (kind === "view") openView(place);
 });
 element("careBack").addEventListener("click", () => {

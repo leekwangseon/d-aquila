@@ -460,7 +460,7 @@ class WatchTests(WithMailServer):
 
     def test_what_is_urgent(self):
         self.assertEqual([alerts.is_urgent(key) for key in ("node.down:n1", "disk.failed:n1/inside:3", "disk.failed:n1/inside:3 weak", "disk.full:/home", alerts.DISKS_SILENT.key)], [True, True, False, False, True])
-        self.assertLessEqual(alerts.URGENT - {"part.failed"}, set(alerts.PROBLEMS))
+        self.assertLessEqual(alerts.URGENT, set(alerts.PROBLEMS))
 
     def test_a_long_list_is_cut_where_it_is_read_on_a_phone(self):
         web = self.messenger(urgent_only=[])

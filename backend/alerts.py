@@ -57,6 +57,7 @@ PROBLEMS = {
     "gpu.hot": f"GPU {HOT}°C 이상",
     "disk.full": f"저장 공간 {FULL}% 이상",
     "disk.failed": "디스크 고장과 이상 징후",
+    "part.failed": "서버 부품 고장과 이상 징후",
     "storage.down": "저장소 서버 응답 없음",
     "target.down": "수집 프로그램 중단",
     "aquila.off": "D-aquila 서버가 꺼졌다 켜짐",
@@ -265,6 +266,25 @@ def judge_bays(boxes: Iterable[dict[str, Any]]) -> Findings:
                 found.good.add(f"disk.failed:{place}")
                 if state != "warn":
                     found.good.add(f"disk.failed:{weak}")
+    return found
+
+
+def judge_parts(servers: Iterable[dict[str, Any]]) -> Findings:
+    """The same for every other part of the servers. What was never different, such as a power supply without a cable, is no trouble (see parts.py)."""
+    found = Findings()
+    for server in servers:
+        for kind, several in server["parts"].items():
+            for part in several:
+                place, level = f"{server['name']}:{kind}:{part['name']}", part["level"]
+                weak = f"{place} weak"
+                if level in {"bad", "warn"} and not part.get("quiet"):
+                    what = [part["why"], part.get("said"), part.get("model"), f"일련번호 {part['serial']}" if part.get("serial") else ""]
+                    title = f"{server['label']} 부품 고장: {part['name']}" if level == "bad" else f"{server['label']} 부품 이상 징후: {part['name']}"
+                    found.bad.append(Problem("part.failed", place if level == "bad" else weak, title, " · ".join(filter(None, what))))
+                if level not in {"bad", "unknown"}:
+                    found.good.add(f"part.failed:{place}")
+                    if level != "warn" or part.get("quiet"):
+                        found.good.add(f"part.failed:{weak}")
     return found
 
 

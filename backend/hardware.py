@@ -153,6 +153,13 @@ def own_serial(folder: Path = DMI_FOLDER) -> str:
         return ""
 
 
+def own_bios(folder: Path = DMI_FOLDER) -> str:
+    try:
+        return clean((folder / "bios_version").read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return ""
+
+
 def own_disks(folder: Path = Path("/sys/block")) -> int | None:
     try:
         return count_disks(entry.name for entry in folder.iterdir()) or None

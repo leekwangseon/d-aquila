@@ -508,7 +508,7 @@ const logTime = (seconds) => `<time datetime="${new Date(seconds * 1000).toISOSt
 
 // "3분 전" changes all the time, while what stands around it does not.
 function showLogTimes() {
-  document.querySelectorAll('[data-view-panel="logs"] time').forEach((item) => {
+  document.querySelectorAll(".log-page time, .part-page time").forEach((item) => {
     const seconds = Date.parse(item.dateTime) / 1000;
     const text = `<b>${logAgo(seconds)}</b><small>${logClock(seconds)}</small>`;
     if (written.get(item) !== text) item.innerHTML = text;

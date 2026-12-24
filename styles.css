@@ -4141,7 +4141,7 @@ button.log-head:hover {
 
 .rack-stage {
   position: relative;
-  height: calc(100vh - 208px);
+  height: calc(100vh - 264px);
   min-height: 480px;
   overflow: hidden;
   border-radius: 4px;
@@ -4801,6 +4801,536 @@ button.log-head:hover {
   margin-top: 8px;
   color: var(--muted);
   font-size: 12px;
+}
+
+/* --- parts of the servers, beside the racks --- */
+
+.part-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  overflow-wrap: break-word;
+  word-break: keep-all;
+}
+
+/* Read aloud, and not to be seen. */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The round sign: a check, a triangle, a cross, or a line where nothing is known. */
+.part-mark {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.part-mark circle,
+.part-mark .shape {
+  stroke: none;
+  fill: var(--quiet);
+}
+
+.part-mark.bad circle { fill: var(--bad-fill); }
+.part-mark.ok circle { fill: var(--good-fill); }
+.part-mark.note circle { fill: var(--info-fill); }
+.part-mark.warn { stroke: #3a2900; }
+.part-mark.warn .shape { fill: var(--warn-fill); stroke: var(--warn-fill); stroke-width: 2; }
+.part-mark:is(.unknown, .empty) { stroke: var(--line-strong); }
+
+.panel.part-top {
+  padding: 0;
+}
+
+.part-verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 18px;
+  padding: 18px 22px;
+  border-left: 5px solid var(--sign);
+}
+
+.part-verdict > .part-mark {
+  width: 52px;
+  height: 52px;
+  stroke-width: 2.2;
+}
+
+.part-verdict > div:nth-child(2) {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.part-verdict h2 {
+  font-size: 24px;
+  font-weight: 400;
+}
+
+.part-verdict p {
+  color: var(--soft);
+  font-size: 15px;
+}
+
+.part-verdict small {
+  color: var(--warn);
+}
+
+.part-ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+a.ghost-action {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.part-top .care-row {
+  margin: 0 18px 14px;
+}
+
+.part-page > .care-rows {
+  margin: 0;
+}
+
+.part-page > .care-rows:empty,
+.part-troubles:empty {
+  display: none;
+}
+
+.part-troubles {
+  padding: 0 18px 10px;
+}
+
+.part-trouble {
+  display: grid;
+  grid-template-columns: auto minmax(70px, max-content) minmax(120px, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 14px;
+  width: 100%;
+  min-height: 42px;
+  padding: 7px 8px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: none;
+  text-align: left;
+}
+
+.part-trouble:hover {
+  background: rgba(var(--glow), 0.07);
+}
+
+.part-trouble b {
+  font-weight: 600;
+}
+
+.part-trouble small {
+  overflow: hidden;
+  color: var(--soft);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel.part-panel {
+  padding-top: 0;
+}
+
+#partTablePanel {
+  padding: 0;
+}
+
+.log-chip .part-mark {
+  width: 15px;
+  height: 15px;
+}
+
+/* All servers: a row for each, and a column for every kind of part. */
+.part-table th,
+.part-table td {
+  padding: 7px 8px;
+}
+
+.part-table .part-kind {
+  text-align: center;
+  vertical-align: bottom;
+  white-space: normal;
+}
+
+.part-table .part-kind .icon {
+  display: block;
+  margin: 0 auto 3px;
+  color: var(--accent);
+}
+
+.part-table tbody tr {
+  cursor: pointer;
+}
+
+.part-table tbody tr.bad { box-shadow: 3px 0 0 var(--bad-fill) inset; }
+.part-table tbody tr.warn { box-shadow: 3px 0 0 var(--warn-fill) inset; }
+
+.part-who button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 4px;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.part-who button:hover strong,
+.part-link:hover {
+  text-decoration: underline;
+}
+
+.part-who strong {
+  display: block;
+  color: var(--accent);
+}
+
+.part-who small {
+  display: block;
+  color: var(--muted);
+}
+
+.part-cell {
+  position: relative;
+  min-width: 58px;
+  text-align: center;
+}
+
+.part-cell > .icon {
+  display: none;
+}
+
+.part-cell .part-mark {
+  vertical-align: -4px;
+}
+
+.part-cell > span {
+  display: inline-block;
+  min-width: 18px;
+  margin-left: 6px;
+  color: var(--soft);
+  text-align: left;
+}
+
+.part-cell.bad > span { color: var(--bad); font-weight: 700; }
+.part-cell.warn > span { color: var(--warn); font-weight: 700; }
+.part-cell.bad { background: rgba(var(--bad-rgb), 0.07); }
+.part-cell.warn { background: rgba(var(--warn-rgb), 0.1); }
+
+.part-number {
+  text-align: right;
+}
+
+/* One server. */
+.part-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.part-title h2 {
+  font-size: 22px;
+}
+
+.part-title span {
+  color: var(--muted);
+}
+
+.panel.part-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 14px 24px;
+  margin: 0;
+  padding: 16px 22px;
+}
+
+.part-facts dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.part-facts dd {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.part-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  gap: 10px;
+}
+
+.part-tile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 62px;
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+  background: var(--panel);
+  text-align: left;
+}
+
+.part-tile > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.part-tile > .icon {
+  width: 24px;
+  height: 24px;
+  color: var(--accent);
+}
+
+.part-tile strong,
+.part-tile small {
+  display: block;
+}
+
+.part-tile small {
+  color: var(--muted);
+}
+
+.part-tile > .part-mark {
+  width: 22px;
+  height: 22px;
+}
+
+.part-tile.bad { border-color: var(--bad-fill); }
+.part-tile.warn { border-color: var(--warn-fill); }
+.part-tile.bad small { color: var(--bad); }
+.part-tile.warn small { color: var(--warn); }
+
+.part-tile.all {
+  color: var(--accent);
+  text-align: center;
+}
+
+.part-tile:hover {
+  background: var(--chosen);
+}
+
+.part-tile[aria-pressed="true"] {
+  background: var(--chosen);
+  box-shadow: 0 0 0 2px var(--accent) inset;
+}
+
+.part-list h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 16px 0 12px;
+  font-size: 16px;
+}
+
+.part-list h3 .icon {
+  color: var(--accent);
+}
+
+.part-list h3 small {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.part-list + .part-list {
+  margin-top: 14px;
+}
+
+.part-list tr.bad { background: rgba(var(--bad-rgb), 0.06); }
+.part-list tr.warn { background: rgba(var(--warn-rgb), 0.09); }
+
+.part-what > div {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 420px;
+}
+
+.part-what .part-mark {
+  margin-top: 1px;
+}
+
+.part-what strong,
+.part-what b,
+.part-what q {
+  display: block;
+  white-space: normal;
+}
+
+.part-what b {
+  color: var(--soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+tr.bad .part-what b { color: var(--bad); }
+tr.warn .part-what b { color: var(--warn); }
+
+.part-what q {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.part-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.part-value strong {
+  min-width: 74px;
+  font-weight: 600;
+}
+
+/* Where a value stands between its limits. */
+.part-scale {
+  position: relative;
+  flex: none;
+  width: 130px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(var(--good-rgb), 0.35);
+}
+
+.part-scale i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.part-scale .warn { background: rgba(var(--warn-rgb), 0.7); }
+.part-scale .bad { background: rgba(var(--bad-rgb), 0.65); }
+
+.part-scale b {
+  position: absolute;
+  top: -4px;
+  width: 4px;
+  height: 14px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: var(--ink);
+}
+
+.part-quiet {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.part-list .part-quiet:nth-child(2) {
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+
+/* The hardware logs. */
+.part-page .log-bar .log-about {
+  flex: 1 1 360px;
+}
+
+.log-list.waiting {
+  opacity: 0.5;
+  transition: opacity 0.2s 0.15s;
+}
+
+.part-page .log-item:not(.open) .log-what strong {
+  white-space: nowrap;
+}
+
+.part-no-time {
+  color: var(--muted);
+  font-size: 13px;
+  text-align: right;
+}
+
+.part-todo {
+  padding: 12px 16px;
+  border-radius: var(--round);
+  background: var(--chosen);
+}
+
+.part-todo h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+  color: var(--accent);
+  font-size: 13px;
+}
+
+/* Versions and serial numbers. */
+.part-page code {
+  font-family: var(--mono);
+  font-size: 13.5px;
+}
+
+.log-search.wide {
+  flex-basis: 420px;
+}
+
+.part-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.part-versions td {
+  vertical-align: top;
+  white-space: normal;
+}
+
+.part-versions td:first-child {
+  width: 300px;
+  color: var(--soft);
+}
+
+.part-versions small {
+  color: var(--muted);
+}
+
+.part-differs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: var(--round);
+  background: rgba(var(--warn-rgb), 0.12);
+}
+
+.part-model details {
+  margin-top: 10px;
+}
+
+.part-model summary {
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
 }
 
 /* --- login --- */
@@ -6006,6 +6536,194 @@ button.file-name:hover strong {
   .files-tools .files-hidden {
     margin-left: 0;
   }
+  /* A row of the table becomes a card, with a picture for each kind of part instead of the heads of the columns. */
+  .part-table,
+  .part-table tbody {
+    display: block;
+  }
+
+  .part-table thead {
+    display: none;
+  }
+
+  .part-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 14px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .part-table td {
+    padding: 0;
+    border: 0;
+  }
+
+  .part-table .part-who {
+    flex: 1 0 100%;
+  }
+
+  .part-table .part-cell {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--round);
+  }
+
+  .part-cell > .icon {
+    display: block;
+    width: 16px;
+    height: 16px;
+    color: var(--muted);
+  }
+
+  .part-cell > span {
+    min-width: 0;
+    margin: 0;
+  }
+
+  .part-table .part-number {
+    padding: 5px 4px;
+  }
+
+  .part-number::before {
+    content: attr(data-name) " ";
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .part-table .table-empty {
+    flex: 1;
+    padding: 20px;
+  }
+
+  /* What nobody knows takes no room here. */
+  .part-table .part-cell.unknown {
+    display: none;
+  }
+
+  [data-view-panel="hardware"] .tab-row {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  [data-view-panel="hardware"] .tab-row button {
+    flex: none;
+    padding: 0 11px;
+  }
+
+  .part-page .log-item:not(.open) .log-what strong,
+  #partFirmware td {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .part-verdict {
+    padding: 14px 16px;
+  }
+
+  .part-verdict > .part-mark {
+    width: 38px;
+    height: 38px;
+  }
+
+  .part-verdict > div:nth-child(2) {
+    flex-basis: 200px;
+  }
+
+  .part-verdict h2 {
+    font-size: 20px;
+  }
+
+  .part-trouble {
+    grid-template-columns: auto auto minmax(0, 1fr);
+  }
+
+  .part-trouble small {
+    grid-column: 2 / -1;
+    white-space: normal;
+  }
+
+  .part-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .part-tile {
+    gap: 9px;
+    padding: 8px 10px;
+  }
+
+  .part-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 14px 16px;
+  }
+
+  /* Every part is a card with the names of its values beside them. */
+  .part-list table,
+  .part-list tbody,
+  .part-list tr {
+    display: block;
+  }
+
+  .part-list thead {
+    display: none;
+  }
+
+  .part-list tr {
+    padding: 10px 4px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .part-list td {
+    display: flex;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 3px 0;
+    border: 0;
+    text-align: right;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .part-list td:empty {
+    display: none;
+  }
+
+  .part-list .part-what {
+    text-align: left;
+  }
+
+  .part-list td[data-name]::before {
+    content: attr(data-name);
+    flex: none;
+    color: var(--muted);
+  }
+
+  .part-value {
+    gap: 8px;
+  }
+
+  .part-value strong {
+    min-width: 0;
+  }
+
+  .part-scale {
+    width: 90px;
+  }
+
+  .part-versions td {
+    display: block;
+    padding: 6px 0;
+  }
+
+  .part-versions td:first-child {
+    width: auto;
+    border: 0;
+  }
+
 }
 
 /* The button on the overview, or a system that asks for less movement (see charts.js). */

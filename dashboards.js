@@ -699,7 +699,8 @@ function storageTroubles() {
         ...(item.files_percent >= 80 ? [[item.files_percent, t`${folderOf(item)} 파일 수 ${Math.round(item.files_percent)}%`, t("만들 수 있는 파일 수가 얼마 남지 않았습니다.")]] : [])
       ];
     }).map(([value, title, detail]) => ({ level: value >= 90 ? "bad" : "warn", title, detail })),
-    ...diskTroubles()
+    ...diskTroubles(),
+    ...partTroubles()
   ];
 }
 
@@ -752,10 +753,12 @@ function drawHealth(now) {
   const { filesystems = [], servers = [] } = latestStorage;
   const away = servers.filter((server) => server.state === "away").length;
   const broken = (latestDisks.troubles || []).filter((trouble) => trouble.state === "failed").reduce((sum, { slots }) => sum + slots.length, 0);
+  const partsThat = (level) => (latestParts.troubles || []).flatMap(({ parts }) => parts).filter((part) => part.level === level).length;
   const signals = [
     ["D-aquila", connected], ...(onWindows() ? [] : [["Slurm", slurm]]), ...(can("ops.view") ? [["Prometheus", latestTargets.length > 0]] : []),
     ...(filesystems.length ? [[t("저장소 (Lustre)"), !cutOff().length && !away, away && !cutOff().length ? t`서버 ${away}대 응답 없음` : "", "bad"]] : []),
-    ...(latestDisks.count ? [[t`디스크 ${latestDisks.count}개`, !broken, t`${broken}개 고장`, "bad", latestDisks.troubles.length ? t("고장 없음") : t("정상")]] : [])
+    ...(latestDisks.count ? [[t`디스크 ${latestDisks.count}개`, !broken, t`${broken}개 고장`, "bad", latestDisks.troubles.length ? t("고장 없음") : t("정상")]] : []),
+    ...(latestParts.count ? [[t`서버 부품 ${latestParts.count}개`, !partsThat("bad"), t`${partsThat("bad")}개 고장`, "bad", partsThat("warn") ? t("고장 없음") : t("정상")]] : [])
   ];
   document.querySelector("#healthSignals").innerHTML = signals.map(([name, on, instead, tone = "", fine = t("연결됨")]) => `<div class="${on ? "on" : tone}"><i></i><span>${name}</span><strong>${on ? fine : instead || t("연결 안 됨")}</strong></div>`).join("");
 }

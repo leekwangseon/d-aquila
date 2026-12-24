@@ -35,7 +35,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, alerts, disk_words, disks, file_transfer, happened, hardware, host_mounts, jupyter, language, live, login_guard, lustre, messages, metrics_history, network, power, request_origin, slurm_jobs, upkeep, watched
+from backend import accounts, alerts, disk_words, disks, file_transfer, happened, hardware, host_mounts, jupyter, language, live, login_guard, lustre, messages, metrics_history, network, parts, power, request_origin, slurm_jobs, upkeep, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 
@@ -82,6 +82,8 @@ OPS_PATHS = {
     "/api/ipmi",
     "/api/live/nodes",
     "/api/logs",
+    "/api/parts",
+    "/api/parts-log",
     "/api/prometheus/config",
     "/api/targets",
 }
@@ -98,6 +100,8 @@ async def lifespan(_app: FastAPI):
     WATCHER.start()
     threading.Thread(target=send_events, name="event-messages", daemon=True).start()
     yield
+    if not IS_WINDOWS:
+        TURNS.leave(disks.web(3), 4)
 
 
 app = FastAPI(title="D-aquila API", version="0.1.0", lifespan=lifespan)
@@ -2483,6 +2487,10 @@ def look_at_bays() -> alerts.Findings:
     return alerts.judge_bays({**box, "name": name_of_box(box, labels)} for box in disks_view() or [])
 
 
+def look_at_parts() -> alerts.Findings:
+    return alerts.judge_parts(parts_view() or [])
+
+
 def all_jobs() -> list[dict[str, Any]]:
     # Not asked for by user: one account that was deleted would make squeue refuse the whole question.
     return slurm_jobs.queue(None, ["-t", "all"])
@@ -2508,7 +2516,7 @@ def message_writer() -> alerts.Writer:
 
 WATCHER = alerts.Watcher(
     GENERATED_DIR,
-    [alerts.Look(look_at_cluster), alerts.Look(look_at_disks, alerts.DISKS_SILENT), alerts.Look(look_at_bays)],
+    [alerts.Look(look_at_cluster), alerts.Look(look_at_disks, alerts.DISKS_SILENT), alerts.Look(look_at_bays), alerts.Look(look_at_parts)],
     lambda: RUNTIME_CONFIG.get("alert_channels") or {},
     message_writer,
 )
@@ -3666,6 +3674,7 @@ def asker(sources: disks.Sources, path: str, understand: Callable[..., tuple[lis
         written, about = boards_in(path, understand)
         boards = {board.server: board for board in [*written, *typed()]}
         sources.look(boards.values())
+        sources.turns.leave(sources.ask, 5, boards.values())  # Whoever was taken out of the file, or has another password now.
         return {**about, "count": len(boards)}
 
     return InTime(ask, {**NO_BOARDS, "file": path}, good_for=20)
@@ -3680,7 +3689,8 @@ def board_of(row: dict[str, str]) -> power.Board:
 
 
 ARRAYS = disks.Arrays(disks.web(15), SERVER_ZONE)
-BOARD_DISKS = disks.Boards(disks.web(20), SERVER_ZONE)
+TURNS = disks.Turns()  # The disks and the other parts are asked from the same boards.
+BOARD_DISKS = disks.Boards(disks.web(20), SERVER_ZONE, TURNS)
 ASKED_ARRAYS = asker(ARRAYS, disks.STORAGE_FILE, disks.arrays_in, lambda: [board_of(row) for row in typed_arrays()])
 ASKED_BOARDS = asker(BOARD_DISKS, power.BMC_FILE, power.boards)
 
@@ -3792,6 +3802,141 @@ def disks_in_short() -> dict[str, Any]:
             if bays:
                 troubles.append({"name": name_of_box(box, labels), "state": state, "slots": [bay["slot"] for bay in bays], "why": bays[0]["why"] if len(bays) == 1 else ""})
     return {"count": count, "troubles": sorted(troubles, key=lambda trouble: trouble["state"] != "failed")}
+
+
+# --- the other parts of the servers. See parts.py ---------------------------------------------
+
+parts.BOOK.keep_in(GENERATED_DIR)
+BOARD_PARTS = parts.Servers(disks.web(20), SERVER_ZONE, TURNS, parts.BOOK)
+ASKED_PARTS = asker(BOARD_PARTS, power.BMC_FILE, power.boards)
+DISK_LEVELS = {"failed": "bad", "warn": "warn", "rebuild": "note", "unknown": "unknown", "empty": "empty"}
+
+
+def sensor_reports(names: dict[str, str]) -> dict[str, parts.Report]:
+    """What ipmi_exporter knows of each server. It speaks under a name of its own, such as "gpu01-bmc"."""
+    series = [{"metric": {**row["metric"], "server": server_of(row["metric"], names)}, "value": row["value"]} for row in prom_series_value(parts.SENSOR_QUERY)]
+    now = time.time()
+    found = parts.of_sensors(series, now)
+    for server, report in found.items():
+        report["parts"] = parts.BOOK.calm(server, report["parts"], now)
+    return found
+
+
+def disk_cells(labels: dict[str, str]) -> dict[str, dict[str, Any]]:
+    """The disks of each server as one more kind of part. Those of a storage array belong to no server."""
+    found: dict[str, list[dict[str, Any]]] = {}
+    for box in disks_view() or []:
+        if box["host"]:
+            found.setdefault(disks.short(box["host"]), []).extend(
+                {"name": f"{bay['slot']}" if box["inside"] else f"{name_of_box(box, labels)} {bay['slot']}", "level": DISK_LEVELS.get(bay["state"], "ok")} for bay in box["slots"]
+            )
+    return {server: parts.counted(several) for server, several in found.items() if any(one["level"] != "empty" for one in several)}
+
+
+def numbered_disks(labels: dict[str, str]) -> dict[str, list[dict[str, str]]]:
+    """The serial numbers of the disks in and at each server. No other part is sent back to the maker so often."""
+    found: dict[str, list[dict[str, str]]] = {}
+    for box in disks_view() or []:
+        if box["host"]:
+            found.setdefault(disks.short(box["host"]), []).extend(
+                {"kind": "disk", "name": f"{bay['slot']}" if box["inside"] else f"{name_of_box(box, labels)} {bay['slot']}", "model": bay["model"], "maker": "", "serial": bay["serial"], "firmware": ""} for bay in box["slots"] if bay["serial"]
+            )
+    return found
+
+
+def read_parts() -> list[dict[str, Any]]:
+    """Everything that anybody knows about the parts of the servers. The boards are asked in threads of their own."""
+    ASKED_PARTS.take(0)
+    book, names, labels = parts.BOOK, hardware_names() or {}, rack_layout()[3]
+    book.take(BOARD_PARTS.reports(), BOARD_PARTS.servers())
+    sensors, asked, disk, now = sensor_reports(names), BOARD_PARTS.asked(), disk_cells(labels), time.time()
+    own, own_bios = socket.gethostname().split(".")[0], hardware.own_bios()
+    rows = {}
+    for server in hardware_servers():
+        if server["kind"] == hardware.BOX:
+            continue
+        versions, uptime = server["versions"], server.get("uptime_seconds")
+        rows[server["name"]] = {
+            **{key: server[key] for key in ("name", "vendor", "model", "virtual", "serial")}, "bmc": versions.get("bmc"), "bios": versions.get("bios") or (own_bios if server["name"].split(".")[0] == own else ""),
+            "power": {True: "on", False: "off"}.get(server.get("on"), ""), "started": now - uptime if uptime is not None else None, "watts": server["watts"] if server.get("watts_from") == "server" else None,
+        }
+    known = {disks.short(name) for name in rows}
+    rows.update({name: {"name": name} for name in asked if name not in known})  # Somebody wrote it into the file, so it is one of ours.
+    entries: dict[str, list[dict[str, Any]]] = {}
+    for entry in book.entries(now - 90 * parts.DAY):
+        entries.setdefault(entry["server"], []).append(entry)
+    found = []
+    for name in sorted(rows, key=hardware.natural):
+        key = disks.short(name)
+        found.append(parts.one_server({**rows[name], "label": labels.get(name)}, book.reports.get(key), sensors.get(key), asked.get(key), entries.get(key, []), disk.get(key), now, SERVER_ZONE))
+    book.servers = found
+    book.save(lambda path, text: write_whole(path, text, private=True))
+    return found
+
+
+PARTS = InTime(read_parts, None, good_for=20)
+
+
+def parts_view() -> list[dict[str, Any]] | None:
+    """All servers with their parts. None: nobody looked yet since D-aquila was started."""
+    return [] if IS_WINDOWS else PARTS.take(0 if PARTS.last else 3)
+
+
+def part_boards() -> dict[str, Any]:
+    """For the screen: whether there are accounts for the board management, and what is wrong with some."""
+    return NO_BOARDS if IS_WINDOWS else {**ASKED_PARTS.take(0), **BOARD_PARTS.trouble()}
+
+
+def parts_in_short() -> dict[str, Any]:
+    """For the overview, which asks every 15 seconds: how many parts there are, and the servers where somebody has to look at some. It has the disks from elsewhere."""
+    servers = [] if IS_WINDOWS else PARTS.take(0) or []
+    count = sum(cell["count"] for server in servers for kind, cell in server["kinds"].items() if kind != "disk")
+    found = [{"name": server["name"], "label": server["label"], "parts": [one for one in server["troubles"] if not one["quiet"]]} for server in servers]
+    return {"count": count, "troubles": [server for server in found if server["parts"]]}
+
+
+@app.get("/api/parts")
+def get_parts(inventory: bool = False, short: bool = False, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    require_permission(session_user(username), "ops.view")
+    if short:
+        return parts_in_short()
+    servers = parts_view()
+    shown = [parts.in_short(server) for server in servers or []]
+    if inventory:
+        drives = numbered_disks(rack_layout()[3])
+        for row, server in zip(shown, servers or []):
+            store = parts.in_store(server)
+            row.update(store, numbered=store["numbered"] + drives.get(disks.short(server["name"]), []))
+    return {"ready": servers is not None, "boards": part_boards(), "kinds": [*parts.KINDS, "disk"], "servers": shown}
+
+
+@app.get("/api/parts/{server}")
+def get_parts_of(server: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "ops.view")
+    found = next((one for one in parts_view() or [] if one["name"] == server), None)
+    if not found:
+        raise HTTPException(status_code=404, detail="이 이름의 서버를 찾지 못했습니다.")
+    key = disks.short(server)
+    # Only whoever may change things here gets the way to the page where a server can be switched off.
+    address = BOARD_PARTS.address(key) if has_permission(user, "admin.manage") else ""
+    return {**found, "log": parts.BOOK.entries(server=key)[:20], "log_since": parts.BOOK.since().get(key), "bmc_url": address}
+
+
+MOST_SHOWN = 2000
+
+
+@app.get("/api/parts-log")
+def get_parts_log(days: float = 30, server: str = "", username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    require_permission(session_user(username), "ops.view")
+    labels = {disks.short(one["name"]): one["label"] for one in parts_view() or []}
+    span = min(max(days, 0.0), parts.LONGEST_LOG / parts.DAY) * parts.DAY if days == days else 0.0
+    entries = parts.BOOK.entries(time.time() - span, server=disks.short(server) if server else "")
+    since = parts.BOOK.since()
+    return {
+        "entries": [{**entry, "label": labels.get(entry["server"]) or entry["server"]} for entry in entries[:MOST_SHOWN]], "more": max(len(entries) - MOST_SHOWN, 0),
+        "servers": [{"name": name, "label": labels.get(name) or name, "since": since[name]} for name in sorted(since, key=hardware.natural)],
+    }
 
 
 def server_watts(names: dict[str, str] | None) -> dict[str, float]:
@@ -4430,6 +4575,9 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
         if boxes:
             count, given = sum(1 for box in boxes for bay in box["slots"] if bay["state"] != "empty"), rack_layout()[3]
             found.append(check("disks-fine", count, [f"{name_of_box(box, given)} #{bay['slot']}" for state in ("failed", "warn") for box in boxes for bay in box["slots"] if bay["state"] == state]))
+        looked_at = [(server["label"], one) for server in parts_view() or [] for several in server["parts"].values() for one in several if one["level"] not in {"empty", "unknown"} and not one.get("quiet")]
+        if looked_at:
+            found.append(check("parts-fine", sum(not one.get("spare") for _, one in looked_at), [f"{label} {one['name']}" for level in parts.TROUBLES for label, one in looked_at if one["level"] == level]))
         if storage:
             cut_off = [item["folder"] or item["name"] for item in storage_view()["filesystems"] if item["connected"] is False and not item.get("waiting")]
             found.append(check("storage-up", len(storage), cut_off + [server["label"] for server in storage if STORAGE_CONDITIONS.get(server["storage"]["state"]) in {"warn", "down"}]))
@@ -4481,7 +4629,7 @@ def set_warranties(request: WarrantyRequest, username: str = Cookie(default=None
     return save_upkeep(user, "admin.warranty", {"dates": sum(1 for row in inventory if row["expires"])}, warranty_inventory=inventory)
 
 
-PAGE_FILES = {"index.html", "app.js", "bays.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "logs.js", "names.js", "racks.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
+PAGE_FILES = {"index.html", "app.js", "bays.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "logs.js", "names.js", "parts.js", "racks.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -4518,7 +4666,7 @@ WATCHING = {
     "GET": {
         "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/accounts", "/api/accounts/check", "/api/admin",
         "/api/alert-channels", "/api/audit", "/api/discovery", "/api/hardware", "/api/history", "/api/history/nodes", "/api/ipmi",
-        "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs", "/api/nodes", "/api/partitions", "/api/summary", "/api/system", "/api/targets",
+        "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs", "/api/nodes", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/summary", "/api/system", "/api/targets",
     },
     # These change D-aquila's own settings, and nothing else.
     "POST": {

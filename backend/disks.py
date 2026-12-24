@@ -25,8 +25,10 @@ import http.client
 import json
 import logging
 import math
+import os
 import re
 import ssl
+import sys
 import threading
 import time
 import traceback
@@ -384,21 +386,67 @@ class Talk:
         self.until = until
         self.signed_in = False
 
-    def say(self, path: str, headers: dict[str, str], *body: str) -> tuple[int, Mapping[str, str], str]:
+    def say(self, path: str, headers: dict[str, str], *body: str | None) -> tuple[int, Mapping[str, str], str]:
         if time.monotonic() > self.until:
             raise TimeoutError("this takes too long")
         return self.ask(self.place + path, headers, *body)
 
 
+class Turns:
+    """Several sources ask the same boards. They do it one after the other, and nobody tries a password again that was wrong for another one."""
+
+    def __init__(self) -> None:
+        self._locks: dict[str, threading.Lock] = {}
+        self._shut: dict[power.Board, float] = {}
+        self._keys: dict[power.Board, tuple[str, str]] = {}
+
+    def at(self, board: power.Board) -> threading.Lock:
+        return self._locks.setdefault(board.address, threading.Lock())
+
+    def shut(self, board: power.Board, until: float) -> None:
+        self._shut[board] = until
+
+    def opens(self, board: power.Board) -> float:
+        return self._shut.get(board, -math.inf)
+
+    def key(self, board: power.Board) -> tuple[str, str]:
+        """The session that is open at this board, and where it lives. A board has room for a few of them, so all sources share one."""
+        return self._keys.get(board, ("", ""))
+
+    def keep(self, board: power.Board, key: tuple[str, str]) -> None:
+        if key[0]:
+            self._keys[board] = key
+        else:
+            self._keys.pop(board, None)
+
+    def leave(self, ask: Ask, wait: float, stay: Iterable[power.Board] = ()) -> None:
+        """Close the sessions, except those at the boards that stay. One that is left behind takes the place of a person for half an hour."""
+        def close(board: power.Board, key: tuple[str, str]) -> None:
+            with contextlib.suppress(Exception):  # It ends by itself as well.
+                Talk(ask, board.address, math.inf).say(key[1], {"Accept": "application/json", "X-Auth-Token": key[0]}, None, "DELETE")
+            getattr(ask, "close", lambda: None)()
+
+        there = set(stay)
+        closing = [threading.Thread(target=close, args=(board, self._keys.pop(board)), daemon=True) for board in list(self._keys) if board not in there]
+        for thread in closing:
+            thread.start()
+        until = time.monotonic() + wait
+        for thread in closing:
+            thread.join(max(0.0, until - time.monotonic()))
+
+
 class Sources:
     """Who is due, what everybody said last, and who says nothing."""
+
+    ABOUT = "disks"
 
     PAUSES: dict[str, float] = {}  # Seconds until somebody is asked again.
     GOOD_FOR = 0.0  # So long the last answer counts when no new one comes.
     LONGEST = 0.0  # So long one look at one board may take.
 
-    def __init__(self, ask: Ask, zone: tzinfo | None = None) -> None:
+    def __init__(self, ask: Ask, zone: tzinfo | None = None, turns: Turns | None = None) -> None:
         self.ask = ask
+        self.turns = turns or Turns()
         self.zone = zone  # For the times that people read. None is the zone of this program, which in a container is seldom theirs.
         self._known: dict[str, Known] = {}
 
@@ -407,6 +455,18 @@ class Sources:
         raise NotImplementedError
 
     def _look(self, known: Known) -> None:
+        with self.turns.at(known.board):
+            opens = self.turns.opens(known.board)
+            if time.monotonic() < opens:
+                known.state, known.due = "refused", opens
+                return
+            known.notes["token"], known.notes["session"] = self.turns.key(known.board)
+            self._look_now(known)
+            self.turns.keep(known.board, (known.notes.get("token", ""), known.notes.get("session", "")))
+            if known.state == "refused" and not known.notes.get("let in"):
+                self.turns.shut(known.board, known.due)
+
+    def _look_now(self, known: Known) -> None:
         began, strange = time.monotonic(), ""
         try:
             known.answer = began, self._read(known, began + self.LONGEST)
@@ -418,17 +478,23 @@ class Sources:
         except OSError:
             state = "silent"
         except Exception as exc:  # noqa: BLE001 - one strange answer must not stop the others. The text of the exception may hold a secret, so it is not told.
-            line = next((frame.lineno for frame in reversed(traceback.extract_tb(exc.__traceback__)) if frame.filename == __file__), "?")
-            state, strange = "silent", f"{type(exc).__name__} in line {line} of disks.py"
+            own = {__file__, getattr(sys.modules.get(type(self).__module__), "__file__", __file__)}
+            place = next((f"line {frame.lineno} of {os.path.basename(frame.filename)}" for frame in reversed(traceback.extract_tb(exc.__traceback__)) if frame.filename in own), "?")
+            state, strange = "silent", f"{type(exc).__name__} in {place}"
         getattr(self.ask, "close", lambda: None)()
         if strange and strange != known.strange:
-            log.error("Could not understand what %s says about its disks (%s)", known.board.server, strange)
+            log.error("Could not understand what %s says about its %s (%s)", known.board.server, self.ABOUT, strange)
         known.strange = strange
         if state != "ok":
-            known.slow.clear()
+            self._start_over(known)
         known.state = state
         # Whoever calls every minute is not exact to the second. After a wrong password every second counts: many lock an account after a few of them.
         known.due = began + self.PAUSES[state] - 0.5 if state in {"ok", "silent"} else time.monotonic() + self.PAUSES[state]
+
+    @staticmethod
+    def _start_over(known: Known) -> None:
+        """Whoever was away may be another one now."""
+        known.slow.clear()
 
     def look(self, boards: Iterable[power.Board]) -> None:
         """Ask all that are due. This is called again and again; how often somebody is really asked depends on what he said last."""
@@ -437,7 +503,7 @@ class Sources:
             before = self._known.get(board.server)
             known[board.server] = before if before and before.board == board else Known(board)  # One with another password begins anew.
         self._known = known
-        with ThreadPoolExecutor(max_workers=16) as pool:
+        with ThreadPoolExecutor(max_workers=32) as pool:
             list(pool.map(self._look, [one for one in known.values() if now >= one.due]))
 
     def _fresh(self, known: Known) -> bool:
@@ -754,6 +820,7 @@ def only_link(value: dict[str, Any]) -> bool:
 
 
 LISTS = ("Members", "Drives")
+MOST_PAGES = 50  # No list is longer, except one of a BMC that went astray.
 
 
 def is_complete(answer: dict[str, Any]) -> bool:
@@ -894,7 +961,7 @@ ROOT, SYSTEMS = "/redfish/v1/", "/redfish/v1/Systems"
 
 
 class Redfish(Talk):
-    """The questions to one BMC. They only read."""
+    """The questions to one BMC. They only read. A session that was opened for them is the only thing that is ever made there, and Turns closes it."""
 
     def __init__(self, ask: Ask, known: Known, until: float) -> None:
         super().__init__(ask, known.board.address, until)
@@ -935,6 +1002,8 @@ class Redfish(Talk):
             raise OSError(f"HTTP {status}")
         if status in {401, 403}:
             return {}  # It wants an account even for this. The next question brings one.
+        if status == 200 and not answer and text.lstrip().startswith("{"):
+            raise OSError("half an answer")
         if status != 200 or not answer.keys() & {"RedfishVersion", "Systems"}:
             raise Without
         return answer
@@ -947,6 +1016,7 @@ class Redfish(Talk):
             if status in {429, 503}:
                 raise OSError(f"HTTP {status}")
             if status not in {401, 403}:
+                self.known.notes["let in"] = True  # So the account is a good one. If something is refused later, it is only that.
                 return status, answer_in(text)
             if LICENSE.search(text):
                 raise Without
@@ -960,6 +1030,7 @@ class Redfish(Talk):
         if status == 403:
             raise Refused  # It knows the account, but does not let it see this.
         offers = next((value for name, value in headers.items() if name.lower() == "www-authenticate"), "")
+        self.known.notes.pop("let in", None)
         had_one, place = self.known.notes.pop("token", None), link(part(self.slowly(ROOT, self.root), "Links", "Sessions"))
         if self.signed_in or not place or (not had_one and "basic" in offers.lower()):
             raise Refused
@@ -969,7 +1040,9 @@ class Redfish(Talk):
         token = next((value for name, value in headers.items() if name.lower() == "x-auth-token"), "")
         if status not in {200, 201} or not token:
             raise Refused
-        self.known.notes["token"] = token
+        # Some tell a whole address, and only the place in it counts.
+        place = urlsplit(next((value for name, value in headers.items() if name.lower() == "location"), "")).path
+        self.known.notes.update(token=token, session=place if link({"@odata.id": place}) else "")
 
     def page(self, place: str) -> dict[str, Any]:
         status, answer = self.get(place)
@@ -982,7 +1055,9 @@ class Redfish(Talk):
     def needed(self, place: str) -> dict[str, Any]:
         """What stands at a place. A long list may come in several pages."""
         answer = page = self.page(place)
-        while not is_complete(answer) and (following := link({"@odata.id": page.get("Members@odata.nextLink")})):
+        asked = {place}  # Some lead back to a page that was there already, or count without end.
+        while not is_complete(answer) and (following := link({"@odata.id": page.get("Members@odata.nextLink")})) and following not in asked and len(asked) < MOST_PAGES:
+            asked.add(following)
             page = self.page(following)
             answer["Members"] = rows(answer.get("Members")) + rows(page.get("Members"))
         # One that is too short may only be a bad moment. When the BMC says the same again, this is how it counts.
@@ -1436,12 +1511,12 @@ class Web:
             with contextlib.suppress(OSError):  # The other side may have been faster.
                 line[1].close()
 
-    def __call__(self, url: str, headers: Mapping[str, str], body: str | None = None) -> tuple[int, dict[str, str], str]:
+    def __call__(self, url: str, headers: Mapping[str, str], body: str | None = None, way: str = "") -> tuple[int, dict[str, str], str]:
         """The question holds secrets, and some exceptions repeat it. So those that are not about the network leave only their name behind."""
         try:
             for _ in range(4):
-                status, answered, text = self._ask(url, dict(headers), body)
-                target = urljoin(url, answered.get("location", url)) if status in {301, 302, 303, 307, 308} and body is None else url
+                status, answered, text = self._ask(url, dict(headers), body, way or ("GET" if body is None else "POST"))
+                target = urljoin(url, answered.get("location", url)) if status in {301, 302, 303, 307, 308} and body is None and not way else url
                 if target == url or self._host(target) != self._host(url):
                     break  # Another host would get to know the account.
                 url = target
@@ -1461,7 +1536,7 @@ class Web:
             raise OSError("only https")
         return place.hostname, place.port or 443
 
-    def _ask(self, url: str, headers: dict[str, str], body: str | None) -> tuple[int, dict[str, str], str]:
+    def _ask(self, url: str, headers: dict[str, str], body: str | None, way: str) -> tuple[int, dict[str, str], str]:
         host, path, until = self._host(url), urlsplit(url)._replace(scheme="", netloc="", fragment="").geturl() or "/", time.monotonic() + 2 * self.timeout
         while True:
             old = getattr(self.kept, "line", None)
@@ -1472,7 +1547,7 @@ class Web:
                 self.kept.line = host, http.client.HTTPSConnection(*host, timeout=self.timeout, context=self.context)
             line = self.kept.line[1]
             try:
-                line.request("GET" if body is None else "POST", path, None if body is None else body.encode(), headers)
+                line.request(way, path, None if body is None else body.encode(), headers)
                 answer = line.getresponse()
                 break
             except (ConnectionError, ssl.SSLError):
