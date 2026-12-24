@@ -345,6 +345,24 @@ input[type="checkbox"] {
   padding: 0 6px;
 }
 
+/* In the menu it leads back to the first screen. */
+button.brand {
+  align-self: flex-start;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  text-align: left;
+}
+
+button.brand .brand-mark {
+  transition: box-shadow 0.2s, transform 0.2s;
+}
+
+button.brand:hover .brand-mark {
+  box-shadow: 0 0 34px rgba(45, 212, 191, 0.85);
+  transform: scale(1.06);
+}
+
 .brand strong {
   display: block;
   font-size: 18px;

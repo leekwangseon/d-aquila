@@ -10,6 +10,7 @@ const ENGLISH = {
     "로그인 후 D-aquila 관제 화면이 열립니다.": "D-aquila opens after you sign in.",
     "작업 제출은 Open OnDemand에서 합니다": "Submit jobs with Open OnDemand",
     "D-aquila 메뉴": "D-aquila menu",
+    "처음 화면으로": "Back to the first screen",
     "개요": "Overview",
     "리소스": "Resources",
     "그래프": "Graphs",

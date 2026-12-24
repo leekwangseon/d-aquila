@@ -699,7 +699,7 @@ function switchView(view) {
     panel.classList.toggle("active", panel.dataset.viewPanel === view);
   });
   viewTitle.textContent = viewTitles[view] || "D-aquila";
-  document.querySelector(".main").scrollTop = 0;
+  window.scrollTo(0, 0);
   if (view === "hardware") loadRacks();
   if (view === "files") openFilesView();
   openDashboard(view);
