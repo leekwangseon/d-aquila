@@ -249,6 +249,8 @@ sudo D_AQUILA_BIND=10.0.0.5 bash scripts/install.sh
 sudo docker restart d-aquila d-aquila-prometheus
 ```
 
+노드와 이어지는 내부 IP까지 바뀌었다면, 노드의 방화벽은 아직 예전 IP에만 열려 있습니다. [exporter를 설치하는 명령](#이름을-적은-서버에만-설치)을 그 노드들에 한 번 더 실행하면 새 IP에 엽니다.
+
 옮겨 갈 곳에서 `172.17.0.0/16` 대역을 쓴다면 Docker와 겹칩니다. Docker를 설치하기 전에 `/etc/docker/daemon.json`에 다른 대역을 적어 두세요.
 
 ```json
