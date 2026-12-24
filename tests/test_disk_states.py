@@ -3056,6 +3056,26 @@ class OddThings(Compared):
         text, memory, _ = self.twins(NOW, memory, (None,))
         self.assertSame(text, self.expected(NOW, *all_three, **away))
 
+    def test_modules_that_somebody_exchanges(self):
+        """Two shelves have two modules each, and every module has a number of its own. Then one of the first shelf and one of the second shelf
+        change places. The disks tell which of them belong together, and two shelves never get the same name."""
+        ones, others, memory = ("0x500093d0000000a0", "0x500093d0000000a1"), ("0x500093d0000000b0", "0x500093d0000000b1"), {}
+        for first, second in ((ones, others), ((ones[0], others[0]), (ones[1], others[1]))):
+            tree, lines = Tree(self), []
+            host = tree.card(0, "mpt3sas", "0000:3b:00.0")
+            for place, number in enumerate(first + second):  # Each of them has its own cable to the two disks of its shelf.
+                shelf = tree.shelf(host, "0:0:{}:0".format(40 + place), number, "ACME", "JBOD", {0: "Slot 0", 1: "Slot 1"})
+                for slot in range(2):
+                    target, serial = place * 2 + slot, "ZL2T{:04}".format(place // 2 * 2 + slot)
+                    tree.into(shelf, "Slot {}".format(slot), tree.disk(
+                        letters(target), "{0}/port-0:{1}/end_device-0:{1}".format(host, target), "0:0:{}:0".format(target), "ST16000NM002G", serial, ""))
+                    if place % 2:
+                        names = letters(target - 2) + " " + letters(target)
+                        lines.append(line((first, second)[place // 2][0], slot, "Slot {}".format(slot), names, "ST16000NM002G", serial, 16000900661248))
+            tree.memory = memory
+            self.assertSame(tree.look(), document(lines, [(name, "ACME", "JBOD", 2, 0, 1) for name in (first[0], second[0])]))
+            memory = tree.memory
+
     def test_disks_without_a_bay_that_linux_counts_anew(self):
         """Nobody knows their bays, and Linux gives them numbers in the order in which it finds them. So after a restart, those behind a dead
         disk move up. The dead one is still red, and no healthy one is taken for it."""
