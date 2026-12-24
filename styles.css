@@ -4992,6 +4992,8 @@ button.file-name:hover strong {
   opacity: 0;
 }
 
+/* While everything stands still, the button that starts it again stands out. */
+.calm #scenePause,
 .hero-actions [aria-pressed="true"] {
   border-color: var(--accent);
   background: rgba(13, 148, 136, 0.6);

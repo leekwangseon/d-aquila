@@ -538,7 +538,7 @@ function settle() {
 
 function wake() {
   const button = document.querySelector("#scenePause");
-  button.setAttribute("aria-pressed", String(motion.paused));
+  button.textContent = motion.paused ? t("움직임 시작") : t("움직임 멈춤"); // What the next press does.
   const note = document.querySelector("#sceneNote");
   note.textContent = motion.paused ? "" : pace.excuse;
   note.hidden = !note.textContent;

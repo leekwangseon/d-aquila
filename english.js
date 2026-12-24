@@ -33,6 +33,7 @@ const ENGLISH = {
     "입체 그림에 표시할 것": "What the 3D picture shows",
     "자원": "Resources",
     "움직임 멈춤": "Stop motion",
+    "움직임 시작": "Start motion",
     "초당 {}장, 선명도 {}%": "{0} pictures a second, sharpness {1}%",
     "이 컴퓨터에 맞춰 주변 효과를 쉬게 했습니다.": "The effects around the picture are resting to suit this computer.",
     "이 브라우저는 그래픽카드를 쓰지 않아 멈춘 그림으로 보여 줍니다. 브라우저 설정에서 그래픽 가속을 켜면 움직입니다.": "This browser does not use a graphics card, so the picture stands still. Turn on graphics acceleration in the settings of the browser to see it move.",
