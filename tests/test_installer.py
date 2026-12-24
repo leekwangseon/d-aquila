@@ -415,6 +415,10 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
 
         self.assertIn("ssh -L 8000:127.0.0.1:8000 <account>@<this server>", words("127.0.0.1"))
         self.assertIn("ssh -L 8000:[::1]:8000", words("::1"))
+        # An installation from the time when this was the only way learns how it opens on every address.
+        self.assertIn("sudo D_AQUILA_BIND=all bash scripts/install.sh", words("127.0.0.1"))
+        self.assertNotIn("D_AQUILA_BIND=all", self.run_part("BIND=127.0.0.1 D_AQUILA_AUTH_MODE=disabled; say_how_to_open"))
+        self.assertNotIn("D_AQUILA_BIND=all", words("0.0.0.0"))
         self.assertRegex(words("0.0.0.0"), r"Open http://10\.0\.0\.5:8000 \(eth0\)\n.*Open http://192\.168\.7\.9:8000 \(eth1\)\n.*gets another address")
         self.assertNotIn("172.17", words("0.0.0.0"))
         self.assertIn("Open http://192.168.7.9:8000 (eth1)", words("192.168.7.9"))

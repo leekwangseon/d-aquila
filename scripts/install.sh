@@ -945,6 +945,11 @@ say_how_to_open() {
     log "D-aquila answers on this server only. Run this on your own computer, then open http://localhost:8000 there:"
     log "D-aquila는 이 서버에서만 열립니다. 내 PC에서 다음을 실행한 뒤 http://localhost:8000 을 여세요."
     log "      ssh -L 8000:$(bound_to) <account>@<this server>"
+    if [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ]; then
+      log "To open it on other computers without that, let it answer on every address:"
+      log "이렇게 하지 않고 다른 PC에서 바로 열려면 모든 IP로 여세요."
+      log "      sudo D_AQUILA_BIND=all bash scripts/install.sh"
+    fi
   else
     while read -r address card; do
       log "Open http://$address:8000 ($card)"

@@ -445,6 +445,12 @@ sudo bash scripts/install.sh
 sudo D_AQUILA_HOME_DIR=/data/home bash scripts/install.sh
 ```
 
+예전 버전은 따로 정하지 않으면 SSH 터널로만 열렸고, 그렇게 설치한 서버는 업데이트해도 그대로입니다. 다른 PC에서 바로 열려면 한 번만 이렇게 업데이트하세요. ([방화벽](#방화벽)도 함께 엽니다.)
+
+```bash
+sudo D_AQUILA_BIND=all bash scripts/install.sh
+```
+
 노드 exporter까지 다시 배포해야 하면:
 
 ```bash
