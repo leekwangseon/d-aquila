@@ -2023,7 +2023,8 @@ label.toggle-row {
   min-height: 40px;
 }
 
-.dialog-actions {
+.dialog-actions,
+.button-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -2269,6 +2270,10 @@ input[type="checkbox"].switch:disabled {
 
 .care-hint.ok {
   color: var(--good);
+}
+
+.care-hint.warn {
+  color: var(--warn);
 }
 
 #arrayForm .primary-action {
@@ -2632,6 +2637,138 @@ fieldset[data-manage]:disabled .chip {
   margin-top: 14px;
 }
 
+.step .switch-row em {
+  margin-left: 4px;
+  padding: 1px 7px;
+  border-radius: var(--pill);
+  background: rgba(var(--bad-rgb), 0.12);
+  color: var(--bad);
+  font-size: 11.500px;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+/* Where the alarms go. Every way opens where it stands, and says on the right how it is doing. */
+.ways {
+  margin-top: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round);
+  background: var(--panel);
+}
+
+.way { --tone: var(--quiet); }
+.way[data-tone="ok"] { --tone: var(--good); }
+.way[data-tone="todo"] { --tone: var(--accent); }
+.way[data-tone="warn"] { --tone: var(--warn); }
+.way[data-tone="bad"] { --tone: var(--bad); }
+
+.way + .way {
+  border-top: 1px solid var(--line);
+}
+
+.way summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 62px;
+  padding: 10px 16px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.way summary::-webkit-details-marker {
+  display: none;
+}
+
+.way summary:hover {
+  background: var(--panel-2);
+}
+
+.way summary > .icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  color: var(--accent);
+}
+
+.way summary span {
+  flex: 1;
+  min-width: 0;
+}
+
+.way summary strong,
+.way summary small {
+  display: block;
+}
+
+.way summary small {
+  color: var(--muted);
+}
+
+.way summary em {
+  color: var(--tone);
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 600;
+  text-align: right;
+}
+
+.way summary::after {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: -4px 4px 0 0;
+  border: solid var(--muted);
+  border-width: 0 2px 2px 0;
+  content: "";
+  transform: rotate(45deg);
+}
+
+.way[open] summary::after {
+  margin-top: 4px;
+  transform: rotate(225deg);
+}
+
+.way-body {
+  padding: 2px 16px 20px 54px;
+}
+
+.way-body h4:first-child {
+  margin-top: 4px;
+}
+
+.way-body h4 {
+  margin-top: 20px;
+}
+
+.way-body .button-row,
+.way-body .button-row + .care-hint {
+  margin-top: 12px;
+}
+
+.way-body > .care-hint.bad {
+  margin-top: 12px;
+}
+
+.step .advanced-fields > .care-hint {
+  margin-top: 8px;
+}
+
+/* What to do elsewhere first, in order. */
+.how {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding-left: 20px;
+  color: var(--soft);
+  line-height: 1.55;
+}
+
+.how li::marker {
+  color: var(--accent);
+  font-weight: 700;
+}
+
 .provider-list {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -2673,10 +2810,6 @@ fieldset[data-manage]:disabled .chip {
 
 .provider-list small {
   color: var(--muted);
-}
-
-.alarm-language {
-  max-width: 220px;
 }
 
 #alarmVerdict .advanced-fields {
@@ -3052,6 +3185,19 @@ fieldset[data-manage]:disabled .chip {
   background: var(--panel-2);
   font-weight: 600;
   cursor: pointer;
+}
+
+.pick-list input[type="radio"] {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.pick-list label:has([type="radio"]) {
+  white-space: nowrap;
 }
 
 .pick-list label:has(:checked) {

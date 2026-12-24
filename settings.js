@@ -707,7 +707,12 @@ careForm("watchedForm", "links", {
 
 // --- alarms -----------------------------------------------------------------------------------
 
-const CHANNEL_NAMES = { mail: t("메일"), webhook: "Webhook", slack: "Slack", teams: "Teams" };
+const CHANNEL_NAMES = { mail: t("메일"), teams: "Teams", telegram: t("텔레그램"), slack: "Slack", webhook: t("다른 프로그램"), alive: t("살아 있다는 신호") };
+// Where to look after a test.
+const ARRIVED = {
+  mail: t("도착했는지 확인하세요. 안 보이면 스팸함도 보세요."), teams: t("Teams에 올라왔는지 확인하세요. 없으면 Teams의 '워크플로'에서 실행 기록을 보세요."), telegram: t("대화방에 왔는지 확인하세요."),
+  slack: t("채널에 올라왔는지 확인하세요."), webhook: t("받는 프로그램에서 확인하세요."), alive: t("신호를 받는 곳의 화면에서 확인하세요.")
+};
 const PROBLEM_NOTES = {
   "node.down": t("Slurm이 꺼졌다고 하거나, 노드가 답하지 않을 때"),
   "node.drain": t("관리자나 Slurm이 노드를 쉬게 했을 때"),
@@ -717,6 +722,7 @@ const PROBLEM_NOTES = {
   "storage.down": t("작업이 쓰는 저장소(Lustre)의 연결이 끊기거나 서버가 답하지 않을 때"),
   "disk.failed": t("디스크가 고장 났거나 곧 고장 날 것 같을 때"),
   "target.down": t("서버나 GPU의 값이 더 들어오지 않을 때"),
+  "aquila.off": t("다시 켜지면 언제부터 꺼져 있었는지 알려 줍니다"),
   "approval.request": t("승인할 작업이 들어왔을 때"),
   "approval.decision": t("승인하거나 반려했을 때"),
   "approval.auto_submit": t("승인한 작업이 저절로 들어갔을 때"),
@@ -739,6 +745,8 @@ const MAIL_PROVIDERS = {
   other: { user: t("계정 (없으면 비워 둠)"), password: t("비밀번호") }
 };
 let alarmPeople = [];
+let telegramChats = []; // { id, name, on }: those that get the alarms, and those that were found
+let telegramForgotten = false; // The saved token goes away with the next save.
 
 function providerOf({ smtp_host: host, smtp_port: port, smtp_username: user, smtp_from: from, smtp_tls: tls, smtp_verify: verify }) {
   if (!host) return "";
@@ -749,27 +757,92 @@ function providerOf({ smtp_host: host, smtp_port: port, smtp_username: user, smt
 
 const chosenProvider = () => document.querySelector("#alarmProviders input:checked")?.value || "";
 
-function switchRows(id, names, labels, chosen) {
+function switchRows(id, names, labels, chosen, urgent = []) {
   element(id).innerHTML = names.map((name) => `
-    <label class="switch-row"><input class="switch" type="checkbox" role="switch" value="${escapeHtml(name)}" ${chosen.includes(name) ? "checked" : ""} /><span><strong>${escapeHtml(fromServer(labels[name]))}</strong><small>${escapeHtml(PROBLEM_NOTES[name] || "")}</small></span></label>`).join("");
+    <label class="switch-row"><input class="switch" type="checkbox" role="switch" value="${escapeHtml(name)}" ${chosen.includes(name) ? "checked" : ""} /><span><strong>${escapeHtml(fromServer(labels[name]))}${urgent.includes(name) ? ` <em>${t("급함")}</em>` : ""}</strong><small>${escapeHtml(PROBLEM_NOTES[name] || "")}</small></span></label>`).join("");
 }
 
-function fillAlarms({ alert_channels: channels, events, problem_events: problems }) {
+// Every way can tell everything, or only what cannot wait. What went wrong with it stands there as well.
+const alarmWays = [...document.querySelectorAll(".way")].map((way) => way.dataset.way);
+alarmWays.forEach((name) => {
+  document.querySelector(`.way[data-way="${name}"] .way-body`).insertAdjacentHTML("beforeend", `
+    <h4>${t("받을 알림")}</h4>
+    <div class="pick-list" role="radiogroup" aria-label="${t`${CHANNEL_NAMES[name]}: 받을 알림`}">
+      <label><input type="radio" name="much-${name}" value="all" />${t("모든 장애")}</label>
+      <label><input type="radio" name="much-${name}" value="urgent" />${t("급한 장애만")}</label>
+    </div>
+    <p class="care-hint bad"></p>`);
+});
+
+function fillAlarms({ alert_channels: channels, in_use: used, events, problem_events: problems, urgent_events: urgent }) {
   alarmPeople = [...channels.email_recipients];
   drawAlarmPeople();
   element("alarmPerson").value = "";
-  switchRows("alarmProblems", problems, events, channels.enabled_events);
+  switchRows("alarmProblems", problems, events, channels.enabled_events, urgent);
   switchRows("alarmEvents", Object.keys(events).filter((name) => !problems.includes(name)), events, channels.enabled_events);
   document.querySelectorAll("#alarmProviders input").forEach((input) => { input.checked = input.value === providerOf(channels); });
+  alarmWays.forEach((name) => { document.querySelector(`input[name="much-${name}"][value="${channels.urgent_only.includes(name) ? "urgent" : "all"}"]`).checked = true; });
   const values = {
     alarmHost: channels.smtp_host, alarmPort: channels.smtp_port, alarmUser: channels.smtp_username, alarmPassword: "", alarmFrom: channels.smtp_from, alarmLanguage: channels.language,
-    alarmSlack: channels.slack_webhook_url, alarmTeams: channels.teams_webhook_url, alarmWebhook: channels.webhook_url
+    alarmSlack: channels.slack_webhook_url, alarmTeams: channels.teams_webhook_url, alarmWebhook: channels.webhook_url, alarmBot: "", alarmAlive: channels.alive_url,
+    // Whoever sets this up for the first time gets the address that is in use right now. One for this computer alone is of no use on a phone.
+    alarmPage: channels.page_url || (used.length || LOCAL_ONLY ? "" : window.location.origin)
   };
   Object.entries(values).forEach(([id, value]) => { element(id).value = value; });
   element("alarmTls").checked = channels.smtp_tls;
   element("alarmVerify").checked = channels.smtp_verify;
-  if (channels.slack_webhook_url || channels.teams_webhook_url || channels.webhook_url) element("alarmMore").open = true;
+  if (channels.alive_url) element("aliveMore").open = true;
+  telegramChats = channels.telegram_chats.map((chat) => ({ ...chat, on: true }));
+  telegramForgotten = false;
+  setText("#alarmBotSays", "");
+  drawTelegram();
   showMailFields();
+  drawWays();
+}
+
+const LOCAL_ONLY = /^(localhost|127\.|\[::1\]|.*\.localhost$)/.test(window.location.hostname);
+if (!LOCAL_ONLY) element("alarmPage").placeholder = window.location.origin;
+
+// What the form has for one way: everything it needs, only a part of that, or nothing.
+function filledIn(name, form) {
+  const kept = form.telegram_token === "" && careData.alarms.alert_channels.telegram_token_set;
+  const has = {
+    mail: [form.smtp_host, form.email_recipients.length], teams: [form.teams_webhook_url], telegram: [form.telegram_token || kept, form.telegram_chats.length],
+    slack: [form.slack_webhook_url], webhook: [form.webhook_url]
+  }[name].filter(Boolean).length;
+  return !has ? "nothing" : has === 2 || !["mail", "telegram"].includes(name) ? "all" : "part";
+}
+
+function wayState(name, form) {
+  const { in_use: used, status } = careData.alarms;
+  const [filled, on] = [filledIn(name, form), used.includes(name)];
+  if (filled === "part") return ["warn", t("덜 채움")];
+  if (filled === "nothing") return on ? ["warn", t("저장하면 꺼짐")] : ["off", t("쓰지 않음")];
+  if (!on) return ["todo", t("저장하면 켜짐")];
+  if (status.last[name] && !status.last[name].ok) return ["bad", t("보내지 못함")];
+  return ["ok", t`켜짐: ${form.urgent_only.includes(name) ? t("급한 장애만") : t("모든 장애")}`];
+}
+
+function drawWays() {
+  if (!careData.alarms?.alert_channels) return;
+  const form = readAlarms();
+  alarmWays.forEach((name) => {
+    const way = document.querySelector(`.way[data-way="${name}"]`);
+    const [tone, text] = wayState(name, form);
+    way.dataset.tone = tone;
+    way.querySelector("summary em").textContent = text;
+    way.querySelector(".way-body > .care-hint.bad").textContent = tone === "bad" ? fromServer(careData.alarms.status.last[name].detail) : "";
+  });
+  element("alarmTeamsOld").hidden = !isOldTeams(form.teams_webhook_url);
+}
+
+// The connectors of Microsoft 365 are gone. The same as is_old_teams in backend/messages.py.
+const isOldTeams = (address) => /^https:\/\/(outlook\.office\.com|[^/]*webhook\.office\.com)(\/|$)/i.test(address);
+
+// After a change that was not made in a field.
+function alarmsChanged() {
+  drawWays();
+  showChange(careForms.alarmForm);
 }
 
 function drawAlarmPeople() {
@@ -814,6 +887,11 @@ function readAlarms() {
     slack_webhook_url: value("alarmSlack"),
     teams_webhook_url: value("alarmTeams"),
     webhook_url: value("alarmWebhook"),
+    telegram_token: value("alarmBot") || (telegramForgotten ? null : ""),
+    telegram_chats: telegramChats.filter((chat) => chat.on).map(({ id, name }) => ({ id, name })),
+    urgent_only: alarmWays.filter((name) => document.querySelector(`input[name="much-${name}"][value="urgent"]`).checked),
+    page_url: value("alarmPage"),
+    alive_url: value("alarmAlive"),
     language: value("alarmLanguage"),
     // Kinds that this screen does not list stay as they were.
     enabled_events: [...boxes.filter((box) => box.checked).map((box) => box.value), ...(careData.alarms?.alert_channels.enabled_events || []).filter((name) => !shown.includes(name))]
@@ -828,14 +906,19 @@ function drawAlarms() {
     put("alarmVerdict", careVerdict("off", failed ? t("알림 설정을 불러오지 못했습니다") : t("확인하는 중"), failed || t("잠시만 기다리세요.")));
     return;
   }
-  const ways = used.map((name) => (name === "mail" ? t`메일 ${channels.email_recipients.length}명` : CHANNEL_NAMES[name])).join(" · ");
+  const counted = { mail: () => t`메일 ${channels.email_recipients.length}명`, telegram: () => t`텔레그램 ${channels.telegram_chats.length}곳` };
+  const ways = used.map((name) => `${counted[name]?.() || CHANNEL_NAMES[name]}${channels.urgent_only.includes(name) ? ` (${t("급한 장애만")})` : ""}`).join(" · ");
   const broken = brokenAlarms(careData.alarms);
   const open = status.problems.map((item) => careRow({ tone: "bad", title: fromServer(item.title), detail: t`${formatWhen(item.since * 1000)}부터. ${fromServer(item.detail)}` })).join("");
   const verdict = !used.length ? careVerdict("todo", t("아직 아무에게도 알리지 않습니다"), t("아래 1번부터 차례로 채우고 저장하면 켜집니다."))
     : broken.length ? careVerdict("bad", t`${broken.map((name) => CHANNEL_NAMES[name]).join(", ")} 알림을 보내지 못했습니다`, fromServer(status.last[broken[0]].detail))
       : careVerdict("ok", t("장애 알림이 켜져 있습니다"), ways);
   put("alarmVerdict", verdict + (open ? `<details class="advanced-fields"><summary>${t`지금 있는 장애 ${status.problems.length}건 보기`}</summary><div class="care-rows">${open}</div></details>` : ""));
+  const { alive } = status;
+  put("aliveState", !alive || !channels.alive_url ? "" : careRow(alive.ok ? { tone: "ok", title: t("신호를 보내고 있습니다"), detail: t`마지막 신호: ${formatWhen(alive.time * 1000)}` }
+    : { tone: "bad", title: t("신호를 보내지 못했습니다"), detail: fromServer(alive.detail) }));
   fillForm(careForms.alarmForm);
+  drawWays();
 }
 
 addField("alarmPerson", "alarmPersonAdd", () => {
@@ -846,7 +929,7 @@ addField("alarmPerson", "alarmPersonAdd", () => {
   alarmPeople = [...new Set([...alarmPeople, ...addresses])];
   input.value = "";
   drawAlarmPeople();
-  showChange(careForms.alarmForm);
+  alarmsChanged();
   return input.focus();
 });
 
@@ -854,7 +937,7 @@ element("alarmPeople").addEventListener("click", ({ target }) => {
   if (!target.dataset.remove) return;
   alarmPeople = alarmPeople.filter((address) => address !== target.dataset.remove);
   drawAlarmPeople();
-  showChange(careForms.alarmForm);
+  alarmsChanged();
 });
 
 element("alarmProviders").addEventListener("change", () => {
@@ -864,6 +947,48 @@ element("alarmProviders").addEventListener("change", () => {
 });
 ["alarmHost", "alarmUser"].forEach((id) => element(id).addEventListener("input", showMailFields));
 
+function drawTelegram() {
+  const saved = careData.alarms.alert_channels.telegram_token_set && !telegramForgotten;
+  element("alarmBot").placeholder = saved ? t("저장되어 있습니다. 바꿀 때만 적으세요.") : "123456789:AAE...";
+  element("alarmBotForget").hidden = !saved;
+  element("alarmChats").innerHTML = telegramChats.map((chat, index) => `
+    <label class="switch-row"><input class="switch" type="checkbox" role="switch" data-chat="${index}" ${chat.on ? "checked" : ""} /><span><strong>${escapeHtml(chat.name || chat.id)}</strong><small>${/^\d/.test(chat.id) ? t("한 사람") : t("그룹이나 채널")}</small></span></label>`).join("");
+}
+
+// Nobody knows the number of a chat by heart, so the server asks the bot where it is.
+element("alarmChatsFind").addEventListener("click", async ({ currentTarget: button }) => {
+  const says = (text, tone = "") => {
+    setText("#alarmBotSays", text);
+    element("alarmBotSays").className = `care-hint ${tone}`;
+  };
+  button.disabled = true;
+  says(t("찾는 중"));
+  try {
+    const { bot, chats } = await apiPost("/api/alert-channels/telegram", { token: element("alarmBot").value.trim() });
+    const chosen = telegramChats.filter((chat) => chat.on);
+    const others = chats.filter((chat) => !chosen.some((item) => item.id === chat.id));
+    // The only one there is will be the right one.
+    telegramChats = [...chosen, ...others.map(({ id, name }) => ({ id, name, on: !chosen.length && others.length === 1 }))];
+    drawTelegram();
+    alarmsChanged();
+    says(telegramChats.length ? t`봇: ${bot.name} (@${bot.username}). 알림을 받을 곳을 켜세요.` : t`봇: ${bot.name} (@${bot.username}). 대화방이 아직 없습니다. 봇에게 아무 말이나 보내거나 그룹에 초대한 뒤 다시 누르세요.`, telegramChats.length ? "ok" : "warn");
+  } catch (error) {
+    says(error.message, "bad");
+  }
+  button.disabled = false;
+});
+
+element("alarmChats").addEventListener("change", ({ target }) => { telegramChats[target.dataset.chat].on = target.checked; });
+element("alarmBotForget").addEventListener("click", () => {
+  telegramForgotten = true;
+  telegramChats = [];
+  element("alarmBot").value = "";
+  setText("#alarmBotSays", t("저장하면 봇 토큰을 지웁니다."));
+  drawTelegram();
+  alarmsChanged();
+});
+["input", "change"].forEach((kind) => element("alarmForm").addEventListener(kind, drawWays));
+
 element("alarmTest").addEventListener("click", async ({ currentTarget: button }) => {
   button.disabled = true;
   button.textContent = t("보내는 중");
@@ -871,7 +996,7 @@ element("alarmTest").addEventListener("click", async ({ currentTarget: button })
   try {
     const { results } = await apiPost("/api/alert-channels/test", readAlarms());
     put("alarmTestResult", results.map((item) => careRow(item.ok
-      ? { tone: "ok", title: t`${CHANNEL_NAMES[item.channel]} 보냄`, detail: `${item.detail ? `${item.detail}: ` : ""}${t("도착했는지 확인하세요. 안 보이면 스팸함도 보세요.")}` }
+      ? { tone: "ok", title: t`${CHANNEL_NAMES[item.channel]} 보냄`, detail: `${item.detail ? `${item.detail}: ` : ""}${ARRIVED[item.channel]}` }
       : { tone: "bad", title: t`${CHANNEL_NAMES[item.channel]} 보내지 못함`, detail: fromServer(item.detail) })).join(""));
   } catch (error) {
     put("alarmTestResult", careRow({ tone: "bad", title: t("시험 알림을 보내지 못했습니다"), detail: error.message }));
@@ -1309,7 +1434,9 @@ function resetCare() {
     showChange(entry);
   });
   element("arrayForm").reset();
-  ["warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions"].forEach((id) => { element(id).innerHTML = ""; });
+  [alarmPeople, telegramChats] = [[], []];
+  put("aliveState", "");
+  ["warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions"].forEach((id) => { element(id).innerHTML = ""; });
   carePage = "checks";
 }
 

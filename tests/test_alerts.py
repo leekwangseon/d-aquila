@@ -1,6 +1,7 @@
-"""Checks of the messages about problems and failed jobs. The mail goes to a small mail server inside the test."""
+"""Checks of the messages about problems and failed jobs. They go to a small mail server and a small web server inside the test."""
 
 import email
+import http.server
 import json
 import socketserver
 import sys
@@ -70,6 +71,38 @@ class MailServer(socketserver.ThreadingTCPServer):
                 "email_recipients": ["ops@example.com"], "enabled_events": list(alerts.PROBLEMS), **more}
 
 
+class WebServer(http.server.ThreadingHTTPServer):
+    """Stands for Teams, Telegram, Slack and the service that waits for a sign of life. `answers` has what it says at an address, the rest is fine."""
+
+    daemon_threads = True
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            asked = json.loads(data) if data else None
+            self.server.heard.append((self.path, asked))
+            answer = self.server.answers.get(self.path.rsplit("/", 1)[-1], (200, {}))
+            code, body = answer(asked) if callable(answer) else answer
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        do_GET = do_POST
+
+        def log_message(self, *_):
+            pass
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), self.Handler)
+        self.heard, self.answers = [], {}
+        self.url = f"http://127.0.0.1:{self.server_address[1]}"
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.shutdown()
+        self.server_close()
+
+
 class WithMailServer(unittest.TestCase):
     def setUp(self):
         self.server = MailServer()
@@ -130,6 +163,117 @@ class MailTests(WithMailServer):
             messages.post("file:///etc/passwd", {})
 
 
+LINES = "Demo에서 장애 2건이 시작됐습니다.\n\n- n1 <꺼짐>\n  Slurm 상태 DOWN & away\n  시작: 2026-12-24 10:00\n\n- n2 꺼짐\n  핑 응답 없음\n\n해결되면 알려 드립니다."
+TOKEN = "123456789:AAE-abcdefghijklmnopqrstuvwxyz012345"
+
+
+class MessengerTests(unittest.TestCase):
+    def setUp(self):
+        self.web = WebServer()
+        self.addCleanup(self.web.stop)
+        patch = mock.patch.object(messages, "TELEGRAM", self.web.url)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def send(self, channel, event="alert.started", text=LINES, **settings):
+        messages.send(channel, settings, "장애: n1 <꺼짐> 외 1건", text, event, {"problems": [1]})
+        return self.web.heard[-1][1]
+
+    def reason(self, channel, **settings):
+        with self.assertRaises(messages.SendError) as caught:
+            self.send(channel, **settings)
+        return str(caught.exception)
+
+    def test_teams_gets_a_card(self):
+        sent = self.send("teams", teams_webhook_url=f"{self.web.url}/teams?sig=1", page_url="http://aquila:8000")
+        card = sent["attachments"][0]["content"]
+        self.assertEqual((sent["type"], sent["attachments"][0]["contentType"], card["type"]), ("message", "application/vnd.microsoft.card.adaptive", "AdaptiveCard"))
+        self.assertEqual((card["body"][0]["style"], card["body"][0]["items"][0]["text"]), ("attention", "장애: n1 <꺼짐> 외 1건"))
+        words = [block["text"] for block in card["body"][1:]]
+        self.assertEqual(words, ["Demo에서 장애 2건이 시작됐습니다.", "n1 <꺼짐>", "Slurm 상태 DOWN & away", "시작: 2026-12-24 10:00", "n2 꺼짐", "핑 응답 없음", "해결되면 알려 드립니다."])
+        self.assertEqual([block["text"] for block in card["body"][1:] if block.get("weight") == "bolder"], ["n1 <꺼짐>", "n2 꺼짐"])
+        self.assertEqual(card["actions"], [{"type": "Action.OpenUrl", "title": "화면 열기", "url": "http://aquila:8000"}])
+        self.assertNotIn("actions", self.send("teams", "alert.ended", teams_webhook_url=f"{self.web.url}/teams")["attachments"][0]["content"])
+
+    def test_the_old_way_into_teams_is_gone(self):
+        for address in ("https://outlook.office.com/webhook/1", "https://demo.webhook.office.com/webhookb2/1"):
+            self.assertIn("워크플로에서 새 주소", self.reason("teams", teams_webhook_url=address))
+        self.assertFalse(messages.is_old_teams("https://prod-1.westus.logic.azure.com/workflows/1?x=webhook.office.com"))
+
+    def test_slack_gets_its_own_form(self):
+        sent = self.send("slack", slack_webhook_url=f"{self.web.url}/slack", page_url="http://aquila:8000", language="en")
+        self.assertEqual(sent["text"], "🔴 장애: n1 &lt;꺼짐&gt; 외 1건")
+        parts = [block["text"]["text"] for block in sent["attachments"][0]["blocks"]]
+        self.assertEqual((parts[1], parts[-1]), ("*n1 &lt;꺼짐&gt;*\nSlurm 상태 DOWN &amp; away\n시작: 2026-12-24 10:00", "<http://aquila:8000|Open D-aquila>"))
+
+    def test_another_program_gets_the_values(self):
+        self.assertEqual(self.send("webhook", webhook_url=f"{self.web.url}/hook"), {"event": "alert.started", "payload": {"problems": [1]}})
+
+    def telegram(self, *chats, **more):
+        return {"telegram_token": TOKEN, "telegram_chats": [{"id": chat, "name": f"room {chat}"} for chat in chats], **more}
+
+    def test_telegram_gets_a_short_text(self):
+        sent = self.send("telegram", **self.telegram("-100"), page_url="http://aquila:8000")
+        self.assertEqual((self.web.heard[-1][0], sent["chat_id"], sent["parse_mode"]), (f"/bot{TOKEN}/sendMessage", "-100", "HTML"))
+        self.assertIn("🔴 <b>장애: n1 &lt;꺼짐&gt; 외 1건</b>\n\nDemo에서", sent["text"])
+        self.assertIn("<b>n1 &lt;꺼짐&gt;</b>\nSlurm 상태 DOWN &amp; away", sent["text"])
+        self.assertTrue(sent["text"].endswith("화면 열기: http://aquila:8000"))
+        long = self.send("telegram", text="\n\n".join(f"- n{number} 꺼짐\n  {'가' * 900}" for number in range(40)), **self.telegram("1"))["text"]
+        self.assertLess(len(long), 4096)
+        self.assertEqual((long.count("<b>"), long[-1]), (long.count("</b>"), "…"))
+
+    def test_a_group_that_got_another_number(self):
+        self.web.answers["sendMessage"] = lambda asked: (400, {"description": "Bad Request: group chat was upgraded", "parameters": {"migrate_to_chat_id": -1007}}) if asked["chat_id"] == "-7" else (200, {})
+        self.assertEqual(self.send("telegram", **self.telegram("-7"))["chat_id"], -1007)
+
+    def test_one_chat_that_is_gone_does_not_stop_the_others(self):
+        self.web.answers["sendMessage"] = lambda asked: (403, {"description": "Forbidden: bot was kicked"}) if asked["chat_id"] == "-7" else (200, {})
+        with self.assertRaises(messages.PartlySent) as caught:
+            self.send("telegram", **self.telegram("-7", "8"))
+        self.assertIn("room -7: 봇이 대화방에 없거나", str(caught.exception))
+        self.assertEqual([asked["chat_id"] for _, asked in self.web.heard], ["-7", "8"])
+        self.assertNotIsInstance(self.fails("telegram", **self.telegram("-7")), messages.PartlySent)
+
+    def fails(self, channel, **settings):
+        with self.assertRaises(messages.SendError) as caught:
+            self.send(channel, **settings)
+        return caught.exception
+
+    def test_the_token_is_never_told(self):
+        self.assertIn("봇 토큰이 아닙니다", self.reason("telegram", **self.telegram("1", telegram_token="secret/../token")))
+        for code in (401, 404, 409, 429, 500):
+            self.web.answers["sendMessage"] = (code, {"description": "no"})
+            self.assertNotIn(TOKEN[:9], self.reason("telegram", **self.telegram("1")))
+        for place in ("http://127.0.0.1:1", "http://no-such-host.invalid", "http://127.0.0.1:99999"):
+            with mock.patch.object(messages, "TELEGRAM", place):
+                self.assertNotIn(TOKEN[:9], self.reason("telegram", **self.telegram("1")))
+
+    def test_the_chats_of_a_bot_are_found(self):
+        def group(number, name, **more):
+            return {"chat": {"id": number, "title": name, "type": "supergroup"}, **more}
+
+        self.web.answers["getMe"] = (200, {"ok": True, "result": {"first_name": "Aquila", "username": "aquila_bot"}})
+        self.web.answers["getUpdates"] = (200, {"ok": True, "result": [
+            {"message": {"chat": {"id": 5, "first_name": "Kim", "type": "private"}, "text": "/start"}},
+            {"my_chat_member": group(-1, "Ops", new_chat_member={"status": "member"})},
+            {"my_chat_member": group(-2, "Left", new_chat_member={"status": "member"})}, {"my_chat_member": group(-2, "Left", new_chat_member={"status": "kicked"})},
+            {"message": group(-3, "Small", migrate_to_chat_id=-1003)}, {"message": group(-1003, "Large")}, {"poll": {}},
+        ]})
+        found = messages.telegram_chats(TOKEN)
+        self.assertEqual(found["bot"], {"name": "Aquila", "username": "aquila_bot"})
+        self.assertEqual([(chat["id"], chat["name"], chat["kind"]) for chat in found["chats"]], [("5", "Kim", "person"), ("-1", "Ops", "group"), ("-1003", "Large", "group")])
+
+    def test_what_went_wrong_is_told_in_words(self):
+        address = f"{self.web.url}/hook?key=secret"
+        for code, words in ((403, "다시 복사"), (404, "새 주소를 만드세요"), (410, "새 주소를 만드세요"), (429, "잠시 막았습니다"), (500, "거절했습니다. (HTTP 500)")):
+            self.web.answers["hook?key=secret"] = (code, {})
+            self.assertIn(words, self.reason("webhook", webhook_url=address))
+        self.assertIn("연결을 받지 않습니다", self.reason("webhook", webhook_url="http://127.0.0.1:1/secret"))
+        self.assertIn("'no-such-host.invalid' 이름을 찾을 수 없습니다", self.reason("webhook", webhook_url="http://no-such-host.invalid/secret"))
+        for wrong in ("example.com/hook", "https://", "https://a b/c", "https://a:0/", "https://a:x/", "file:///etc/passwd", "https://[::1/x"):
+            self.assertEqual(self.reason("webhook", webhook_url=wrong), messages.NO_ADDRESS, wrong)
+
+
 class JudgeTests(unittest.TestCase):
     def test_nodes(self):
         states = {"n1": "ALLOCATED", "n2": "DOWN+NOT_RESPONDING", "n3": "IDLE+DRAIN", "n4": "IDLE+POWERED_DOWN", "n5": "DOWN+DRAIN+MAINT", "n6": "DOWN+POWERED_DOWN"}
@@ -171,6 +315,10 @@ class WatchTests(WithMailServer):
         super().setUp()
         self.found = Findings()
         self.options = self.server.settings()
+        patch = mock.patch.object(alerts, "started_at", lambda: self.started)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.started = 0.0
         self.watcher = self.make()
 
     def make(self):
@@ -295,6 +443,82 @@ class WatchTests(WithMailServer):
         self.options["enabled_events"] = ["node.down"]
         self.run_for(600, 900, [NODE("n1")])
         self.assertEqual(len(self.subjects), 1)
+
+    def messenger(self, **more):
+        web = WebServer()
+        self.addCleanup(web.stop)
+        self.options.update({"slack_webhook_url": f"{web.url}/slack", **more})
+        return web
+
+    def test_a_messenger_can_get_only_what_is_urgent(self):
+        web = self.messenger(urgent_only=["slack"])
+        hot, weak = Problem("gpu.hot", "n2", "n2 GPU 91°C", ""), Problem("disk.failed", "n3/inside:1 weak", "n3 1번 디스크 이상 징후", "")
+        self.run_for(0, 1200, [NODE("n1"), hot, weak])
+        self.run_for(1200, 2400, good={NODE("n1").key, hot.key, weak.key})
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐 외 2건", "[D-aquila] 해결: n1 꺼짐 외 2건"])
+        self.assertEqual([asked["text"] for _, asked in web.heard], ["🔴 장애: n1 꺼짐", "🟢 해결: n1 꺼짐"])
+
+    def test_what_is_urgent(self):
+        self.assertEqual([alerts.is_urgent(key) for key in ("node.down:n1", "disk.failed:n1/inside:3", "disk.failed:n1/inside:3 weak", "disk.full:/home", alerts.DISKS_SILENT.key)], [True, True, False, False, True])
+        self.assertLessEqual(alerts.URGENT - {"part.failed"}, set(alerts.PROBLEMS))
+
+    def test_a_long_list_is_cut_where_it_is_read_on_a_phone(self):
+        web = self.messenger(urgent_only=[])
+        self.run_for(0, 600, [NODE(f"n{number}") for number in range(alerts.MOST_ON_A_PHONE + 5)])
+        parts = [block["text"]["text"] for block in web.heard[0][1]["attachments"][0]["blocks"]]
+        self.assertEqual((len(parts), parts[-1]), (alerts.MOST_ON_A_PHONE + 2, "그 밖에 5건이 더 있습니다."))
+        self.assertIn("n14 꺼짐", self.server.mails[0][1].get_content())
+
+    def test_a_server_that_was_off_says_so_when_it_is_back(self):
+        self.run_for(0, 300)
+        self.watcher, self.started = self.make(), 1_000_330
+        self.run_for(360, 600)
+        self.assertEqual(self.subjects, ["[D-aquila] D-aquila 서버가 꺼졌다 켜졌습니다"])
+        self.assertIn("(1분)", self.server.mails[0][1].get_content())
+        self.assertEqual([(row["kind"], row["since"], row["ended"]) for row in self.watcher.problems.history()], [("aquila.off", 1_000_270, 1_000_360)])
+
+    def test_an_update_is_not_told_but_a_long_stop_is(self):
+        self.run_for(0, 300)
+        self.watcher = self.make()
+        self.run_for(300 + alerts.AWAY - 60, 1200)
+        self.assertEqual(self.subjects, [])
+        self.watcher = self.make()
+        self.run_for(1200 + 3600, 1200 + 3900)
+        self.assertEqual(self.subjects, ["[D-aquila] D-aquila가 멈췄다가 다시 시작했습니다"])
+
+    def test_the_first_start_is_no_return(self):
+        self.started = 1_000_000 - 60
+        self.run_for(0, 600)
+        self.assertEqual(self.subjects, [])
+
+    def test_the_way_out_may_come_back_later(self):
+        self.run_for(0, 300)
+        self.watcher, self.started = self.make(), 1_005_000
+        self.server.refuse = {"ops@example.com"}
+        self.run_for(6000, 6300)
+        self.server.refuse = set()
+        self.run_for(6300, 9000)
+        self.assertEqual(self.subjects, ["[D-aquila] D-aquila 서버가 꺼졌다 켜졌습니다"])
+        self.options["enabled_events"] = ["node.down"]
+        self.watcher, self.started = self.make(), 1_010_000
+        self.run_for(20000, 20300)
+        self.assertEqual(len(self.subjects), 1)
+
+    def test_the_sign_of_life(self):
+        web = self.messenger(slack_webhook_url="", alive_url="")
+        self.run_for(0, 300)
+        self.assertIsNone(self.watcher.status()["alive"])
+        self.options["alive_url"] = f"{web.url}/ping"
+        self.run_for(300, 900)
+        self.assertEqual([path for path, _ in web.heard], ["/ping"] * 10)
+        self.assertEqual(self.watcher.status()["alive"], {"time": 1_000_840, "ok": True, "detail": ""})
+        web.answers["gone"] = (404, {})
+        self.options["alive_url"] = f"{web.url}/gone"
+        with self.assertLogs(alerts.log) as told:
+            self.run_for(900, 1200)
+        self.assertEqual(len(told.output), 1)
+        self.assertIn("이 주소가 없습니다", self.watcher.status()["alive"]["detail"])
+        self.assertEqual(self.subjects, [])
 
     def test_a_check_that_hangs_is_a_problem_of_its_own(self):
         gate = threading.Event()
@@ -449,6 +673,58 @@ class SettingsTests(WithMailServer):
             self.assertEqual(went(), {})
             d_aquila.test_alert_channels(self.form(), "t")
             self.assertEqual(went(), {"mail": True})
+
+    def test_the_token_of_a_bot_is_kept_but_never_shown(self):
+        chats = [{"id": "-100", "name": "Ops"}, {"id": "-100", "name": "Ops"}, {"id": "7", "name": "Kim"}]
+        shown = d_aquila.set_alert_channels(self.form(telegram_token=f" {TOKEN} ", telegram_chats=chats), "t")
+        self.assertNotIn(TOKEN[:9], json.dumps(shown))
+        self.assertTrue(shown["alert_channels"]["telegram_token_set"])
+        self.assertEqual(shown["alert_channels"]["telegram_chats"], [chats[0], chats[2]])
+        self.assertIn("telegram", shown["in_use"])
+        d_aquila.set_alert_channels(self.form(), "t")
+        self.assertEqual(d_aquila.RUNTIME_CONFIG["alert_channels"]["telegram_token"], TOKEN)
+        with mock.patch.object(messages, "telegram_chats", return_value={"bot": {}, "chats": []}) as asked:
+            d_aquila.find_telegram_chats(d_aquila.TelegramRequest(), "t")
+            d_aquila.find_telegram_chats(d_aquila.TelegramRequest(token="1:new"), "t")
+        self.assertEqual([call.args for call in asked.call_args_list], [(TOKEN,), ("1:new",)])
+        d_aquila.set_alert_channels(self.form(telegram_token=None), "t")
+        self.assertEqual(d_aquila.RUNTIME_CONFIG["alert_channels"]["telegram_token"], "")
+        with self.assertRaises(HTTPException):
+            d_aquila.find_telegram_chats(d_aquila.TelegramRequest(), "t")
+        with self.assertRaises(ValueError):
+            self.form(telegram_chats=[{"id": "1/../x", "name": ""}])
+
+    def test_who_may_not_change_the_alarms_sees_no_address(self):
+        d_aquila.set_alert_channels(self.form(slack_webhook_url="https://h/secret", alive_url="https://h/secret", telegram_token=TOKEN, telegram_chats=[{"id": "9", "name": "secret"}]), "t")
+        with mock.patch.object(d_aquila, "has_permission", return_value=False):
+            self.assertNotIn("secret", json.dumps(d_aquila.alert_settings("viewer")))
+
+    def test_a_wrong_address_is_named(self):
+        for field, name in (("teams_webhook_url", "Teams"), ("webhook_url", "다른 프로그램"), ("alive_url", "살아 있다는 신호")):
+            with self.assertRaises(HTTPException) as caught:
+                d_aquila.set_alert_channels(self.form(**{field: "htps://example.com"}), "t")
+            self.assertEqual(caught.exception.detail, f"{name}: {messages.NO_ADDRESS}")
+        d_aquila.set_alert_channels(self.form(page_url=" aquila.example.com:8000 "), "t")
+        self.assertEqual(d_aquila.RUNTIME_CONFIG["alert_channels"]["page_url"], "http://aquila.example.com:8000")
+
+    def test_a_messenger_that_was_there_before_still_gets_everything(self):
+        old = {"enabled_events": ["node.down"], "slack_webhook_url": "https://h/1", "known_problems": ["node.down"]}
+        self.assertEqual(d_aquila.complete_alert_channels(old)["urgent_only"], ["teams", "telegram"])
+        self.assertEqual(d_aquila.complete_alert_channels({**old, "urgent_only": ["slack"]})["urgent_only"], ["slack"])
+        self.assertEqual(d_aquila.default_alert_channels()["urgent_only"], ["teams", "telegram", "slack"])
+
+    def test_jobs_are_not_urgent(self):
+        with mock.patch.object(messages, "send") as sent:
+            d_aquila.send_event("job.submit", {"job_id": "7"}, self.server.settings(enabled_events=["job.submit"], slack_webhook_url="https://h/1", teams_webhook_url="https://h/2", urgent_only=["teams"]))
+        self.assertEqual([call.args[0] for call in sent.call_args_list], ["mail", "slack"])
+
+    def test_the_sign_of_life_can_be_tested_alone(self):
+        web = WebServer()
+        self.addCleanup(web.stop)
+        answer = d_aquila.test_alert_channels(self.form(email_recipients=[], alive_url=f"{web.url}/ping"), "t")
+        self.assertEqual([(row["channel"], row["ok"]) for row in answer["results"]], [("alive", True)])
+        web.answers["ping"] = (404, {})
+        self.assertFalse(d_aquila.test_alert_channels(self.form(alive_url=f"{web.url}/ping"), "t")["sent"])
 
     def test_a_test_tells_the_truth(self):
         self.assertEqual(d_aquila.test_alert_channels(self.form(), "t")["results"][0]["ok"], True)

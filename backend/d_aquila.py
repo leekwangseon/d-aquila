@@ -264,10 +264,23 @@ class ApprovalDecisionRequest(BaseModel):
     comment: str = Field(default="", max_length=500)
 
 
+class TelegramChat(BaseModel):
+    id: str = Field(min_length=1, max_length=64, pattern=r"^(-?\d+|@\w+)$")
+    name: str = Field(default="", max_length=200)
+
+
+class TelegramRequest(BaseModel):
+    # Empty: the one that is saved.
+    token: str = Field(default="", max_length=200)
+
+
 class AlertChannelsRequest(BaseModel):
-    webhook_url: str = Field(default="", max_length=500)
-    slack_webhook_url: str = Field(default="", max_length=500)
-    teams_webhook_url: str = Field(default="", max_length=500)
+    webhook_url: str = Field(default="", max_length=2000)
+    slack_webhook_url: str = Field(default="", max_length=2000)
+    teams_webhook_url: str = Field(default="", max_length=2000)
+    # Empty: as before. None: forget it.
+    telegram_token: str | None = Field(default="", max_length=200)
+    telegram_chats: list[TelegramChat] = Field(default_factory=list, max_length=20)
     smtp_host: str = Field(default="", max_length=200)
     smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_username: str = Field(default="", max_length=200)
@@ -277,6 +290,11 @@ class AlertChannelsRequest(BaseModel):
     smtp_verify: bool = True
     email_recipients: list[str] = Field(default_factory=list)
     enabled_events: list[str] = Field(default_factory=list)
+    # The ways that only tell what cannot wait until tomorrow.
+    urgent_only: list[Literal[tuple(messages.CHANNELS)]] = Field(default_factory=list)
+    # Where a message leads to, and where this server tells every minute that it is alive.
+    page_url: str = Field(default="", max_length=500)
+    alive_url: str = Field(default="", max_length=2000)
     language: Language = "ko"
 
 
@@ -405,6 +423,8 @@ def default_alert_channels() -> dict[str, Any]:
         "webhook_url": "",
         "slack_webhook_url": "",
         "teams_webhook_url": "",
+        "telegram_token": "",
+        "telegram_chats": [],
         "smtp_host": "",
         "smtp_port": 587,
         "smtp_username": "",
@@ -415,6 +435,9 @@ def default_alert_channels() -> dict[str, Any]:
         "email_recipients": [],
         "enabled_events": [*alerts.PROBLEMS, "approval.request"],
         "known_problems": sorted(alerts.PROBLEMS),
+        "urgent_only": list(messages.MESSENGERS),
+        "page_url": "",
+        "alive_url": "",
         "language": "ko",
     }
 
@@ -425,6 +448,9 @@ def default_upkeep() -> dict[str, Any]:
 
 def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
     """Bring saved alert settings up to date. Kinds of problems that did not exist yet when they were saved are switched on."""
+    if "urgent_only" not in stored:
+        # Where somebody reads the messages already, everything goes on as before.
+        stored = {**stored, "urgent_only": [name for name in messages.MESSENGERS if not messages.is_ready(name, stored)]}
     known = stored.get("known_problems")
     if not known:
         if not messages.mail_ready(stored) and not messages.channels_in_use(stored):
@@ -770,6 +796,8 @@ def send_event(event: str, payload: dict[str, Any], channels: dict[str, Any]) ->
     if isinstance(parameters, dict):
         payload = {**payload, "parameters": {key: value for key, value in parameters.items() if key != "notify_email"}}
     for channel in messages.channels_in_use(channels):
+        if channel in (channels.get("urgent_only") or []):
+            continue
         try:
             messages.send(channel, channels, subject, text, event, payload)
             WATCHER.retry.record(channel, time.time())
@@ -4167,18 +4195,35 @@ def alarms_in_use() -> list[str]:
 
 def alert_settings(user: str | None) -> dict[str, Any]:
     channels = dict(RUNTIME_CONFIG.get("alert_channels") or {})
-    # The password goes in, but never out again.
-    channels["smtp_password_set"] = bool(channels.pop("smtp_password", ""))
+    # What opens a door goes in, but never out again.
+    for secret in ("smtp_password", "telegram_token"):
+        channels[f"{secret}_set"] = bool(channels.pop(secret, ""))
     if not has_permission(user, "alerts.manage"):
-        for key in ("webhook_url", "slack_webhook_url", "teams_webhook_url", "smtp_username"):
+        for key in ("webhook_url", "slack_webhook_url", "teams_webhook_url", "smtp_username", "alive_url"):
             channels[key] = ""
+        channels["telegram_chats"] = []
     channels["enabled_events"] = [event for event in channels.get("enabled_events") or [] if event in alert_events()]
-    return {"alert_channels": channels, "in_use": alarms_in_use(), "events": alert_events(), "problem_events": alert_problems(), "status": WATCHER.status()}
+    return {
+        "alert_channels": channels, "in_use": alarms_in_use(), "events": alert_events(), "problem_events": alert_problems(),
+        "urgent_events": [kind for kind in alert_problems() if kind in alerts.URGENT], "status": WATCHER.status(),
+    }
+
+
+ALARM_ADDRESSES = {"teams_webhook_url": "Teams", "slack_webhook_url": "Slack", "webhook_url": "다른 프로그램", "page_url": "D-aquila", "alive_url": "살아 있다는 신호"}
 
 
 def read_alert_form(request: AlertChannelsRequest) -> dict[str, Any]:
     stored = RUNTIME_CONFIG.get("alert_channels") or {}
     channels = {key: value.strip() if isinstance(value, str) and key != "smtp_password" else value for key, value in request.model_dump().items()}
+    if channels["page_url"] and "://" not in channels["page_url"]:
+        channels["page_url"] = f"http://{channels['page_url']}"
+    for key, label in ALARM_ADDRESSES.items():
+        if channels[key] and not messages.is_web_address(channels[key]):
+            raise HTTPException(status_code=400, detail=f"{label}: {messages.NO_ADDRESS}")
+    channels["urgent_only"] = [name for name in messages.CHANNELS if name in channels["urgent_only"]]
+    # The screen does not know the stored token either. None comes from the button that forgets it.
+    channels["telegram_token"] = "" if channels["telegram_token"] is None else channels["telegram_token"] or stored.get("telegram_token") or ""
+    channels["telegram_chats"] = list({chat["id"]: chat for chat in channels["telegram_chats"]}.values())
     channels["email_recipients"] = sorted(set(item.strip() for item in channels["email_recipients"] if item.strip()))
     hidden = set(stored.get("enabled_events") or []) & (set(alerts.EVENTS) - set(alert_events()))
     channels["enabled_events"] = sorted({item.strip() for item in channels["enabled_events"] if item.strip()} | hidden)
@@ -4206,8 +4251,21 @@ def set_alert_channels(request: AlertChannelsRequest, username: str = Cookie(def
     RUNTIME_CONFIG["alert_channels"] = channels
     save_runtime_config()
     WATCHER.retry.start_over([name for name in messages.CHANNELS if not messages.same_way(name, before, channels)])
-    audit("alerts.update", user, {"enabled_events": channels["enabled_events"], "webhook": bool(channels.get("webhook_url")), "slack": bool(channels.get("slack_webhook_url")), "teams": bool(channels.get("teams_webhook_url")), "smtp": bool(channels.get("smtp_host"))}, "ok")
+    audit("alerts.update", user, {"enabled_events": channels["enabled_events"], "channels": messages.channels_in_use(channels), "urgent_only": channels["urgent_only"], "smtp": messages.mail_ready(channels), "alive": bool(channels["alive_url"])}, "ok")
     return alert_settings(user)
+
+
+@app.post("/api/alert-channels/telegram")
+def find_telegram_chats(request: TelegramRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Whose bot the token is, and which chats it is in. Nobody knows the number of a chat by heart."""
+    require_permission(session_user(username), "alerts.manage")
+    token = request.token.strip() or str((RUNTIME_CONFIG.get("alert_channels") or {}).get("telegram_token") or "")
+    if not token:
+        raise HTTPException(status_code=400, detail="봇 토큰을 먼저 적으세요.")
+    try:
+        return messages.telegram_chats(token)
+    except messages.SendError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 class ArrayRequest(BaseModel):
@@ -4273,10 +4331,12 @@ def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(de
     require_permission(user, "alerts.manage")
     channels = read_alert_form(request)
     names = messages.channels_in_use(channels)
-    if not names:
+    if not names and not channels["alive_url"]:
         if messages.mail_ready(channels):
-            raise HTTPException(status_code=400, detail="보낼 곳이 없습니다. 받는 사람이나 Webhook 주소를 입력하세요.")
-        raise HTTPException(status_code=400, detail="보낼 곳이 없습니다. 메일 서버와 받는 사람, 또는 Webhook 주소를 입력하세요.")
+            raise HTTPException(status_code=400, detail="메일을 받을 사람이 없습니다. 메일 주소를 한 명 이상 적으세요.")
+        if channels["telegram_token"]:
+            raise HTTPException(status_code=400, detail="알림을 받을 텔레그램 대화방이 없습니다. '대화방 찾기'를 눌러 고르세요.")
+        raise HTTPException(status_code=400, detail="아직 보낼 곳이 없습니다. 메일, Teams, 텔레그램, Slack 가운데 하나를 먼저 채우세요.")
     writer = message_writer()
     writer.language = channels["language"]
     text = "\n".join([
@@ -4294,8 +4354,14 @@ def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(de
             error = str(exc)
         if messages.same_way(name, channels, RUNTIME_CONFIG.get("alert_channels") or {}):
             WATCHER.retry.record(name, time.time(), error)
-        target = ", ".join(channels["email_recipients"]) if name == "mail" else ""
+        target = ", ".join(channels["email_recipients"] if name == "mail" else [chat["name"] for chat in channels["telegram_chats"]] if name == "telegram" else [])
         results.append({"channel": name, "label": messages.CHANNELS[name], "ok": not error, "detail": error or target})
+    if channels["alive_url"]:
+        try:
+            messages.beat(channels["alive_url"])
+            results.append({"channel": "alive", "label": "살아 있다는 신호", "ok": True, "detail": ""})
+        except messages.SendError as exc:
+            results.append({"channel": "alive", "label": "살아 있다는 신호", "ok": False, "detail": str(exc)})
     failed = [item["label"] for item in results if not item["ok"]]
     audit("alerts.test", user, {"channels": names, "failed": failed}, "error" if failed else "ok")
     return {"sent": not failed, "results": results}
@@ -4457,7 +4523,7 @@ WATCHING = {
     # These change D-aquila's own settings, and nothing else.
     "POST": {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
-        "/api/alert-channels", "/api/alert-channels/test", "/api/hardware/layout", "/api/ondemand", "/api/prometheus/address", "/api/servers/name", "/api/site",
+        "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/hardware/layout", "/api/ondemand", "/api/prometheus/address", "/api/servers/name", "/api/site",
         "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/forget",
     },
 }

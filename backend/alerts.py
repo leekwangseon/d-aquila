@@ -2,6 +2,7 @@
 
 One problem gives one message when it starts and one when it ends. Problems that start together
 share a message, and one that is gone again after a moment is never sent.
+While this server is off nobody is told anything, so that is told when it is back. See also Pulse.
 """
 
 from __future__ import annotations
@@ -41,6 +42,10 @@ FORGET_AFTER = 86400
 REMEMBER = 7 * 86400
 MOST_REMEMBERED = 200
 RETRY_AFTER = (60, 120, 300, 900, 1800)
+# An update of D-aquila is over after a few minutes. When nobody watched for longer than this, people have to know.
+AWAY = 600
+# On a phone nobody reads more than this of a list.
+MOST_ON_A_PHONE = 10
 
 HOT, COOL = 85, 80
 FULL, ROOMY = 90, 88
@@ -54,7 +59,10 @@ PROBLEMS = {
     "disk.failed": "디스크 고장과 이상 징후",
     "storage.down": "저장소 서버 응답 없음",
     "target.down": "수집 프로그램 중단",
+    "aquila.off": "D-aquila 서버가 꺼졌다 켜짐",
 }
+# Something does not work right now, and somebody has to know at night as well. A disk that may fail one day can wait, see is_urgent.
+URGENT = {"node.down", "slurm.down", "storage.down", "disk.failed", "part.failed", "aquila.off"}
 EVENTS = {
     **PROBLEMS,
     "approval.request": "승인 요청",
@@ -268,6 +276,11 @@ DISKS_SILENT = Problem("disk.full", "?", "저장소 응답 없음", "연결된 �
 # ---------------------------------------------------------------------------
 
 
+def is_urgent(key: str) -> bool:
+    kind, place = key.split(":", 1)
+    return key == DISKS_SILENT.key or (kind in URGENT and not place.endswith(" weak"))
+
+
 def _load(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -406,10 +419,11 @@ class ProblemBook:
         """The problems of these kinds whose server is not among those that are there. It left, so nobody has to look after it."""
         return {key for key in list(self.items) if key.split(":", 1)[0] in kinds and key.split(":", 1)[1] not in there}
 
-    def news(self, channel: str, kinds: Iterable[str], now: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Return the problems whose start, and those whose end, should be told through this channel now."""
+    def news(self, channel: str, kinds: Iterable[str], now: float, urgent: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Return the problems whose start, and those whose end, should be told through this channel now. urgent: nothing else is wanted there."""
         items = self.items.values()
-        started = [item for item in items if item["opened"] and not item.get("closed") and channel not in item["told"] and item["kind"] in kinds]
+        wanted = [item for key, item in self.items.items() if item["kind"] in kinds and (not urgent or is_urgent(key))]
+        started = [item for item in wanted if item["opened"] and not item.get("closed") and channel not in item["told"]]
         if started and any(not item["opened"] for item in items) and now - min(item["opened"] for item in started) < SHARE_WAIT:
             started = []
         ended = [item for item in items if item.get("closed") and channel in item["told"]]
@@ -448,24 +462,42 @@ class Writer:
     def when(self, seconds: float) -> str:
         return datetime.fromtimestamp(seconds, self.zone).strftime("%Y-%m-%d %H:%M")
 
-    def started(self, items: list[dict[str, Any]], others: int) -> tuple[str, str]:
+    # short: for a phone, where the list is cut and nobody needs to be told how this works.
+    def started(self, items: list[dict[str, Any]], others: int, short: bool = False) -> tuple[str, str]:
         say = self.say
         lines = [say(f"{self.place}에서 장애 {len(items)}건이 시작됐습니다."), ""]
-        for item in items:
+        shown = items[:MOST_ON_A_PHONE] if short else items
+        for item in shown:
             lines += [f"- {say(item['title'])}", f"  {say(item['detail'])}", f"  {say('시작')}: {self.when(item['since'])}", ""]
+        lines += self._more(len(items) - len(shown))
         if others:
             lines += [say(f"전에 알려 드린 장애 {others}건도 아직 이어지고 있습니다."), ""]
-        lines += [say("해결되면 한 번 더 알려 드립니다."), self.footer()]
+        if not short:
+            lines += [say("해결되면 한 번 더 알려 드립니다."), self.footer()]
         return f"{say('장애')}: {say(_several(items))}", "\n".join(lines)
 
-    def ended(self, items: list[dict[str, Any]], others: int) -> tuple[str, str]:
+    def ended(self, items: list[dict[str, Any]], others: int, short: bool = False) -> tuple[str, str]:
         say = self.say
         lines = [say(f"{self.place}에서 장애 {len(items)}건이 해결됐습니다."), ""]
-        for item in items:
+        shown = items[:MOST_ON_A_PHONE] if short else items
+        for item in shown:
             lasted = span_text(item["ended"] - item["since"])
             lines += [f"- {say(item['title'])}", "  " + say(f"{self.when(item['since'])}부터 {self.when(item['ended'])}까지, {lasted}"), ""]
-        lines += [say(f"아직 남은 장애가 {others}건 있습니다." if others else "지금 남은 장애는 없습니다."), self.footer()]
+        lines += self._more(len(items) - len(shown))
+        lines += [say(f"아직 남은 장애가 {others}건 있습니다." if others else "지금 남은 장애는 없습니다."), *([] if short else [self.footer()])]
         return f"{say('해결')}: {say(_several(items))}", "\n".join(lines)
+
+    def _more(self, number: int) -> list[str]:
+        return [self.say(f"그 밖에 {number}건이 더 있습니다."), ""] if number else []
+
+    def was_away(self, item: dict[str, Any], short: bool = False) -> tuple[str, str]:
+        say = self.say
+        lines = [
+            say(f"{self.place}의 D-aquila가 {self.when(item['since'])}부터 {self.when(item['ended'])}까지 멈춰 있었습니다({span_text(item['ended'] - item['since'])})."),
+            say(item["detail"]), "",
+            say("그동안에 생긴 장애는 알려 드리지 못했습니다. 지금도 이어지는 장애가 있으면 몇 분 안에 따로 알려 드립니다."),
+        ]
+        return say(item["title"]), "\n".join(lines + ([] if short else [self.footer()]))
 
     def footer(self) -> str:
         return "\n" + self.say(f"{self.place}의 D-aquila가 보냈습니다. 받을 내용은 관리/설정의 장애 알림에서 바꿉니다.")
@@ -643,9 +675,80 @@ class Look:
         return self._result or Findings()
 
 
+def started_at() -> float:
+    """When this server was switched on. 0 when nobody can tell."""
+    if os.name == "nt":
+        import ctypes  # noqa: PLC0415 - not everywhere, and only here.
+
+        running = ctypes.windll.kernel32.GetTickCount64
+        running.restype = ctypes.c_uint64
+        return time.time() - running() / 1000
+    try:
+        with open("/proc/stat", encoding="ascii") as stream:
+            return next((float(line.split()[1]) for line in stream if line.startswith("btime ")), 0.0)
+    except (OSError, ValueError, IndexError):
+        return 0.0
+
+
+class Absence:
+    """Notices after a start that nobody watched before it: this server was off, or D-aquila was stopped for a while. A file tells when somebody was here last."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        try:
+            self.last = path.stat().st_mtime
+        except OSError:
+            self.last = 0.0  # The first start.
+        self.item: dict[str, Any] | None = None
+
+    def here(self, now: float) -> dict[str, Any] | None:
+        """Leave a sign. The first time after a start it returns what has to be told, if anything."""
+        last, self.last = self.last, 0.0
+        try:
+            self.path.touch()
+            os.utime(self.path, (now, now))
+        except OSError:
+            pass
+        server = started_at() > last
+        if not last or now - last < (0 if server else AWAY):
+            return None
+        self.item = {
+            "kind": "aquila.off", "since": last, "ended": now, "told": [],
+            "title": "D-aquila 서버가 꺼졌다 켜졌습니다" if server else "D-aquila가 멈췄다가 다시 시작했습니다",
+            "detail": "서버가 꺼졌거나 다시 시작했습니다." if server else "서버는 켜져 있었고 D-aquila 프로그램만 멈춰 있었습니다.",
+        }
+        return self.item
+
+
+class Pulse:
+    """Tells a service elsewhere every minute that this server is alive. The service raises the alarm when it hears nothing any more: a server that is off cannot."""
+
+    EVERY = 55  # The rounds of the watcher take a little longer than half a minute.
+
+    def __init__(self) -> None:
+        self.last: dict[str, Any] | None = None
+        self.url = ""
+
+    def step(self, url: str, now: float) -> None:
+        if url != self.url:
+            self.url, self.last = url, None
+        if not url or (self.last and now - self.last["time"] < self.EVERY):
+            return
+        error = ""
+        try:
+            messages.beat(url)
+        except messages.SendError as exc:
+            error = str(exc)
+        if error and (not self.last or self.last["ok"]):
+            log.warning("Could not send the sign of life: %s", error)
+        self.last = {"time": now, "ok": not error, "detail": error}
+
+
 class Watcher:
     def __init__(self, folder: Path, looks: list[Look], settings: Callable[[], dict[str, Any]], writer: Callable[[], Writer]) -> None:
         self.problems = ProblemBook(folder / "alerts.json")
+        self.absence = Absence(folder / "last-seen")
+        self.pulse = Pulse()
         self.jobs = JobBook(folder / "job-alerts.json")
         self.looks = looks
         self.settings = settings
@@ -661,8 +764,13 @@ class Watcher:
         for look in self.looks:
             found.add(look.take(wait))
         self.problems.update(found, now)
+        away = self.absence.here(now)
+        if away:
+            self.problems.past = [*self.problems.past, {"place": "", **{key: away[key] for key in ("kind", "title", "detail", "since", "ended")}}]
+        self.tell_absence(now)
         self.tell_problems(now)
         self.problems.save()
+        self.pulse.step(str(self.settings().get("alive_url") or "").strip(), now)
         if self.jobs.items and self.job_queue:
             try:
                 self.jobs.update(self.job_queue, self.job_history, now)
@@ -672,22 +780,40 @@ class Watcher:
             self.jobs.clean(now)
             self.jobs.save()
 
+    def tell_absence(self, now: float) -> None:
+        item, settings = self.absence.item, self.settings()
+        if not item:
+            return
+        writer = self.writer()
+        writer.language = settings.get("language") or "ko"
+        channels = messages.channels_in_use(settings) if item["kind"] in (settings.get("enabled_events") or []) else []
+        for channel in channels:
+            if channel in item["told"] or not self.retry.ready(channel, now):
+                continue
+            subject, text = writer.was_away(item, channel in messages.MESSENGERS)
+            if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.away", {"problems": self._payload([item], writer)})):
+                item["told"].append(channel)
+        # The way out may come back later than this server. After a day it is no news any more.
+        if set(channels) <= set(item["told"]) or now - item["ended"] > FORGET_AFTER:
+            self.absence.item = None
+
     def tell_problems(self, now: float) -> None:
         settings, writer = self.settings(), self.writer()
         writer.language = settings.get("language") or "ko"
         channels = messages.channels_in_use(settings)
         for channel in channels:
-            started, ended = self.problems.news(channel, settings.get("enabled_events") or [], now)
+            short = channel in messages.MESSENGERS
+            started, ended = self.problems.news(channel, settings.get("enabled_events") or [], now, channel in (settings.get("urgent_only") or []))
             if not (started or ended) or not self.retry.ready(channel, now):
                 continue
             going_on = sum(1 for item in self.problems.items.values() if item["opened"] and not item.get("closed") and channel in item["told"])
             if started:
-                subject, text = writer.started(started, going_on)
+                subject, text = writer.started(started, going_on, short)
                 if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.started", {"problems": self._payload(started, writer)})):
                     for item in started:
                         item["told"].append(channel)
             if ended and self.retry.ready(channel, now):
-                subject, text = writer.ended(ended, going_on + len(started))
+                subject, text = writer.ended(ended, going_on + len(started), short)
                 if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.ended", {"problems": self._payload(ended, writer)})):
                     for item in ended:
                         item["told"].remove(channel)
@@ -733,7 +859,7 @@ class Watcher:
             self.retry.last.pop(address, None)
 
     def status(self) -> dict[str, Any]:
-        return {"problems": self.problems.open_problems(), "last": dict(self.retry.last), "watched_jobs": len(self.jobs.items)}
+        return {"problems": self.problems.open_problems(), "last": dict(self.retry.last), "alive": self.pulse.last, "watched_jobs": len(self.jobs.items)}
 
     def start(self) -> None:
         def work() -> None:
