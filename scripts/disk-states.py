@@ -782,11 +782,11 @@ AT_WORK = "INUSE"
 REASONS = {
     "ERR_EXCEEDED": "too many errors", "OPEN_FAILED": "cannot open", "IO_FAILURE": "experienced I/O failures", "CORRUPT_DATA": "corrupted data",
     "BAD_LABEL": "invalid label", "BAD_GUID_SUM": "missing device", "NO_REPLICAS": "insufficient replicas", "EXTERNAL": "external device fault",
-    "BAD_LOG": "bad intent log", "ACTIVE": "", "NONE": "",
+    "ACTIVE": "", "NONE": "",
 }
 # With these reasons, ZFS does not know the disk that is there now: it has the data of somebody else, or ZFS did not open it again after a
 # restart, because an administrator gave up the one before with "zpool offline -f".
-STRANGE = ("corrupted data", "bad intent log", "external device fault")
+STRANGE = ("corrupted data", "external device fault")
 ERRORS = ("read error", "write error", "checksum error")
 # A broken disk and the one that takes its place, and the spares of dRAID, which are only space on all of its disks.
 PAIR, SPREAD = re.compile(r"(replacing|spare)-\d"), re.compile(r"draid\d+-\d+-\d+")
@@ -947,8 +947,8 @@ def md(server: Server) -> dict:
     for name in server.names("/sys/block"):
         about = "/sys/block/" + name + "/md/"
         level, state = server.word(about + "level"), server.word(about + "array_state")
-        # The container around a RAID made by the board never runs, but it misses nothing.
-        if state == "inactive" and not server.word(about + "metadata_version").startswith("external:"):
+        # The container around a RAID made by the board never runs, but it misses nothing. The array inside calls it external:/md127/0.
+        if state == "inactive" and not re.match(r"external:\w", server.word(about + "metadata_version")):
             pools["md " + name] = STUCK
         if not level or state in ("clear", "inactive"):  # Such an array lists all of its disks as spares.
             continue
@@ -1181,7 +1181,9 @@ def lsi_controller(number: str, answer: dict, about: dict, percents: dict) -> di
             "pool": pool, "group": " / ".join(["DG" + group] + ([kinds[group]] if group in kinds else [])) if pool else "",
             "volumes": ["{} {}".format(card, volume) for volume in volumes[group]] if alone else [],
         })
-    return {"card": card, "boxes": list(boxes.values()), "pools": pools}
+    return {
+        "card": card, "boxes": list(boxes.values()), "pools": pools,
+        "volumes": ["{} {}".format(card, volume) for some in volumes.values() for volume in some]}
 
 
 def hpe(server: Server, program: str, until: float):
@@ -1193,16 +1195,18 @@ def hpe(server: Server, program: str, until: float):
     for block in blocks:
         pool, kind = "raid raid{controller} {array}".format(**block), block["kind"]
         if kind == "controller":
-            found[block["controller"]] = {"card": block.get("PCI Address (Domain:Bus:Device.Function)", "").lower(), "boxes": {}, "pools": {}}
+            card = block.get("PCI Address (Domain:Bus:Device.Function)", "").lower()
+            found[block["controller"]] = {"card": card, "boxes": {}, "pools": {}, "volumes": []}
         elif kind == "cage":
             hpe_box(found, block, *block["name"])["room"] += integer(block.get("Drive Bays", "")) or 0
         elif kind == "other" and "Port" in block and "Box" in block:
             hpe_box(found, block, block["Port"], block["Box"]).update(vendor=block.get("Vendor ID", ""), model=clean(block.get("Model", "")))
         elif kind == "volume":
-            pools = found[block["controller"]]["pools"]
+            pools, wwn = found[block["controller"]]["pools"], re.findall(r"^\w{16,}$", block.get("Unique Identifier", "").lower())
             pools[pool] = pools.get(pool, True) and block.get("Status") == "OK"
             levels[pool] = block.get("Fault Tolerance", "?")
-            volumes.setdefault(pool, []).extend(re.findall(r"^\w{16,}$", block.get("Unique Identifier", "").lower()))
+            volumes.setdefault(pool, []).extend(wwn)
+            found[block["controller"]]["volumes"] += wwn
     drives = [block for block in blocks if block["kind"] == "drive"]
     members = collections.Counter((block["controller"], block["array"]) for block in drives)
     for block in drives:
@@ -1322,24 +1326,30 @@ def linux_disk(drive: dict, disks: dict):
     return None
 
 
-def on_volumes(server: Server, boxes: list) -> dict:
+def on_volumes(server: Server, boxes: list, answered: list, called: dict) -> tuple:
     """What Linux calls a volume -> the disk, where a RAID controller made it of this disk alone. Then everything that ZFS, md or a file
-    system says about the volume is said about the disk."""
-    found, made_of = {}, {volume: disk for box in boxes for disk in box.disks() for volume in disk.volumes}
-    for name in server.names("/sys/block") if made_of else ():
+    system says about the volume is said about the disk. Also what Linux calls a volume that is not in the list of the controller, or
+    has another number there -> the disks that it may be."""
+    found, maybe, made_of = {}, {}, {volume: disk for box in boxes for disk in box.disks() for volume in disk.volumes}
+    for name in sorted(set(server.names("/sys/block")) - set(called)) if made_of else ():
         about = "/sys/block/" + name + "/device/"
         way, wwn = server.real(about), server.word(about + "wwid").partition(".")[2].lower()
         place = re.search(r"/host(\d+)/.*/\d+:(\d+):(\d+):\d+$", way)
-        if not place or driver_of(server, place.group(1)) not in RAID_DRIVERS:
+        driver, card = driver_of(server, place.group(1)) if place else "", card_of(way)
+        listed = [volume for answer in answered if driver in answer["drivers"] and answer["card"] in ("", card) for volume in answer["volumes"]]
+        if not listed:
             continue
         # The tools of HPE print the number of the volume that Linux knows. Those of the others count the volumes, and their driver shows 128
-        # of them on each of the channels behind the disks.
+        # of them on each of the channels behind the disks. The newest driver has them on another channel, and nobody told in which order.
         channel, target = int(place.group(2)), int(place.group(3))
-        disk = made_of.get(wwn) or (made_of.get("{} {}".format(card_of(way), channel % 2 * 128 + target)) if channel > 1 else None)
+        number = "{} {}".format(card, channel % 2 * 128 + target) if channel > 1 else ""
+        disk = made_of.get(wwn) or made_of.get(number)
         if disk:
             found[name] = disk
             disk.volumes += [wwn] if wwn else []
-    return found
+        elif wwn not in listed and number not in listed:
+            maybe[name] = [made_of[volume] for volume in listed if volume in made_of]
+    return found, {name: [disk for disk in some if disk not in found.values()] for name, some in maybe.items()}
 
 
 def box_of_raid(one: dict, answer: dict, mine: dict, boxes: list, before: dict) -> tuple:
@@ -1510,7 +1520,7 @@ def use(server: Server, members: list, who: str, silent: str, called: dict, bays
         key = next((owners[name] for name in names if name in owners and owners[name] not in taken), "")
         if len(disks_at(server, one["path"], called) - {None}) > 1:
             key = ""  # An array had a single disk for a while. It is not the owner of what rests on several.
-        elif not (key or one["works"]):  # This pool was never here before. Another server had it when the disk died.
+        elif not key:  # This pool was never here before. Another server had it when the disk died.
             key = whose(one["path"], gone)
         if disk and (one["works"] or (free and not key)):
             if one["lost"] and not is_named_after(one["path"], disk.serial, disk.wwns):  # Nobody knows whether this disk is the lost one.
@@ -1534,6 +1544,16 @@ def use(server: Server, members: list, who: str, silent: str, called: dict, bays
         elif key or (free and one["state"] == "failed"):
             missed[key or one["path"]] = one
     return owned
+
+
+def suspect(server: Server, members: list, who: str, silent: str, maybe: dict, bays: dict) -> None:
+    """Where a pool has trouble with a volume, and nobody can tell which disk that is, none of those that it may be is surely fine."""
+    text = "{} has trouble with a volume of the RAID controller, and nobody can tell which disk that is: {}"
+    for one in members:
+        under, (state, why) = below(server, os.path.basename(server.real(one["path"]))), doubtful(one["state"], one["why"], who, silent)
+        if len(under) == 1 and state in ("failed", "warn", "doubt"):
+            for disk in maybe.get(under.pop(), ()):
+                bays[disk.key].said.append(("doubt", text.format(one["pool"].partition(" ")[2], why)))
 
 
 def again(box: Box, olds: dict) -> dict:
@@ -1752,7 +1772,8 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
                 answered.append(answer)
             else:
                 notes.append("The tool of the RAID controller gets no answer from controller {}, so nobody knows the disks behind it.".format(number))
-    called.update(on_volumes(server, boxes))
+    volumes, maybe = on_volumes(server, boxes, answered, called)
+    called.update(volumes)
     by_the_card(boxes, disks)
     the_rest(boxes, disks, places, before.get("inside", {}))
     for old in known.values():  # A shelf keeps its name when the module with this number is gone.
@@ -1768,6 +1789,7 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
         if answer:
             pools.update(answer["pools"])
             owners.update(use(server, answer["members"], who, silent, called, bays, memory, missed))
+            suspect(server, answer["members"], who, silent, maybe, bays)
         elif answer is False:
             mute.append(who + " does not answer, so nobody knows whether a pool has trouble with this disk")
     for key, bay in bays.items():
@@ -1935,7 +1957,7 @@ def write(path: str, text: str, mode: int, keep: bool = False) -> bool:
 def alone(path: str):
     """Something to hold on to while this run works, or None when another run is still busy. It is the memory, because only root can open
     it: a folder that everybody can read is also one that everybody can hold on to."""
-    while True:
+    for _ in range(9):
         try:
             place = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         except OSError:
@@ -1950,6 +1972,7 @@ def alone(path: str):
         except OSError:  # Some file systems cannot do that. The timer does not start two of them either.
             return place
         os.close(place)  # Another run has just put a new file there.
+    return -1
 
 
 def main() -> int:

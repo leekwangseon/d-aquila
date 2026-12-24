@@ -32,7 +32,8 @@ class Words(unittest.TestCase):
         tables = [ast.literal_eval(lines[name]) for name in ("REASONS", "PLAIN")]
         reasons = {reason for table in tables for reason in table.values() if reason} | {ast.literal_eval(lines["NO_TOOL"])}
         states = set(ast.literal_eval(lines["WORST_FIRST"]))
-        reasons |= set(re.findall(r'"(?:failed|warn|doubt)", "([^"]*[a-z][^"]*)"(?!:)', source)) - states | {"tank " + said for said in re.findall(r'" (does not answer[^"]+)"', source)}
+        reasons |= set(re.findall(r'"(?:failed|warn|doubt)", "([^"]*[a-z][^"]*)"(?!:)', source)) - states
+        reasons |= {"tank " + said for said in re.findall(r'"(?:\{\})? ((?:does not answer|has trouble with)[^"]+)"', source)}
         self.assertGreater(len(reasons), 40)
         for reason in sorted(reasons):
             reason = reason.replace("as {}", "as 1 other").replace("{}", "tank") + "tank" * reason.endswith(" ")

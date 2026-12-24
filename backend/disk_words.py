@@ -30,7 +30,7 @@ WORDS = {
     "missing": GONE, "missing device": GONE, "removed": GONE, "taken out": "디스크를 뺐음", "was missing before": "전에 사라진 적이 있음",
     "taken offline": OFF, "switched off by somebody": OFF, "offline": "꺼진 상태", "blocked": "막혀 있음", "timed out": "제때 답하지 않음",
     "unavailable": USELESS, "unusable": USELESS, "the array cannot use it": USELESS, "the array has given it up": "저장소 장비가 더 쓰지 않음",
-    "cannot open": "열 수 없음", "Linux cannot read its size": "리눅스가 크기를 읽지 못함", "invalid label": "디스크에 적힌 정보가 올바르지 않음", "bad intent log": "ZFS의 쓰기 기록이 올바르지 않음",
+    "cannot open": "열 수 없음", "Linux cannot read its size": "리눅스가 크기를 읽지 못함", "invalid label": "디스크에 적힌 정보가 올바르지 않음",
     "corrupted data": "데이터가 손상됨", "insufficient replicas": "남은 복사본이 부족함", "degraded": "온전하지 않음", "read-only": "읽기만 됨",
     # It still works, but not for long.
     "predicted failure": "곧 고장 날 것으로 보임", "predictive fail": "곧 고장 날 것으로 보임", "wants to be replaced": "교체가 필요함", "too many errors": "오류가 너무 많음", "medium errors": "읽지 못하는 곳이 있음",
@@ -61,6 +61,8 @@ SENTENCES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str]], str]], ...] = 
     (re.compile(r"was thrown out of (.+?): (.+)"), lambda said: f"{said[1]}에서 빠짐: {one(said[2])}"),
     (re.compile(r"(.+) is not here any more"), lambda said: f"{said[1]}: 지금 이 서버에 없음"),
     (re.compile(r"and it called this disk broken: (.+)"), lambda said: f"그때 이 디스크를 고장으로 봄: {one(said[1])}"),
+    (re.compile(r"(.+) has trouble with a volume of the RAID controller"), lambda said: f"{said[1]}: RAID 컨트롤러의 볼륨에 문제가 있음"),
+    (re.compile(r"and nobody can tell which disk that is: (.+)"), lambda said: f"어느 디스크인지 알 수 없음: {one(said[1])}"),
     (re.compile(r"(.+) misses the disk that had this name: (.*)"), lambda said: f"{said[1]}에서 이 이름의 디스크를 찾지 못함: {one(said[2])}"),
     (re.compile(r"(.+) lost it for a moment and has to be mounted again"), lambda said: f"{said[1]} 연결이 잠시 끊겨 다시 마운트해야 함"),
     (re.compile(r"the BMC cannot read it \(no answer\)"), lambda said: "원격 관리 보드가 읽지 못함 (답이 없음)"),
