@@ -626,7 +626,7 @@ class Exporters(unittest.TestCase):
         self.assertEqual(self.results(), ["node-exporter n1 OK", "node-exporter oss1 OK", "node-exporter own-gpu OK", "dcgm-exporter own-gpu OK"])
         self.assertEqual({line.split()[0] for line in self.lines("reached")}, {"n1", "oss1", "own-gpu"})
         self.assertEqual([path.read_text(encoding="utf-8") for path in lists], ["[]"] * 3)
-        self.assertIn("D-aquila does not collect from these servers yet: n1 oss1 own-gpu.", said)
+        self.assertIn("the values of these servers arrive within a minute: n1 oss1 own-gpu.", said)
 
     def test_what_d_aquila_asks_already_needs_no_hint(self):
         self.run_mode("plan")

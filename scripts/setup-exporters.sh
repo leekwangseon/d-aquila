@@ -469,8 +469,8 @@ deploy() {
     note "D-aquila does not collect by itself here. Add these servers to the Prometheus that you use:$(printf " %s:$NODE_EXPORTER_PORT" $unwatched)" \
       "여기서는 D-aquila가 직접 수집하지 않습니다. 쓰고 있는 Prometheus의 수집 대상에 다음 서버를 더하세요:$(printf " %s:$NODE_EXPORTER_PORT" $unwatched)"
   elif [ -n "$unwatched" ] && [ "${#SERVERS[@]}" -gt 0 ]; then
-    note "D-aquila does not collect from these servers yet:$unwatched. It finds nodes of Slurm and servers of a Lustre storage by itself within a minute. Add any other server on the settings page." \
-      "D-aquila가 아직 값을 모으지 않는 서버입니다:$unwatched. Slurm 노드와 Lustre 저장소 서버는 1분 안에 저절로 들어옵니다. 다른 서버는 설정 화면의 '지켜볼 서버'에 이름을 더하세요."
+    note "the values of these servers arrive within a minute:$unwatched. Only a server that is neither a node of Slurm nor part of a Lustre storage has to be added on the settings page." \
+      "다음 서버의 값은 1분 안에 저절로 들어옵니다:$unwatched. Slurm 노드도 Lustre 저장소 서버도 아닌 서버만 설정 화면의 '지켜볼 서버'에 이름을 더하세요."
   fi
   # The installer goes on without them. Whoever named the servers wants to know.
   [ "${#SERVERS[@]}" -eq 0 ] || ! grep -q -e FAILED -e UNREACHABLE "$REPORT_DIR/deploy-results.txt"
