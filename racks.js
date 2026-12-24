@@ -114,7 +114,7 @@ function rackTip(server) {
     { name: t("상태"), value: state, color },
     ...(server.storage ? [{ name: t("저장소에서 맡은 일"), value: rolesOf(server) }] : []),
     ...(full >= 0 ? [{ name: t("가장 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
-    ...(server.label !== server.name ? [{ name: t("노드 이름"), value: server.name }] : []),
+    ...(server.label !== server.name ? [{ name: t("실제 이름"), value: server.name }] : []),
     ...(server.model ? [{ name: t("모델"), value: modelText(server) }] : []),
     ...(cpu === null ? [] : [{ name: knownShare(server.cpu_usage_percent) === null ? t("CPU 할당") : t("CPU 사용률"), value: Charts.format(cpu * 100, "%"), color: TONE.cpu }]),
     ...(knownShare(server.memory_usage_percent) === null ? [] : [{ name: t("메모리 사용률"), value: Charts.format(server.memory_usage_percent, "%"), color: TONE.memory }]),
@@ -189,6 +189,7 @@ function chooseRack(id) {
 }
 
 function pickServer(name) {
+  if (name !== rackPicked) closeName();
   rackPicked = name;
   fillServerForm();
   drawRacks();
@@ -239,7 +240,7 @@ function rackDetail(server) {
   const both = (...texts) => texts.filter(Boolean).join(" · ");
   const height = { model: t("모델로 확인"), guess: t("추정"), saved: t("직접 정함") }[server.units_from];
   const rows = [
-    [t("노드 이름"), server.label === server.name ? "" : server.name],
+    [t("실제 이름"), server.label === server.name ? "" : server.name],
     [t("모델"), server.virtual ? t`${modelText(server)} (가상 서버)` : modelText(server) || t("알 수 없음")],
     [t("높이"), `${server.units}U (${height})`],
     [t("위치"), `${rackTitle(rack) || "-"} · ${unitsText(server.start_u, server.units)} (${server.pinned ? t("직접 정함") : t("자동")})`],
@@ -259,7 +260,7 @@ function rackDetail(server) {
     <li><span>GPU ${escapeHtml(gpu.index)}</span><i style="--part:${Math.min(Math.max(gpu.usage, 0), 100)}%"></i><b>${escapeHtml([Charts.format(gpu.usage, "%"), gpu.temp === null ? "" : `${Math.round(gpu.temp)}°C`, gpu.watts === null ? "" : Charts.format(Math.round(gpu.watts), "W")].filter(Boolean).join(" · "))}</b></li>`).join("");
   const origin = { self: t("D-aquila가 설치된 서버"), watched: t("Slurm 밖의 서버"), storage: t("여러 서버가 함께 쓰는 저장소의 서버") }[server.kind];
   return `
-    <div class="rack-detail-head"><strong>${escapeHtml(server.label)}</strong><span class="rack-state" style="--tone:${color}">${escapeHtml(state)}</span></div>
+    <div class="rack-detail-head"><strong>${escapeHtml(server.label)}</strong>${can("racks.arrange") && !rackDraft ? `<button class="ghost-action" type="button" data-rename>${t("이름 바꾸기")}</button>` : ""}<span class="rack-state" style="--tone:${color}">${escapeHtml(state)}</span></div>
     ${origin ? `<p>${origin}</p>` : ""}
     <dl>${rows.map(([key, value]) => `<dt>${key}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>
     ${bars ? `<ul class="rack-gpus">${bars}</ul>` : ""}`;
@@ -304,6 +305,7 @@ function afterChange(text) {
 
 function startRackEdit() {
   if (!rackData || rackDraft || !can("racks.arrange")) return;
+  closeName();
   const labels = Object.fromEntries(rackData.servers.filter((server) => server.label !== server.name).map((server) => [server.name, server.label]));
   rackDraft = { version: rackData.version, racks: rackData.racks, places: new Map(rackData.servers.map((server) => [server.name, spotOf(server)])), labels, past: [], racksChanged: false };
   rackNote(RACK_HELP);

@@ -26,6 +26,7 @@ let items = [];
 let places = [];
 let levels = [];
 let names = [];
+let rooms = []; // the width that every name takes on the screen
 let streams = [];
 let rings = [];
 let load = 0;
@@ -363,11 +364,17 @@ function rebuild() {
   view.near = Math.max(...places.map(({ z }) => Math.abs(z)), 2) + 0.8;
   parts.floor.material.uniforms.reach.value = Math.max(view.near * 1.5, view.wide * 0.8, 6);
   const labels = document.querySelector("#clusterSceneNames");
-  labels.replaceChildren(...(items.length <= MOST_NAMES ? items : []).map((item) => {
-    const label = document.createElement("span");
-    label.textContent = item.short || item.name;
-    return label;
-  }));
+  labels.replaceChildren(...(items.length <= MOST_NAMES ? items : []).map(() => document.createElement("span")));
+}
+
+// Writes the names. Returns whether one of them was another one before.
+function letter(texts) {
+  const labels = [...document.querySelector("#clusterSceneNames").children];
+  return labels.filter((label, index) => {
+    if (label.textContent === texts[index]) return false;
+    label.textContent = texts[index];
+    return true;
+  }).length > 0;
 }
 
 // Three.js remembers how many copies the first drawing had. Without dispose() a new node or job would stay invisible.
@@ -456,8 +463,9 @@ function name() {
     const label = labels[index];
     const hidden = away > middle && Math.hypot(x - ((heart.x + 1) / 2) * clientWidth, y - ((1 - heart.y) / 2) * clientHeight) < wide;
     const under = covered.some((box) => x > box.left && x < box.right && y < box.bottom);
-    const free = !hidden && !under && shown.every((other) => Math.abs(other.x - x) > 34 || Math.abs(other.y - y) > 15);
-    if (free) shown.push({ x, y });
+    const half = Math.max(rooms[index] / 2 - 5, 17); // Two names may share the empty space around them.
+    const free = !hidden && !under && shown.every((other) => Math.abs(other.x - x) > other.half + half || Math.abs(other.y - y) > 15);
+    if (free) shown.push({ x, y, half });
     label.style.opacity = free ? 0.92 : 0;
     label.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
     label.classList.toggle("picked", picked === index);
@@ -548,7 +556,15 @@ const foot = new THREE.Vector3();
 const head = new THREE.Vector3();
 const near = new THREE.Vector3();
 
+// A name stands above its column, in front of everything else.
+const nameAt = ({ clientX, clientY }) => [...document.querySelector("#clusterSceneNames").children].findIndex((label) => {
+  const { left, right, top, bottom } = label.getBoundingClientRect();
+  return label.style.opacity !== "0" && clientX > left && clientX < right && clientY > top && clientY < bottom;
+});
+
 function find(event) {
+  const named = nameAt(event);
+  if (named >= 0) return named;
   const box = host.getBoundingClientRect();
   ray.setFromCamera(new THREE.Vector2(((event.clientX - box.left) / box.width) * 2 - 1, 1 - ((event.clientY - box.top) / box.height) * 2), camera);
   let best = -1;
@@ -579,13 +595,14 @@ function bindPointer() {
     }
     picked = drag.on && drag.moved > 6 ? -1 : find(event);
     host.style.cursor = drag.on ? "grabbing" : picked >= 0 && items[picked].open ? "pointer" : "grab";
-    if (picked >= 0) Charts.showTip(event.clientX, event.clientY, items[picked].name, items[picked].rows);
+    if (picked >= 0) Charts.showTip(event.clientX, event.clientY, items[picked].title || items[picked].name, items[picked].rows);
     else Charts.hideTip();
   });
   host.addEventListener("pointerup", (event) => {
     drag.on = false;
     const index = find(event);
-    if (drag.moved <= 6 && index >= 0) items[index].open?.();
+    const box = host.getBoundingClientRect();
+    if (drag.moved <= 6 && index >= 0) items[index].open?.({ x: event.clientX - box.left, y: event.clientY - box.top });
   });
   host.addEventListener("dblclick", () => {
     Object.assign(view, { yaw: 0, tilt: 0.5 });
@@ -633,7 +650,7 @@ function start() {
   return true;
 }
 
-// items: [{ name, short, value 0..1, color, lights, lit, alarm, off, rows, open }], streams: [{ to, color, seed, out, back }],
+// items: [{ name, title, short, value 0..1, color, lights, lit, alarm, off, rows, open(place on the picture) }], streams: [{ to, color, seed, out, back }],
 // rings: [{ value 0..1, color }] on the dial around the core
 function update(next) {
   if (!renderer) return;
@@ -643,6 +660,7 @@ function update(next) {
   rings = next.rings || [];
   load = Math.min(Math.max(next.load || 0, 0), 1);
   if (!same) rebuild();
+  if (letter(items.map((item) => item.short || item.name)) || !same) rooms = [...document.querySelector("#clusterSceneNames").children].map((label) => label.offsetWidth);
   paint();
   parts.swarm.geometry.setDrawRange(0, Math.min(next.waiting || 0, MOST_WAITING));
   if (picked >= items.length) picked = -1;

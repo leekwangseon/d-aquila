@@ -801,6 +801,9 @@ body.windows-edition [data-view-panel="graphs"] .panel {
   position: absolute;
   left: 0;
   top: 0;
+  padding: 1px 6px;
+  border: 1px dashed transparent;
+  border-radius: 6px;
   color: #dbe7fb;
   font-size: 11px;
   font-weight: 700;
@@ -1867,6 +1870,16 @@ button.chart-legend-row:hover,
 .node-card header strong {
   overflow: hidden;
   font-size: 15px;
+  text-overflow: ellipsis;
+}
+
+/* What the server calls itself, below the name it has in D-aquila. */
+.node-card header small {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
   text-overflow: ellipsis;
 }
 
@@ -3572,6 +3585,34 @@ fieldset[data-manage]:disabled .chip {
   font-size: 12px;
 }
 
+/* In the details of a server the form stands between them. */
+.rack-card .rack-name {
+  position: static;
+  width: auto;
+  margin-top: 12px;
+  transform: none;
+}
+
+.rack-name > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.rack-name .wrong {
+  color: #ffd0cf;
+}
+
+.naming .hero-stage {
+  cursor: text;
+}
+
+/* Each name looks like a field that can be filled in. */
+.naming .hero-names span {
+  border-color: rgba(94, 234, 212, 0.85);
+  background: rgba(6, 9, 17, 0.78);
+}
+
 .rack-side {
   display: grid;
   gap: 14px;
@@ -3709,8 +3750,16 @@ fieldset[data-manage]:disabled .chip {
 
 .rack-detail-head strong {
   min-width: 0;
+  margin-right: auto;
   font-size: 18px;
   overflow-wrap: anywhere;
+}
+
+.rack-detail-head .ghost-action {
+  flex: none;
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
 }
 
 .rack-state {

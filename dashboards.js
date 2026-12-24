@@ -368,6 +368,7 @@ function nodeCell(node, mode) {
     const memory = measured(node.memory_usage_percent);
     return [
       { name: t("상태"), value: stateText(node), color: tone },
+      ...(shownName(node.name) !== node.name ? [{ name: t("실제 이름"), value: node.name }] : []),
       ...(node.storage ? [{ name: t("저장소에서 맡은 일"), value: rolesOf(node) }] : []),
       ...(full >= 0 ? [{ name: t("가장 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
       ...(Number.isFinite(used) ? [{ name: t("CPU 사용률"), value: Charts.format(used, "%"), color: TONE.cpu }] : []),
@@ -378,9 +379,7 @@ function nodeCell(node, mode) {
     ];
   };
   const name = String(node.name || "-");
-  // Six letters fit into a cell.
-  const short = name.length > 6 ? name.replace(/^(login|node|cpu|gpu)(?=.*\d)/, (word) => word[0]) : name;
-  const cell = { name, short: short.length > 6 ? `…${short.slice(-5)}` : short, rows, pulse: type === "down", node };
+  const cell = { name, title: shownName(name), short: cellName(name), rows, pulse: type === "down", node };
   const values = { cpu, memory: measured(node.memory_usage_percent), gpu: gpus ? nodeUsagePercent(node.gpu_alloc, gpus) : Number.NaN };
   if (mode === "state") {
     const label = node.kind === "storage" ? (node.storage?.roles || []).filter((role) => role !== "MGS").join("·") || "MGS" : Number.isFinite(cpu) && type !== "down" ? Charts.share(cpu) : "";
@@ -506,12 +505,12 @@ function drawScene(now) {
       : [{ value: (now.cpu || 0) / 100, color: TONE.cpu }, { value: (now.memory || 0) / 100, color: TONE.memory }];
     items = sortedNodes(allServers()).map((node) => {
       const type = conditionOf(node);
-      const { name, short, rows } = nodeCell(node, "state");
+      const { name, title, short, rows } = nodeCell(node, "state");
       const cpu = measured(node.cpu_usage_percent);
       return {
-        name, short, rows, type, color: SERVER_STATES[type][1], alarm: isTroubled(node), off: type === "down",
+        name, title, short: title === name ? short : squeeze(title, 18), rows, type, color: SERVER_STATES[type][1], alarm: isTroubled(node), off: type === "down",
         value: (node.kind === "storage" ? Math.max(fullestDisk(node), 0) : Number.isFinite(cpu) ? cpu : node.kind ? 0 : nodeUsagePercent(node.cpu_alloc, node.cpu_total)) / 100,
-        lights: Number(node.gpu_total || 0), lit: Number(node.gpu_alloc || 0), open: () => showNode(name)
+        lights: Number(node.gpu_total || 0), lit: Number(node.gpu_alloc || 0), open: (place) => (naming ? askServerName(name, place) : showNode(name))
       };
     });
     const place = new Map(items.map((item, index) => [item.name, index]));
@@ -538,7 +537,11 @@ function drawScene(now) {
   // Without exporters on the other servers only this one is measured.
   const whole = Number(latestSummary?.cluster_core_total || 0) > 0 ? allServers().filter((server) => Number.isFinite(measured(server.cpu_usage_percent))).length : 0;
   setText("#heroTitle", cluster || (many && whole > 1) ? t("라이브 클러스터") : t("라이브 서버"));
-  setText("#heroText", !cluster ? (many && whole > 1 ? t`서버 ${whole}대가 지금 쓰는 자원입니다.` : t("이 서버가 지금 쓰는 자원입니다.")) : [
+  const names = document.querySelector("#sceneNames");
+  names.hidden = !cluster || !can("racks.arrange");
+  if (names.hidden) setNaming(false);
+  names.setAttribute("aria-pressed", String(naming));
+  setText("#heroText", naming ? t("이름을 바꿀 서버를 누르세요. D-aquila 화면에서만 바뀌고, 다 했으면 위의 단추를 다시 누르세요.") : !cluster ? (many && whole > 1 ? t`서버 ${whole}대가 지금 쓰는 자원입니다.` : t("이 서버가 지금 쓰는 자원입니다.")) : [
     slurm ? t`노드 ${now.nodes}대에서 작업 ${now.running}개가 실행 중입니다.` : t`서버 ${beside.length}대를 지켜보고 있습니다.`,
     now.pending ? t`${now.pending}개가 차례를 기다립니다.` : "",
     storage ? t`저장소 서버 ${storage}대가 함께 보입니다.` : ""
@@ -648,7 +651,7 @@ function drawStorage() {
   }), t("연결된 저장소가 없습니다."));
   document.querySelector("#storageServers").innerHTML = servers.map((server) => {
     const [condition, state] = STORAGE_STATES[server.state] || STORAGE_STATES.unknown;
-    return `<button type="button" data-server="${escapeHtml(server.name)}" title="${escapeHtml(server.address || "")}" style="--tone:${SERVER_STATES[condition][1]}"><i></i><span>${escapeHtml(server.name)}<small>${escapeHtml(server.roles.join(" · "))}</small></span><strong>${escapeHtml(state)}</strong></button>`;
+    return `<button type="button" data-server="${escapeHtml(server.name)}" title="${escapeHtml([server.name, server.address].filter(Boolean).join(" · "))}" style="--tone:${SERVER_STATES[condition][1]}"><i></i><span>${escapeHtml(shownName(server.name))}<small>${escapeHtml(server.roles.join(" · "))}</small></span><strong>${escapeHtml(state)}</strong></button>`;
   }).join("");
 }
 
@@ -662,9 +665,9 @@ function storageTroubles() {
   const { filesystems = [], servers = [] } = latestStorage;
   return [
     ...cutOff().map((item) => ({ level: "bad", title: t`${folderOf(item)} 연결 끊김`, detail: t("저장소가 이 서버에 연결(마운트)되어 있지 않습니다.") })),
-    ...servers.filter((server) => server.state === "away").map((server) => ({ level: "bad", title: t`${server.name} 저장소 서버 응답 없음`, detail: t("여기에 있는 파일을 쓰는 작업은 다시 답할 때까지 멈춥니다.") })),
-    ...servers.filter((server) => server.state === "part").map((server) => ({ level: "warn", title: t`${server.name} 저장소 서버의 일부만 응답`, detail: rolesOf({ storage: server }) })),
-    ...servers.filter((server) => server.state === "back").map((server) => ({ level: "warn", title: t`${server.name} 저장소 서버에 다시 연결하는 중`, detail: t("끝나면 멈춰 있던 작업이 이어집니다.") })),
+    ...servers.filter((server) => server.state === "away").map((server) => ({ level: "bad", title: t`${shownName(server.name)} 저장소 서버 응답 없음`, detail: t("여기에 있는 파일을 쓰는 작업은 다시 답할 때까지 멈춥니다.") })),
+    ...servers.filter((server) => server.state === "part").map((server) => ({ level: "warn", title: t`${shownName(server.name)} 저장소 서버의 일부만 응답`, detail: rolesOf({ storage: server }) })),
+    ...servers.filter((server) => server.state === "back").map((server) => ({ level: "warn", title: t`${shownName(server.name)} 저장소 서버에 다시 연결하는 중`, detail: t("끝나면 멈춰 있던 작업이 이어집니다.") })),
     ...filesystems.flatMap((item) => {
       const disks = item.disks.filter((disk) => disk.name.startsWith("OST") && disk.usage_percent >= 90).sort((a, b) => b.usage_percent - a.usage_percent);
       return [
@@ -767,7 +770,7 @@ function* drawGraphs() {
   if (data && !(onlyNew && host.chart?.source === data)) {
     const chart = host.chart || new Charts.HeatMap(host, { label: t("노드별 추이") });
     chart.source = data;
-    chart.set(data, { unit: metric.unit, min: metric.min ?? 0, max: metric.max, ramp: metric.ramp, empty: data.error ? t("Prometheus에 연결하지 못했습니다. 관리/설정의 '연결'에서 이유를 볼 수 있습니다.") : t("이 구간에 기록이 없습니다.") });
+    chart.set(withNames(data), { unit: metric.unit, min: metric.min ?? 0, max: metric.max, ramp: metric.ramp, empty: data.error ? t("Prometheus에 연결하지 못했습니다. 관리/설정의 '연결'에서 이유를 볼 수 있습니다.") : t("이 구간에 기록이 없습니다.") });
     if (!onlyNew) drawAbsent(data);
     yield;
     const rows = Object.entries(data.nodes);
@@ -790,7 +793,7 @@ function* drawGraphs() {
     yield;
     const latest = rows.map(([name, line]) => ({ name, value: line[line.length - 1] ?? line[line.length - 2] })).filter((row) => Number.isFinite(row.value)).sort((a, b) => b.value - a.value).slice(0, 10);
     const top = metric.max || Math.max(...latest.map((row) => row.value), 1);
-    Charts.bars(document.querySelector("#busiestNodes"), latest.map((row) => ({ name: row.name, value: (row.value / top) * 100, text: Charts.format(row.value, metric.unit), color: metric.tone })), t("표시할 노드가 없습니다."));
+    Charts.bars(document.querySelector("#busiestNodes"), latest.map((row) => ({ name: shownName(row.name), value: (row.value / top) * 100, text: Charts.format(row.value, metric.unit), color: metric.tone })), t("표시할 노드가 없습니다."));
     setText("#busiestTitle", t`${metric.most} 가장 높은 노드`);
   }
   yield;
@@ -815,6 +818,7 @@ function* drawGraphs() {
   Charts.donut(document.querySelector("#nodeStateDonut"), NODE_STATES.map(([type, name]) => ({ name, value: now.states[type], color: TONE[type] })), t("노드", "total"));
 }
 
+const withNames = (data) => ({ ...data, nodes: Object.fromEntries(Object.entries(data.nodes || {}).map(([name, line]) => [shownName(name), line])) });
 const shortName = (name) => (/^[\d.]+$/.test(name) ? name : String(name || "").split(".")[0]);
 
 // Which servers have no line in the graph of single servers, and what brings them there.
@@ -822,7 +826,7 @@ function drawAbsent(data) {
   const gpu = nodeMetric.startsWith("gpu");
   const there = new Set(Object.entries(data.nodes).filter(([, line]) => line.some((value) => value !== null)).map(([name]) => shortName(name)));
   const servers = gpu ? latestNodes.filter((node) => Number(node.gpu_total) > 0) : allServers();
-  const absent = servers.filter((server) => ![server.name, server.hostname, server.addr].some((name) => name && there.has(shortName(name)))).map((server) => server.name);
+  const absent = servers.filter((server) => ![server.name, server.hostname, server.addr].some((name) => name && there.has(shortName(name)))).map((server) => shownName(server.name));
   const note = document.querySelector("#nodeGraphNote");
   note.hidden = !absent.length;
   if (note.hidden) return;
@@ -852,9 +856,9 @@ function drawStorageHistory() {
   document.querySelector("#wattsPanel").classList.toggle("wide-12", !names.length);
   document.querySelector("#wattsPanel").hidden = onWindows() && withoutGpus();
   if (!names.length) return;
-  const nameOf = (key) => folderOf(latestStorage.filesystems?.find((item) => item.name === key.slice(8)) || { name: key.slice(8) });
+  const folder = (key) => folderOf(latestStorage.filesystems?.find((item) => item.name === key.slice(8)) || { name: key.slice(8) });
   setText("#storageSpan", storageData.span);
-  drawLines("#storageHistory", { unit: "%", min: 0, max: 100, label: t("저장소 사용률 추이") }, names.map((key, index) => ({ key, name: nameOf(key), color: colors[index] })), null, storageData);
+  drawLines("#storageHistory", { unit: "%", min: 0, max: 100, label: t("저장소 사용률 추이") }, names.map((key, index) => ({ key, name: folder(key), color: colors[index] })), null, storageData);
 }
 
 function drawNodeStates(selector) {
@@ -922,7 +926,7 @@ function* drawPower() {
   drawWatts("#powerChart", t("전력 기록이 없습니다. 아래 알림에 모으는 방법이 있습니다."));
   yield;
   const strongest = servers.slice().sort((a, b) => b.watts - a.watts).slice(0, 10);
-  Charts.bars(document.querySelector("#serverWatts"), strongest.map((server) => ({ name: server.name, value: (server.watts / strongest[0].watts) * 100, text: Charts.format(Math.round(server.watts), "W"), color: TONE.power })), t("서버 전체가 쓰는 전력을 아직 모으지 않습니다. 아래 알림에 방법이 있습니다."));
+  Charts.bars(document.querySelector("#serverWatts"), strongest.map((server) => ({ name: shownName(server.name), value: (server.watts / strongest[0].watts) * 100, text: Charts.format(Math.round(server.watts), "W"), color: TONE.power })), t("서버 전체가 쓰는 전력을 아직 모으지 않습니다. 아래 알림에 방법이 있습니다."));
   const watts = nodeGraphs.get("power");
   const heat = nodeGraphs.get("gpu_temp");
   const map = (selector, name, data, label, empty) => {
@@ -930,7 +934,7 @@ function* drawPower() {
     const chart = host.chart || new Charts.HeatMap(host, { label });
     if (onlyNew && chart.source === data) return;
     chart.source = data;
-    chart.set(data, { ...NODE_METRICS[name], empty });
+    chart.set(data ? withNames(data) : data, { ...NODE_METRICS[name], empty });
   };
   const noWatts = !Object.values(watts?.nodes || {}).some((line) => line.some((value) => value !== null));
   document.querySelector("#serverWattsPanel").hidden = noWatts;

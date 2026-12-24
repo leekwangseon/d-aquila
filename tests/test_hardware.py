@@ -290,6 +290,29 @@ class Saving(unittest.TestCase):
         self.assertIn("b", self.refused(422, labels={"a": "B"}))
         self.refused(422, labels={"a": "Same", "b": "same"})
 
+    def name(self, name, label, user="root"):
+        rows = [{"name": name} for name in self.names]
+        with mock.patch.object(d_aquila, "nodes", return_value={"nodes": rows[:2], "others": rows[2:]}):
+            return d_aquila.set_server_name(d_aquila.ServerNameRequest(name=name, label=label), user)
+
+    def test_one_server_gets_a_name_without_the_edit_mode(self):
+        self.config["facility_layout"]["labels"] = {"b": "Second", "away": "Repair"}
+        before = d_aquila.hardware_view()["version"]
+        answer = self.name("c", " Big  storage ")
+        self.assertEqual(answer["labels"], {"b": "Second", "away": "Repair", "c": "Big storage"})
+        shown = d_aquila.hardware_view()
+        self.assertEqual({row["name"]: row["label"] for row in shown["servers"]}, {"a": "a", "b": "Second", "c": "Big storage"})
+        # The page needs both to go on with an edit of the racks that was open at the same time.
+        self.assertEqual((answer["before"], answer["version"]), (before, shown["version"]))
+        self.assertEqual(self.name("b", "")["labels"], {"away": "Repair", "c": "Big storage"})
+
+    def test_a_name_for_one_server_that_does_not_fit_is_refused(self):
+        self.config["facility_layout"]["labels"] = {"away": "Repair"}
+        for status, values in ((403, ("a", "First", "operator")), (404, ("x", "First")), (422, ("a", "B")), (422, ("a", "repair"))):
+            with self.assertRaises(HTTPException) as caught:
+                self.name(*values)
+            self.assertEqual(caught.exception.status_code, status)
+        self.assertEqual(self.config["facility_layout"]["labels"], {"away": "Repair"})
 
 
 class Finding(unittest.TestCase):

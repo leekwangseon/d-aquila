@@ -1150,7 +1150,7 @@ const Charts = (() => {
       this.name = size >= 17 ? svg("text", { class: "hex-name", "font-size": Math.min(size * 0.36, 11.5) }, this.node) : null;
       this.label = size >= 24 ? svg("text", { y: 12, class: "hex-label", "font-size": Math.min(size * 0.36, 11) }, this.node) : null;
       const show = (x, y) => {
-        repeatTip = () => showTip(x, y, this.item.name, this.item.rows);
+        repeatTip = () => showTip(x, y, this.item.title || this.item.name, this.item.rows);
         repeatTip();
       };
       const hide = () => {
@@ -1192,7 +1192,7 @@ const Charts = (() => {
         change(this.name, "y", this.label && item.label ? -2 : 4);
         change(this.name, "fill", ink);
       }
-      if (spoken) change(this.node, "aria-label", `${item.name} ${item.rows().map((row) => `${row.name} ${row.value}`).join(", ")}`);
+      if (spoken) change(this.node, "aria-label", `${item.title || item.name} ${item.rows().map((row) => `${row.name} ${row.value}`).join(", ")}`);
     }
   }
 

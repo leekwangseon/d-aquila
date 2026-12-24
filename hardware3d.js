@@ -16,6 +16,10 @@ const ROW_LENGTH = 12;
 const MOST_ROWS = 32;
 const MOST_GPUS = 16;
 const LONGEST_NAME = 18;
+const SIDE = 0.503; // from the middle of a rack to its side panels
+const PANEL = DEEP - 0.04; // depth of a side panel
+// The logo on the side panels, cut out of the middle of its picture: pixels there, and its width on the panel.
+const LOGO = { file: "./assets/dasan-logo.png", left: 195, top: 482, wide: 735, tall: 160, size: 1.12 };
 
 const { motion } = Charts;
 const host = document.querySelector("#rackStage");
@@ -394,6 +398,97 @@ const FRAME_FRAGMENT = `
   }
 `;
 
+// The panels on both sides of a rack, with the logo of the maker cut into them.
+const PANEL_VERTEX = `
+  ${RISE}
+  attribute vec3 place;
+  attribute vec3 tint;
+  attribute vec3 state;
+  uniform float side;
+  varying vec3 vSpot;    // from the left, as somebody beside the rack sees it, from the lower end, and the whole height
+  varying vec3 vNormal;
+  varying vec3 vView;
+  varying float vFar;
+  varying float vBack;
+  flat varying float vWork;
+  flat varying vec4 vTint;
+  void main() {
+    float up = riseAt(place.y);
+    float tall = ${FOOT.toFixed(2)} + place.z;
+    vec3 at = bend(vec3(position.x + place.x, (0.02 + position.y * tall) * up * side, position.z + place.y));
+    vBack = -position.z / ${DEEP.toFixed(1)};
+    vSpot = vec3(uv.x * ${PANEL.toFixed(2)}, position.y * tall, tall);
+    vNormal = normal;
+    vView = cameraPosition - at;
+    vTint = vec4(tint, state.z);
+    vWork = state.x;
+    vec4 seen = viewMatrix * vec4(at, 1.0);
+    vFar = -seen.z;
+    gl_Position = up < 0.02 ? vec4(2.0) : projectionMatrix * seen;
+  }
+`;
+
+const PANEL_FRAGMENT = `
+  ${HEAD}
+  uniform float side;
+  uniform float away;
+  uniform sampler2D logo;
+  uniform vec2 cut;      // width and height of the picture of the logo on the panel
+  varying vec3 vSpot;
+  varying vec3 vNormal;
+  varying vec3 vView;
+  varying float vFar;
+  varying float vBack;
+  flat varying float vWork;
+  flat varying vec4 vTint;
+  // A line pressed into the metal: dark, with a light edge below or behind it.
+  float line(float at, float soft) { return 1.0 - smoothstep(0.004, 0.004 + soft, abs(at)); }
+  void main() {
+    vec3 color = vec3(0.005, 0.007, 0.012);
+    vec3 eye = normalize(vView);
+    if (dot(vNormal, eye) > 0.0) {
+      vec2 size = vec2(${PANEL.toFixed(2)}, vSpot.z);
+      vec2 soft = fwidth(vSpot.xy) * 1.5 + 0.0005;
+      vec2 edge = min(vSpot.xy, size - vSpot.xy);
+      float high = vSpot.y / size.y;
+      // Dark metal. A broad light wanders over it while the viewer moves.
+      float bounce = reflect(-eye, vNormal).z * 1.3 + (high - 0.5) * 0.9 + (vSpot.x / size.x - 0.5) * 0.6;
+      color = vec3(0.007, 0.010, 0.017) * (0.7 + 0.8 * high) + vec3(0.016, 0.030, 0.056) * exp(-bounce * bounce * 9.0);
+      color += mix(vec3(0.0, 0.012, 0.034), vec3(0.040, 0.010, 0.001), vBack) * exp(-7.0 * min(vBack, 1.0 - vBack)) * (1.1 - high);
+      // The frame around it, the seam between its two halves and the slits for the air.
+      float seam = vSpot.y - size.y * 0.40;
+      float frame = min(edge.x, edge.y) - 0.045;
+      float soften = max(soft.x, soft.y);
+      color *= 1.0 - 0.75 * max(line(frame, soften), line(seam, soft.y) * step(0.0, frame));
+      color += vec3(0.05, 0.075, 0.11) * max(line(frame + 0.009, soften), line(seam + 0.009, soft.y) * step(0.0, frame)) * 0.55;
+      // A light in the colour of the rack runs along the frame.
+      vec2 middle = (vSpot.xy - size * 0.5) / size;
+      float run = fract(atan(middle.x, middle.y) / 6.2832 - time * 0.07);
+      color += vTint.rgb * line(frame, soften) * (0.12 + 0.9 * vTint.a + 1.3 * smoothstep(0.80, 0.99, run) * smoothstep(1.0, 0.99, run));
+      // The more the servers work, the more of their warm light comes through the slits.
+      float slit = vSpot.y / 0.036;
+      float vents = smoothstep(0.20, 0.32, abs(fract(slit) - 0.5)) * step(abs(vSpot.x - size.x * 0.5), size.x * 0.34) * step(3.0, slit) * step(vSpot.y, size.y * 0.40 - 0.09);
+      vec3 inside = vec3(0.20, 0.055, 0.009) * vWork * (0.55 + 0.45 * sin(vSpot.x * 9.0 + floor(slit) * 1.7 + time * (0.4 + 1.2 * vWork)) * sin(floor(slit) * 2.3 - time * 0.7));
+      color = mix(color, inside + 0.001, vents * clamp(1.4 - soft.y * 40.0, 0.0, 1.0));
+
+      vec2 at = (vSpot.xy - size * vec2(0.5, 0.70)) / cut + 0.5;
+      vec4 ink = texture2D(logo, at);
+      float halo = texture2D(logo, at, 4.0).a;
+      float carved = texture2D(logo, at + vec2(0.0, 0.007)).a - texture2D(logo, at - vec2(0.0, 0.007)).a;
+      vec3 paint = pow(ink.rgb / max(ink.a, 0.01), vec3(2.2));
+      // The dark end of its red would be lost on dark metal, so there is a little light behind it.
+      paint = paint * 1.25 + sqrt(paint) * 0.22;
+      float band = at.x + at.y * 0.2 - fract(time * 0.09 + vTint.x) * 4.0 + 0.6;
+      color = mix(color, paint * (1.0 + 1.6 * exp(-band * band * 90.0)), ink.a);
+      color += vec3(0.42, 0.012, 0.006) * halo * halo * (1.0 - ink.a) * 0.30;
+      color += vec3(0.30, 0.32, 0.38) * max(carved, 0.0) * 0.35;
+      color *= 1.0 - 0.55 * max(-carved, 0.0);
+    }
+    if (side < 0.0) color *= 0.20 * exp(-vSpot.y * 1.5);
+    gl_FragColor = vec4(color * exp(-max(vFar / away - 1.0, 0.0) * 0.55), 1.0);
+  }
+`;
+
 // The empty units of a rack, with their numbers.
 const SLOT_VERTEX = `
   ${RISE}
@@ -594,6 +689,46 @@ function rackShape() {
   return geometry;
 }
 
+// One panel on each side. The left end of its picture is the left end for somebody who stands beside the rack.
+function panelShape() {
+  const [corners, normals, uvs, index] = [[], [], [], []];
+  [1, -1].forEach((sign) => {
+    const first = corners.length / 3;
+    [[0, 0], [1, 0], [1, 1], [0, 1]].forEach(([across, up]) => {
+      corners.push(sign * SIDE, up, -DEEP / 2 + sign * (0.5 - across) * PANEL);
+      normals.push(sign, 0, 0);
+      uvs.push(across, up);
+    });
+    index.push(first, first + 1, first + 2, first, first + 2, first + 3);
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setIndex(index);
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(corners, 3));
+  geometry.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  return geometry;
+}
+
+// The panels stay plain until the logo is there. Around it is room for its light.
+function cutLogo(uniforms) {
+  const [wide, tall] = [1024, 384];
+  const canvas = document.createElement("canvas");
+  Object.assign(canvas, { width: wide, height: tall });
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 16);
+  texture.premultiplyAlpha = true;
+  const scale = 860 / LOGO.wide;
+  uniforms.logo.value = texture;
+  uniforms.cut.value.set(wide, tall).multiplyScalar(LOGO.size / 860);
+  const image = new Image();
+  image.addEventListener("load", () => {
+    canvas.getContext("2d").drawImage(image, LOGO.left, LOGO.top, LOGO.wide, LOGO.tall, (wide - 860) / 2, (tall - LOGO.tall * scale) / 2, 860, LOGO.tall * scale);
+    texture.needsUpdate = true;
+    redraw();
+  });
+  image.src = LOGO.file;
+}
+
 const LETTERS = '"Segoe UI", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif';
 
 function picture(width, height, paintOn) {
@@ -653,6 +788,13 @@ function build() {
   parts.mirrored.push(add(parts.frames, material(FRAME_VERTEX, FRAME_FRAGMENT, { side: { value: -1 } }, { side: THREE.BackSide }), 0));
   add(parts.frames, material(FRAME_VERTEX, FRAME_FRAGMENT, { side: { value: 1 } }), 3);
 
+  parts.panels = copies(panelShape(), ["position", "normal", "uv"]);
+  const logo = { logo: { value: null }, cut: { value: new THREE.Vector2(1, 1) } };
+  cutLogo(logo);
+  parts.mirrored.push(add(parts.panels, material(PANEL_VERTEX, PANEL_FRAGMENT, { ...logo, side: { value: -1 } }, { side: THREE.DoubleSide }), 0));
+  // They are drawn before the servers, because they hide most of what is behind them.
+  add(parts.panels, material(PANEL_VERTEX, PANEL_FRAGMENT, { ...logo, side: { value: 1 } }, { side: THREE.DoubleSide }), 2.5);
+
   parts.slots = copies(new THREE.PlaneGeometry(FACE + 0.02, 1).translate(0, 0.5, 0), ["position"]);
   add(parts.slots, material(SLOT_VERTEX, SLOT_FRAGMENT, { numbers: { value: paintNumbers() } }, { side: THREE.DoubleSide }), 3);
 
@@ -710,7 +852,7 @@ function seatOf(server) {
 function paint(fresh) {
   const { servers, racks } = shown;
   // Three.js remembers how many copies the first drawing had. Without dispose() a new server would stay invisible.
-  [parts.servers, parts.frames, parts.slots, parts.pads, parts.air.geometry].forEach((geometry) => geometry.dispose());
+  [parts.servers, parts.frames, parts.panels, parts.slots, parts.pads, parts.air.geometry].forEach((geometry) => geometry.dispose());
   const all = servers.map((server) => server.label).join("\n");
   if (all !== labelled) {
     labelled = all;
@@ -741,7 +883,7 @@ function paint(fresh) {
   const place = instanced(places.flatMap(({ x, z, tall }) => [x, z, tall]), 3);
   const tint = instanced(racks.flatMap((rack) => shade(rack.color)), 3);
   const state = instanced(racks.flatMap((rack) => [Math.max(share(rack.load), 0), share(rack.power), Number(shown.rack === rack.id)]), 3);
-  [parts.frames, parts.slots, parts.pads].forEach((geometry) => {
+  [parts.frames, parts.panels, parts.slots, parts.pads].forEach((geometry) => {
     geometry.setAttribute("place", place);
     geometry.setAttribute("tint", tint);
     geometry.setAttribute("state", state);
@@ -998,7 +1140,20 @@ function find(event) {
     const away = hit.distanceToSquared(ray.ray.origin);
     if (away < nearest) [best, nearest] = [index, away];
   });
-  return best;
+  return best >= 0 && panelBefore(nearest) ? -1 : best;
+}
+
+// Whether a side panel hides what is this far away.
+function panelBefore(reach) {
+  const { origin, direction } = ray.ray;
+  const sign = -Math.sign(direction.x);
+  return sign !== 0 && shown.racks.some((rack) => {
+    const { x, z, tall } = spots.get(rack.id);
+    const far = (x + sign * SIDE - origin.x) / direction.x;
+    if (far <= 0 || far * far >= reach || sunk(rack.id)) return false;
+    ray.ray.at(far, hit);
+    return hit.y > 0 && hit.y < tall + FOOT && hit.z < z && hit.z > z - DEEP;
+  });
 }
 
 // The rack under the pointer. Of several rows the nearest one wins, and a near miss counts too.

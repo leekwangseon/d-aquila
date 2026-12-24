@@ -29,6 +29,7 @@ $addData = @(
   "files.js;.",
   "styles.css;.",
   "hardware3d.js;.",
+  "names.js;.",
   "racks.js;.",
   "settings.js;.",
   "scene-kit.js;.",

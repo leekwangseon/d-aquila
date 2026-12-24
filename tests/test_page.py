@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,6 +43,31 @@ class MarkOfThePage(unittest.TestCase):
             (folder / "files.js").unlink()
             marks.add(d_aquila.mark_of_page(folder))
         self.assertEqual(len(marks), 5)
+
+
+class Scripts(unittest.TestCase):
+    """The scripts of the page share their names and its parts. The later one would quietly replace what the earlier one calls."""
+
+    def setUp(self):
+        self.page = (ROOT / "index.html").read_text(encoding="utf-8")
+
+    def test_no_name_is_declared_twice(self):
+        owners: dict[str, list[str]] = {}
+        for file in re.findall(r'<script src="\./(\w+\.js)', self.page):
+            for name in set(re.findall(r"^(?:async )?(?:function\*?|const|let|var|class) (\w+)", (ROOT / file).read_text(encoding="utf-8"), re.M)):
+                owners.setdefault(name, []).append(file)
+        self.assertGreater(len(owners), 300)
+        self.assertEqual({name: files for name, files in owners.items() if len(files) > 1}, {})
+
+    def test_no_part_of_the_page_has_the_id_of_another(self):
+        ids = re.findall(r'\sid="([^"]+)"', self.page)
+        self.assertEqual({name for name in ids if ids.count(name) > 1}, set())
+
+    def test_every_file_of_the_page_can_be_fetched(self):
+        files = set(re.findall(r'(?:src|href)="\./([\w-]+\.(?:js|css))', self.page))
+        self.assertEqual(files - d_aquila.PAGE_FILES, set())
+        windows = [(ROOT / "scripts" / name).read_text(encoding="utf-8") for name in ("package-windows.ps1", "package-windows-setup.ps1")]
+        self.assertEqual({file for file in d_aquila.PAGE_FILES for script in windows if f'"{file};.' not in script}, set())
 
 
 if __name__ == "__main__":

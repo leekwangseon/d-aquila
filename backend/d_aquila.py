@@ -2835,8 +2835,9 @@ def nodes() -> dict[str, Any]:
                 }
             ],
             "edition": "windows",
+            "labels": rack_layout()[3],
         }
-    return every_server()
+    return {**every_server(), "labels": rack_layout()[3]}
 
 
 def slurm_node_rows(exporter_usage: dict[str, dict[str, float]] | None = None) -> list[dict[str, Any]]:
@@ -3711,6 +3712,34 @@ def set_hardware_layout(request: RackLayoutRequest, username: str = Cookie(defau
     return hardware_view(servers)
 
 
+class ServerNameRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    label: str = Field(default="", max_length=400)
+
+
+@app.post("/api/servers/name")
+def set_server_name(request: ServerNameRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The name under which D-aquila shows one server. The server keeps its own."""
+    user = session_user(username)
+    if not has_permission(user, "racks.arrange"):
+        raise HTTPException(status_code=403, detail="랙 배치와 서버 이름은 관리자만 바꿀 수 있습니다.")
+    everything = nodes()
+    names = {row["name"] for row in everything["nodes"] + (everything.get("others") or [])}
+    if request.name not in names:
+        raise HTTPException(status_code=404, detail="지금은 이 서버를 찾을 수 없습니다. 잠시 뒤에 다시 하세요.")
+    layout, racks, devices, labels = rack_layout()
+    before = hardware.version_of(racks, devices, labels)
+    try:
+        labels = hardware.check_labels({**labels, request.name: request.label}, names)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    RUNTIME_CONFIG["facility_layout"] = {**layout, "labels": labels}
+    save_runtime_config()
+    forget_shared_racks()
+    audit("servers.name", user, {"server": request.name, "label": labels.get(request.name, "")}, "ok")
+    return {"labels": labels, "before": before, "version": hardware.version_of(racks, devices, labels)}
+
+
 def alert_events() -> dict[str, str]:
     """What can be told here. Jobs and approvals only happen where D-aquila has them, and Windows has neither Slurm nor Prometheus."""
     if IS_WINDOWS:
@@ -3917,7 +3946,7 @@ def set_warranties(request: WarrantyRequest, username: str = Cookie(default=None
     return save_upkeep(user, "admin.warranty", {"dates": sum(1 for row in inventory if row["expires"])}, warranty_inventory=inventory)
 
 
-PAGE_FILES = {"index.html", "app.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "racks.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
+PAGE_FILES = {"index.html", "app.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "names.js", "racks.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -3959,7 +3988,8 @@ WATCHING = {
     # These change D-aquila's own settings, and nothing else.
     "POST": {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
-        "/api/alert-channels", "/api/alert-channels/test", "/api/hardware/layout", "/api/ondemand", "/api/prometheus/address", "/api/site", "/api/storage/forget",
+        "/api/alert-channels", "/api/alert-channels/test", "/api/hardware/layout", "/api/ondemand", "/api/prometheus/address", "/api/servers/name", "/api/site",
+        "/api/storage/forget",
     },
 }
 COLLECTING = {

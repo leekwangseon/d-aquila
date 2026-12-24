@@ -49,6 +49,7 @@ function showLogin(message = "") {
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = null;
   stopFollowing();
+  setNaming(false);
 }
 
 function can(permission) {
@@ -298,7 +299,7 @@ function renderNodeCards(nodes) {
         <div class="node-cards">
           ${group.map((node) => `
               <article class="node-card ${conditionOf(node)}" data-node="${escapeHtml(node.name)}">
-                <header><strong title="${escapeHtml(node.name)}">${escapeHtml(node.name)}</strong><b>${escapeHtml(stateText(node))}</b></header>
+                <header><strong title="${escapeHtml(node.name)}">${escapeHtml(shownName(node.name))}${shownName(node.name) === node.name ? "" : `<small>${escapeHtml(node.name)}</small>`}</strong><b>${escapeHtml(stateText(node))}</b></header>
                 ${node.kind ? "" : bar(t("CPU 할당"), `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, nodeUsagePercent(node.cpu_alloc, node.cpu_total), TONE.cpu)}
                 ${usage(t("CPU 사용률"), node, "cpu_usage_percent", TONE.receive)}
                 ${usage(t("메모리"), node, "memory_usage_percent", TONE.memory)}
@@ -331,8 +332,8 @@ function renderNodeUse(nodes) {
 // What needs attention now, most important first.
 function renderAlerts() {
   const events = [
-    ...latestNodes.filter((node) => nodeHealthType(node) === "down").map((node) => ({ level: "bad", title: t`${node.name} 꺼짐`, detail: node.reason || node.state })),
-    ...latestNodes.filter((node) => nodeHealthType(node) === "warn").map((node) => ({ level: "warn", title: `${node.name} ${node.state}`, detail: node.reason || t("Slurm 상태를 확인하세요") })),
+    ...latestNodes.filter((node) => nodeHealthType(node) === "down").map((node) => ({ level: "bad", title: t`${shownName(node.name)} 꺼짐`, detail: node.reason || node.state })),
+    ...latestNodes.filter((node) => nodeHealthType(node) === "warn").map((node) => ({ level: "warn", title: `${shownName(node.name)} ${node.state}`, detail: node.reason || t("Slurm 상태를 확인하세요") })),
     ...storageTroubles(),
     ...silentTargets().map((target) => ({
       level: "warn",
@@ -588,7 +589,7 @@ const AUDIT_NAMES = {
   "approval.request": t("승인 요청"), "approval.decision": t("승인 또는 반려"), "approval.submit": t("승인된 작업 제출"), "approval.auto_submit": t("승인된 작업 제출"),
   "policy.update": t("작업 규칙 바꾸기"), "template.save": t("작업 템플릿 저장"), "template.delete": t("작업 템플릿 지우기"),
   "prometheus.update": t("지켜볼 서버 바꾸기"), "prometheus.follow": t("지켜볼 서버가 저절로 바뀜"), "storage.forget": t("저장소 지우기"), "prometheus.address": t("Prometheus 주소 바꾸기"), "prometheus.test": t("Prometheus 연결 시험"), "prometheus.apply": t("Prometheus에 설정 반영"),
-  "ondemand.update": t("Open OnDemand 주소 바꾸기"), "site.update": t("클러스터 이름과 위치 바꾸기"), "facility.update": t("전산실 배치 바꾸기"), "racks.arrange": t("랙 배치와 서버 이름 바꾸기"),
+  "ondemand.update": t("Open OnDemand 주소 바꾸기"), "site.update": t("클러스터 이름과 위치 바꾸기"), "facility.update": t("전산실 배치 바꾸기"), "racks.arrange": t("랙 배치와 서버 이름 바꾸기"), "servers.name": t("서버 이름 바꾸기"),
   "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.test": t("시험 알림 보내기"),
   "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기")
 };
@@ -645,6 +646,7 @@ async function refreshData() {
   latestOthers = nodeData.others || [];
   latestStorage = nodeData.storage || {};
   latestNodeError = nodeData.error || "";
+  learnNames(nodeData.labels);
   latestTargets = targetData.targets || [];
   latestJobError = jobData.unavailable ? (jobData.error || t("Slurm이 응답하지 않습니다.")) : "";
   jobs = jobData.jobs || [];

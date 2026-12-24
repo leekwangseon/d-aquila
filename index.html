@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261224-fresh" />
-    <script src="./english.js?v=20261224-fresh"></script>
-    <script src="./lang.js?v=20261224-fresh"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261224-live" />
+    <script src="./english.js?v=20261224-live"></script>
+    <script src="./lang.js?v=20261224-live"></script>
   </head>
   <body>
     <div class="update-notice" id="updateNotice" role="status" hidden>
@@ -143,9 +143,19 @@
                 <button type="button" data-scene="nodes" aria-pressed="false">노드</button>
                 <button type="button" data-scene="resources" aria-pressed="false">자원</button>
               </div>
+              <button class="ghost-action" type="button" id="sceneNames" aria-pressed="false" hidden>이름 바꾸기</button>
               <button class="ghost-action" type="button" id="scenePause" aria-pressed="false">움직임 멈춤</button>
             </div>
             <div class="hero-key" id="heroKey"></div>
+            <form class="rack-name" id="serverNameForm" hidden>
+              <label for="serverNameInput">화면에 표시할 이름</label>
+              <input id="serverNameInput" name="label" maxlength="40" autocomplete="off" spellcheck="false" />
+              <small id="serverNameHint" role="status"></small>
+              <div>
+                <button class="ghost-action" type="button" id="serverNameCancel">취소</button>
+                <button class="primary-action" type="submit">저장</button>
+              </div>
+            </form>
           </section>
           <div id="overviewStats"></div>
           <div class="dash">
@@ -486,6 +496,7 @@
                   <button class="ghost-action" type="button" id="rackServerAuto">자동 위치로</button>
                   <button class="ghost-action" type="submit">적용</button>
                 </form>
+                <div id="rackRename"></div>
                 <div class="rack-detail" id="rackDetail" aria-live="polite"></div>
               </section>
               <form class="rack-card rack-form" id="rackForm" hidden>
@@ -1419,14 +1430,15 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261224-fresh"></script>
-    <script type="module" src="./cluster3d.js?v=20261224-fresh"></script>
-    <script src="./charts.js?v=20261224-fresh"></script>
-    <script src="./dashboards.js?v=20261224-fresh"></script>
-    <script src="./racks.js?v=20261224-fresh"></script>
-    <script src="./settings.js?v=20261224-fresh"></script>
-    <script src="./jobs.js?v=20261224-fresh"></script>
-    <script src="./files.js?v=20261224-fresh"></script>
-    <script src="./app.js?v=20261224-fresh"></script>
+    <script type="module" src="./hardware3d.js?v=20261224-live"></script>
+    <script type="module" src="./cluster3d.js?v=20261224-live"></script>
+    <script src="./charts.js?v=20261224-live"></script>
+    <script src="./dashboards.js?v=20261224-live"></script>
+    <script src="./names.js?v=20261224-live"></script>
+    <script src="./racks.js?v=20261224-live"></script>
+    <script src="./settings.js?v=20261224-live"></script>
+    <script src="./jobs.js?v=20261224-live"></script>
+    <script src="./files.js?v=20261224-live"></script>
+    <script src="./app.js?v=20261224-live"></script>
   </body>
 </html>
