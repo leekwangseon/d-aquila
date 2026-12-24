@@ -36,8 +36,8 @@ SETTINGS = {
 }
 TELEGRAM = "https://api.telegram.org"
 TOKEN = re.compile(r"\d{3,20}:[A-Za-z0-9_-]{20,80}")
-# How a message looks where it can have a colour: when something breaks, and when it works again.
-MARKS = {"alert.started": "🔴 ", "alert.ended": "🟢 "}
+# How a message looks where it can have a colour: when something breaks, when it works again, and when there is something to do one of these days.
+MARKS = {"alert.started": "🔴 ", "alert.ended": "🟢 ", "alert.warranty": "🟡 "}
 NO_ADDRESS = "주소가 올바르지 않습니다. 'https://'부터 끝까지 다시 복사하세요."
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
 
@@ -371,7 +371,7 @@ def teams_card(subject: str, text: str, event: str, link: tuple[str, str]) -> di
     def block(words: str, **look: Any) -> dict[str, Any]:
         return {"type": "TextBlock", "text": words, "wrap": True, **look}
 
-    style = {"alert.started": "attention", "alert.ended": "good"}.get(event, "emphasis")
+    style = {"alert.started": "attention", "alert.ended": "good", "alert.warranty": "warning"}.get(event, "emphasis")
     body = [{"type": "Container", "style": style, "bleed": True, "items": [block(_short(subject), size="medium", weight="bolder")]}]
     for title, lines in paragraphs(text):
         if title:
@@ -390,7 +390,7 @@ def slack_message(subject: str, text: str, event: str, link: tuple[str, str]) ->
     parts = ["\n".join(([f"*{plain(title)}*"] if title else []) + [plain(line) for line in lines]) for title, lines in paragraphs(text)]
     if link[1]:
         parts.append(f"<{link[1]}|{plain(link[0])}>")
-    color = {"alert.started": "#d92b3a", "alert.ended": "#2e9e44"}.get(event, "#0a69b8")
+    color = {"alert.started": "#d92b3a", "alert.ended": "#2e9e44", "alert.warranty": "#f0a30a"}.get(event, "#0a69b8")
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": part[:3000]}} for part in parts[:50]]
     return {"text": f"{MARKS.get(event, '')}{plain(_short(subject))}", "attachments": [{"color": color, "blocks": blocks}]}
 

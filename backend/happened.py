@@ -11,18 +11,22 @@ program. So the program that wrote a line decides how it is read, and names are 
 from __future__ import annotations
 
 import hashlib
+import logging
+import math
 import re
 import threading
 from bisect import bisect_left, bisect_right, insort
 from collections import Counter, OrderedDict, deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
-from functools import lru_cache
+from functools import lru_cache, wraps
 from typing import Any, NamedTuple
 
 from backend.hardware import expand_hosts
 
+
+log = logging.getLogger("uvicorn.error")
 
 HOUR, DAY = 3600, 86400
 KEPT = 7 * DAY
@@ -31,8 +35,10 @@ MOST_THINGS, MOST_LINES, MOST_HOSTS = 300, 20, 2000
 MOST_MARKS, MOST_MARKS_IN_ALL = 5000, 60000
 MOST_EVENTS, MOST_ORDINARY, MOST_HARMLESS = 300, 200, 50000
 LONGEST_LINE, LONGEST_TEXT, LONGEST_COMMAND, LONGEST_NAME = 2000, 200, 120, 64
+# Names of services are compared, so they are cut only for the page. systemd allows them no more than this.
+LONGEST_UNIT = 255
 PIECES = 48
-MANY_REFUSALS = 10
+MANY_REFUSALS, SEVERAL_NAMES = 10, 3
 MANY_IN_AN_HOUR = 5
 # What a service said so many seconds before it failed tells why it did.
 LAST_WORDS = 120
@@ -94,13 +100,14 @@ class Line:
     boot: str = ""
     again: int = 1  # rsyslog writes "message repeated 5 times" instead of five lines.
     doubtful: bool = False  # Written by an ordinary person, who can say what he likes.
+    by_kernel: bool = False  # A program sent it through the kernel. systemd does so while the journal does not run, and containers always do.
     number: int = 0  # Windows gives every sentence a number, and the names in it apart from it.
     values: tuple[str, ...] = ()
 
 
-# Colours of a terminal, and signs that nobody sees or that turn the direction of writing around.
+# Colours of a terminal, and signs that nobody sees, that turn the direction of writing around, or that are only half of one.
 COLOUR = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-UNSEEN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+UNSEEN = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ud800-\udfff]")
 
 
 def clean(text: Any, most: int = LONGEST_NAME) -> str:
@@ -168,6 +175,11 @@ SYSTEM_FOLDERS = ("/usr/", "/bin/", "/sbin/", "/lib/", "/opt/", "/host/usr/")
 GONE_AT_ONCE = {"sudo", "su", "passwd"}
 
 
+def is_believed(name: str) -> bool:
+    """Do the rules below read more into the lines of this program than that it wrote them?"""
+    return name in KNOWN or name in GOODBYE or name.startswith("(")
+
+
 def writer_of(item: dict[str, Any]) -> tuple[str, bool]:
     """The program that wrote a line of the journal, and whether it may be somebody who only calls himself so.
 
@@ -176,13 +188,34 @@ def writer_of(item: dict[str, Any]) -> tuple[str, bool]:
     said, real = str(item.get("SYSLOG_IDENTIFIER") or ""), str(item.get("_COMM") or "")
     if item.get("_TRANSPORT") == "kernel":
         return said or "kernel", False
-    path = str(item.get("_EXE") or "")
+    path, user = str(item.get("_EXE") or ""), whole_number(item.get("_UID")) or 0
     proper = (path.startswith(SYSTEM_FOLDERS) and path.rsplit("/", 1)[-1] in {said, "systemd-executor"}) if path else said in GONE_AT_ONCE
     proper = proper or item.get("_SYSTEMD_UNIT") == f"{said}.service"  # slurmctld can lie in a folder that all servers share.
-    doubtful = (whole_number(item.get("_UID")) or 0) >= 1000 and not proper
-    if said == "kernel" or (doubtful and said in KNOWN):
-        return real if real != said else "", doubtful
+    # The account of a web server is no person. But whoever broke into it would like to speak for sshd.
+    doubtful = not proper and (user >= 1000 or (user > 0 and is_believed(said)))
+    if said == "kernel" or (doubtful and is_believed(said)):
+        return "" if is_believed(real) else real, doubtful
     return said or real, doubtful
+
+
+def of_systemd(item: dict[str, Any], text: str) -> bool:
+    """A line of systemd about a service. Its child that is about to become the program of the service writes some as well. Newer versions call it (sshd).
+
+    Everybody can send such names with a line, but only systemd puts somebody into a service. A program that is in one already could still say
+    what it likes. So when the journal was too slow to see systemd in the child, only what systemd really says there is believed.
+    """
+    name, unit, path = str(item.get("SYSLOG_IDENTIFIER") or ""), item.get("UNIT"), str(item.get("_EXE") or "")
+    if not unit or not (name == "systemd" or name.startswith("(")):
+        return False
+    seen = path.startswith(SYSTEM_FOLDERS) and path.endswith(("/systemd", "/systemd-executor"))
+    usual = ON_THE_WAY.match(text) or HARMLESS_LINES["systemd"].match(text)
+    return not whole_number(item.get("_UID")) or (item.get("_SYSTEMD_UNIT") == unit and (seen or usual is not None))
+
+
+def kept_back(item: dict[str, Any]) -> float:
+    """For how many seconds the kernel held a line until the journal came to fetch it."""
+    came, written = whole_number(item.get("__MONOTONIC_TIMESTAMP")), whole_number(item.get("_SOURCE_MONOTONIC_TIMESTAMP"))
+    return 0.0 if came is None or written is None else (came - written) / 1e6
 
 
 def from_journal(item: dict[str, Any], host: str) -> Line | None:
@@ -199,11 +232,15 @@ def from_journal(item: dict[str, Any], host: str) -> Line | None:
     if container:
         # It can call itself sshd without being the one of this server. And docker marks as an error whatever a program writes on its second way out.
         return Line(time / 1e6, host, container, text, said_priority(text) or 6, boot=boot, doubtful=True)
-    source, doubtful = writer_of(item)
-    process, unit = str(item.get("_PID") or item.get("SYSLOG_PID") or ""), str(item.get("UNIT") or "")
-    if (unit and source.startswith("(")) or (source == "systemd" and (unit or item.get("_TRANSPORT") == "kernel")):
-        source, process = "systemd", "1"  # A child of systemd that is about to become the program of a service. Newer versions write (sshd) as its name.
-    return Line(time / 1e6, host, clean(source) or "?", text, whole_number(item.get("PRIORITY")), process, unit, str(item.get("_SYSTEMD_UNIT") or ""), boot, doubtful=doubtful)
+    if of_systemd(item, text):
+        source, doubtful, process, unit = "systemd", False, "1", str(item["UNIT"])
+    else:
+        (source, doubtful), process, unit = writer_of(item), str(item.get("_PID") or item.get("SYSLOG_PID") or ""), ""
+    by_kernel = item.get("_TRANSPORT") == "kernel" and source != "kernel"
+    if by_kernel:
+        # A system without a memory for what was fetched before, such as WSL, reads the same old lines again after every start.
+        doubtful, process = kept_back(item) > 60, "1" if source == "systemd" else process
+    return Line(time / 1e6, host, clean(source) or "?", text, whole_number(item.get("PRIORITY")), process, unit, str(item.get("_SYSTEMD_UNIT") or ""), boot, doubtful=doubtful, by_kernel=by_kernel)
 
 
 MONTHS = {name: number for number, name in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
@@ -275,7 +312,7 @@ def from_windows(row: dict[str, Any], host: str) -> Line | None:
     if time is None or number is None:
         return None
     priority = {1: 2, 2: 3, 3: 4}.get(whole_number(row.get("Level")) or 0, 6)
-    text = f"{number}: {proper_text(str(row.get('Message') or '').strip())}"
+    text = proper_text(f"{number}: {str(row.get('Message') or '').strip()}")
     values = row.get("Values") if isinstance(row.get("Values"), list) else []
     return Line(time / 1000, host, clean(row.get("ProviderName") or "") or "?", text, priority, number=number, values=tuple(str(value) for value in values))
 
@@ -303,7 +340,11 @@ def rules(*rows: tuple[str, str] | tuple[str, str, dict[str, Any]]) -> list[Rule
 PCI = r"(?:[0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]"
 CARD = r"(?P<card>[\w.-]+)"
 # mlx5_core 0000:5e:00.0 ens1f0: Link down - igb 0000:01:00.0 eno1: igb: eno1 NIC Link is Down - e1000e: eno1 NIC Link is Down
-LINK = rf"(?:\S+ \S+ {CARD}: (?:\w+: )?(?:[\w.-]+ )?|\w+: (?!SATA |PCIe )(?P<card2>[\w.-]+):? )(?:NIC )?[Ll]ink(?: is)? "
+LINK = rf"(?:\S+ (?P<_address>\S+) {CARD}: (?:\w+: )?(?:[\w.-]+ )?|\w+: (?!SATA |PCIe )(?P<card2>[\w.-]+):? )(?:NIC )?[Ll]ink(?: is)? "
+GPU = r"(?:PCI:)?(?P<gpu>[0-9a-f]+(?::[0-9a-f]+)+)(?:\.\d)?"
+# The answer of a disk of Lustre to a wish. Newer versions name the server at the end, older ones at the beginning.
+LUSTRE_ANSWER = r"LustreError: 11-0: (?P<{name}>[\w.@-]+?)-(?:osc|mdc|lwp|osp)-\S+: (?:Communicating with \S+, )?operation "
+NOT_CONNECTED = r"(?:\w+_connect\b|\w+ .*?\bfailed(?:: rc =| with) -(?:107|108|19)\b)"
 KERNEL = rules(
     ("out_of_memory", r"(?:(?:Memory cgroup out|Out) of memory: )?Kill(?:ed)? process (?P<pid>\d+) \((?P<program>.+?)\)(?:,| |$)"),
     ("program_crashed", r"(?:traps: )?(?P<program>.+?)\[(?P<pid>\d+)\]:? (?:segfault at |general protection |trap |bad frame |unhandled .{0,60}fault)"),
@@ -319,7 +360,11 @@ KERNEL = rules(
     ("disk_error", r"nvme (?P<disk>nvme\d+): (?:I/O (?:tag )?\d+ .*\btimeout\b|controller is down|Device not ready|Disabling device after reset failure|Removing after probe failure)", {"what": "timeout"}),
     ("disk_error", r"(?P<disk>nvme\d+(?:c\d+)?n\d+): (?P<op>Read|Write)\(0x\w+\) @ LBA \d+", {"_more": True}),
     ("disk_error", r"(?P<disk>ata\d+(?:\.\d+)?): (?:failed command: (?P<op>[A-Z]+)|exception Emask|failed to IDENTIFY|qc timeout|revalidation failed|disable|(?:cmd|status:|error:|irq_stat|SError:) )", {"_more": True}),
-    ("disk_error", r"md/raid\S*: Disk failure on (?P<disk>[\w-]+), disabling device"),
+    ("disk_error", r"md/raid\S*: (?:Disk failure on|Too many read errors, failing device) (?P<disk>[\w-]+)"),
+    ("disk_error", r"md/raid\S*: (?:read error (?:not correctable|NOT corrected!!) \(sector \d+ on (?P<disk>[\w-]+)\)|(?P<disk2>[\w-]+): unrecoverable I/O read error)", {"what": "read"}),
+    # A mirror that has to do without one of its disks says it only once, when it is put together at the start.
+    ("disk_error", r"md: kicking non-fresh (?P<disk>[\w-]+) from array"),
+    ("disk_error", r"md/raid\w*:(?P<disk>\w+): (?:(?:raid level \d+ )?active with (\d+) out of (?!\2 )\d+ |Cannot continue operation|not enough operational )"),
     ("disk_error", r"megaraid_sas \S+: \d+ \([^)]*/(?:CRIT|FATAL|DEAD)\) - .*?\b(?P<disk>[PV]D \w+(?:/\d+)?)"),
 
     ("memory_error", r"EDAC \S+: \d+ (?P<type>CE|UE) .*?\bon (?:(?:unknown|any) memory|(?P<place>.+?))(?: \(|$)"),
@@ -327,23 +372,34 @@ KERNEL = rules(
     ("device_error", rf"\S+ (?P<place>{PCI}): (?:AER: )?PCIe Bus Error: severity=(?P<type>\w+)"),
     ("device_error", rf"\S+ (?P<place>{PCI}): (?:AER: )?\s*(?:device \[[0-9a-f:]+\] error status|\[ ?\d+\] |TLP Header|aer_\w+[:=]|Error of this Agent|can't recover|device recovery)", {"_more": True}),
     ("gpu_error", r"NVRM: Xid \((?P<place>[^)]*)\): (?P<xid>\d+)"),
-    ("gpu_error", r"NVRM: GPU (?:PCI:)?(?P<gpu>[0-9a-f:]+)(?:\.0)?: GPU has fallen off the bus", {"xid": 79}),
+    # Some versions write this sentence in two or three lines. Where they stand apart, nobody knows which card it was.
+    ("gpu_error", rf"NVRM: (?:The NVIDIA )?GPU (?:at )?{GPU}\b.{{0,120}}\bfallen off the bus", {"xid": 79}),
+    ("gpu_error", r"NVRM: .{0,120}\bfallen off the bus", {"xid": 79}),
+    ("gpu_error", rf"NVRM: (?:GPU {GPU}: )?(?:RmInitAdapter|rm_init_adapter) failed"),
     ("too_hot", r"(?:mce: )?(?P<what>CPU\d+): \w+ temperature (?:is )?above threshold"),
     ("too_hot", r"thermal (?P<what>\S+): (?:\S+: )?critical temperature reached"),
     ("too_hot", r"(?:mce: )?(?P<what>CPU\d+): \w+ temperature/speed normal", {"_over": True}),
 
     ("file_system_error", r"(?:EXT[234]|LDISKFS)-fs error \(device (?P<device>[^)\s]+)\)"),
-    ("file_system_error", r"(?:EXT[234]|LDISKFS)-fs \((?P<device>[^)\s]+)\): (?:Remounting filesystem read-only|error count since last fsck|(?:warning: )?mounting fs with errors|I/O error while writing superblock)"),
+    ("file_system_error", r"(?:EXT[234]|LDISKFS)-fs \((?P<device>[^)\s]+)\): (?:Remounting filesystem read-only|error count since last fsck|(?:warning: )?mounting fs with errors|I/O error while writing superblock"
+                          r"|Delayed block allocation failed|This should not happen!! Data will be lost)"),
+    ("file_system_error", r"(?:EXT[234]|LDISKFS)-fs warning \(device (?P<device>[^)\s]+)\): \w+:\d+: I/O error "),
     ("file_system_error", r"Aborting journal on device (?P<device>\S+?)(?:-\d+)?\."),
+    ("file_system_error", r"JBD2: (?:Detected IO errors while flushing file data on|(?:I/O error|Error -?\d+)(?: detected)? when updating journal superblock for) (?P<device>\S+?)(?:-\d+)?\.?$"),
     ("file_system_error", r"XFS \((?P<device>[^)\s]+)\): (?:Metadata (?:corruption|CRC error) detected|Internal error|Corruption (?:detected|of in-memory data)|Filesystem has been shut down"
-                          r"|xfs_do_force_shutdown|[Ll]og I/O [Ee]rror|metadata I/O error|Please unmount the filesystem|Unmount and run xfs_repair|First \d+ bytes of corrupted)"),
+                          r"|xfs_do_force_shutdown|[Ll]og I/O [Ee]rror|metadata I/O error|Please unmount the filesystem|Unmount and run xfs_repair|First \d+ bytes of corrupted"
+                          r"|writeback error on |log mount(?:/recovery)? failed)"),
+    ("file_system_error", r"(?P<device>[\w-]+): writeback error on inode \d+"),
     ("file_system_error", r"BTRFS (?:error|critical) \(device (?P<device>[^)\s]+)\)"),
-    # "still trying" goes on until "OK". "timed out" is said for a program that does not wait, and nothing follows.
+    ("file_system_error", r"(?:WARNING: )?Pool '(?P<device>[^']+)' has encountered an uncorrectable I/O failure"),
+    # "still trying" goes on until "OK". "timed out" is said for a program that does not wait. No line tells when the server answers again.
     ("storage_silent", r"(?:nfs|lockd|rpcbind): server (?P<server>\S+) not responding, timed out", {"_once": True}),
     ("storage_silent", r"(?:nfs|lockd|rpcbind): server (?P<server>\S+) not responding"),
     ("storage_silent", r"(?:nfs|lockd|rpcbind): server (?P<server>\S+) OK", {"_over": True}),
     ("storage_silent", r"Lustre(?:Error)?: (?:[\d-]+: )?(?P<server>[\w.@-]+?)(?:-(?:osc|mdc|lwp|osp)-\S+)?: Connection to \S+ \(at \S+\) was lost"),
-    ("storage_silent", r"LustreError: 11-0: (?P<server>[\w.@-]+?)-(?:osc|mdc|lwp|osp)-\S+: operation \w+ to node \S+ failed", {"_more": True}),
+    # Whoever answers "no" is there. Only some of the answers mean that the disk of Lustre is not, and one that it is full.
+    ("storage_silent", LUSTRE_ANSWER.format(name="server") + NOT_CONNECTED, {"_more": True}),
+    ("disk_full", LUSTRE_ANSWER.format(name="place") + r".*?\bfailed(?:: rc =| with) -28\b"),
     ("storage_silent", r"Lustre: (?P<server>[\w.@-]+?)(?:-(?:osc|mdc|lwp|osp)-\S+)?: Connection restored to ", {"_over": True}),
     ("storage_evicted", r"LustreError: (?:[\d-]+: )?(?P<target>[\w.@-]+?)(?:-(?:osc|mdc|lwp|osp)-\S+)?: This client was evicted by "),
 
@@ -353,7 +409,19 @@ KERNEL = rules(
     ("cable_out", rf"[\w.-]+: (?:\(slave {CARD}\): )?link status definitely up(?: for interface (?P<card2>[\w.-]+))?", {"_over": True}),
     ("cable_out", rf"IPv6: ADDRCONF\(NETDEV_\w+\): {CARD}: link is not ready", {"_if_up": True}),
     ("cable_out", rf"IPv6: ADDRCONF\(NETDEV_\w+\): {CARD}: link becomes ready", {"_over": True}),
+    ("cable_out", rf"\S+ (?P<_address>{PCI}): Port module event: module \d+, Cable unplugged"),
+    # The cable is in, but nobody knows yet whether the other end answers. A card that says "Link up" as well is believed only then.
+    ("cable_out", rf"\S+ (?P<_address>{PCI}): Port module event: module \d+, Cable plugged", {"_over": True, "_plugged": True}),
 )
+# When Lustre is taken away, nobody waits for its servers any more. When it is connected again, they have answered.
+MOUNTED = re.compile(r"Lustre: (?P<did>Mounted|Unmounted) (?P<name>\S+)-client")
+# Lines that call themselves only a warning, or nothing at all, and after which something does not work any more.
+SERIOUS = re.compile("|".join((
+    # New connections to this server are thrown away.
+    r"nf_conntrack: .*\btable full, dropping packet",
+    # One of several ways to a storage is gone. When the last one goes, so does the storage.
+    r"device-mapper: multipath: (?:\S+: )?Failing path ",
+)))
 # A card of docker and its like comes and goes with every container.
 VIRTUAL_CARD = re.compile(r"(?:veth|docker|br-|virbr|vnet|vif|tap|tun|cni|cali|flannel|cilium|lxc|lxd|podman|nerdctl|wg|vxlan|dummy|ifb|lo$)")
 # The floppy drive that every virtual machine claims to have, the CD that the board management offers, and files that look like disks.
@@ -363,7 +431,8 @@ NEAR_DISK = re.compile(r"ata\d|dm-\d|md\d|$")
 
 DUMPED = r".*?\bProcess (?P<pid>\d+) \((?P<program>.+?)\)"
 PASSWORD_CHANGED = r"pam_unix\(\S+?:chauthtok\): password changed for (?P<user>\S+)"
-SMART = r"Device: (?:/dev/)?(?:bus/\d+ \[)?(?P<disk>[\w+-]+)\]?(?: \[[^\]]*\])?, "
+# Device: /dev/sda [SAT], - Device: /dev/bus/0 [megaraid_disk_06] [SAT], - behind a RAID controller the name in brackets tells which disk it is.
+SMART = r"Device: (?:\S+ \[(?P<disk>\w+_disk[\w#]+)\]|(?:\S*/)?(?P<disk2>[\w.:+-]+))(?: \[[^\]]*\])*, "
 PROGRAMS: dict[str, list[Rule]] = {
     "useradd": rules(("account_changed", r"new user: name=(?P<user>[^,]+),", {"what": "made"})),
     "userdel": rules(("account_changed", r"delete user [`'](?P<user>[^']+)'", {"what": "removed"})),
@@ -384,7 +453,7 @@ PROGRAMS: dict[str, list[Rule]] = {
     "smartd": rules(
         ("disk_error", SMART + r"(?:\d+ (?:Currently unreadable|Offline uncorrectable|Total unreadable)|FAILED SMART|Failed SMART|Self-Test Log error count increased|ATA error count increased"
                                r"|Critical Warning|SMART (?:Failure|Health Status))", {"what": "smart"}),
-        ("too_hot", SMART.replace("disk", "what") + r"Temperature \d+ Celsius reached critical limit"),
+        ("too_hot", SMART.replace("?P<disk", "?P<what") + r"Temperature \d+ Celsius reached critical limit"),
     ),
     "mdadm": rules(
         ("disk_error", r"(?:Fail|FailSpare) event detected on md device \S+?, component device (?:/dev/)?(?P<disk>[\w-]+)"),
@@ -393,7 +462,11 @@ PROGRAMS: dict[str, list[Rule]] = {
     "zed": rules(
         ("disk_error", r".*\bvdev(?:_path)?=(?:\S*/)?(?P<disk>[\w:.-]+).*\bvdev_state=(?:FAULTED|DEGRADED|UNAVAIL|REMOVED)"),
         ("disk_error", r".*\bvdev state changed\b.*(?:FAULTED|DEGRADED|UNAVAIL|REMOVED)"),
-        ("disk_error", r".*\bclass=(?:io|checksum|data)\b.*\bvdev(?:_path)?=(?:\S*/)?(?P<disk>[\w:.-]+)", {"what": "read"}),
+        ("disk_error", r".*\bclass=(?:io|checksum|data) .*\bvdev(?:_path)?=(?:\S*/)?(?P<disk>[\w:.-]+)", {"what": "read"}),
+        ("disk_error", r".*\bclass=(?:delay|deadman) .*\bvdev(?:_path)?=(?:\S*/)?(?P<disk>[\w:.-]+)", {"what": "timeout"}),
+        ("disk_error", r".*\bclass=(?:probe_failure|vdev\.\w+)\b(?:.*\bvdev(?:_path)?=(?:\S*/)?(?P<disk>[\w:.-]+))?"),
+        # Without the name of a disk the whole pool is meant: files that cannot be read any more, or a pool that has stopped.
+        ("file_system_error", r".*\bclass=(?:data|io_failure) (?:.*\bpool(?:_guid)?='?(?P<device>[^\s']+))?"),
     ),
     "slurmctld": rules(
         ("node_silent", r".*?\bNodes (?P<nodes>\S+) not responding"),
@@ -420,15 +493,17 @@ def facts_of(found: re.Match[str]) -> dict[str, Any]:
         elif name == "xid":
             facts["xid"] = int(value[:6])
         else:
-            facts[{"card2": "card", "port": "place"}.get(name, name)] = clean(value, {"what": LONGEST_TEXT, "nodes": LONGEST_LINE}.get(name, LONGEST_NAME))
+            name = {"port": "place"}.get(name, name.removesuffix("2"))
+            facts[name] = clean(value, {"what": LONGEST_TEXT, "nodes": LONGEST_LINE}.get(name, LONGEST_NAME))
     return facts
 
 
 SSH = {"sshd", "sshd-session", "sshd-auth"}
 ADDRESS = r"(?P<from>\S+)"
 ACCEPTED = re.compile(rf"Accepted (?P<how>\S+) for (?P<user>.+?) from {ADDRESS} port \d+")
+BY_PASSWORD = ("password", "keyboard")
 # What stands for one more password. The name can be a sentence with "from" in it, so the last address of the line is the true one.
-TRIED = re.compile(rf"Failed (?:password|keyboard-interactive\S*|gssapi\S*) for (?:invalid user |illegal user )?(?P<user>.*) from {ADDRESS} port \d+(?: ssh2?)?")
+TRIED = re.compile(rf"Failed (?P<how>password|keyboard-interactive\S*|gssapi\S*) for (?P<unknown>invalid user |illegal user )?(?P<user>.*) from {ADDRESS} port \d+(?: ssh2?)?")
 # What also comes with a refusal, before or after it.
 TURNED_AWAY = [re.compile(pattern) for pattern in (
     rf"Invalid user (?P<user>.*) from {ADDRESS}(?: port \d+)?",
@@ -450,10 +525,18 @@ NO_PASSWORD = re.compile(r"incorrect password|password is required|no tty presen
 
 UNIT = r"\S+\.(?:service|socket|mount|automount|swap|timer|path|target)"
 FAILED = re.compile(rf"(?P<unit>{UNIT}): Failed with result '(?P<result>[\w-]+)'")
-NOT_STARTED = re.compile(rf"Failed to (?:start|mount|listen on|activate swap) (?:(?P<unit>{UNIT}) - )?(?P<name>.*?)\.?")
+NOT_STARTED = re.compile(rf"Failed to (?:start|mount|listen on|activate swap|set up automount) (?:(?P<unit>{UNIT}) - )?(?P<name>.*?)\.?")
 NOT_EVEN_TRIED = re.compile(rf"Dependency failed for (?:(?P<unit>{UNIT}) - )?(?P<name>.*?)\.?")
 RESTARTED = re.compile(rf"(?P<unit>{UNIT}): Scheduled restart job, restart counter is at \d+")
-STARTED = re.compile(rf"(?:Started|Finished|Mounted|Listening on|Activated swap) (?:(?P<unit>{UNIT}) - )?(?P<name>.*?)\.?")
+STARTED = re.compile(rf"(?:Started|Finished|Mounted|Listening on|Activated swap|Set up automount) (?:(?P<unit>{UNIT}) - )?(?P<name>.*?)\.?")
+STOPPED = re.compile(rf"(?:Stopped|Unmounted|Closed) (?!target )(?:(?P<unit>{UNIT}) - )?(?P<name>.*?)\.?")
+RESULT = re.compile(rf"(?P<unit>{UNIT}): (?:Succeeded|Deactivated successfully|Failed with result|Scheduled restart job|Consumed )")
+# Older versions of systemd write "Started Slurm node daemon." without the name of the service, and a file does not add it. These run on the nodes of a cluster,
+# and not on this server, which knows the names of its own.
+USUAL_NAMES = {
+    "Slurm node daemon": "slurmd.service", "Slurm controller daemon": "slurmctld.service", "Slurm DBD accounting daemon": "slurmdbd.service", "MUNGE authentication service": "munge.service",
+    "NVIDIA Persistence Daemon": "nvidia-persistenced.service", "NVIDIA fabric manager service": "nvidia-fabricmanager.service", "D-aquila node-exporter": "node-exporter.service",
+}
 OUT_OF_MEMORY = re.compile(r"(?P<unit>\S+): A process of this unit has been killed by the OOM killer")
 # Steps on the way to a failure, or remarks without one. The line that names the result comes a moment later, and counts.
 ON_THE_WAY = re.compile(
@@ -514,8 +597,13 @@ TRACE = re.compile("|".join((
 )))
 CUT_HERE = re.compile(r"-+\[ cut here \]-+")
 REPORT = re.compile(r"(?:mce: )?(?:\{\d+\})?\[Hardware Error\]: (?P<said>.*)", re.S)
-REPORT_WORSE = re.compile(r"uncorrected|(?:severity|type): (?:fatal|recoverable)|machine check exception|\|ue\|", re.I)
+# After such a report the kernel says, without its sign, that it gives up a piece of memory, and which program had it. That memory cannot be read any more.
+MEMORY_GIVEN_UP = re.compile(r"(?:mce: )?(?:Uncorrected hardware memory error|Memory error not recovered)|Memory failure: 0x[0-9a-f]+: |MCE(?: 0x[0-9a-f]+)?: (?:Killing .* due to hardware memory corruption|.*\brecovery: )")
+REPORT_WORSE = re.compile(rf"uncorrected|system fatal error|(?:severity|type): (?:fatal|recoverable)|machine check exception|\|ue\||{MEMORY_GIVEN_UP.pattern}", re.I)
 REPORT_CORRECTED = re.compile(r"corrected|\|ce\|", re.I)
+# Without a program that explains it, the processor tells only a number. One place in it says that a mistake could not be corrected.
+REPORT_NUMBER = re.compile(r".*\bBank \d+: (?P<status>[0-9a-f]{16})\b")
+NOT_CORRECTED = 1 << 61
 REPORT_PLACE = re.compile(rf"\s*fru_text: (?P<fru>\S.*)|.*\bdevice_id: (?P<device>{PCI})|.*\b(?P<bank>Bank \d+)")
 
 # Lines that call themselves a warning or worse, and of which somebody who looks after the server never has to hear. By the program.
@@ -538,13 +626,16 @@ HARMLESS: dict[str, tuple[str, ...]] = {
         # The kernel notes that it holds a driver from elsewhere: NVIDIA, Lustre, ZFS.
         r".*\bmodule verification failed: signature", r".*\bmodule license .* taints kernel", r".*\bloading out-of-tree module taints kernel", r"Disabling lock debugging due to kernel taint",
         # The driver of NVIDIA says that it starts, and which card its next line is about. How it asks for its memory is unusual but works.
-        r"NVRM: loading NVIDIA ", r"NVRM: GPU at \S+: GPU-", r"NVRM: GPU Board Serial Number", r"(?:resource: )?resource sanity check: ", r"caller \S+ .*mapping multiple BARs",
+        r"NVRM: loading NVIDIA ", r"NVRM: GPU at \S+: GPU-", r"NVRM: GPU Board Serial Number", r"NVRM: The NVIDIA GPU \S+(?: \(PCI ID: [^)]*\))?$", r"NVRM: \(PCI ID: [^)]*\) installed in this system has$",
+        r"(?:resource: )?resource sanity check: ", r"caller \S+ .*mapping multiple BARs",
         # Known weak points of a kind of processor, told at every start. Nothing has happened.
         r"(?:MDS|TAA|MMIO Stale Data|RETBleed|Spectre V2|VMSCAPE|SRSO|ITS)\b.*(?:data leaks? possible|vulnerable|SMT on)", r"Speculative Return Stack Overflow: ",
         # They say how often they left out a line that stands above.
         r"\S+: \d+ callbacks suppressed", r"Lustre(?:Error)?: (?:\d+:\d+:\(\S+\(\)\) )?Skipped \d+ previous similar message",
         # Lustre says on this level that it was connected, or taken away.
         r"Lustre: (?:Mounted|Unmounted) \S+",
+        # Somebody has used up the space that he was given. His own program tells him, and nobody else is hindered.
+        r"LustreError: 11-0: .*\bfailed(?:: rc =| with) -122\b",
         # The firewall turned something away, as it should.
         r".*\bIN=\S* OUT=\S* .*\bSRC=\S+ DST=\S+",
         # Small mistakes in the tables of the BIOS. The kernel goes on without the entry.
@@ -649,7 +740,7 @@ TOPICS = {name: topic for topic, names in {
 KERNEL_TOPICS = {
     "hardware": re.compile(r"NVRM|nvidia|mce|EDAC|ata\d|sd |scsi|nvme|megaraid|mpt\d|pcieport|pci |PCI|usb|ipmi|thermal|\{\d+\}\[Hardware"),
     "storage": re.compile(r"nfs|NFS|lockd|RPC|rpc|Lustre|LNet|LDISKFS|XFS|EXT4|BTRFS|FAT-fs|CIFS|ceph|libceph|ZFS|mmfs|beegfs|md\b|md/|device-mapper|dm-\d|Buffer I/O|blk_|block |I/O error|critical "),
-    "network": re.compile(r"mlx|igb|ixgbe|i40e|ice |bnxt|bnx2|tg3|e1000|r8169|bond\d|IPv[46]|TCP|net|NETDEV|infiniband|ib\d"),
+    "network": re.compile(r"mlx|igb|ixgbe|i40e|ice |bnxt|bnx2|tg3|e1000|r8169|bond\d|IPv[46]|TCP|net|nf_|NETDEV|infiniband|ib\d"),
 }
 
 
@@ -673,16 +764,32 @@ def whole_disk(name: str) -> str:
 
 
 # When somebody fills the journal with errors, those of these programs are read all the same.
-KNOWN = {"sudo", "systemd", *SSH, *PROGRAMS}
+PEOPLE = {"sudo", "su", "login", "passwd", "chpasswd", "useradd", "userdel", "usermod", *SSH}
+KNOWN = {"systemd", *PEOPLE, *PROGRAMS}
 # What to ask the journal for among the lines that do not call themselves a warning. Whatever the rules above can use of them has to be in it.
 TALKERS = ("chronyd", "zed", "mdadm", "slurmstepd", "abrt-hook-ccpp", "abrt-notification", "systemd-coredump", "rsyslogd", "slurmd", "slurmdbd", "dockerd")
 WORTH = "|".join((
-    r"Linux version |segfault at |general protection |traps: |oom-kill:|killed as a result of limit|Killed process |[Ll]ink (is )?([Uu]p|[Dd]own|not ready|becomes|status definitely)",
+    r"Linux version |segfault at |general protection |traps: |oom-kill:|killed as a result of limit|Killed process |[Ll]ink (is )?([Uu]p|[Dd]own|not ready|becomes|status definitely)|Port module event",
     r"server \S+ (OK|not responding)|Connection (restored|to \S+ \(at )|temperature|NVRM: |AER: |PCIe Bus Error|Hardware Error|EDAC MC|I/O error|Sense Key|Add. Sense|Disk failure|/(CRIT|FATAL|DEAD)\) - ",
-    r"Accepted |Failed (password|keyboard|gssapi)|[Ii]nvalid user |authenticating user |authentication (failure|success)|not allowed because|ROOT LOGIN|FAILED SU|COMMAND=",
-    r"new user: |delete user |change user |password changed|password for '|System clock |Selected source|class=|event detected|dumped core|killed by |crashed in |[Nn]o space left on device|oom.kill event",
+    r"active with [0-9]|error count since|System clock |Selected source|class=|event detected|dumped core|killed by |crashed in |[Nn]o space left on device|oom.kill event",
 ))
 WORTH_OF_SLURM = r"not responding|now responding|returned to service|[Nn]o space left on device"
+# Of the lines about people there can be any number: every password that a stranger tries, every command of a program that watches the server.
+# So each is asked for by itself, and the one login that matters is found among them.
+LET_IN = r"Accepted |authentication success"
+TURNED_DOWN = r"Failed (password|keyboard|gssapi)|[Ii]nvalid user |authenticating user |authentication failure|not allowed because|ROOT LOGIN|FAILED SU"
+ACCOUNTS = r"COMMAND=|new user: |delete user |change user |password changed|password for '"
+
+
+def let_in_by_password(lines: Iterable[Line]) -> list[tuple[float, str]]:
+    """When somebody signed in with a password, and from which address. The newest first."""
+    logins = [(line.time, found) for line in lines if line.source in SSH and not line.doubtful and (found := ACCEPTED.match(line.text))]
+    return sorted(((time, login["from"]) for time, login in logins if login["how"].startswith(BY_PASSWORD)), reverse=True)
+
+
+def wrong_passwords_from(addresses: Iterable[str]) -> str:
+    """What to ask the journal for. A command cannot be endlessly long."""
+    return rf"Failed (password|keyboard).* from ({'|'.join(re.escape(address) for address in list(dict.fromkeys(addresses))[:200])}) port "
 
 
 # ---------------------------------------------------------------------------
@@ -695,13 +802,44 @@ class Mark(NamedTuple):
     count: int  # 0 when the line only tells more about something that is counted already.
     facts: dict[str, Any]
 
+    def and_then(self, later: Mark) -> Mark:
+        """Two of them as one."""
+        facts = {**self.facts, **later.facts}
+        if "_wrong" in self.facts and "_wrong" in later.facts:
+            facts["_wrong"] = dict((Counter(self.facts["_wrong"]) + Counter(later.facts["_wrong"])).most_common(20))
+        return Mark(later.time, self.count + later.count, facts)
+
 
 def _when(item: Mark | Line) -> float:
     return item.time
 
 
+def is_near(times: list[float], time: float, gap: float) -> bool:
+    """Is one of the times, which are in order, at most so many seconds away from this one?"""
+    place = bisect_left(times, time - gap)
+    return place < len(times) and times[place] <= time + gap
+
+
+def add_once(times: list[Any], time: Any) -> None:
+    place = bisect_left(times, time)
+    if times[place:place + 1] != [time]:
+        times.insert(place, time)
+
+
+def once_per_answer(work: Callable[..., Any]) -> Callable[..., Any]:
+    """What many events of one answer have to know is worked out once. The book is locked meanwhile, so it stays true."""
+    @wraps(work)
+    def remembered(book: Book, *about: Any) -> Any:
+        key = (work.__name__, *about)
+        if key not in book.worked_out:
+            book.worked_out[key] = work(book, *about)
+        return book.worked_out[key]
+
+    return remembered
+
+
 # Of these the order of the lines tells what happened, so two of them cannot be put together.
-STORIES = {"service", "cable_out", "node_silent"}
+STORIES = {"service", "cable_out", "node_silent", "too_hot"}
 
 
 @dataclass(slots=True)
@@ -747,8 +885,7 @@ class Thing:
     def thin(self) -> None:
         """Too many to keep them all. The older half is put together two by two, so that their number stays right."""
         half = len(self.marks) // 4 * 2
-        self.marks[:half] = [] if self.kind in STORIES else [
-            Mark(second.time, first.count + second.count, {**first.facts, **second.facts}) for first, second in zip(self.marks[:half:2], self.marks[1:half:2])]
+        self.marks[:half] = [] if self.kind in STORIES else [first.and_then(second) for first, second in zip(self.marks[:half:2], self.marks[1:half:2])]
 
 
 @dataclass(slots=True)
@@ -761,12 +898,19 @@ class Boot:
     signs: list[Line] = field(default_factory=list)  # The lines that say that the server was started, or how.
     whole: bool = False  # Its end was read. Without that nobody can say that it ended without a word.
     crashed: bool = False  # Windows says so itself.
-    leaving: float = 0.0  # When it said that it is going to stop, and until when that counts.
-    goodbye: float = 0.0
+    goodbyes: list[tuple[float, float]] = field(default_factory=list)  # When it said that it is going to stop, and until when that counts.
     end: deque[Line] = field(default_factory=lambda: deque(maxlen=6))
 
+    def leaving(self) -> float:
+        """When it began to stop. It says so many times, and one of them has to reach until the end. Without a word this lies behind the end."""
+        begin = math.inf
+        for time, until in reversed(self.goodbyes):
+            if until >= min(begin, self.last):
+                begin = time
+        return begin
+
     def said_goodbye(self) -> bool:
-        return self.last <= self.goodbye
+        return self.leaving() <= self.last
 
 
 @dataclass(slots=True)
@@ -805,16 +949,20 @@ class Book:
 
     def __init__(self, host: str) -> None:
         self.host = host
+        self.usual_names = dict(USUAL_NAMES)  # Which service is meant by a description. Whoever knows more of them adds them, see d_aquila.service_names.
         self.things: dict[str, dict[tuple[str, str], Thing]] = {}
         self.boots: dict[str, dict[str, Boot]] = {}
         self.harmless: list[float] = []
         self.ordinary: list[dict[str, Any]] = []
         self.pushed_out: deque[float] = deque(maxlen=MOST_MARKS)
+        self.worked_out: dict[tuple[Any, ...], Any] = {}  # For one answer, see once_per_answer.
         self._attempts: OrderedDict[tuple[str, str], Attempt] = OrderedDict()
         self._victims: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
         self._names: OrderedDict[tuple[str, str], str] = OrderedDict()
+        self._cards: OrderedDict[tuple[str, str], str] = OrderedDict()
         self._groups: dict[str, Group] = {}
         self._units: dict[str, tuple[float, str]] = {}
+        self._journal_starts: list[float] = []
         self._lock = threading.Lock()
 
     def add(self, lines: Iterable[Line], now: float) -> None:
@@ -823,20 +971,41 @@ class Book:
             lines = [line for line in lines if line.time >= now - KEPT]
             for line in lines:
                 line.time = min(line.time, now)  # The clock of another server can be wrong.
+            self._doubt_containers(lines)
             rows = [{"time": round(line.time, 3), "host": line.host, "source": line.source, "text": line.text, "priority": line.priority} for line in sorted(lines, key=_when)[-MOST_ORDINARY:]]
             # Some lines are read twice, because they answer two questions.
             once = {(row["time"], row["host"], row["source"], row["text"]): row for row in self.ordinary + rows}
             self.ordinary = sorted(once.values(), key=lambda row: row["time"])[-MOST_ORDINARY:]
             for line in lines:
-                self._read(line)
+                try:
+                    self._read(line)
+                except Exception:  # noqa: BLE001 - it would stop every reading at the same place, and nobody would see what came after it.
+                    log.exception("Could not understand a line of %s", line.source)
             self._tidy(now)
 
-    def ended(self, lines: list[Line]) -> None:
-        """The last lines before a start of this server. Here they only show whether it said that it stops; what else they tell is read with all the others."""
+    def ended(self, lines: list[Line], whole: bool = True) -> None:
+        """How this server ended before one of its starts: when it said that it stops, and its last lines. What else they tell is read with all the others.
+
+        The present time has no end, so its lines are not `whole`.
+        """
         with self._lock:
+            self._doubt_containers(lines)
             for line in lines:
-                self._follow_boot(line)
-                self.boots[line.host][line.boot].whole = True
+                if line.boot:
+                    self._follow_boot(line)
+                    self.boots[line.host][line.boot].whole |= whole
+
+    def _doubt_containers(self, lines: list[Line]) -> None:
+        """systemd sends its lines through the kernel only while there is no journal, and so they come in at the moment when it starts.
+
+        At any other time it is the systemd of a container that is allowed to do the same. What fails in there is not a service of this server.
+        """
+        for line in lines:
+            if line.source == "systemd-journald" and line.text.startswith("Journal started") and not line.doubtful and not line.by_kernel:
+                add_once(self._journal_starts, line.time)
+        for line in lines:
+            if line.by_kernel and (line.doubtful or not is_near(self._journal_starts, line.time, 5)):
+                line.doubtful, line.priority = True, said_priority(line.text) or 6
 
     def failing(self) -> list[str]:
         """The units of this server that failed some time. Who reads only a part of the journal has to ask when they were started again."""
@@ -845,16 +1014,18 @@ class Book:
 
     def _tidy(self, now: float) -> None:
         before = now - KEPT
-        for things in self.things.values():
+        for kind, things in self.things.items():
             for thing in things.values():
                 thing.forget(before)
                 while len(thing.marks) > MOST_MARKS:
                     thing.thin()
             for place in [place for place, thing in things.items() if not thing.marks and not thing.ends]:
                 self.harmless += [line.time for line in things.pop(place).lines if line.priority is not None and line.priority <= 4]  # Nothing came of it.
-            for place in sorted(things, key=lambda place: (bool(things[place].marks), things[place].last()))[:-MOST_THINGS]:
-                self.pushed_out += [things[place].last()] if things[place].marks else []
-                del things[place]
+            if len(things) > MOST_THINGS:
+                weights = self._weights(kind)
+                for place in sorted(things, key=lambda place: (bool(things[place].marks), weights.get(place, 0), things[place].last()))[:-MOST_THINGS]:
+                    self.pushed_out += [things[place].last()] if things[place].marks else []
+                    del things[place]
         everything = [thing for things in self.things.values() for thing in things.values()]
         while sum(len(thing.marks) for thing in everything) > MOST_MARKS_IN_ALL:
             max(everything, key=lambda thing: len(thing.marks)).thin()
@@ -869,17 +1040,31 @@ class Book:
             del self.boots[host]
         self._groups = {host: group for host, group in self._groups.items() if now - group.time < 60}
         self._units = {host: unit for host, unit in self._units.items() if now - unit[0] < 60}
-        for memory in (self._attempts, self._victims, self._names):
+        del self._journal_starts[:bisect_left(self._journal_starts, before)]
+        for memory in (self._attempts, self._victims, self._names, self._cards):
             while len(memory) > MOST_MARKS:
                 memory.popitem(last=False)
+
+    def _weights(self, kind: str) -> dict[tuple[str, str], int]:
+        """Which addresses to keep when there are too many: those that tried many passwords, and most of all those that were let in as well."""
+        logins = {place: (thing.host, thing.marks[-1].facts["from"]) for place, thing in self.things.get("login", {}).items() if thing.marks}
+        tried = {place for place, thing in self.things.get("login_refused", {}).items() if sum(mark.count for mark in thing.marks) >= MANY_REFUSALS}
+        if kind == "login":
+            return {place: 1 for place, address in logins.items() if address in tried}
+        return dict.fromkeys(tried, 1) | dict.fromkeys(tried & set(logins.values()), 2) if kind == "login_refused" else {}
 
     # --- reading a line ------------------------------------------------------
 
     def _read(self, line: Line) -> None:
         self._follow_boot(line)
+        if line.source == "kernel" and SERIOUS.match(line.text):
+            line.priority = 3
         loud = line.priority is None or line.priority <= 4
         if loud and is_harmless(line):
             self.harmless += [line.time] if line.priority is not None else []
+            mounted = MOUNTED.match(line.text) if line.source == "kernel" else None
+            if mounted:
+                insort(self._thing(mounted["did"].lower(), line.host, mounted["name"]).ends, line.time)
         elif not self._understand(line) and loud and line.priority is not None:
             self._other(line)
 
@@ -925,8 +1110,16 @@ class Book:
 
     def _by_rule(self, rule: Rule, found: re.Match[str], line: Line) -> bool:
         facts, key, count = {**facts_of(found), **rule.facts}, None, None
-        if rule.kind == "cable_out" and VIRTUAL_CARD.match(facts.get("card", "lo")):
+        if rule.kind == "too_hot":
+            self._note_heat(line, facts)
             return True
+        if rule.kind == "cable_out":
+            self._name_card(line.host, facts)
+            if VIRTUAL_CARD.match(facts["card"] or "lo"):
+                return True
+            if "_plugged" in facts and facts["card"] != facts["_address"]:
+                self._thing(rule.kind, line.host, facts["card"]).note(line)
+                return True
         if rule.kind == "disk_error":
             if NO_DISK.fullmatch(facts.get("disk", "")):
                 return False
@@ -939,6 +1132,32 @@ class Book:
             key, count = known.key, 0
         self._mark(rule.kind, line, facts, key, count)
         return True
+
+    def _note_heat(self, line: Line, facts: dict[str, Any]) -> None:
+        """Every processor says for itself that it is too hot, and later that it is not any more. What they say at the same moment is one mark."""
+        thing, over = self._thing("too_hot", line.host, ""), "_over" in facts
+        place = bisect_right(thing.marks, line.time, key=_when)
+        before = thing.marks[place - 1] if place else None
+        if before and line.time - before.time <= 1 and ("_over" in before.facts) == over:
+            before.facts["_names"].add(facts["what"])
+        else:
+            thing.marks.insert(place, Mark(line.time, int(not over), {**facts, "_names": {facts["what"]}}))
+        thing.note(line)
+
+    def _name_card(self, host: str, facts: dict[str, Any]) -> None:
+        """A driver tells of the cable by the place of the card, and of the connection by its name as well. Both are about the same card."""
+        place = (host, facts.get("_address", ""))
+        if "card" not in facts:
+            facts["card"] = self._cards.get(place, place[1])
+        elif place[1] and self._cards.get(place) != facts["card"]:
+            self._cards[place] = facts["card"]
+            unnamed = self.things.get("cable_out", {}).pop(place, None)
+            if unnamed:
+                thing = self._thing("cable_out", host, facts["card"])
+                thing.marks = sorted([*thing.marks, *(mark._replace(facts={**mark.facts, "card": facts["card"]}) for mark in unnamed.marks)], key=_when)
+                thing.ends = sorted(thing.ends + unnamed.ends)
+                for line in unnamed.lines:
+                    thing.note(line)
 
     def _about(self, kind: str, line: Line, process: str) -> dict[str, Any]:
         """What other lines of the same moment said about a process. Its number is used again some day."""
@@ -969,7 +1188,7 @@ class Book:
     def _other(self, line: Line) -> None:
         """What nobody here knows. The page says honestly that a program reported something, and shows its sentence."""
         text = clean(line.text.strip().split("\n")[0], LONGEST_TEXT)
-        line.owner = clean((line.unit or line.owner).removesuffix(".service")) or ("" if line.doubtful else line.source)
+        line.owner = clean((line.unit or line.owner).removesuffix(".service"), LONGEST_UNIT) or ("" if line.doubtful else line.source)
         self._mark("other_error" if (line.priority or 0) <= 3 else "other_warning", line, {"program": line.source, "text": text, "_owner": line.owner}, f"{line.source} {without_numbers(text)}")
 
     # --- the kernel ----------------------------------------------------------
@@ -979,8 +1198,8 @@ class Book:
         if group and not 0 <= line.time - group.time <= 5:
             group = None
         report = REPORT.match(line.text)
-        if report:
-            self._report(line, report["said"], group)
+        if report or MEMORY_GIVEN_UP.match(line.text):
+            self._report(line, report["said"] if report else line.text, group)
             return True
         if CUT_HERE.match(line.text):
             self._groups[line.host] = Group(line.time)
@@ -1017,9 +1236,10 @@ class Book:
             thing = self._thing("hardware_report", line.host, "")
             insort(thing.marks, Mark(line.time, 1, group.facts), key=_when)
             thing.note(line)
-        if REPORT_WORSE.search(said):
+        number = REPORT_NUMBER.match(said)
+        if REPORT_WORSE.search(said) or (number and int(number["status"], 16) & NOT_CORRECTED):
             group.facts["corrected"] = False
-        elif REPORT_CORRECTED.search(said):
+        elif REPORT_CORRECTED.search(said) or number:
             group.facts.setdefault("corrected", True)
         if "section_type: PCIe" in said:
             group.facts["_device"] = True
@@ -1034,8 +1254,7 @@ class Book:
         found = ACCEPTED.match(text)
         if found:
             self._let_in(line)
-            how = "password" if found["how"].startswith(("password", "keyboard")) else "key"
-            self._mark("login", line, {"user": clean(found["user"]), "from": clean(found["from"]), "how": how})
+            self._mark("login", line, {"user": clean(found["user"]), "from": clean(found["from"]), "how": "password" if found["how"].startswith(BY_PASSWORD) else "key"})
             return True
         found = TRIED.fullmatch(text)
         if found:
@@ -1059,7 +1278,10 @@ class Book:
         attempt.failed += line.again if tried else 0
         count = max(0, attempt.failed - attempt.counted) if tried else int(not attempt.counted)
         attempt.counted += count
-        facts = {"from": attempt.address, "user": clean(said.get("user") or ""), "_process": line.process}
+        user = clean(said.get("user") or "")
+        # Who leaves without a word, or has the wrong kind of key, did not guess. And what PAM says about sshd, sshd says once more itself.
+        guess = not said["how"].startswith("gssapi") if tried else line.source not in SSH
+        facts = {"from": attempt.address, "user": user, "_process": line.process, "_wrong": {(user, not user or bool(said.get("unknown"))): line.again} if guess else None}
         self._mark("login_refused", line, {name: value for name, value in facts.items() if value}, count=count)
         return True
 
@@ -1090,24 +1312,45 @@ class Book:
 
     def _systemd(self, line: Line) -> bool:
         text = line.text
+        self._learn_name(line)
         if found := FAILED.match(text):
-            self._units[line.host] = (line.time, found["unit"])
             return self._service(line, found["unit"], "failed", why=WHY.get(found["result"]))
         if found := NOT_STARTED.fullmatch(text):
-            time, last = self._units.get(line.host, (0.0, ""))
-            return self._service(line, found["unit"] or line.unit or (last if 0 <= line.time - time <= 5 else ""), "failed", found["name"])
+            return self._service(line, found["unit"] or line.unit or self._unit_called(line.host, found["name"]), "failed", found["name"])
         if found := NOT_EVEN_TRIED.fullmatch(text):
-            unit = found["unit"] or line.unit
+            unit = found["unit"] or line.unit or self._unit_called(line.host, found["name"])
             # What failed before it says so itself. Only a service that is missing now is worth a word.
             return self._service(line, unit, "failed", found["name"]) if unit.endswith(".service") else True
         if found := RESTARTED.match(text):
             return self._service(line, found["unit"], "again")
         if found := STARTED.fullmatch(text):
-            return self._service(line, found["unit"] or line.unit or self._names.get((line.host, found["name"]), ""), "started", found["name"])
+            return self._service(line, found["unit"] or line.unit or self._unit_called(line.host, found["name"]), "started", found["name"])
         if found := OUT_OF_MEMORY.match(text):
             return self._service_without_memory(line, found["unit"])
         found = ON_THE_WAY.match(text)
         return found is not None and self._service(line, found["unit"], "on the way")
+
+    def _learn_name(self, line: Line) -> None:
+        """Which service a description belongs to, because the line about its next start may show nothing else.
+
+        When a service ends, systemd says first how, and with its name: "slurmd.service: Failed with result 'exit-code'.". Then "Stopped Slurm node daemon." follows.
+        """
+        time, before = self._units.pop(line.host, (0.0, ""))
+        if found := RESULT.match(line.text):
+            self._units[line.host] = (line.time, found["unit"])
+            return
+        ended = STOPPED.fullmatch(line.text) or NOT_STARTED.fullmatch(line.text)
+        found = ended or STARTED.fullmatch(line.text)
+        said = (found["unit"] or line.unit) if found else ""
+        unit = said or (before if ended and 0 <= line.time - time <= 5 else "")
+        if found and re.fullmatch(UNIT, unit) and not PASSING_UNIT.fullmatch(unit):
+            # What is called so on one server is probably called so on the others as well.
+            for host in (line.host, ""):
+                if said or (host, found["name"]) not in self._names:
+                    self._names[host, found["name"]] = unit
+
+    def _unit_called(self, host: str, name: str) -> str:
+        return self._names.get((host, name)) or self._names.get(("", name)) or self.usual_names.get(name, "")
 
     def _service(self, line: Line, unit: str, did: str, name: str = "", why: str | None = None) -> bool:
         """What systemd says about one service. What it means shows only in the order of it all, see _tell_service."""
@@ -1116,21 +1359,20 @@ class Book:
         if QUIET_UNIT.fullmatch(unit):
             self.harmless += [line.time] if line.priority is not None and line.priority <= 4 else []
             return True
-        service, name = clean(unit.removesuffix(".service")), clean(name)
+        service, name = clean(unit.removesuffix(".service"), LONGEST_UNIT), clean(name)
         if did == "started" and (line.host, service) not in self.things.get("service", {}):
             return True
-        if name:
-            self._names[line.host, name] = unit
         self._note_service(line, service, did, {**({"name": name} if name not in {"", service, unit} else {}), **({"why": why} if why else {})})
         return True
 
-    def _note_service(self, line: Line, service: str, did: str, facts: dict[str, Any]) -> None:
-        thing = self._thing("service", line.host, service)
+    def _note_service(self, line: Line, service: str, did: str, facts: dict[str, Any], later: float = 0) -> None:
+        thing, time = self._thing("service", line.host, service), line.time + later
         if did != "on the way":
             # "Failed with result" and "Failed to start" are one failure.
-            last = thing.marks[-1] if thing.marks else None
-            same = did == "failed" and last is not None and last.facts["_did"] == "failed" and abs(line.time - last.time) <= 5
-            insort(thing.marks, Mark(line.time, int(did != "started" and not same), {"_did": did, "service": service, **facts}), key=_when)
+            place = bisect_right(thing.marks, time, key=_when)
+            last = thing.marks[place - 1] if place else None
+            same = did == "failed" and last is not None and last.facts["_did"] == "failed" and time - last.time <= 5
+            thing.marks.insert(place, Mark(time, int(did != "started" and not same), {"_did": did, "service": clean(service), **facts}))
         thing.note(line)
 
     def _service_without_memory(self, line: Line, unit: str) -> bool:
@@ -1162,15 +1404,23 @@ class Book:
         words, seconds = GOODBYE.get(line.source, (None, 0))
         own = line.source == "systemd" and line.process not in {"", "1"}  # Everybody who signs in gets a systemd of his own, which ends with him.
         if words and not own and not line.doubtful and words.match(line.text):
-            boot.leaving = line.time if line.time > boot.goodbye else min(boot.leaving, line.time)
-            boot.goodbye = max(boot.goodbye, line.time + seconds)
+            add_once(boot.goodbyes, (line.time, line.time + seconds))
+            del boot.goodbyes[:-1000]
         if not boot.end or (line.time >= boot.end[-1].time and line != boot.end[-1]):
             boot.end.append(line)
 
+    @once_per_answer
     def _starts(self, host: str) -> list[tuple[Boot, Boot | None]]:
         """The starts of a server that are certain, each with the time before it."""
         boots = sorted(self.boots.get(host, {}).values(), key=lambda boot: boot.first)
         return [(boot, before) for before, boot in zip([None, *boots], boots) if boot.signs or (before is not None and before.named and boot.named)]
+
+    @once_per_answer
+    def _shutdowns(self, host: str) -> list[tuple[float, float]]:
+        """From when to when a server was being shut down. Services do not end the way they should then, and cards lose their connection. Nobody has to look after that."""
+        boots = sorted(self.boots.get(host, {}).values(), key=lambda boot: boot.first)
+        # When this server said that it stops, it has thought better of it: it is still there.
+        return [(boot.leaving(), boot.last) for boot in (boots[:-1] if host == self.host else boots) if boot.said_goodbye()]
 
     # --- Windows -------------------------------------------------------------
 
@@ -1185,16 +1435,18 @@ class Book:
             case "Microsoft-Windows-Security-Auditing", 4720 | 4726:
                 self._mark("account_changed", line, {"user": value(0) or "?", "what": "made" if line.number == 4720 else "removed"})
             case "Service Control Manager", 7000 | 7031 | 7034 if value(0):
-                # The fourth value of 7031 says what Windows does about it, and 1 means that it starts the service again.
-                again = line.number == 7031 and value(3) == "1"
-                self._note_service(line, value(0), "again" if again else "failed", {"name": value(0), **({} if line.number == 7000 else {"why": "crash"})})
+                self._note_service(line, value(0), "failed", {"name": value(0), **({} if line.number == 7000 else {"why": "crash"})})
+                # The fourth value of 7031 says what Windows does about it, and 1 means that it starts the service again. The third says after how many milliseconds.
+                if line.number == 7031 and value(3) == "1":
+                    self._note_service(line, value(0), "again", {}, later=min((whole_number(value(2)) or 0) / 1000, DAY))
             case "disk", 7 | 11 | 51 | 153:
                 disk = re.search(r"Harddisk\d+", f"{' '.join(line.values)} {line.text}")
                 what = {7: "read", 153: "timeout"}.get(line.number)
                 self._mark("disk_error", line, {**({"disk": disk[0]} if disk else {}), **({"what": what} if what else {})})
             case "Microsoft-Windows-WHEA-Logger", 17 | 47:
                 self._mark("device_error" if line.number == 17 else "memory_error", line, {"corrected": True})
-            case "Application Error" | ".NET Runtime", 1000 | 1026:
+            # The number 1000 means a crash only in the first of them. For .NET it is an ordinary line of a program that goes on.
+            case ("Application Error", 1000) | (".NET Runtime", 1026):
                 program = re.search(r"[^\s:\\/]+\.exe\b", " ".join(line.values) or line.text, re.I)
                 self._mark("program_crashed", line, {"program": clean(program[0]) if program else value(0) or "?"})
             case ("Microsoft-Windows-Kernel-General", 12) | ("Microsoft-Windows-Kernel-Power", 41) | ("EventLog", 6008):
@@ -1211,8 +1463,9 @@ class Book:
     def tell(self, now: float, hours: float, problems: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
         """The answer for the page. `problems` are those that D-aquila noticed itself, see alerts.ProblemBook.history."""
         with self._lock:
-            answer, problems = Answer(now, hours), list(problems)
-            for problem in problems:
+            self.worked_out.clear()
+            answer = Answer(now, hours, problems)
+            for problem in answer.problems:
                 answer.problem(problem, self.host)
             for kind, things in self.things.items():
                 tell = getattr(self, f"_tell_{kind}", None) or self._tell_plain
@@ -1221,7 +1474,6 @@ class Book:
             for host in self.boots:
                 self._tell_starts(answer, host)
             answer.left_out += sum(1 for time in self.pushed_out if time >= answer.since)
-            answer.spare(problems)
             return {**answer.result(), "ordinary": {"lines": self.ordinary[::-1]}, "harmless": len(self.harmless) - bisect_left(self.harmless, answer.since)}
 
     def _ended(self, thing: Thing, last: float) -> float | None:
@@ -1233,15 +1485,39 @@ class Book:
         marks = thing.since(answer.since)
         answer.add(thing, marks, ended=self._ended(thing, marks[-1].time) if marks and thing.ends else None)
 
-    def _tell_storage_silent(self, answer: Answer, thing: Thing) -> None:
-        """This lasts until something says that it is over. Until then it belongs into every answer, however long ago it began."""
-        if not thing.marks:
-            return
+    def _tell_lasting(self, answer: Answer, thing: Thing, ended: float | None, level: str = "", facts: dict[str, Any] | None = None) -> None:
+        """This lasts until something says that it is over. Until then it belongs into every answer, however long ago it began.
+
+        Nobody says that a start of the whole server has helped. But it may have, so it is no reason to hurry any more.
+        """
         last = thing.marks[-1]
-        ended = self._ended(thing, last.time)
-        if ended is None and last.facts.get("_once") and answer.now - last.time > HOUR:
-            ended = last.time
-        answer.add(thing, thing.since(answer.since) or (thing.marks if ended is None else []), ended=ended)
+        started = ended is None and any(boot.first > last.time for boot, _ in self._starts(thing.host))
+        answer.add(thing, thing.since(answer.since) or ([last] if ended is None and not started else []), facts=facts, level="warn" if started else level, ended=ended)
+
+    def _tell_storage_silent(self, answer: Answer, thing: Thing) -> None:
+        """This lasts as long as somebody waits for the server: until it answers, or until the storage is taken away.
+
+        A program that does not wait gets only a mistake, and no line tells whether the next one gets an answer. So that is never called over, but after an hour
+        without another one it is no reason to hurry.
+        """
+        ends, marks = sorted([*thing.ends, *self._mounts("mounted", thing), *(boot.first for boot, _ in self._starts(thing.host))]), thing.marks
+        for problem, begin, end in answer.noticed("storage.down"):
+            if is_named(thing.key, problem):  # D-aquila has noticed the same itself, and tells it in better words.
+                begin = max((time for time in ends if time < begin), default=0.0)
+                marks = [mark for mark in marks if not begin < mark.time <= end]
+                insort(ends, end)
+        if not marks:
+            return
+        thing, last = Thing(thing.kind, thing.host, thing.key, marks, lines=thing.lines), marks[-1].time
+        ended = next((time for time in ends if time >= last), None)
+        silent = thing.since(max((time for time in ends if time < last), default=0.0))
+        waits = any("_once" not in mark.facts for mark in silent) and not any(time > last for time in self._mounts("unmounted", thing))
+        answer.add(thing, thing.since(answer.since) or (silent if waits and ended is None else []), level="bad" if waits or answer.now - last < HOUR else "warn", ended=ended)
+
+    def _mounts(self, did: str, thing: Thing) -> list[float]:
+        """When the storage was mounted, or unmounted, that a disk of Lustre belongs to: scratch-OST0001 to scratch, and the server that knows the disks to every one."""
+        storages = self.things.get(did, {}).values()
+        return [time for storage in storages if storage.host == thing.host and thing.key.startswith((f"{storage.key}-", "MGC")) for time in storage.ends]
 
     def _tell_login_refused(self, answer: Answer, thing: Thing) -> None:
         marks = thing.since(answer.since)
@@ -1253,15 +1529,35 @@ class Book:
         """A password that was right after many that were wrong was probably guessed."""
         plain, guessed, most = [], [], 0
         for mark in thing.since(answer.since):
-            wrong = self.things.get("login_refused", {}).get((thing.host, mark.facts["from"])) if mark.facts["how"] == "password" else None
-            before = 0
-            if wrong:
-                until = bisect_right(wrong.marks, mark.time, key=_when)
-                before = sum(item.count for item in wrong.marks[max(0, until - 1000):until] if item.time >= mark.time - HOUR)
-            (guessed if before >= MANY_REFUSALS else plain).append(mark)
-            most = max(most, before)
+            failures = self._guessed(thing.host).get((mark.facts["from"], mark.facts["user"], mark.time), 0)
+            (guessed if failures else plain).append(mark)
+            most = max(most, failures)
         answer.add(thing, plain)
         answer.add(Thing("login_guessed", thing.host, thing.key, lines=thing.lines), guessed, facts={"failures": most}, leave_out=("how",))
+
+    @once_per_answer
+    def _guessed(self, host: str) -> dict[tuple[str, str, float], int]:
+        """The logins that look like a password that was guessed, and how many were wrong in the hour before."""
+        logins: dict[str, list[Mark]] = {}
+        for thing in self.things.get("login", {}).values():
+            for mark in thing.marks if thing.host == host else ():
+                if mark.facts["how"] == "password":
+                    logins.setdefault(mark.facts["from"], []).append(mark)
+        found = {}
+        for address, marks in logins.items():
+            refused = self.things.get("login_refused", {}).get((host, address))
+            wrong = [mark for mark in refused.marks if "_wrong" in mark.facts] if refused else []
+            tries, begin, end = Tries(), 0, 0
+            for login in sorted(marks, key=_when):
+                while end < len(wrong) and wrong[end].time <= login.time:
+                    tries.count(wrong[end], 1)
+                    end += 1
+                while begin < end and wrong[begin].time < login.time - HOUR:
+                    tries.count(wrong[begin], -1)
+                    begin += 1
+                if tries.are_guesses(login.facts["user"]):
+                    found[address, login.facts["user"], login.time] = sum(tries.names.values())
+        return found
 
     def _tell_out_of_memory(self, answer: Answer, thing: Thing) -> None:
         """A job that wanted more than it had asked for was stopped by its own limit. The server is well."""
@@ -1296,30 +1592,58 @@ class Book:
 
     def _not_told_better(self, thing: Thing, answer: Answer) -> list[Mark]:
         """Leave out what another line said at the same moment with a better name for the thing."""
-        better = [item for item in self.things.get(thing.kind, {}).values() if item.host == thing.host and not NEAR_DISK.match(item.key)]
-        return [mark for mark in thing.since(answer.since) if not any(item.near(mark.time, 10) for item in better)]
+        named = self._told_with_a_name(thing.kind, thing.host)
+        return [mark for mark in thing.since(answer.since) if not is_near(named, mark.time, 10)]
+
+    @once_per_answer
+    def _told_with_a_name(self, kind: str, host: str) -> list[float]:
+        return sorted(mark.time for thing in self.things.get(kind, {}).values() if thing.host == host and not NEAR_DISK.match(thing.key) for mark in thing.marks if mark.count)
 
     def _tell_hardware_report(self, answer: Answer, thing: Thing) -> None:
+        """The kernel reports a mistake of the hardware in many lines, and another part of it says the same in one. When neither names the place, they are one event."""
         for kind in ("memory_error", "device_error"):
-            marks = [mark for mark in self._not_told_better(Thing(kind, thing.host, "", thing.marks), answer) if mark.facts.get("_device", False) == (kind == "device_error")]
-            self._tell_memory_error(answer, Thing(kind, thing.host, "report", marks, lines=thing.lines))
+            marks = [mark for mark in thing.marks if mark.facts.get("_device", False) == (kind == "device_error")]
+            times = [mark.time for mark in marks]
+            short = self.things.get(kind, {}).get((thing.host, "")) or Thing(kind, thing.host, "")
+            marks += [mark._replace(count=0) if is_near(times, mark.time, 10) else mark for mark in short.marks]
+            lines = [line for line in thing.lines if line.time in times] + short.lines
+            both = Thing(kind, thing.host, "report", sorted(marks, key=_when), lines=sorted(lines, key=_when))
+            self._tell_worst(answer, both, self._not_told_better(both, answer))
 
     def _tell_memory_error(self, answer: Answer, thing: Thing) -> None:
-        marks = thing.since(answer.since)
-        broken = any(mark.facts.get("corrected") is False for mark in marks)
-        answer.add(thing, marks, facts={"corrected": False} if broken else {}, level="bad" if broken else "warn")
+        if thing.key or (thing.host, "") not in self.things.get("hardware_report", {}):
+            self._tell_worst(answer, thing, thing.since(answer.since))
 
     _tell_device_error = _tell_memory_error
 
+    def _tell_worst(self, answer: Answer, thing: Thing, marks: list[Mark]) -> None:
+        """One mistake that could not be corrected counts more than all the others."""
+        broken = any(mark.facts.get("corrected") is False for mark in marks)
+        answer.add(thing, marks, facts={"corrected": False} if broken else {}, level="bad" if broken else "warn")
+
     def _tell_gpu_error(self, answer: Answer, thing: Thing) -> None:
+        """Without a number the driver says in words that it cannot use the card."""
         marks = thing.since(answer.since)
-        number = marks[-1].facts["xid"] if marks else 0
-        answer.add(thing, marks, level="bad" if number in XID_BAD else "info" if number in XID_OF_PROGRAMS else "warn")
+        number = marks[-1].facts.get("xid") if marks else None
+        answer.add(thing, marks, level="bad" if number is None or number in XID_BAD else "info" if number in XID_OF_PROGRAMS else "warn")
+
+    def _tell_too_hot(self, answer: Answer, thing: Thing) -> None:
+        """Processors that became too hot at the same moment sit together, and so one of them may say for all that it is over. It does not speak for the others."""
+        hot: list[set[str]] = []
+        ended = None
+        turns = [(boot.first, None) for boot, _ in self._starts(thing.host)] + [(mark.time, mark) for mark in thing.marks]
+        for time, mark in sorted(turns, key=lambda turn: turn[0]):
+            names = mark.facts["_names"] if mark else set()
+            others = [group for group in hot if mark and not group & names]
+            if mark and "_over" not in mark.facts:
+                hot, ended = [*others, names.union(*(group for group in hot if group & names))], None
+            elif hot:
+                hot, ended = others, None if others else time
+        answer.add(thing, [mark for mark in thing.since(answer.since) if "_over" not in mark.facts], ended=ended)
 
     def _tell_cable_out(self, answer: Answer, thing: Thing) -> None:
         """Count how often a cable was out that had worked before."""
-        starts = self._starts(thing.host)
-        ends = [(before.leaving, before.last) for _, before in starts if before and before.said_goodbye()]
+        starts, shutdowns = self._starts(thing.host), self._shutdowns(thing.host)
         up: bool | None = None  # Nobody has said it yet.
         since_start, outs = 0.0, []
         for time, mark in sorted([(time, None) for time in thing.ends] + [(mark.time, mark) for mark in thing.marks], key=lambda item: item[0]):
@@ -1330,17 +1654,17 @@ class Book:
                 up = True
                 continue
             # It was out before, or had no cable when the server was started, or the server is being shut down.
-            expected = up is False or (up is None and ("_if_up" in mark.facts or time - start < 180)) or any(leaving <= time <= last for leaving, last in ends)
+            expected = up is False or (up is None and ("_if_up" in mark.facts or time - start < 180)) or any(begin <= time <= end for begin, end in shutdowns)
             outs += [] if expected else [mark]
             up = False
         if not outs:
             return
         recent = [mark for mark in outs if mark.time >= answer.since]
         often = most_in_an_hour([mark.time for mark in recent]) >= MANY_IN_AN_HOUR
-        ended = self._ended(thing, outs[-1].time)
+        ended = next((time for time in thing.ends if time >= outs[-1].time), None)
         if often and answer.now - outs[-1].time < HOUR:
             ended = None  # One that comes and goes is up again after every time. It counts as repaired when it stays.
-        answer.add(thing, recent or (outs[-1:] if ended is None else []), facts={"times": max(1, len(recent))}, level="bad" if often else "warn", ended=ended)
+        self._tell_lasting(answer, Thing(thing.kind, thing.host, thing.key, outs, lines=thing.lines), ended, "bad" if often else "warn", {"times": max(1, len(recent))})
 
     def _failed_after(self, host: str, service: str, time: float) -> bool:
         """What a program reports just before its service fails is no trouble of its own. It stands below the failure, because it tells the reason."""
@@ -1356,84 +1680,67 @@ class Book:
 
     _tell_other_warning = _tell_other_error
 
+    @once_per_answer
+    def _said_by(self, host: str) -> dict[str, list[Line]]:
+        """What the programs of each service reported, as far as nobody here knows what it means."""
+        said: dict[str, list[Line]] = {}
+        for kind in ("other_error", "other_warning"):
+            for thing in self.things.get(kind, {}).values():
+                for line in thing.lines if thing.host == host else ():
+                    said.setdefault(line.owner, []).append(line)
+        return said
+
     def _tell_service(self, answer: Answer, thing: Thing) -> None:
-        """A failure after which systemd starts the service again is a restart. One without that is a service that stands still."""
-        others = [other for kind in ("other_error", "other_warning") for other in self.things.get(kind, {}).values() if other.host == thing.host]
-        reasons = [line for other in others for line in other.lines if line.owner == thing.key and self._failed_after(thing.host, thing.key, line.time)]
-        lines = sorted(thing.lines + reasons, key=_when)
-        # While a server is being shut down, many a service does not end the way it should. Nobody has to look after that.
-        leaving = [(before.leaving, before.last) for _, before in self._starts(thing.host) if before and before.said_goodbye()]
-        stopped: list[Mark] = []
-        restarts: list[Mark] = []
-        failure: list[Mark] = []
-        starts: list[float] = []
+        """A service that systemd has to start again and again is one event, and one that stood still another. When it was started again only once, it stood still for a moment."""
+        failures = self._failures(answer, thing)
+        again = [failure for failure in failures if failure.again and failure.time() >= answer.since]
+        often = most_in_an_hour([failure.time() for failure in again]) >= MANY_IN_AN_HOUR
+        restarts = [failure for failure in again if often or not failure.calm()]
+        if most_in_an_hour([failure.time() for failure in restarts]) < 2:
+            restarts = []
+        apart = {id(failure) for failure in restarts}
+        stopped = [failure for failure in failures if id(failure) not in apart and not failure.calm()]
+        lines = sorted(thing.lines + [line for line in self._said_by(thing.host).get(thing.key, ()) if self._failed_after(thing.host, thing.key, line.time)], key=_when)
+        if stopped:
+            known = {name: value for mark in thing.marks for name, value in mark.facts.items() if name in {"service", "name"}}
+            marks = [mark for failure in stopped for mark in failure.marks]
+            self._tell_lasting(answer, Thing("service_failed", thing.host, thing.key, marks, lines=lines), stopped[-1].ended(), facts=known)
+        if restarts:
+            last = restarts[-1]
+            # It runs for a moment after every start. That it is well shows only after an hour without a new one. Or systemd has given up, or the whole server was started anew.
+            ended = next((failure.time() for failure in failures if not failure.again and failure.time() > last.time()), None) or self._ended(thing, last.time())
+            if ended is None and answer.now - last.time() >= HOUR:
+                ended = last.ended()
+            marks = [mark for failure in restarts for mark in failure.as_restart()]
+            answer.add(Thing("service_restarts", thing.host, thing.key, lines=lines), marks, facts={"times": len(restarts)}, leave_out=("why", "name"), level="bad" if often else "warn", ended=ended)
+
+    def _failures(self, answer: Answer, thing: Thing) -> list[Failure]:
+        """Put together what belongs to one failure. The marks stand in the order in which systemd wrote them, and in a file several of them have the same second."""
+        failures: list[Failure] = []
+        shutdowns = self._shutdowns(thing.host)
         for mark in thing.marks:
-            did = mark.facts["_did"]
-            if any(begin <= mark.time <= end for begin, end in leaving):
+            if mark.time > answer.now or any(begin <= mark.time <= end for begin, end in shutdowns):
                 continue
-            if did == "failed":
-                stopped += failure if mark.count else []
-                failure = [mark] if mark.count else [*failure, mark]
+            did, last = mark.facts["_did"], failures[-1] if failures and failures[-1].goes_on() else None
+            if did == "started":
+                for failure in reversed(failures):
+                    if failure.started is not None:
+                        break
+                    failure.started = mark.time
             elif did == "again":
-                calm = not failure and "why" not in mark.facts
-                restarts += [*(Mark(item.time, 0, item.facts) for item in failure), Mark(mark.time, 1, {**mark.facts, "_calm": True} if calm else mark.facts)]
-                failure = []
+                if last is None:
+                    failures.append(last := Failure([]))
+                last.again = mark
+            elif mark.count or last is None:
+                failures.append(Failure([mark._replace(count=1)]))
             else:
-                starts.append(mark.time)
-                stopped, failure = stopped + failure, []
-        stopped += failure
-        known = {name: value for mark in thing.marks for name, value in mark.facts.items() if name in {"service", "name"}}
-        self._tell_stopped(answer, Thing("service_failed", thing.host, thing.key, stopped, starts, lines), known)
-        self._tell_restarts(answer, Thing("service_restarts", thing.host, thing.key, restarts, starts, lines), stopped[-1].time if stopped else 0.0)
-
-    def _tell_stopped(self, answer: Answer, thing: Thing, known: dict[str, Any]) -> None:
-        if thing.marks:
-            ended = self._ended(thing, thing.marks[-1].time)
-            answer.add(thing, thing.since(answer.since) or (thing.marks[-1:] if ended is None else []), facts=known, ended=ended)
-
-    def _tell_restarts(self, answer: Answer, thing: Thing, stopped: float) -> None:
-        marks = thing.since(answer.since)
-        often = most_in_an_hour([mark.time for mark in marks if mark.count]) >= MANY_IN_AN_HOUR
-        if not often:
-            # It ended without a mistake and was started again, as it is told to: a console after a logout, the journal at every start of the server.
-            marks = [mark for mark in marks if "_calm" not in mark.facts]
-        times = [mark.time for mark in marks if mark.count]
-        if not times:
-            return
-        # It runs for a moment after every start. Only an hour without a new one shows that it is well, or that systemd has given up.
-        ended = stopped if stopped > times[-1] else None
-        if ended is None and answer.now - times[-1] >= HOUR:
-            ended = next((time for time in thing.ends if time >= times[-1]), times[-1])
-        answer.add(thing, marks, facts={"times": len(times)}, leave_out=("why", "name"), level="bad" if often else "warn", ended=ended)
+                last.marks.append(mark)
+        return failures
 
     def _tell_node_silent(self, answer: Answer, thing: Thing) -> None:
-        """Nodes that fell silent together are one event. slurmctld names all silent ones again and again, until they answer."""
-        outages: list[Outage] = []
-        where: dict[str, Outage] = {}
-        settled: dict[tuple[str, ...], list[Outage]] = {}
-        for mark in thing.marks:
-            names = nodes_of(mark.facts["nodes"])
-            if "_over" in mark.facts:
-                for name in names:
-                    if name in where:
-                        where.pop(name).back[name] = mark.time
-                        settled = {}
-                continue
-            if names not in settled:
-                new = [name for name in names if name not in where]
-                together = next((outage for outage in outages if outage.open() and mark.time - outage.marks[0].time <= 600), None) if new else None
-                if new and together is None:
-                    together = Outage()
-                    outages.append(together)
-                for name in new:
-                    where[name] = together
-                    together.nodes.setdefault(name)
-                    together.back.pop(name, None)
-                settled[names] = list({id(where[name]): where[name] for name in names}.values())
-            for outage in settled[names]:
-                outage.marks.append(mark)
+        """Nodes that fell silent together are one event, and when the same ones do it again, it is still the same."""
         same: dict[tuple[str, ...], list[Outage]] = {}
-        for outage in outages:
+        for outage in outages_of(thing.marks, [(problem["place"], begin, end) for problem, begin, end in answer.noticed("node.down")]):
             same.setdefault(tuple(sorted(outage.nodes)), []).append(outage)
         for nodes, times in same.items():
             self._tell_outage(answer, Thing("node_silent", thing.host, ",".join(nodes), [mark for outage in times for mark in outage.marks], lines=thing.lines), nodes, times[-1])
@@ -1458,6 +1765,50 @@ class Book:
             answer.add(thing, thing.marks, level=("bad" if answer.now - boot.first < DAY else "warn") if crashed else "info", all_lines=True)
 
 
+class Tries:
+    """The wrong passwords that came from one address within an hour, by the name that they were for, and whether nobody here has that name."""
+
+    def __init__(self) -> None:
+        self.names: Counter[tuple[str, bool]] = Counter()
+
+    def count(self, mark: Mark, by: int) -> None:
+        for name, number in mark.facts["_wrong"].items():
+            self.names[name] += by * number
+            if not self.names[name]:
+                del self.names[name]
+
+    def are_guesses(self, user: str) -> bool:
+        """Behind one address there can be a whole institute, and each of them mistypes once. So many wrong ones have to be for the one who was let in,
+        or for several names that nobody here has. root is one of those, because everybody tries it who does not know anybody here."""
+        strange = [number for (name, unknown), number in self.names.items() if unknown or name == "root"]
+        return self.names[user, False] + self.names[user, True] >= MANY_REFUSALS or (len(strange) >= SEVERAL_NAMES and sum(strange) >= MANY_REFUSALS)
+
+
+@dataclass(slots=True)
+class Failure:
+    """One time that a service did not end the way it should, and what came after it."""
+
+    marks: list[Mark]
+    again: Mark | None = None  # systemd started it once more by itself.
+    started: float | None = None
+
+    def time(self) -> float:
+        return (self.again or self.marks[0]).time
+
+    def goes_on(self) -> bool:
+        return self.again is None and self.started is None
+
+    def ended(self) -> float | None:
+        return self.again.time if self.again and self.started is None else self.started
+
+    def as_restart(self) -> list[Mark]:
+        return [mark._replace(count=0) for mark in self.marks] + ([self.again] if self.again else [])
+
+    def calm(self) -> bool:
+        """It ended without a mistake and was started again, as it is told to: a console after a logout, the journal at every start of the server."""
+        return not self.marks
+
+
 @dataclass(slots=True)
 class Outage:
     """Nodes that stopped to answer at about the same time."""
@@ -1468,6 +1819,48 @@ class Outage:
 
     def open(self) -> bool:
         return len(self.back) < len(self.nodes)
+
+
+def outages_of(marks: list[Mark], noticed: list[tuple[str, float, float]]) -> list[Outage]:
+    """slurmctld names all silent nodes again and again, until they answer.
+
+    When D-aquila has noticed itself that a node does not answer, it tells so in better words. From then on the node is left out here, but only until its end:
+    `noticed` holds (node, begin, end). When it falls silent once more, that is told again.
+    """
+    outages: list[Outage] = []
+    where: dict[str, Outage] = {}
+    left_out: Counter[str] = Counter()
+    settled: dict[tuple[str, ...], list[Outage]] = {}  # The same long list comes every few minutes. It is looked at once, until something changes.
+    turns: list[tuple[float, Mark | None, str, int]] = [(mark.time, mark, "", 0) for mark in marks]
+    for name, begin, end in noticed:
+        turns += [(begin, None, name, 1), (end, None, name, -1)]
+    for time, mark, name, change in sorted(turns, key=lambda turn: turn[0]):
+        names = nodes_of(mark.facts["nodes"]) if mark else (name,)
+        if mark is None:
+            left_out[name] += change
+            settled.clear()
+            if name in where:
+                del where.pop(name).nodes[name]
+        elif "_over" in mark.facts:
+            for name in names:
+                if name in where:
+                    where.pop(name).back[name] = time
+                    settled.clear()
+        else:
+            if names not in settled:
+                silent = [name for name in names if not left_out[name]]
+                new = [name for name in silent if name not in where]
+                together = next((outage for outage in outages if outage.open() and time - outage.marks[0].time <= 600), None) if new else None
+                if new and together is None:
+                    outages.append(together := Outage())
+                for name in new:
+                    where[name] = together
+                    together.nodes.setdefault(name)
+                    together.back.pop(name, None)
+                settled[names] = list({id(where[name]): where[name] for name in silent}.values())
+            for outage in settled[names]:
+                outage.marks.append(mark)
+    return [outage for outage in outages if outage.nodes]
 
 
 @lru_cache(maxsize=256)
@@ -1486,15 +1879,21 @@ def most_in_an_hour(times: list[float]) -> int:
 
 
 # Which topic a problem of alerts.py belongs to. All others are about jobs.
-PROBLEM_TOPICS = {"gpu.hot": "hardware", "part.failed": "hardware", "disk.failed": "storage", "disk.full": "storage", "storage.down": "storage", "target.down": "service", "aquila.off": "system", "cluster.silent": "network", "cluster.problem": "service"}
+PROBLEM_TOPICS = {
+    "gpu.hot": "hardware", "disk.failed": "hardware", "part.failed": "hardware", "disk.full": "storage", "storage.down": "storage", "target.down": "service", "aquila.off": "system",
+    "cluster.silent": "network", "cluster.problem": "service",
+}
+# Problems of this server itself, of the whole cluster, and of other clusters, whose servers have no name here.
+NOTICED_HERE = {"slurm.down", "disk.full", "aquila.off", "cluster.silent", "cluster.problem"}
 
 
 class Answer:
     """Collects the events that belong into one answer, and counts them for the strip of time."""
 
-    def __init__(self, now: float, hours: float) -> None:
+    def __init__(self, now: float, hours: float, problems: Iterable[dict[str, Any]]) -> None:
         self.now = now
         self.since = now - hours * HOUR
+        self.problems = list(problems)
         self.left_out = 0
         self._events: list[tuple[dict[str, Any], list[float]]] = []  # Each with the times of its lines.
 
@@ -1525,27 +1924,17 @@ class Answer:
         ended = item.get("ended")
         if ended is not None and ended < self.since:
             return
-        kind, place, title = item["kind"], item["place"], item["title"]
-        of_this_server = kind in {"slurm.down", "disk.full", "aquila.off", "cluster.silent", "cluster.problem"} or place.startswith("/") or place == "prometheus"
+        kind, place = item["kind"], item["place"]
         size, begin, until = (self.now - self.since) / PIECES, max(item["since"], self.since), self.now if ended is None else ended
         self._events.append(({
             "id": event_id("problem", kind, f"{place}:{int(item['since'])}"), "kind": "problem", "level": "bad" if ended is None else "warn", "topic": PROBLEM_TOPICS.get(kind, "jobs"),
-            "host": host if of_this_server else short_name(title.split(" ")[0]), "facts": {"title": title, "detail": item.get("detail") or ""},
+            "host": server_of(item, host), "facts": {"title": item["title"], "detail": item.get("detail") or ""},
             "count": 1, "first": round(item["since"], 3), "last": round(item["since"], 3), "over": ended is not None, "ended": None if ended is None else round(ended, 3), "lines": [],
         }, [begin + step * size for step in range(int((until - begin) / size) + 1)] + [until]))
 
-    def spare(self, problems: list[dict[str, Any]]) -> None:
-        """Leave out what the log says about a server when D-aquila noticed the same itself, at the same time."""
-        def told(event: dict[str, Any]) -> bool:
-            kind = {"node_silent": "node.down", "storage_silent": "storage.down"}.get(event["kind"])
-            if kind is None:
-                return False
-            until = event["ended"] or self.now
-            same = [item for item in problems if item["kind"] == kind and item["since"] <= until + 600 and (item.get("ended") or self.now) >= event["first"] - 600]
-            silent = event["facts"].get("nodes") or [event["facts"].get("server", "")]
-            return len(silent) >= event["facts"].get("node_count", 1) and all(any(is_named(name, item) for item in same) for name in silent)
-
-        self._events = [(event, times) for event, times in self._events if not told(event)]
+    def noticed(self, kind: str) -> list[tuple[dict[str, Any], float, float]]:
+        """The problems of one kind, and from when to when the log speaks of the same. A program looks at another server in its own time, so it can be a little earlier or later."""
+        return [(item, item["since"] - 600, math.inf if item.get("ended") is None else item["ended"] + 60) for item in self.problems if item["kind"] == kind]
 
     def result(self) -> dict[str, Any]:
         strip = [[0, 0, 0] for _ in range(PIECES)]
@@ -1558,9 +1947,31 @@ class Answer:
         return {"events": sorted(events[:MOST_EVENTS], key=lambda event: -event["last"]), "left_out": self.left_out + len(events[MOST_EVENTS:]), "strip": strip}
 
 
+def server_of(problem: dict[str, Any], host: str) -> str:
+    """The server that a problem of alerts.py is about. What concerns the whole cluster is noticed on this one."""
+    kind, place, title = problem["kind"], problem["place"], problem["title"]
+    if kind in NOTICED_HERE or place.startswith("/") or place == "prometheus":
+        return host
+    if kind == "part.failed":
+        return short_name(place.split(":")[0])  # gpu01:fan:Fan 3A
+    if kind == "disk.failed":
+        if "/" in place:
+            return place.split("/")[0]  # oss01/inside:3
+        # A shelf has only a long number. Its title begins with the server, or holds it in brackets: Upper shelf (oss01 ME484) ...
+        named = re.search(r"\((\S*[^\W\d]\S*)", title)
+        return short_name((named[1] if named else title.split(" ")[0]).rstrip(")"))
+    return short_name(title.split(" ")[0])
+
+
 def is_named(server: str, problem: dict[str, Any]) -> bool:
-    """Is this problem about that server, or about the disk of Lustre that it holds?"""
-    return re.search(rf"(?<![\w-]){re.escape(server)}(?![\w-])", f"{problem['place']} {problem['title']} {problem.get('detail') or ''}") is not None
+    """Is this problem about that storage server, or about the disk of Lustre that it holds?"""
+    said, storage = f"{problem['place']} {problem['title']} {problem.get('detail') or ''}", server.rpartition("-")[0]
+    if server.startswith("MGC"):
+        return "(MGS)" in said
+    if storage and re.search(rf"(?:{re.escape(storage)}-\w+,? ){{6}}\S+ \d+", said, re.A):
+        return True  # Of many disks it names only six, and says how many more there are.
+    # Korean writes the next word without a space behind a name.
+    return server in said and re.search(rf"(?<![\w-]){re.escape(server)}(?![\w-])", said, re.A) is not None
 
 
 def event_id(kind: str, host: str, key: str) -> str:

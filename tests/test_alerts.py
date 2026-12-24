@@ -8,15 +8,17 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import date, datetime
 from email.policy import default as mail_policy
 from pathlib import Path
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi import HTTPException  # noqa: E402
 
-from backend import alerts, d_aquila, messages  # noqa: E402
+from backend import alerts, d_aquila, language, messages, upkeep  # noqa: E402
 from backend.alerts import Findings, Problem  # noqa: E402
 
 
@@ -926,6 +928,185 @@ class StorageProblems(unittest.TestCase):
         for connected, waiting, keys in ((False, False, (["storage.down:/scratch"], [])), (False, True, ([], ["storage.down:/scratch"])), (None, False, ([], [])), (True, False, ([], ["storage.down:/scratch"]))):
             seen = {"filesystems": [{**self.filesystem(connected=connected), "waiting": waiting}], "servers": []}
             self.assertEqual(self.keys(alerts.judge_storage(seen)), keys, (connected, waiting))
+
+
+class WarrantyTests(WithMailServer):
+    """A warranty that ends soon is told in time, once, and only where somebody wants to hear of it."""
+
+    def setUp(self):
+        super().setUp()
+        self.zone = ZoneInfo("Asia/Seoul")
+        self.ends = {"gpu01": "2027-03-10"}
+        self.asked = 0
+        # A restart in the middle of a test would be told as well.
+        self.options = self.server.settings(enabled_events=["warranty.ends"])
+        self.start()
+
+    def start(self):
+        self.watcher = alerts.Watcher(self.folder, [], lambda: self.options, lambda: alerts.Writer("Demo", self.zone))
+        self.watcher.warranties = alerts.Warranties(self.folder / "warranties-told.json", self.rows)
+
+    def rows(self, today):
+        self.asked += 1
+        rows = [{"name": name, "label": name, "model": "Dell R760", "tag": f"TAG{name[-2:]}", "until": until, "days": upkeep.days_left(until, today)} for name, until in self.ends.items()]
+        return upkeep.ending({"servers": rows})
+
+    def at(self, day, hour=9, minute=0):
+        self.watcher.step(datetime.fromisoformat(f"{day}T{hour:02}:{minute:02}").replace(tzinfo=self.zone).timestamp())
+
+    def days(self, first, last):
+        for number in range(date.fromisoformat(first).toordinal(), date.fromisoformat(last).toordinal() + 1):
+            for hour in (0, 8, 9, 15, 23):
+                self.at(str(date.fromordinal(number)), hour)
+
+    @property
+    def said(self):
+        return [subject.removeprefix("[D-aquila] 장비 보증 ") for subject in self.subjects]
+
+    def test_four_times_until_the_last_day(self):
+        self.at("2026-12-10", 8, 59)
+        self.assertEqual(self.subjects, [])
+        self.at("2026-12-10", 9)
+        self.assertEqual(self.subjects, ["[D-aquila] 장비 보증 90일 남음: gpu01"])
+        self.days("2026-12-10", "2027-06-01")
+        self.assertEqual(self.said, ["90일 남음: gpu01", "30일 남음: gpu01", "7일 남음: gpu01", "오늘까지: gpu01"])
+
+    def test_it_looks_once_a_day_and_not_again_after_a_restart(self):
+        self.days("2026-12-10", "2026-12-12")
+        self.assertEqual(self.asked, 3)
+        self.start()
+        self.at("2026-12-12", 23, 30)
+        self.assertEqual((self.asked, len(self.subjects)), (3, 1))
+        self.at("2026-12-13")
+        self.assertEqual((self.asked, len(self.subjects)), (4, 1))
+
+    def test_one_mail_for_everything_of_a_day(self):
+        self.ends = {"gpu02": "2027-03-10", "sw1": "2026-12-24", "gpu01": "2027-03-10"}
+        self.at("2026-12-26")
+        self.assertEqual(self.said, ["만료 안내: sw1 외 2대"])
+        text = self.server.mails[0][1].get_content()
+        self.assertIn("Demo에서 보증이 곧 끝나거나 이미 끝난 장비가 3대 있습니다.\n\n- 2026-12-24 (2일 지남)\n  sw1 · Dell R760 · 서비스 태그 TAGw1\n\n"
+                      "- 2027-03-10 (74일 남음)\n  gpu01 · Dell R760 · 서비스 태그 TAG01\n  gpu02 · Dell R760 · 서비스 태그 TAG02\n\n연장하려면", text)
+
+    def test_a_server_that_was_off_tells_it_later_and_only_once(self):
+        self.at("2027-02-20", 14)
+        self.assertEqual(self.said, ["18일 남음: gpu01"])
+        self.at("2027-03-20", 14)
+        self.assertEqual(self.said[1:], ["10일 지남: gpu01"])
+
+    def test_what_ended_long_ago_is_no_news(self):
+        self.ends = {"old": "2026-11-23", "older": "2020-01-01", "far": "2029-01-01"}
+        self.days("2026-12-24", "2026-12-31")
+        self.assertEqual(self.subjects, [])
+        self.ends = {"old": "2026-12-02"}
+        self.at("2027-01-01")
+        self.assertEqual(self.said, ["30일 지남: old"])
+
+    def test_a_new_date_starts_over(self):
+        self.at("2026-12-10")
+        self.ends = {"gpu01": "2028-03-10"}
+        self.days("2026-12-11", "2027-12-10")
+        self.assertEqual(len(self.subjects), 1)
+        self.at("2027-12-11")
+        self.assertEqual(self.said[1:], ["90일 남음: gpu01"])
+
+    def test_a_mail_that_does_not_get_out_is_tried_again(self):
+        port, self.options["smtp_port"] = self.options["smtp_port"], 1
+        self.at("2026-12-10")
+        self.start()
+        self.options["smtp_port"] = port
+        self.ends["gpu02"] = "2027-03-11"
+        self.at("2026-12-11", 3)
+        self.assertEqual(self.subjects, [])  # Not in the middle of the night.
+        self.at("2026-12-11")
+        self.at("2026-12-11", 10)
+        self.assertEqual(self.said, ["만료 안내: gpu01 외 1대"])
+        self.assertIn("2027-03-10 (89일 남음)", self.server.mails[0][1].get_content())
+
+    def test_a_date_that_changed_while_no_mail_got_out(self):
+        port, self.options["smtp_port"] = self.options["smtp_port"], 1
+        self.ends["gpu02"] = "2027-03-10"
+        self.at("2026-12-10")
+        self.start()
+        self.options["smtp_port"] = port
+        self.ends["gpu01"] = "2030-03-10"
+        self.at("2026-12-10", 10)
+        self.assertEqual(self.said, ["90일 남음: gpu02"])
+
+    def test_after_a_week_without_mail_the_next_step_tells_it(self):
+        port, self.options["smtp_port"] = self.options["smtp_port"], 1
+        self.at("2026-12-10")
+        self.start()
+        self.options["smtp_port"] = port
+        self.days("2026-12-17", "2027-02-08")
+        self.assertEqual(self.said, ["30일 남음: gpu01"])
+
+    def test_nothing_is_ticked_off_while_nobody_can_be_told(self):
+        for options in (self.server.settings(enabled_events=["node.down"]), self.server.settings(enabled_events=["warranty.ends"], email_recipients=[])):
+            self.options = options
+            self.at("2026-12-10")
+        self.assertEqual((self.asked, self.subjects), (0, []))
+        self.options = self.server.settings(enabled_events=["warranty.ends"])
+        self.at("2026-12-10", 15)
+        self.assertEqual(self.said, ["90일 남음: gpu01"])
+
+    def test_a_list_that_is_not_there_right_now(self):
+        there, self.ends = self.ends, None
+        self.at("2026-12-10")
+        self.assertEqual((self.asked, self.subjects), (1, []))
+        self.ends = there
+        self.at("2026-12-10", 9, 1)
+        self.assertEqual(self.said, ["90일 남음: gpu01"])
+
+    def test_who_wants_only_urgent_things_hears_nothing(self):
+        web = WebServer()
+        self.addCleanup(web.stop)
+        self.options = self.server.settings(enabled_events=["warranty.ends"], slack_webhook_url=f"{web.url}/slack", webhook_url=f"{web.url}/hook", urgent_only=["slack"])
+        self.at("2026-12-10")
+        (path, asked), = web.heard
+        self.assertEqual((path, asked["event"]), ("/hook", "alert.warranty"))
+        self.assertEqual(asked["payload"], {"warranties": [{"name": "gpu01", "label": "gpu01", "model": "Dell R760", "tag": "TAG01", "until": "2027-03-10", "days": 90}]})
+        self.options["urgent_only"] = []
+        self.at("2026-12-11")
+        self.assertEqual([path for path, _ in web.heard], ["/hook", "/slack"])
+        self.assertTrue(web.heard[1][1]["text"].startswith("🟡 장비 보증 89일 남음: gpu01"))
+        self.assertEqual(len(self.subjects), 1)
+
+    def test_a_phone_gets_ten_and_a_mail_a_hundred(self):
+        rows = [{"name": f"n{number}", "label": f"n{number}", "model": "", "tag": "", "until": "2027-03-10"} for number in range(1, 131)]
+        writer = alerts.Writer("Demo", self.zone)
+        for short, shown in ((True, 10), (False, 100)):
+            subject, text = writer.warranties(rows, date(2027, 2, 8), short)
+            self.assertEqual(subject, "장비 보증 30일 남음: n1 외 129대")
+            self.assertEqual(sum(line.startswith("  n") for line in text.split("\n")), shown)
+            self.assertIn(f"그 밖에 장비 {130 - shown}대가 더 있습니다.", text)
+            self.assertEqual("서비스 태그를 알려 주고" in text, not short)
+
+    def test_in_english(self):
+        writer = alerts.Writer("Demo", self.zone)
+        writer.language = "en"
+        rows = [{"name": name, "label": name, "model": "Dell R760", "tag": "ABC1234", "until": until} for name, until in (("sw1", "2026-12-23"), ("n1", "2026-12-24"), ("n2", "2027-03-24"))]
+        subject, text = writer.warranties(rows, date(2026, 12, 24))
+        self.assertEqual(subject, "Warranty ending: sw1 and 2 more")
+        self.assertEqual(writer.warranties(rows[1:2], date(2026, 12, 24))[0], "Warranty ends today: n1")
+        for words in ("Demo: the warranty of 3 devices ends soon", "- 2026-12-23 (ended 1 day ago)\n  sw1 · Dell R760 · Service tag ABC1234", "(ends today)", "(90 days left)"):
+            self.assertIn(words, text)
+        self.assertIsNone(language.KOREAN.search(subject + text))
+
+    def test_the_dates_come_from_the_settings(self):
+        config = {"admin_lifecycle": {"firmware_baseline": {}, "compliance_rules": [], "warranty_inventory": [{"asset": "sw1", "service_tag": "S1", "expires": "2026-12-30"}, {"node": "n1", "service_tag": "T1", "expires": "2026-12-25"}, {"node": "n2", "expires": ""}]}}
+        found = [{"name": name, "label": f"{name} (랙 1)", "vendor": "Dell", "model": "R760", "serial": f"FOUND-{name}", "virtual": False} for name in ("n1", "n2")]
+        with mock.patch.object(d_aquila, "RUNTIME_CONFIG", config), mock.patch.object(d_aquila, "upkeep_servers", return_value=found) as servers:
+            rows = d_aquila.dated_devices(date(2026, 12, 24))
+            self.assertEqual([(row["name"], row["label"], row["tag"], row["days"]) for row in rows], [("n1", "n1 (랙 1)", "T1", 1), ("sw1", "sw1", "S1", 6)])
+            config["admin_lifecycle"]["warranty_inventory"] = [{"node": "n2", "expires": "2026-12-31"}]
+            book = alerts.Warranties(self.folder / "told.json", d_aquila.dated_devices)
+            book.look(0, date(2026, 12, 24))
+            self.assertEqual({key: book.devices["n2"][key] for key in ("label", "model", "tag")}, {"label": "n2 (랙 1)", "model": "Dell R760", "tag": "FOUND-n2"})
+            config["admin_lifecycle"]["warranty_inventory"] = [{"node": "n2", "expires": ""}]
+            self.assertEqual(d_aquila.dated_devices(date(2026, 12, 24)), [])
+            self.assertEqual(servers.call_count, 2)
+        self.assertIs(d_aquila.WATCHER.warranties.rows, d_aquila.dated_devices)
 
 
 if __name__ == "__main__":

@@ -2440,6 +2440,10 @@ input[type="checkbox"].switch:disabled {
 }
 
 #watchedNote > .care-row,
+#warrantyNews > .care-row {
+  margin-bottom: 14px;
+}
+
 #watchedMissing > .care-row {
   margin-top: 12px;
 }
@@ -7753,6 +7757,11 @@ button.file-name:hover strong {
 
   .topbar h1 {
     font-size: 22px;
+  }
+
+  /* On the logs it would leave an empty line. */
+  .app-shell:has([data-view-panel="logs"].active) .masthead .search {
+    display: none;
   }
 
   /* Who is here stands beside the name, the search below it. A long user name gives way. */

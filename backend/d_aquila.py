@@ -1494,12 +1494,19 @@ def parse_gres_total(gres: str) -> int:
 # --- what the logs of the servers say -------------------------------------------------------
 
 # The journal knows more about every line, which would make its answers up to twice as long.
-JOURNAL_FIELDS = "MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,SYSLOG_PID,UNIT,CONTAINER_NAME,_BOOT_ID,_COMM,_EXE,_HOSTNAME,_PID,_SYSTEMD_UNIT,_TRANSPORT,_UID"
+JOURNAL_FIELDS = "MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,SYSLOG_PID,UNIT,CONTAINER_NAME,_BOOT_ID,_COMM,_EXE,_HOSTNAME,_PID,_SOURCE_MONOTONIC_TIMESTAMP,_SYSTEMD_UNIT,_TRANSPORT,_UID"
 # systemd gives its sentences numbers: a service is started again, a service had no memory left, a service was started.
 AGAIN, NO_MEMORY, RUNS = "5eb03494b6584870a536b337290809b3", "fe6faa94e7774663a0da52717891d8ef", "39f53479d3a045ac8e11786248231fbf"
+# And these: the server is about to stop, the journal begins, the journal ends. Everybody can send a number with a line, but only root as root.
+STOPS, BEGINS, ENDS = "98268866d1d54a499c4e98921d93bc40", "f77379a8490b408bbe5f6940505a777b", "d93fb3c9c24d451a97cea615ce59c00b"
+GOODBYES = [f"MESSAGE_ID={STOPS}", f"MESSAGE_ID={BEGINS}", f"MESSAGE_ID={ENDS}", "_UID=0", "+", "_PID=1",
+            *(f"UNIT={name}.target" for name in ("reboot", "poweroff", "halt", "kexec", "shutdown", "multi-user", "graphical", "getty"))]
+ABOUT_PEOPLE = ("SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10")
+# Where the files of the services lie. What stands later in this row counts more.
+SERVICE_FOLDERS = ("/usr/lib/systemd/system", "/run/systemd/system", "/etc/systemd/system")
 # So much is read for one question at most. A week of a big cluster can be gigabytes.
 NEWEST_LINES, IMPORTANT_LINES, JOURNAL_SECONDS, JOURNAL_BYTES = 2000, 20_000, 20, 32 << 20
-LOG_FILES, FILE_BYTES = ("messages", "syslog", "secure", "auth.log", "kern.log"), 8 << 20
+LOG_FOLDER, LOG_FILES, FILE_BYTES = "/var/log", ("messages", "syslog", "secure", "auth.log", "kern.log"), 8 << 20
 # What was written in the last seconds is asked for a second time, because a line can need a moment until it is in the journal.
 OVERLAP = 5
 WINDOWS_LOGS, WINDOWS_EVENTS = ("System", "Security", "Application"), 1000
@@ -1537,7 +1544,7 @@ def ask_journal(question: list[str], most: int) -> tuple[list[dict[str, Any]], s
     command = accounts.server_command(["journalctl", "--no-pager", "-a", "-o", "json", f"--output-fields={JOURNAL_FIELDS}", *question])
     environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8"}
     try:
-        process = subprocess.Popen(command, cwd="/", env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        process = subprocess.Popen(command, cwd="/", env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     except OSError as exc:
         return [], str(exc), False
     rows: list[dict[str, Any]] = []
@@ -1545,6 +1552,9 @@ def ask_journal(question: list[str], most: int) -> tuple[list[dict[str, Any]], s
     line, size, torn, code = b"\n", 0, False, None
     stop = threading.Timer(JOURNAL_SECONDS, process.kill)
     stop.start()
+    # Its complaints come at any moment, also in the middle of a line. So they have a way of their own.
+    complaints = threading.Thread(target=lambda: words.extend(process.stderr), daemon=True)
+    complaints.start()
     with process:
         try:
             while line and len(rows) < most and size < JOURNAL_BYTES:
@@ -1562,6 +1572,7 @@ def ask_journal(question: list[str], most: int) -> tuple[list[dict[str, Any]], s
         finally:
             stop.cancel()
             process.kill()
+            complaints.join()
     if code is None or code < 0:
         return rows, f"stopped after {len(rows)} lines" if code is None else f"stopped after {JOURNAL_SECONDS} seconds", False
     said = b" ".join(words).decode("utf-8", errors="replace").strip()
@@ -1570,6 +1581,18 @@ def ask_journal(question: list[str], most: int) -> tuple[list[dict[str, Any]], s
 
 def journal_time(row: dict[str, Any]) -> float:
     return int(row["__REALTIME_TIMESTAMP"]) / 1e6
+
+
+def service_names() -> dict[str, str]:
+    """{"Slurm node daemon": "slurmd.service"}, because some versions of systemd write only the first of the two. A link is another name of a service, which systemd does not use."""
+    names = {}
+    for folder in SERVICE_FOLDERS:
+        with suppress(OSError):
+            for file in os.scandir(f"{accounts.host_root()}{folder}"):
+                if file.name.endswith(".service") and "@" not in file.name and not file.is_symlink():
+                    found = re.search(r"^Description=\s*([^%\n]+?)\s*$", server_file(f"{folder}/{file.name}"), re.M)
+                    names |= {found[1]: file.name} if found else {}
+    return names
 
 
 class LogSource:
@@ -1606,7 +1629,7 @@ class LogFile(LogSource):
 
     def _parts(self) -> list[tuple[str, int, int, int]]:
         """(file, inode, from, to), the oldest first. logrotate puts a full file aside, with a date or a number behind its name, and a new one is begun."""
-        path = f"{accounts.host_root()}/var/log/{self.name}"
+        path = f"{accounts.host_root()}{LOG_FOLDER}/{self.name}"
         aside = [entry.path for entry in os.scandir(os.path.dirname(path)) if re.fullmatch(rf"{re.escape(self.name)}[-.][\d-]+", entry.name)]
         files = sorted(((name, os.stat(name)) for name in aside), key=lambda file: file[1].st_mtime) + [(path, os.stat(path))]
         known = next((number for number, (_, state) in enumerate(files) if state.st_ino == self._inode and state.st_size >= self._place), None)
@@ -1701,6 +1724,8 @@ class ServerLogs:
         if IS_WINDOWS:
             self._read_windows(now)
             return
+        if not self.ready:
+            self.book.usual_names |= service_names()
         if self._find_journal(now):
             self._read_new(now)
         self._read_files(now)
@@ -1768,13 +1793,21 @@ class ServerLogs:
         if since > begin and not lines:
             return  # No answer in time. The next time it is asked the same again.
         self.journal.limits.pop("new lines", None)
+        sure = first and self._read_goodbyes(now)
         self._keep(lines, now)
         if first:
             self._rest = begin - 1e-6
+        if sure:
             self._read_ends(now)
         if since > begin:
             self.ready = False  # There were too many to read them all.
             self._read_between(begin, since, now, before | lines.keys())
+
+    def _read_goodbyes(self, now: float) -> bool:
+        """When the server said that it is going to stop, and when its journal began. A journal on a disk of its own is closed long before the end, so its last lines are not enough."""
+        rows, _, whole = ask_journal(["-r", f"--since=@{math.floor(now) - happened.KEPT:.6f}", f"--until=@{now:.6f}", *GOODBYES], IMPORTANT_LINES)
+        self.book.ended([line for row in reversed(rows) if (line := happened.from_journal(row, self.book.host))], whole=False)
+        return whole
 
     def _read_ends(self, now: float) -> None:
         """How the server ended before each of its starts."""
@@ -1790,21 +1823,25 @@ class ServerLogs:
         """Of a time with too many lines only those that can tell of something. `known` are the places of those that were read already."""
         seen = set(known)
 
-        def read(what: str, until: float, *question: str) -> float:
-            lines, since = self._ask(what, begin, until, *question)
+        def add(lines: dict[str, happened.Line]) -> None:
             self._add([line for place, line in lines.items() if place not in seen], now)
             seen.update(lines)
+
+        def read(what: str, until: float, *question: str) -> float:
+            lines, since = self._ask(what, begin, until, *question)
+            add(lines)
             return since
 
         since = read("warnings", end, "-p", "warning")
         if since > begin:
             # Something fills the journal with warnings. Before that only those are read that happened.py can explain.
-            programs = [f"SYSLOG_IDENTIFIER={name}" for name in sorted(happened.KNOWN)]
-            since = read("known warnings", since, "-p", "warning", "_TRANSPORT=kernel", "+", "SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10", "+", *programs)
+            read("warnings about people", since, "-p", "warning", *ABOUT_PEOPLE)
+            programs = [f"SYSLOG_IDENTIFIER={name}" for name in sorted(happened.KNOWN - happened.PEOPLE)]
+            since = read("known warnings", since, "-p", "warning", "_TRANSPORT=kernel", "+", *programs)
             self.unread = max(self.unread, since if since > begin else 0.0)
         quiet, talkers = ("-p", "notice..debug", "-g"), [f"SYSLOG_IDENTIFIER={name}" for name in happened.TALKERS]
         read("restarts", end, f"MESSAGE_ID={AGAIN}", f"MESSAGE_ID={NO_MEMORY}")
-        read("logins", end, *quiet, happened.WORTH, "SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10")
+        add(self._ask_about_people(begin, end))
         read("messages of the kernel", end, *quiet, happened.WORTH, "_TRANSPORT=kernel", "+", *talkers)
         read("messages of Slurm", end, *quiet, happened.WORTH_OF_SLURM, "SYSLOG_IDENTIFIER=slurmctld")
         # A service that failed may work again. Of all the others nobody has to know when they were started.
@@ -1812,6 +1849,30 @@ class ServerLogs:
         if units:
             starts, _ = self._ask("starts", begin, now, f"MESSAGE_ID={RUNS}", *units)
             self._add(starts.values(), now)
+
+    def _ask_about_people(self, begin: float, end: float) -> dict[str, happened.Line]:
+        """Everybody who reaches this server can fill its journal with wrong passwords. They must not push out the right one that came among them, so each is asked for by itself.
+
+        But they are read together. With LDAP, a line that looks like a refusal stands before many a login, and only their order shows that it was none.
+        """
+        def ask(what: str, since: float, until: float, pattern: str) -> tuple[dict[str, happened.Line], float]:
+            return self._ask(what, since, until, "-p", "notice..debug", "-g", pattern, *ABOUT_PEOPLE)
+
+        let_in, _ = ask("logins", begin, end, happened.LET_IN)
+        changes, _ = ask("commands and accounts", begin, end, happened.ACCOUNTS)
+        refused, since = ask("refused logins", begin, end, happened.TURNED_DOWN)
+        found = {**let_in, **changes, **refused}
+        # Before that time, a wrong password matters only when the right one followed within an hour, from the same address.
+        logins = [(moment, address) for moment, address in happened.let_in_by_password(let_in.values()) if moment - happened.HOUR < since]
+        if since > begin and logins:
+            guesses, since = ask("refused logins of those who were let in", begin, since, happened.wrong_passwords_from(address for _, address in logins))
+            found |= guesses
+            # Whoever was let in can have gone on guessing, until not even these could all be read. So those who tried most are asked for login by login.
+            tried = Counter(line.text.rpartition(" from ")[2].split(" ")[0] for line in guesses.values())
+            for moment, address in sorted(logins, key=lambda login: -tried[login[1]])[:20]:
+                if moment - happened.HOUR < since > begin:
+                    found |= ask("refused logins before a login", max(begin, moment - happened.HOUR), moment, happened.wrong_passwords_from([address]))[0]
+        return found
 
     # --- files, and Windows --------------------------------------------------
 
@@ -4386,7 +4447,7 @@ def set_server_name(request: ServerNameRequest, username: str = Cookie(default=N
 def alert_events() -> dict[str, str]:
     """What can be told here. Jobs and approvals only happen where D-aquila has them, and Windows has neither Slurm nor Prometheus."""
     if IS_WINDOWS:
-        events = {kind: alerts.PROBLEMS[kind] for kind in ("gpu.hot", "disk.full", "cluster.silent", "cluster.problem")}
+        events = {kind: alerts.PROBLEMS[kind] for kind in ("gpu.hot", "disk.full", "cluster.silent", "cluster.problem", "warranty.ends")}
     else:
         events = alerts.PROBLEMS if MODE.monitor else alerts.EVENTS
     others = connected_clusters()
@@ -4657,8 +4718,18 @@ def upkeep_view(fresh: bool = False) -> dict[str, Any]:
         HARDWARE_FACTS["at"] = 0.0
     settings, servers = upkeep_settings(), upkeep_servers()
     versions = [] if IS_WINDOWS else upkeep.compare(servers, settings["firmware_baseline"])
-    warranty = upkeep.warranties(servers, settings["warranty_inventory"], date.today())
+    warranty = upkeep.warranties(servers, settings["warranty_inventory"], server_day())
     return {"checks": upkeep_checks(servers, versions, warranty), "versions": versions, "warranty": {**warranty, "soon": upkeep.SOON}, "site": written_site()}
+
+
+def dated_devices(today: date) -> list[dict[str, Any]]:
+    """Every device whose warranty has a date, for the message before it ends."""
+    saved = upkeep_settings()["warranty_inventory"]
+    dated = any(isinstance(row, dict) and row.get("expires") for row in saved)
+    return upkeep.ending(upkeep.warranties(upkeep_servers(), saved, today)) if dated else []
+
+
+WATCHER.warranties = alerts.Warranties(GENERATED_DIR / "warranties-told.json", dated_devices)
 
 
 def save_upkeep(user: str | None, action: str, detail: dict[str, Any], **changes: Any) -> dict[str, Any]:

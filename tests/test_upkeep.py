@@ -262,7 +262,7 @@ class Screen(unittest.TestCase):
             view, alarms = self.ask(), self.ask(path="/api/alert-channels")
         self.assertEqual([row["id"] for row in view["checks"]], ["warranty-valid", "alerts-ready", "audit-enabled"])
         self.assertEqual(view["versions"], [])
-        self.assertEqual((alarms["problem_events"], sorted(alarms["events"])), (["gpu.hot", "disk.full"], ["disk.full", "gpu.hot"]))
+        self.assertEqual((alarms["problem_events"], sorted(alarms["events"])), (["gpu.hot", "disk.full", "warranty.ends"], ["disk.full", "gpu.hot", "warranty.ends"]))
 
     def test_only_administrators_change_something(self):
         for role in ("operator", "viewer"):

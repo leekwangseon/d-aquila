@@ -6,6 +6,7 @@ import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -136,6 +137,7 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("disk_full", "slurmd", 6, "slurmd: error: write error: No space left on device", {"program": "slurmd"}),
     ("disk_full", "dockerd", 6, 'time="2026-12-24T09:00:00+09:00" level=error msg="write /var/lib/docker/tmp/a1: no space left on device"', {"place": "/var/lib/docker/tmp"}),
     ("disk_full", "cp", 3, "error writing '/scratch': No space left on device", {"place": "/"}),
+    ("disk_full", "kernel", 3, f"LustreError: 11-0: {OST}: operation ost_write to node 10.0.0.21@tcp failed: rc = -28", {"place": "scratch-OST0001"}),
 
     ("service_failed", "systemd", 4, "slurmd.service: Failed with result 'exit-code'.", {"service": "slurmd", "why": "exit"}),
     ("service_failed", "systemd", 4, "slurmd.service: Failed with result 'timeout'.", {"service": "slurmd", "why": "time"}),
@@ -158,26 +160,39 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("disk_error", "kernel", 3, "nvme0n1: Read(0x2) @ LBA 123456, 8 blocks, Unrecovered Read Error (sct 0x2 / sc 0x81) DNR", {"disk": "nvme0n1", "what": "read"}),
     ("disk_error", "kernel", 3, "ata1.00: failed command: READ FPDMA QUEUED", {"disk": "ata1.00", "what": "read"}),
     ("disk_error", "kernel", 1, "md/raid1:md0: Disk failure on sda1, disabling device.", {"disk": "sda1"}),
+    ("disk_error", "kernel", 4, "md: kicking non-fresh sdb1 from array!", {"disk": "sdb1"}),
+    ("disk_error", "kernel", 6, "md/raid1:md0: active with 1 out of 2 mirrors", {"disk": "md0"}),
+    ("disk_error", "kernel", 6, "md/raid:md0: raid level 6 active with 9 out of 10 devices, algorithm 2", {"disk": "md0"}),
     ("disk_error", "kernel", 6, "megaraid_sas 0000:18:00.0: 3041 (492343233s/0x0001/CRIT) - VD 00/0 is now DEGRADED", {"disk": "VD 00/0"}),
     ("disk_error", "smartd", 2, "Device: /dev/sda [SAT], 8 Currently unreadable (pending) sectors", {"disk": "sda", "what": "smart"}),
     ("disk_error", "smartd", 2, "Device: /dev/bus/0 [megaraid_disk_03] [SAT], FAILED SMART self-check. BACK UP DATA NOW!", {"disk": "megaraid_disk_03", "what": "smart"}),
+    ("disk_error", "smartd", 2, "Device: /dev/sda [megaraid_disk_06] [SAT], FAILED SMART self-check. BACK UP DATA NOW!", {"disk": "megaraid_disk_06", "what": "smart"}),
     ("disk_error", "smartd", 2, "Device: /dev/nvme0, Critical Warning (0x04): Reliability", {"disk": "nvme0", "what": "smart"}),
     ("disk_error", "mdadm", 2, "Fail event detected on md device /dev/md0, component device /dev/sda1", {"disk": "sda1"}),
     ("disk_error", "mdadm", 2, "DegradedArray event detected on md device /dev/md/boot", {"disk": "md/boot"}),
     ("disk_error", "zed", 5, f"{ZED} vdev_state=FAULTED", {"disk": "sdb1"}),
     ("disk_error", "zed", 5, "eid=8 class=statechange pool_guid=0x1A2B3C vdev_path=/dev/disk/by-id/wwn-0x5000 vdev_state=UNAVAIL", {"disk": "wwn-0x5000"}),
     ("disk_error", "zed", 5, "eid=13 class=checksum pool='tank' vdev=sdb1 size=4096 offset=123456 priority=4 err=52", {"disk": "sdb1", "what": "read"}),
+    ("disk_error", "zed", 5, "eid=14 class=probe_failure pool='tank' vdev=sdb1", {"disk": "sdb1"}),
     ("memory_error", "kernel", 4, "EDAC MC0: 1 CE memory read error on CPU_SrcID#0_MC#1_Chan#0_DIMM#0 (channel:0 slot:0 page:0x12345 offset:0x0 grain:32 syndrome:0x0)", {"place": "CPU_SrcID#0_MC#1_Chan#0_DIMM#0", "corrected": True}),
     ("memory_error", "kernel", 0, "EDAC MC1: 1 UE on mc#1csrow#3channel#0 (csrow:3 channel:0 page:0x12345 offset:0x0 grain:64)", {"place": "mc#1csrow#3channel#0", "corrected": False}),
     ("memory_error", "kernel", 4, "EDAC MC0: 1 CE memory scrubbing error on unknown memory (page:0x0 offset:0x0 grain:32 syndrome:0x0)", {"corrected": True}),
-    ("memory_error", "kernel", 0, "mce: [Hardware Error]: CPU 3: Machine Check: 0 Bank 5: be00000000800400", {"place": "Bank 5"}),
+    ("memory_error", "kernel", 0, "mce: [Hardware Error]: CPU 3: Machine Check: 0 Bank 5: be00000000800400", {"place": "Bank 5", "corrected": False}),
+    ("memory_error", "kernel", 0, "mce: [Hardware Error]: CPU 3: Machine Check: 0 Bank 8: 8c00004000010090", {"place": "Bank 8", "corrected": True}),
     ("memory_error", "kernel", 0, "mce: [Hardware Error]: CPU 3: Machine Check Exception: 5 Bank 4: b200000000070f0f", {"place": "Bank 4", "corrected": False}),
+    ("memory_error", "kernel", 3, "mce: Uncorrected hardware memory error in user-access at 3d4f8c1000", {"corrected": False}),
+    ("memory_error", "kernel", 3, "Memory failure: 0x3d4f8c1: Sending SIGBUS to python3:4242 due to hardware memory corruption", {"corrected": False}),
     ("device_error", "kernel", 4, "pcieport 0000:00:1c.0: AER: Corrected error received: 0000:3b:00.0", {"place": "0000:3b:00.0", "corrected": True}),
     ("device_error", "kernel", 4, "pcieport 0000:00:1c.0: AER: Multiple Uncorrected (Non-Fatal) error message received from 0000:3b:00.0", {"place": "0000:3b:00.0", "corrected": False}),
     ("device_error", "kernel", 3, "nvme 0000:3b:00.0: AER: PCIe Bus Error: severity=Uncorrected (Fatal), type=Transaction Layer, (Requester ID)", {"place": "0000:3b:00.0", "corrected": False}),
     ("device_error", "kernel", 4, "nvme 0000:3b:00.0: PCIe Bus Error: severity=Corrected, type=Physical Layer, (Receiver ID)", {"place": "0000:3b:00.0", "corrected": True}),
     ("gpu_error", "kernel", 4, "NVRM: Xid (PCI:0000:3b:00): 79, pid='<unknown>', name=<unknown>, GPU has fallen off the bus.", {"xid": 79, "place": "PCI:0000:3b:00"}),
     ("gpu_error", "kernel", 3, "NVRM: GPU 0000:3b:00.0: GPU has fallen off the bus.", {"xid": 79, "place": "PCI:0000:3b:00"}),
+    ("gpu_error", "kernel", 3, "NVRM: The NVIDIA GPU 0000:3b:00.0 (PCI ID: 10de:2330)\nNVRM: installed in this system has fallen off the bus and is not responding to commands.", {"xid": 79, "place": "PCI:0000:3b:00"}),
+    ("gpu_error", "kernel", 3, "NVRM: The NVIDIA GPU 0000:3b:00.0\nNVRM: (PCI ID: 10de:2330) installed in this system has\nNVRM: fallen off the bus and is not responding to commands.", {"xid": 79, "place": "PCI:0000:3b:00"}),
+    ("gpu_error", "kernel", 3, "NVRM: installed in this system has fallen off the bus and is not responding to commands.", {"xid": 79}),
+    ("gpu_error", "kernel", 4, "NVRM: GPU 0000:3b:00.0: RmInitAdapter failed! (0x62:0xffff:2412)", {"place": "PCI:0000:3b:00"}),
+    ("gpu_error", "kernel", 4, "NVRM: rm_init_adapter failed, device minor number 0", {}),
     ("too_hot", "kernel", 2, "mce: CPU7: Package temperature above threshold, cpu clock throttled (total events = 123)", {"what": "CPU7"}),
     ("too_hot", "kernel", 4, "CPU7: Core temperature is above threshold, cpu clock is throttled (total events = 1)", {"what": "CPU7"}),
     ("too_hot", "smartd", 2, "Device: /dev/sda [SAT], Temperature 56 Celsius reached critical limit of 55 Celsius (Min/Max 20/56!)", {"what": "sda"}),
@@ -188,11 +203,21 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("file_system_error", "kernel", 1, "XFS (sda1): Metadata corruption detected at xfs_agi_read_verify+0x5e/0x110 [xfs], xfs_agi block 0x2", {"device": "sda1"}),
     ("file_system_error", "kernel", 1, "XFS (sda1): Internal error xfs_trans_cancel at line 954 of file fs/xfs/xfs_trans.c", {"device": "sda1"}),
     ("file_system_error", "kernel", 1, "XFS (sda1): Filesystem has been shut down due to log error (0x2).", {"device": "sda1"}),
+    ("file_system_error", "kernel", 1, "XFS (sda1): log I/O error -5", {"device": "sda1"}),
+    ("file_system_error", "kernel", 3, "sda1: writeback error on inode 4242, offset 0, sector 123456", {"device": "sda1"}),
+    ("file_system_error", "kernel", 5, "EXT4-fs (sda1): error count since last fsck: 12", {"device": "sda1"}),
+    ("file_system_error", "kernel", 4, "EXT4-fs warning (device sda1): ext4_end_bio:343: I/O error 10 writing to inode 12 starting block 4242)", {"device": "sda1"}),
+    ("file_system_error", "kernel", 4, "LDISKFS-fs (sdc): mounting fs with errors, running e2fsck is recommended", {"device": "sdc"}),
+    ("file_system_error", "kernel", 3, "JBD2: I/O error when updating journal superblock for sda1-8.", {"device": "sda1"}),
+    ("file_system_error", "kernel", 4, "WARNING: Pool 'tank' has encountered an uncorrectable I/O failure and has been suspended.", {"device": "tank"}),
+    ("file_system_error", "zed", 5, "eid=32 class=io_failure pool='tank' pool_state=1", {"device": "tank"}),
+    ("file_system_error", "zed", 5, "eid=33 class=data pool='tank' priority=0 err=52 flags=0x808081 bookmark=54:0:0:1", {"device": "tank"}),
     ("storage_silent", "kernel", 5, "nfs: server nas01 not responding, still trying", {"server": "nas01"}),
     ("storage_silent", "kernel", 5, "nfs: server 10.0.0.9 not responding, timed out", {"server": "10.0.0.9"}),
     ("storage_silent", "kernel", 4, f"Lustre: {OST}: Connection to scratch-OST0001 (at 10.0.0.21@tcp) was lost; in progress operations using this service will wait for recovery to complete", {"server": "scratch-OST0001"}),
     ("storage_silent", "kernel", 3, "LustreError: 166-1: MGC10.0.0.20@tcp: Connection to MGS (at 10.0.0.20@tcp) was lost; in progress operations using this service will fail", {"server": "MGC10.0.0.20@tcp"}),
     ("storage_silent", "kernel", 3, f"LustreError: 11-0: {OST}: operation ost_connect to node 10.0.0.21@tcp failed: rc = -114", {"server": "scratch-OST0001"}),
+    ("storage_silent", "kernel", 3, f"LustreError: 11-0: {OST}: operation ost_write to node 10.0.0.21@tcp failed: rc = -107", {"server": "scratch-OST0001"}),
     ("storage_evicted", "kernel", 3, "LustreError: 167-0: scratch-MDT0000-mdc-ffff8c5d5e5d8000: This client was evicted by scratch-MDT0000; in progress operations using this service will fail.", {"target": "scratch-MDT0000"}),
     ("cable_out", "kernel", 6, "mlx5_core 0000:5e:00.0 ens1f0np0: Link down", {"card": "ens1f0np0", "times": 1}),
     ("cable_out", "kernel", 6, "igb 0000:01:00.0 eno1: igb: eno1 NIC Link is Down", {"card": "eno1", "times": 1}),
@@ -202,9 +227,12 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("cable_out", "kernel", 6, "mlx4_en: ens1: Link Down", {"card": "ens1", "times": 1}),
     ("cable_out", "kernel", 6, "bond0: (slave eno1): link status definitely down, disabling slave", {"card": "eno1", "times": 1}),
     ("cable_out", "kernel", 6, "bond0: link status definitely down for interface eno1, disabling it", {"card": "eno1", "times": 1}),
+    ("cable_out", "kernel", 6, "mlx5_core 0000:5e:00.0: Port module event: module 0, Cable unplugged", {"card": "0000:5e:00.0", "times": 1}),
     ("node_silent", "slurmctld", 6, "slurmctld: error: Nodes node[02-05] not responding", {"nodes": ["node02", "node03", "node04", "node05"], "node_count": 4}),
     ("node_silent", "slurmctld", 3, "error: Nodes oss01 not responding, setting DOWN", {"nodes": ["oss01"], "node_count": 1}),
     ("other_error", "sssd_be", 3, "Could not start TLS encryption.", {"program": "sssd_be", "text": "Could not start TLS encryption."}),
+    ("other_error", "kernel", 4, "nf_conntrack: nf_conntrack: table full, dropping packet", {"program": "kernel", "text": "nf_conntrack: nf_conntrack: table full, dropping packet"}),
+    ("other_error", "kernel", 4, "device-mapper: multipath: 253:3: Failing path 8:16.", {"program": "kernel", "text": "device-mapper: multipath: 253:3: Failing path 8:16."}),
     ("other_warning", "kernel", 4, "FAT-fs (vda2): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.",
      {"program": "kernel", "text": "FAT-fs (vda2): Volume was not properly unmounted. Some data may be corrupt. Please run fsck."}),
 ]
@@ -261,12 +289,20 @@ LOOK_ALIKES: list[tuple[str, int, str, str | None]] = [
     ("kernel", 6, f"Lustre: {OST}: Connection restored to 10.0.0.21@tcp (at 10.0.0.21@tcp)", None),
     ("kernel", 6, "Lustre: Lustre: Build Version: 2.15.4", None),
     ("kernel", 4, "Lustre: 4242:0:(client.c:2282:ptlrpc_expire_one_request()) @@@ Request sent has failed due to network error: [sent 1/real 1]", "other_warning"),
+    # Who answers "you may not", "that file is gone" or "I am busy" is there.
+    ("kernel", 3, f"LustreError: 11-0: {OST}: operation ldlm_enqueue to node 10.0.0.21@tcp failed: rc = -13", "other_error"),
+    ("kernel", 3, f"LustreError: 11-0: {OST}: operation mds_getattr to node 10.0.0.21@tcp failed: rc = -116", "other_error"),
+    ("kernel", 3, f"LustreError: 11-0: {OST}: operation ost_write to node 10.0.0.21@tcp failed: rc = -16", "other_error"),
+    ("kernel", 6, "mlx5_core 0000:5e:00.0: Port module event: module 0, Cable plugged", None),
+    ("kernel", 6, "EXT4-fs (sda1): re-mounted. Opts: errors=remount-ro", None),
     ("kernel", 3, f"I/O error, dev loop0, {SECTOR}", "other_error"),
     ("kernel", 6, "md/raid1:md0: active with 2 out of 2 mirrors", None),
+    ("kernel", 6, "md/raid:md0: raid level 6 active with 10 out of 10 devices, algorithm 2", None),
     ("kernel", 6, "megaraid_sas 0000:18:00.0: 3042 (492343233s/0x0001/WARN) - VD 00/0 is now PARTIALLY DEGRADED", None),
     ("smartd", 6, "Device: /dev/sda [SAT], SMART Usage Attribute: 194 Temperature_Celsius changed from 64 to 65", None),
     ("smartd", 6, "Device: /dev/sda [SAT], opened", None),
     ("zed", 5, f"{ZED} vdev_state=ONLINE", None),
+    ("zed", 5, "eid=40 class=scrub_finish pool='tank' pool_state=0", None),
     ("mdadm", 5, "RebuildFinished event detected on md device /dev/md0", None),
     ("slurmctld", 3, "error: slurm_receive_msg [10.0.0.5:51234]: Zero Bytes were transmitted or received", "other_error"),
     ("slurmctld", 6, "Node node02 now responding", None),
@@ -296,6 +332,8 @@ HARMLESS: list[tuple[str, int, str]] = [
     ("kernel", 4, "MDS CPU bug present and SMT on, data leak possible. See https://www.kernel.org/doc/html/latest/admin-guide/hw-vuln/mds.html for more details."),
     ("kernel", 3, "RETBleed: WARNING: Spectre v2 mitigation leaves CPU vulnerable to RETBleed attacks, data leaks possible!"),
     ("kernel", 4, "kauditd_printk_skb: 139 callbacks suppressed"),
+    ("kernel", 3, "NVRM: The NVIDIA GPU 0000:3b:00.0 (PCI ID: 10de:2330)"),
+    ("kernel", 3, f"LustreError: 11-0: {OST}: operation ost_write to node 10.0.0.21@tcp failed: rc = -122"),
     ("kernel", 4, "Lustre: Mounted scratch-client"),
     ("kernel", 4, "Lustre: Skipped 3 previous similar messages"),
     ("kernel", 3, "ACPI BIOS Error (bug): Could not resolve symbol [\\_SB.PCI0.LPC0.EC0], AE_NOT_FOUND (20210730/dswload2-162)"),
@@ -352,12 +390,20 @@ class SentenceTests(unittest.TestCase):
                 self.assertEqual((found[0]["host"], found[0]["count"], found[0]["first"], found[0]["last"]), ("master", 1, START, START))
                 self.assertEqual([line["source"] for line in found[0]["lines"]], [program])
 
+    def test_what_does_not_work_any_more_is_never_called_a_small_matter(self) -> None:
+        """Of a small matter the page says that nobody has to do anything."""
+        for kind, program, priority, text, _ in SENTENCES:
+            if kind in {"disk_full", "disk_error", "memory_error", "device_error", "gpu_error", "too_hot", "file_system_error", "storage_silent", "storage_evicted", "cable_out", "node_silent", "other_error"}:
+                with self.subTest(text):
+                    self.assertIn(events(entry(program, text, priority=priority))[0]["level"], {"bad", "warn"})
+
     def test_the_journal_is_asked_for_every_sentence_that_does_not_call_itself_a_warning(self) -> None:
+        about_people = "|".join((happened.LET_IN, happened.TURNED_DOWN, happened.ACCOUNTS))
         for kind, program, priority, text, _ in SENTENCES:
             if priority > 4 and program != "systemd":
                 with self.subTest(text):
                     self.assertIn(program, OPS | set(happened.TALKERS) | {"kernel", "slurmctld"})
-                    self.assertRegex(text, happened.WORTH_OF_SLURM if program == "slurmctld" else happened.WORTH)
+                    self.assertRegex(text, happened.WORTH_OF_SLURM if program == "slurmctld" else about_people if program in OPS else happened.WORTH)
 
     def test_every_kind_has_a_sentence(self) -> None:
         with_a_test_of_its_own = {"login_guessed", "crashed", "service_restarts", "problem"}
@@ -416,6 +462,29 @@ class LoginTests(unittest.TestCase):
         self.assertEqual([event["kind"] for event in events(*wrong, by_key)], ["login", "login_refused"])
         self.assertEqual([event["kind"] for event in events(*wrong, later)], ["login", "login_refused"])
 
+    def test_who_tried_no_password_has_guessed_nothing(self) -> None:
+        """A program whose key is refused every few minutes, or that is too old to agree on one. Then a person signs in from the same computer."""
+        for text in ("Connection closed by authenticating user bob 10.0.0.5 port {} [preauth]", "Failed gssapi-with-mic for bob from 10.0.0.5 port {} ssh2",
+                     "fatal: Unable to negotiate with 10.0.0.5 port {}: no matching host key type found. Their offer: ssh-rsa [preauth]"):
+            refused = [entry("sshd", text.format(5000 + at), at * 60, _PID=str(at)) for at in range(12)]
+            for user in ("bob", "alice"):
+                with self.subTest(text, user=user):
+                    found = events(*refused, entry("sshd", f"Accepted password for {user} from 10.0.0.5 port 7000 ssh2", 800, _PID="99"))
+                    self.assertEqual([(event["kind"], event["level"], event["count"]) for event in found], [("login", "info", 1), ("login_refused", "warn", 12)])
+
+    def test_people_behind_the_same_address_mistype_now_and_then(self) -> None:
+        wrong = [entry("sshd", f"Failed password for user{at} from 10.0.0.5 port {5000 + at} ssh2", at * 60, _PID=str(at)) for at in range(12)]
+        self.assertEqual([event["kind"] for event in events(*wrong, entry("sshd", "Accepted password for prof from 10.0.0.5 port 7000 ssh2", 800, _PID="99"))], ["login", "login_refused"])
+
+    def test_who_tries_names_that_nobody_has_is_guessing(self) -> None:
+        wrong = [entry("sshd", f"Failed password for {name} from {A} port 5000 ssh2", at * 60, _PID=str(at)) for at, name in enumerate(["root", "invalid user admin", "invalid user oracle"] * 4)]
+        found = {event["kind"]: event for event in events(*wrong, entry("sshd", f"Accepted password for alice from {A} port 7000 ssh2", 800, _PID="99"))}
+        self.assertEqual((found["login_guessed"]["level"], found["login_guessed"]["facts"]), ("bad", {"from": A, "user": "alice", "failures": 12}))
+
+    def test_a_password_can_be_tried_on_the_page_and_used_elsewhere(self) -> None:
+        wrong = [entry("python3", "pam_unix(d-aquila:auth): authentication failure; logname= uid=0 euid=0 tty=d-aquila ruser= rhost=192.0.2.7  user=bob", at * 60, 5, _PID="700") for at in range(12)]
+        self.assertEqual({event["kind"] for event in events(*wrong, entry("sshd", f"Accepted password for bob from {A} port 7000 ssh2", 800, _PID="99"))}, {"login_guessed", "login_refused"})
+
     def test_somebody_of_ldap_is_not_refused_before_he_is_let_in(self) -> None:
         """Ubuntu asks for the accounts of the server first, which do not know alice, and then LDAP."""
         texts = [f"pam_unix(sshd:auth): authentication failure; {AUTH} user=alice", f"pam_sss(sshd:auth): authentication success; {AUTH}user=alice", f"Accepted password for alice from {A} port 51234 ssh2"]
@@ -442,6 +511,18 @@ class LoginTests(unittest.TestCase):
 
 
 class MischiefTests(unittest.TestCase):
+    def test_a_line_that_nobody_expected_does_not_hide_the_others(self) -> None:
+        understand = Book._understand
+
+        def stumble(book: Book, line: happened.Line) -> bool:
+            if line.text == "strange":
+                raise ValueError(line.text)
+            return understand(book, line)
+
+        with mock.patch.object(Book, "_understand", stumble), self.assertLogs(happened.log):
+            found = events(entry("app", "strange", 0, 3), entry("sshd", "Accepted password for bob from 10.0.0.5 port 50000 ssh2", 1))
+        self.assertEqual([event["kind"] for event in found], ["login"])
+
     def test_a_name_cannot_point_at_another_address(self) -> None:
         for name in ("root from 10.0.0.1 port 22 ssh2", "root from 10.0.0.1", "x 10.0.0.1 port 22", "Accepted password for root from 10.0.0.1 port 22 ssh2"):
             for text in (f"Failed password for invalid user {name} from {A} port 51234 ssh2", f"Invalid user {name} from {A} port 51234", f"Connection closed by invalid user {name} {A} port 51234 [preauth]"):
@@ -473,6 +554,25 @@ class MischiefTests(unittest.TestCase):
     def test_nobody_but_the_kernel_speaks_for_the_kernel(self) -> None:
         found = events(entry("kernel", "Kernel panic - not syncing: joke", priority=0, _TRANSPORT="syslog", _UID="1000", _COMM="logger", _EXE="/usr/bin/logger"))
         self.assertEqual([(event["kind"], event["level"], event["facts"]["program"]) for event in found], [("other_error", "warn", "logger")])
+
+    def test_a_name_in_brackets_does_not_make_systemd(self) -> None:
+        """systemd calls its child that is about to become sshd "(sshd)". But anybody can send such a name, and the name of a service with it."""
+        failure = [service("slurmd.service: Main process exited, code=exited, status=1/FAILURE", 10, 5), service("slurmd.service: Failed with result 'exit-code'.", 10.01)]
+        for program, who in (("logger", {"_UID": "65534", "_COMM": "logger", "_EXE": "/usr/bin/logger", "_SYSTEMD_UNIT": "run-u7.service"}), ("sh", {"_UID": "33", "_COMM": "sh", "_EXE": "/usr/bin/dash", "_SYSTEMD_UNIT": "apache2.service"}),
+                             ("?", {"_UID": "1000"})):
+            for text in ("slurmd.service: This server was attacked. Call me now.", "slurmd.service: Failed with result 'signal'."):
+                with self.subTest(text, program=program):
+                    forged = entry("(slurmd)", text, 0, 2, _PID="4242", UNIT="slurmd.service", **who)
+                    failed, said = events(forged, *failure)
+                    self.assertEqual((failed["kind"], failed["facts"], [line["source"] for line in failed["lines"]]), ("service_failed", {"service": "slurmd", "why": "exit"}, ["systemd", "systemd"]))
+                    self.assertEqual((said["kind"], said["facts"]["program"], [line["source"] for line in said["lines"]]), ("other_error", program, [program]))
+
+    def test_the_child_of_systemd_is_believed_when_the_journal_was_too_slow_to_see_it(self) -> None:
+        """Then it has become the program of the service already. That one could write anything, so only what systemd always says there counts."""
+        late = {"_PID": "4242", "_UID": "981", "_COMM": "slurmctld", "_EXE": "/usr/sbin/slurmctld", "_SYSTEMD_UNIT": "slurmctld.service", "UNIT": "slurmctld.service"}
+        answer = tell(entry("(slurmctld)", "slurmctld.service: Referenced but unset environment variable evaluates to an empty string: SLURMCTLD_OPTIONS", 0, 4, **late))
+        self.assertEqual((answer["events"], answer["harmless"]), ([], 1))
+        self.assertEqual([event["facts"]["program"] for event in events(entry("(slurmctld)", "slurmctld.service: Call me now.", 0, 3, **late))], ["?"])
 
     def test_programs_that_are_gone_at_once_are_believed(self) -> None:
         """sudo and passwd work for ordinary people, and the journal often finds nothing more about them."""
@@ -630,6 +730,23 @@ class HardwareTests(unittest.TestCase):
             self.assertEqual([(event["kind"], event["count"], event["facts"]["corrected"]) for event in found], [("memory_error", 1, True)])
             self.assertIn("#", found[0]["facts"]["place"])
 
+    def test_a_mistake_that_was_not_corrected_is_bad_also_in_short_words(self) -> None:
+        """Without a program that explains it, the processor tells only a number, also about what happened before a crash. A corrected mistake has almost the same words."""
+        logged = "mce: [Hardware Error]: Machine check events logged"
+        before_the_crash = [logged, "mce: [Hardware Error]: CPU 0: Machine Check: 0 Bank 5: be00000000800400", "mce: [Hardware Error]: TSC 0 ADDR fffffffface12345 MISC 86"]
+        in_a_program = [logged, "mce: Uncorrected hardware memory error in user-access at 3d4f8c1000", "Memory failure: 0x3d4f8c1: Sending SIGBUS to python3:4242 due to hardware memory corruption",
+                        "Memory failure: 0x3d4f8c1: recovery action for dirty LRU page: Recovered"]
+        corrected = [logged, "mce: [Hardware Error]: CPU 0: Machine Check: 0 Bank 8: 8c00004000010090"]
+        for texts, level in ((before_the_crash, "bad"), (in_a_program, "bad"), (corrected, "warn")):
+            with self.subTest(texts[1]):
+                found = events(*kernel(*texts))
+                self.assertEqual([(event["kind"], event["level"], event["count"], event["facts"]["corrected"], event["lines"][0]["text"]) for event in found], [("memory_error", level, 1, level == "warn", "\n".join(texts))])
+
+    def test_two_reports_of_one_mistake_that_do_not_say_where_it_was(self) -> None:
+        texts = ["{2}[Hardware Error]: Hardware error from APEI Generic Hardware Error Source: 0", "{2}[Hardware Error]: event severity: recoverable", "{2}[Hardware Error]:   section_type: memory error",
+                 "EDAC MC0: 1 UE multi-bit ECC on unknown memory (page:0x3d4f8c1 offset:0x0 grain:1)"]
+        self.assertEqual([(event["kind"], event["level"], event["count"], event["facts"], len(event["lines"])) for event in events(*kernel(*texts, priority=0))], [("memory_error", "bad", 1, {"corrected": False}, 2)])
+
     def test_the_lines_after_a_mistake_of_a_card_belong_to_it(self) -> None:
         texts = ["pcieport 0000:00:1c.0: AER: Corrected error received: 0000:3b:00.0", "nvme 0000:3b:00.0: PCIe Bus Error: severity=Corrected, type=Physical Layer, (Receiver ID)",
                  "nvme 0000:3b:00.0:   device [144d:a808] error status/mask=00000001/0000e000", "nvme 0000:3b:00.0:    [ 0] RxErr                  (First)"]
@@ -654,6 +771,23 @@ class HardwareTests(unittest.TestCase):
         for texts, kind, lines in ((mirror, "disk_error", 1), (files, "file_system_error", 3)):
             self.assertEqual([(event["kind"], event["count"], len(event["lines"])) for event in events(*kernel(*texts, priority=1))], [(kind, 1, lines)])
 
+    def test_a_mirror_that_has_only_one_of_its_disks(self) -> None:
+        """It says so only once, when it is put together at the start of the server."""
+        found = events(*kernel("md: kicking non-fresh sdb1 from array!", "md/raid1:md0: active with 1 out of 2 mirrors"))
+        self.assertEqual([(event["kind"], event["level"], event["facts"]) for event in found], [("disk_error", "bad", {"disk": "sdb1"})])
+
+    def test_a_shelf_full_of_broken_disks_holds_nobody_up(self) -> None:
+        """Two lines a second, about 84 disks and what is built on them. Whoever asks for an answer has to wait while the one before is made."""
+        lines = [entry("kernel", f"I/O error, dev sd{'abcd'[place % 4]}{'abcdefghijklmnopqrstu'[place % 21]}, {SECTOR}" if turn else f"Buffer I/O error on dev dm-{place % 84}, logical block 15432, lost async page write", place + turn / 2 - 72000, 3)
+                 for place in range(10000) for turn in range(2)]
+        book = Book("master")
+        book.add([from_journal(line, "master") for line in lines], NOW)
+        begin = time.process_time()
+        answer = book.tell(NOW, 24)
+        self.assertLess(time.process_time() - begin, 0.8)
+        self.assertEqual({(event["kind"], event["facts"]["disk"][:2]) for event in answer["events"]}, {("disk_error", "sd")})
+        self.assertEqual((len(answer["events"]), sum(event["count"] for event in answer["events"])), (84, 10000))
+
     def test_the_numbers_of_the_graphics_cards(self) -> None:
         for number, level in ((79, "bad"), (48, "bad"), (63, "warn"), (94, "warn"), (154, "warn"), (13, "info"), (31, "info"), (43, "info")):
             found = events(entry("kernel", f"NVRM: Xid (PCI:0000:3b:00): {number}, pid=4242, name=python, Ch 00000008", priority=4))
@@ -665,6 +799,17 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual([(event["count"], event["level"], event["over"]) for event in found], [(1, "warn", False)])
         found = events(*hot, entry("kernel", "CPU3: Package temperature/speed normal", 5))
         self.assertEqual([(event["over"], event["ended"]) for event in found], [(True, START + 5)])
+
+    def test_one_processor_does_not_cool_down_for_another(self) -> None:
+        def cools(core: int, at: float) -> dict[str, object]:
+            return entry("kernel", f"CPU{core}: Package temperature/speed normal", at)
+
+        hot = [entry("kernel", f"CPU{core}: Package temperature is above threshold, cpu clock is throttled (total events = 1)", at, 4) for core, at in ((0, 0), (64, 300))]
+        for later, ended in (([cools(64, 360)], None), ([cools(64, 360), cools(0, 500)], START + 500), ([cools(0, 200)], None), ([cools(0, 200), cools(64, 360)], START + 360)):
+            event, = events(*hot, *later)
+            self.assertEqual((event["count"], event["over"], event["ended"]), (2, ended is not None, ended))
+        anew = entry("kernel", "Linux version 5.14.0-427.el9.x86_64", 900, 5, _BOOT_ID="b2")
+        self.assertEqual([event["ended"] for event in events(*hot, cools(64, 360), anew) if event["kind"] == "too_hot"], [START + 900])
 
     def test_the_clock(self) -> None:
         wrong, stepped = entry("chronyd", "System clock wrong by 1.627582 seconds", 0, 4), entry("chronyd", "System clock was stepped by 1.627582 seconds", 0.1, 4)
@@ -713,7 +858,19 @@ class ServiceTests(unittest.TestCase):
             given_up = [service("slurmd.service: Start request repeated too quickly.", 5 * step), service("slurmd.service: Failed with result 'exit-code'.", 5 * step + 0.01), service("Failed to start Slurm node daemon.", 5 * step + 0.02, 3)]
             found = events(*lines, *given_up, now=START + 600)
             self.assertEqual([(event["kind"], event["level"], event["over"]) for event in found], [("service_failed", "bad", False), ("service_restarts", "warn", True)])
-        self.assertEqual([(event["level"], event["facts"]["times"]) for event in events(*round_of(0, 1), now=START + 60)], [("warn", 1)])
+
+    def test_one_new_start_is_no_endless_one(self) -> None:
+        """A service that crashes once in a long time, and that systemd starts again. It stood still for a moment."""
+        def crash(at: float) -> list[dict[str, object]]:
+            return [service(text, at + part, 6, "docker.service") for part, text in enumerate((
+                "docker.service: Main process exited, code=exited, status=2/INVALIDARGUMENT", "docker.service: Failed with result 'exit-code'.", "docker.service: Scheduled restart job, restart counter is at 1.",
+                "Started docker.service - Docker Application Container Engine."))]
+
+        facts = {"service": "docker", "why": "exit", "name": "Docker Application Container Engine"}
+        self.assertEqual([(event["kind"], event["level"], event["count"], event["ended"], event["facts"]) for event in events(*crash(0))], [("service_failed", "warn", 1, START + 3, facts)])
+        self.assertEqual([(event["kind"], event["level"], event["count"], event["over"]) for event in events(*crash(-50000), *crash(0))], [("service_failed", "warn", 2, True)])
+        self.assertEqual([(event["kind"], event["level"], event["facts"]["times"], event["over"]) for event in events(*crash(0), *crash(600), now=START + 700)], [("service_restarts", "warn", 2, False)])
+        self.assertEqual([(event["kind"], event["level"], event["over"]) for event in events(*crash(0)[:3], now=START + 60)], [("service_failed", "warn", True)])  # Nobody has to write that it runs.
 
     def test_a_service_that_ends_without_a_mistake_and_is_started_again(self) -> None:
         """The console after every logout, and the journal of Rocky Linux 9 at every start of the server."""
@@ -728,7 +885,7 @@ class ServiceTests(unittest.TestCase):
         """The child of systemd says it before it becomes the program. Since version 255 it calls itself after that program."""
         text = "myapp.service: Failed at step EXEC spawning /opt/myapp/run: No such file or directory"
         for name, path in (("systemd", "/usr/lib/systemd/systemd"), ("(run)", "/usr/lib/systemd/systemd-executor")):
-            child = entry(name, text, 0, 3, _PID="4242", _UID="1001", _COMM="(run)", _EXE=path, UNIT="myapp.service")
+            child = entry(name, text, 0, 3, _PID="4242", _UID="1001", _COMM="(run)", _EXE=path, _SYSTEMD_UNIT="myapp.service", UNIT="myapp.service")
             found = events(child, service("myapp.service: Main process exited, code=exited, status=203/EXEC", 0.01, 5), service("myapp.service: Failed with result 'exit-code'.", 0.02))
             self.assertEqual([(event["kind"], event["count"], len(event["lines"])) for event in found], [("service_failed", 1, 3)])
         self.assertEqual([event["kind"] for event in events(entry("systemd", text, 0, 3, _PID="4242", USER_UNIT="myapp.service"))], ["other_error"])  # The service of one person.
@@ -737,16 +894,34 @@ class ServiceTests(unittest.TestCase):
         answer = tell(service("slurmd.service: Can't open PID file /run/slurmd.pid (yet?) after start: No such file or directory"), entry("cron", "ordinary", 1))
         self.assertEqual((answer["events"], answer["harmless"]), ([], 1))
 
-    def test_what_fails_while_the_server_stops_or_before_it_was_started_anew(self) -> None:
-        failed = "slurmd.service: Failed with result 'timeout'."
-        goodbye = entry("systemd-logind", "The system will reboot now!", 0, 5)
-        after = entry("kernel", "Linux version 5.14.0-427.el9.x86_64", 200, 5, _BOOT_ID="b2")
-        self.assertEqual([event["kind"] for event in events(goodbye, service(failed, 30), entry("systemd-shutdown", "Syncing filesystems and block devices.", 60), after)], ["started"])
-        found = events(service(failed, -3000), goodbye, after)
-        self.assertEqual([(event["kind"], event["level"], event["ended"]) for event in found], [("started", "info", None), ("service_failed", "warn", START + 200)])
+    goodbye = entry("systemd-logind", "The system will reboot now!", 0, 5)
+    anew = entry("kernel", "Linux version 5.14.0-427.el9.x86_64", 200, 5, _BOOT_ID="b2")
+
+    def test_what_ends_while_the_server_is_being_stopped_did_not_fail(self) -> None:
+        """Java ends with the number 143 when it is asked to, and a card has no connection any more when its driver goes."""
+        worked = entry("kernel", "i40e 0000:3d:00.0 eno1: NIC Link is Up, 10 Gbps Full Duplex, Flow Control: None", -5000)
+        ends = [service("elasticsearch.service: Main process exited, code=exited, status=143/n/a", 30, 5, "elasticsearch.service"), service("elasticsearch.service: Failed with result 'exit-code'.", 30.1, 4, "elasticsearch.service"),
+                entry("kernel", "i40e 0000:3d:00.0 eno1: NIC Link is Down", 40), entry("systemd-shutdown", "Syncing filesystems and block devices.", 60)]
+        self.assertEqual([event["kind"] for event in events(worked, self.goodbye, *ends, self.anew)], ["started"])
+        self.assertEqual({event["kind"] for event in events(worked, *ends)}, {"service_failed", "cable_out"})  # Nobody has said that it is going to stop.
+        thought_better = entry("systemd-logind", "Power key pressed short.", -2000)
+        self.assertEqual({event["kind"] for event in events(worked, thought_better, *ends, entry("cron", "ordinary", 90), self.anew)}, {"started", "service_failed", "cable_out"})
+
+    def test_nobody_says_that_a_service_runs_again_who_has_not_seen_it(self) -> None:
+        """The server was started anew, and nothing tells whether that has helped."""
+        failed = service("mytool.service: Failed with result 'exit-code'.", -3000, unit="mytool.service")
+        runs = service("Started mytool.service - My tool.", 210, 6, "mytool.service") | {"_BOOT_ID": "b2"}
+        found = events(failed, self.goodbye, self.anew)
+        self.assertEqual([(event["kind"], event["level"], event["over"], event["ended"]) for event in found], [("started", "info", False, None), ("service_failed", "warn", False, None)])
+        self.assertEqual(events(failed, self.goodbye, self.anew, hours=1, now=NOW + 86400), [])
+        self.assertEqual([(event["kind"], event["ended"]) for event in events(failed, self.goodbye, self.anew, runs)], [("started", None), ("service_failed", START + 210)])
+        self.assertEqual([(event["level"], event["over"]) for event in events(failed, now=NOW + 86400, hours=1)], [("bad", False)])  # Without a new start it stands still.
 
     def test_a_service_that_waits_for_another_one(self) -> None:
         found = events(service("munge.service: Failed with result 'exit-code'.", unit="munge.service"), service("Dependency failed for Slurm node daemon.", 0.1), service("Dependency failed for Remote File Systems.", 0.1, unit="remote-fs.target"))
+        self.assertEqual(sorted(event["facts"]["service"] for event in found), ["munge", "slurmd"])
+        begin = "Dec 24 20:00:00 node01 systemd[1]: "  # A file has only the description.
+        found = written(begin + "munge.service: Failed with result 'exit-code'.", begin + "Dependency failed for Slurm node daemon.").tell(NOW, 24)["events"]
         self.assertEqual(sorted(event["facts"]["service"] for event in found), ["munge", "slurmd"])
 
     def test_which_services_failed(self) -> None:
@@ -757,12 +932,39 @@ class ServiceTests(unittest.TestCase):
         written("Dec 24 20:00:00 node01 systemd[1]: munge.service: Failed with result 'exit-code'.", book=book)
         self.assertEqual(book.failing(), ["slurmd.service", "home.mount"])  # The journal knows nothing about another server.
 
+    def test_a_long_name_is_cut_only_for_the_page(self) -> None:
+        name = r"mnt-a\x2dlong\x2dname\x2dof\x2da\x2dproject\x2dthat\x2dnobody\x2dshortens"
+        units = [f"{name}{number}.mount" for number in (1, 2)]
+        lines = [service(f"{unit}: Failed with result 'exit-code'.", unit=unit) for unit in units]
+        book = Book("master")
+        book.add([from_journal(line, "master") for line in lines], NOW)
+        self.assertEqual(book.failing(), units)
+        self.assertEqual([len(event["facts"]["service"]) for event in book.tell(NOW, 24)["events"]], [64, 64])
+        event, = events(*lines[:1], service(f"Mounted {units[0]} - /mnt/x.", 60, 6, units[0]))
+        self.assertEqual(event["ended"], START + 60)
+
     def test_in_a_file_the_name_of_the_service_stands_in_the_line_before(self) -> None:
         begin = "Dec 24 20:00:0{} node01 systemd[1]: "
         lines = [begin.format(0) + "slurmd.service: Failed with result 'exit-code'.", begin.format(1) + "Failed to start Slurm node daemon."]
         found = written(*lines).tell(NOW, 24)["events"]
         self.assertEqual([(event["host"], event["facts"], event["over"]) for event in found], [("node01", {"service": "slurmd", "name": "Slurm node daemon", "why": "exit"}, False)])
         self.assertTrue(written(*lines, begin.format(9) + "Started Slurm node daemon.").tell(NOW, 24)["events"][0]["over"])
+
+    def test_in_a_file_only_the_description_says_that_a_service_runs_again(self) -> None:
+        """systemd of Rocky Linux 8 and 9 writes "Started My tool." and not which service that is."""
+        def over(*lines: str, usual: dict[str, str] | None = None) -> list[tuple[str, bool]]:
+            book = Book("master")
+            book.usual_names |= usual or {}
+            begin = "Dec 24 20:00:00 node01 systemd[1]: "  # All of it can happen in the same second.
+            return [(event["facts"]["service"], event["over"]) for event in written(*(begin + line for line in lines), book=book).tell(NOW + 5 * 86400, 168)["events"]]
+
+        killed, runs = "mytool.service: Failed with result 'signal'.", "Started My tool."
+        self.assertEqual(over("slurmd.service: Failed with result 'signal'.", "Started Slurm node daemon."), [("slurmd", True)])  # Every cluster has this one.
+        self.assertEqual(over(killed, runs), [("mytool", False)])
+        self.assertEqual(over(killed, runs, usual={"My tool": "mytool.service"}), [("mytool", True)])
+        self.assertEqual(over("mytool.service: Succeeded.", "Stopped My tool.", killed, runs), [("mytool", True)])
+        self.assertEqual(over("mytool.service: Main process exited, code=exited, status=143/n/a", "mytool.service: Failed with result 'exit-code'.", "Stopped My tool.", "Starting My tool...", runs), [("mytool", True)])
+        self.assertEqual(over(killed, "Started Another tool."), [("mytool", False)])
 
 
 class LastWordsTests(unittest.TestCase):
@@ -789,9 +991,13 @@ class LastWordsTests(unittest.TestCase):
         self.assertEqual(book.tell(NOW, 24)["events"], [event])
 
     def test_a_service_that_is_started_again_tells_its_reason_as_well(self) -> None:
+        reason = "error: cannot find the address of the controller"
         again = entry("systemd", "slurmd.service: Scheduled restart job, restart counter is at 1.", 107, UNIT="slurmd.service")
-        event, = events(self.said("error: cannot find the address of the controller", 101), *self.failure, again)
-        self.assertEqual((event["kind"], event["lines"][-1]["text"]), ("service_restarts", "error: cannot find the address of the controller"))
+        event, = events(self.said(reason, 101), *self.failure, again)
+        self.assertEqual((event["kind"], event["over"], event["lines"][-1]["text"]), ("service_failed", True, reason))
+        once_more = [service("slurmd.service: Failed with result 'exit-code'.", 200), service("slurmd.service: Scheduled restart job, restart counter is at 2.", 205, 6)]
+        event, = events(self.said(reason, 101), *self.failure, again, *once_more)
+        self.assertEqual((event["kind"], event["facts"]["times"], event["lines"][-1]["text"]), ("service_restarts", 2, reason))
 
     def test_other_errors_stay_what_they_are(self) -> None:
         found = events(self.said("error: something else", 100 - 121), self.said("error: something else", 101, "slurmctld", "slurmctld.service"), self.said("error: something else", 104),
@@ -824,6 +1030,23 @@ class PlaceTests(unittest.TestCase):
         worked = entry("kernel", "IPv6: ADDRCONF(NETDEV_CHANGE): eno2: link becomes ready", 25)
         self.assertEqual([event["kind"] for event in events(boot, worked, entry("kernel", "IPv6: ADDRCONF(NETDEV_UP): eno2: link is not ready", 60))], ["cable_out", "started"])
 
+    def test_a_cable_that_is_pulled_out_of_the_card(self) -> None:
+        """The driver tells it by the place of the card. That it is plugged in again does not say yet that somebody answers at its other end."""
+        module, link = "mlx5_core 0000:5e:00.0: Port module event: module 0, Cable ", "mlx5_core 0000:5e:00.0 ens1f0np0: Link "
+        pulled, plugged = entry("kernel", module + "unplugged"), entry("kernel", module + "plugged", 60)
+        self.assertEqual([(event["facts"]["card"], event["over"], event["ended"]) for event in events(pulled, plugged)], [("0000:5e:00.0", True, START + 60)])
+        named = [entry("kernel", link + "up", -600), entry("kernel", link + "down", 0.1), pulled]
+        self.assertEqual([(event["facts"], event["over"]) for event in events(*named, plugged)], [({"card": "ens1f0np0", "times": 1}, False)])
+        self.assertEqual([(event["facts"], event["ended"]) for event in events(*named, plugged, entry("kernel", link + "up", 62))], [({"card": "ens1f0np0", "times": 1}, START + 62)])
+
+    def test_a_cable_of_which_nobody_says_that_it_is_in_again(self) -> None:
+        """A new start of the server may have helped, or not."""
+        worked, down = entry("kernel", "tg3 0000:02:00.0 eno1: Link is up at 1000 Mbps, full duplex", -5000), entry("kernel", "tg3 0000:02:00.0 eno1: Link is down")
+        anew = entry("kernel", "Linux version 5.14.0-427.el9.x86_64", 200, 5, _BOOT_ID="b2")
+        self.assertEqual([(event["kind"], event["level"], event["over"]) for event in events(worked, down, anew)], [("started", "info", False), ("cable_out", "warn", False)])
+        self.assertEqual([event["kind"] for event in events(worked, down, now=NOW + 86400, hours=1)], ["cable_out"])
+        self.assertEqual(events(worked, down, anew, now=NOW + 86400, hours=1), [])
+
     def test_one_cable_told_by_the_card_and_by_the_bond_is_out_once(self) -> None:
         found = events(entry("kernel", "ixgbe 0000:01:00.0 eno1: NIC Link is Down"), entry("kernel", "bond0: (slave eno1): link status definitely down, disabling slave", 0.1))
         self.assertEqual([(event["facts"], event["count"]) for event in found], [({"card": "eno1", "times": 1}, 1)])
@@ -837,9 +1060,30 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual([(event["count"], event["ended"], event["facts"]) for event in events(*lustre)], [(1, START + 90, {"server": "scratch-OST0001"})])
 
     def test_storage_that_does_not_say_when_it_answers_again(self) -> None:
-        once = entry("kernel", "nfs: server nas01 not responding, timed out", 0, 5)
-        self.assertEqual([event["over"] for event in events(once, now=START + 60)], [False])
-        self.assertEqual([event["over"] for event in events(once)], [True])
+        """A program that does not wait gets a mistake. Nobody knows whether the next one gets an answer."""
+        once = [entry("kernel", "nfs: server nas01 not responding, timed out", at, 5) for at in range(0, 7200, 2400)]
+        self.assertEqual([(event["level"], event["over"]) for event in events(once[0], now=START + 3000)], [("bad", False)])
+        self.assertEqual([(event["level"], event["over"]) for event in events(once[0])], [("warn", False)])
+        self.assertEqual(events(once[0], hours=1), [])
+        self.assertEqual([(event["level"], event["over"], event["count"]) for event in events(*once)], [("bad", False, 3)])
+
+    def test_storage_that_says_no_is_there(self) -> None:
+        """No space for this user, a full disk, no permission, a file that is gone, a server that is busy."""
+        for number in (122, 28, 13, 116, 16):
+            answer = entry("kernel", f"LustreError: 11-0: {OST}: operation ost_write to node 10.0.0.21@tcp failed: rc = -{number}", 0, 3)
+            self.assertNotIn("storage_silent", [event["kind"] for event in events(answer)])
+            self.assertEqual(events(answer, now=NOW + 5 * 86400, hours=1), [])
+
+    def test_storage_that_was_taken_away_while_it_was_silent(self) -> None:
+        """Then nobody waits for it any more. When it is mounted again, it has answered."""
+        lost = entry("kernel", f"Lustre: {OST}: Connection to scratch-OST0001 (at 10.0.0.21@tcp) was lost; in progress operations using this service will wait for recovery to complete", 0, 4)
+        unmounted, mounted = entry("kernel", "Lustre: Unmounted scratch-client", 600, 4), entry("kernel", "Lustre: Mounted scratch-client", 1200, 4)
+        later = {"now": NOW + 2 * 86400, "hours": 1}
+        self.assertEqual([(event["level"], event["over"]) for event in events(lost, **later)], [("bad", False)])
+        self.assertEqual([(event["level"], event["over"]) for event in events(lost, entry("kernel", "Lustre: Unmounted home-client", 600, 4), entry("kernel", "Lustre: Mounted home-client", 1200, 4), **later)], [("bad", False)])
+        self.assertEqual([(event["level"], event["over"]) for event in events(lost, unmounted)], [("warn", False)])
+        self.assertEqual([(event["level"], event["ended"]) for event in events(lost, unmounted, mounted)], [("warn", START + 1200)])
+        self.assertEqual((events(lost, unmounted, **later), events(lost, unmounted, mounted, **later)), ([], []))
 
     def test_nodes_that_fell_silent_together(self) -> None:
         silent = [entry("slurmctld", "error: Nodes node[02-05] not responding", at, 3) for at in range(0, 1500, 300)]
@@ -892,6 +1136,27 @@ class BootTests(unittest.TestCase):
             with self.subTest(text):
                 last = entry("cron", "ordinary", 60)
                 self.assertEqual([event["kind"] for event in events(*self.everyday, entry(program, text, 10, **more), last, self.first, whole=("b1",))], ["crashed"])
+
+    def test_a_goodbye_of_which_nothing_came_hides_nothing(self) -> None:
+        """Somebody touched the button. An hour later the power went."""
+        pressed, failed = entry("systemd-logind", "Power key pressed short.", -3600), entry("systemd", "slurmd.service: Failed with result 'signal'.", -3500, 4, UNIT="slurmd.service")
+        self.assertEqual([event["kind"] for event in events(pressed, failed, *self.everyday, self.first, whole=("b1",))], ["crashed", "service_failed"])
+
+    def test_the_goodbye_can_stand_long_before_the_end(self) -> None:
+        """A service that does not want to stop holds the server up, and every step on the way is written down."""
+        steps = [entry("systemd-logind", "The system will reboot now!", 0, 5), entry("systemd", "Stopped target Login Prompts.", 5), entry("systemd", "Reached target Shutdown.", 890), entry("systemd", "Stopped target Swaps.", 1700)]
+        failed = entry("systemd", "slurmd.service: Failed with result 'timeout'.", 880, 4, UNIT="slurmd.service")
+        self.assertEqual([event["kind"] for event in events(*steps, failed, self.first, whole=("b1",))], ["started"])
+
+    def test_the_end_may_be_told_without_its_last_lines(self) -> None:
+        """A journal on a disk of its own is closed before the end. When the goodbye was read, that is enough, and without the last lines nobody says that there was none."""
+        book = Book("master")
+        lines = [from_journal(item, "master") for item in (*self.everyday, entry("systemd-logind", "The system will reboot now!", 10, 5), entry("systemd", "Stopped target Swaps.", 12), self.first)]
+        book.ended([line for line in lines if line.source == "systemd-logind"], whole=False)
+        book.ended([line for line in lines if line.boot == "b1" and line.source != "systemd-logind"])
+        book.add(lines[-1:], NOW)
+        self.assertEqual([event["kind"] for event in book.tell(NOW, 24)["events"]], ["started"])
+        book.ended([happened.Line(NOW, "master", "x", "a line that nobody can put anywhere")])
 
     def test_the_last_lines_may_be_read_twice(self) -> None:
         """Once to see how it ended, and once because they are warnings."""
@@ -975,6 +1240,7 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(from_journal(entry("x", "") | {"MESSAGE": list("Größe\n".encode("latin-1"))}, "master").text, "Gr\ufffd\ufffde")
         self.assertEqual(from_journal(entry("x", "") | {"MESSAGE": list("Größe".encode())}, "master").text, "Größe")
         self.assertEqual(from_journal(entry("x", "") | {"MESSAGE": ["one", "two"]}, "master").text, "one\ntwo")
+        self.assertEqual(from_journal(entry("x", "half of a sign: \ud83d."), "master").text, "half of a sign: .")
         for message in (None, "", [], "\x00\x01"):
             self.assertIsNone(from_journal(entry("x", "") | {"MESSAGE": message}, "master"))
         self.assertIsNone(from_journal({"MESSAGE": "without a time"}, "master"))
@@ -984,6 +1250,17 @@ class JournalTests(unittest.TestCase):
         self.assertEqual(from_journal({"__REALTIME_TIMESTAMP": "1", "MESSAGE": "x", "PRIORITY": "x"}, "master").source, "?")
         self.assertEqual(from_journal({"__REALTIME_TIMESTAMP": "1", "MESSAGE": "x", "_TRANSPORT": "kernel"}, "master").source, "kernel")
 
+    def test_the_systemd_of_a_container_does_not_speak_for_the_server(self) -> None:
+        """It writes through the kernel, as the one of the server does, but only until the journal is there."""
+        def early(text: str, at: float, **more: str) -> dict[str, object]:
+            return entry("systemd", text, at, 4, _TRANSPORT="kernel", _PID="", SYSLOG_PID="1", **more)
+
+        begins, failed = entry("systemd-journald", "Journal started", 10, _TRANSPORT="driver"), "dbus.service: Failed with result 'exit-code'."
+        self.assertEqual([event["kind"] for event in events(early(failed, 9.98), begins)], ["service_failed"])
+        self.assertEqual(events(begins, early(failed, 3600)), [])
+        self.assertEqual([(event["kind"], event["facts"]["program"]) for event in events(begins, early("Error: the disk of the container is gone", 3600))], [("other_error", "systemd")])
+        # The kernel of WSL hands out its old lines once more at every start.
+        self.assertEqual(events(early(failed, 9.98, _SOURCE_MONOTONIC_TIMESTAMP="5000000", __MONOTONIC_TIMESTAMP="7205000000"), begins), [])
 
     def test_a_container_speaks_only_for_itself(self) -> None:
         """It can have an sshd of its own. And docker calls everything an error that a program writes on its second way out."""
@@ -1026,14 +1303,27 @@ class WindowsTests(unittest.TestCase):
                 self.assertEqual(self.tell(row), [expected])
 
     def test_a_service_that_windows_starts_again(self) -> None:
-        row = windows("Service Control Manager", 7031, "The Print Spooler service terminated unexpectedly.", "Print Spooler", "1", "60000", "1", "Restart the service")
-        self.assertEqual(self.tell(row, now=START + 60), [("service_restarts", "warn", {"service": "Print Spooler", "times": 1})])
+        """It says after how long it is going to do so."""
+        rows = [windows("Service Control Manager", 7031, "The Print Spooler service terminated unexpectedly.", "Print Spooler", str(time), "60000", "1", "Restart the service", at=at) for time, at in ((1, 0), (2, 600))]
+        facts = {"service": "Print Spooler", "name": "Print Spooler", "why": "crash"}
+        self.assertEqual(self.tell(rows[0], now=START + 30), [("service_failed", "bad", facts)])
+        self.assertEqual(self.tell(rows[0], now=START + 90), [("service_failed", "warn", facts)])
+        self.assertEqual(self.tell(*rows, now=START + 700), [("service_restarts", "warn", {"service": "Print Spooler", "times": 2})])
+
+    def test_an_ordinary_line_of_a_program_is_no_crash(self) -> None:
+        """What a program for .NET writes into its log gets the number 1000 as well."""
+        row = windows(".NET Runtime", 1000, "Category: Example.Worker.Settings\nEventId: 15\n\nThe setting 'colour' is missing; the default is used.\n", "Category: Example.Worker.Settings\nEventId: 15", level=3)
+        self.assertEqual(self.tell(row), [("other_warning", "info", {"program": ".NET Runtime", "text": "1000: Category: Example.Worker.Settings"})])
 
     def test_a_computer_that_went_off_without_a_word(self) -> None:
         start = windows("Microsoft-Windows-Kernel-General", 12, "The operating system started", level=4)
         self.assertEqual(self.tell(start), [("started", "info", {})])
         rows = start, windows("Microsoft-Windows-Kernel-Power", 41, "The system has rebooted without cleanly shutting down first.", level=1, at=3), windows("EventLog", 6008, "The previous system shutdown was unexpected.", at=20)
         self.assertEqual(self.tell(*rows), [("crashed", "bad", {})])
+
+    def test_a_long_message_is_cut_with_its_number(self) -> None:
+        line = from_windows(windows("Application Error", 1000, "x" * 5000), "winserver")
+        self.assertEqual((line.text[:8], len(line.text)), ("1000: xx", 2000))
 
     def test_what_microsoft_calls_harmless(self) -> None:
         self.assertEqual(self.tell(windows("Microsoft-Windows-DistributedCOM", 10016, "The application-specific permission settings do not grant Local Activation permission", level=3)), [])
@@ -1067,9 +1357,16 @@ class AnswerTests(unittest.TestCase):
                          {"kind": "problem", "level": "bad", "topic": "jobs", "host": "node02", "first": START, "last": START, "over": False, "ended": None, "lines": []})
         self.assertEqual(found[0]["facts"], {"title": "node02 꺼짐", "detail": "Slurm 상태 DOWN*, 사유: Not responding"})
         for kind, place, title, host, topic in (("disk.full", "/scratch OST", "/scratch 일부 디스크(OST) 95% 사용", "master", "storage"), ("storage.down", "oss01", "oss01 저장소 서버 응답 없음", "oss01", "storage"), ("storage.down", "/scratch", "/scratch 연결 끊김", "master", "storage"),
-                                                ("target.down", "10.0.0.5", "node05 수집 중단", "node05", "service"), ("target.down", "10.0.0.5", "10.0.0.5 수집 중단", "10.0.0.5", "service"), ("gpu.hot", "gpu01", "gpu01 GPU 91°C", "gpu01", "hardware"), ("slurm.down", "slurm", "Slurm 응답 없음", "master", "jobs")):
+                                                ("target.down", "10.0.0.5", "node05 수집 중단", "node05", "service"), ("target.down", "10.0.0.5", "10.0.0.5 수집 중단", "10.0.0.5", "service"), ("gpu.hot", "gpu01", "gpu01 GPU 91°C", "gpu01", "hardware"), ("slurm.down", "slurm", "Slurm 응답 없음", "master", "jobs"),
+                                                ("part.failed", "gpu01:fan:Fan 3A weak", "첫째 GPU 서버 부품 이상 징후: Fan 3A", "gpu01", "hardware"), ("cluster.silent", "c1", "둘째 클러스터 소식 끊김", "master", "network"), ("cluster.problem", "c1:node.down:node05", "둘째 클러스터 · node05 꺼짐", "master", "service")):
             found = events(problems=({**self.problem, "key": f"{kind}:{place}", "kind": kind, "place": place, "title": title},))
             self.assertEqual((found[0]["host"], found[0]["topic"]), (host, topic))
+
+    def test_a_broken_disk_is_told_with_its_server(self) -> None:
+        for place, title, host in (("oss01/inside:3", "oss01 3번 디스크 고장", "oss01"), ("oss01/inside:3 weak", "저장 서버 1 (oss01) 3번 디스크 이상 징후", "oss01"), ("storage1/0:12", "storage1 12번 디스크 고장", "storage1"),
+                                   ("5000c500a1b2c3d4:7", "oss01 ME484 (2) 7번 디스크 고장", "oss01"), ("5000c500a1b2c3d4:7", "위쪽 선반 (oss01 ME484) 7번 디스크 고장", "oss01"), ("5000c500a1b2c3d4:7", "위쪽 선반 (oss01) 7번 디스크 고장", "oss01")):
+            event, = events(problems=({**self.problem, "kind": "disk.failed", "place": place, "title": title},))
+            self.assertEqual((event["host"], event["topic"], event["facts"]["title"]), (host, "hardware", title))
 
     def test_a_problem_is_seen_in_the_strip_as_long_as_it_lasts(self) -> None:
         self.assertEqual([place for place, piece in enumerate(tell(problems=(self.problem,))["strip"]) if piece[0]], [44, 45, 46, 47])
@@ -1085,8 +1382,32 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual(sorted(event["kind"] for event in events(entry("slurmctld", "error: Nodes node[02-03] not responding", 30, 3), problems=(self.problem,))), ["node_silent", "problem"])
         self.assertEqual(sorted(event["kind"] for event in events(silent, problems=({**self.problem, "since": START - 50000, "ended": START - 40000},))), ["node_silent", "problem"])
         lost = entry("kernel", f"Lustre: {OST}: Connection to scratch-OST0001 (at 10.0.0.21@tcp) was lost; in progress operations using this service will wait for recovery to complete", 30, 4)
-        storage = {**self.problem, "kind": "storage.down", "place": "oss01", "title": "oss01 저장소 서버 응답 없음", "detail": "scratch-OST0001, scratch-OST0002에 연결되지 않습니다."}
-        self.assertEqual([event["kind"] for event in events(lost, problems=(storage,))], ["problem"])
+        for disks in ("scratch-OST0001, scratch-OST0002", "scratch-OST0000, scratch-OST0001", f"{', '.join(f'scratch-OST{number:04x}' for number in range(2, 8))} 외 4개"):
+            storage = {**self.problem, "kind": "storage.down", "place": "oss01", "title": "oss01 저장소 서버 응답 없음", "detail": f"{disks}에 연결되지 않습니다."}
+            self.assertEqual([event["kind"] for event in events(lost, problems=(storage,))], ["problem"])
+        for disks in ("scratch-OST0002, scratch-OST00010", "home-OST0001"):
+            self.assertEqual(len(events(lost, problems=({**storage, "detail": f"{disks}에 연결되지 않습니다."},))), 2)
+
+    def test_an_old_problem_does_not_hide_a_new_one(self) -> None:
+        """node02 was silent on Monday, and D-aquila noticed it. Today it comes and goes."""
+        monday = {**self.problem, "since": NOW - 3 * 86400, "ended": NOW - 3 * 86400 + 3600}
+        on_monday = entry("slurmctld", "error: Nodes node02 not responding", 7200 - 3 * 86400 + 30, 3)
+        today = [entry("slurmctld", text, at * 300 + part * 60, 3) for at in range(21) for part, text in enumerate(("error: Nodes node02 not responding", "Node node02 now responding"))][:-1]
+        for hours in (24, 168):
+            found = {event["kind"]: event for event in events(on_monday, *today, hours=hours, problems=(monday,))}
+            self.assertEqual((found["node_silent"]["level"], found["node_silent"]["over"], found["node_silent"]["count"], found["node_silent"]["first"]), ("bad", False, 21, START))
+            self.assertEqual("problem" in found, hours == 168)
+
+    def test_an_outage_of_this_morning_does_not_hide_the_one_of_now(self) -> None:
+        silent, answers = "nfs: server nas01 not responding, still trying", "nfs: server nas01 OK"
+        lines = [entry("kernel", text, 7200 - ago, 5) for text, ago in ((silent, 27360), (answers, 26280), (silent, 200))]
+        morning = {**self.problem, "kind": "storage.down", "place": "nas01", "title": "nas01 저장소 서버 응답 없음", "detail": "", "since": NOW - 27300, "ended": NOW - 26270}
+        self.assertEqual([(event["kind"], event["level"], event["over"], event["count"]) for event in events(*lines, problems=(morning,))], [("storage_silent", "bad", False, 1), ("problem", "warn", True, 1)])
+
+    def test_a_name_in_the_reason_of_another_problem_hides_nothing(self) -> None:
+        """Whoever takes a node away can write a reason, and name other nodes in it."""
+        other = {**self.problem, "key": "node.down:node03", "place": "node03", "title": "node03 꺼짐", "detail": "Slurm 상태 DOWN, 사유: same power supply as node02"}
+        self.assertEqual([event["kind"] for event in events(entry("slurmctld", "error: Nodes node02 not responding", 30, 3), problems=(other,))], ["node_silent", "problem"])
 
     def test_the_important_ones_stay(self) -> None:
         many = [entry("sshd", f"Failed password for root from 192.0.2.{place} port 1 ssh2" if place < 256 else f"Accepted publickey for user{place} from 10.0.0.5 port 1 ssh2: RSA x", place, _PID=str(place)) for place in range(400)]
@@ -1125,7 +1446,7 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual(([line["text"] for line in answer["ordinary"]["lines"]], len(answer["events"][0]["lines"])), (["ordinary", "a warning"], 1))
 
     def test_every_pattern_for_the_journal_can_be_read(self) -> None:
-        for pattern in (happened.WORTH, happened.WORTH_OF_SLURM):
+        for pattern in (happened.WORTH, happened.WORTH_OF_SLURM, happened.LET_IN, happened.TURNED_DOWN, happened.ACCOUNTS, happened.wrong_passwords_from([A, "2001:db8::5"])):
             re.compile(pattern)
             self.assertNotEqual(pattern, pattern.lower())  # journalctl takes a pattern without capital letters as one that does not care.
 

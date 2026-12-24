@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -25,6 +26,7 @@ NOW = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc).timestamp()
 SEOUL = timezone(timedelta(hours=9))
 FIRST, SECOND = "a" * 32, "b" * 32
 REFUSED = "Failed password for root from 192.0.2.7 port 51234 ssh2"
+ABOUT_PEOPLE = {"sshd", "sudo", "su", "useradd", "userdel", "passwd"}  # What they write is marked as private.
 BROKEN = "I/O error, dev sdb, sector 123456 op 0x0:(READ) flags 0x80700 phys_seg 1 prio class 0"
 
 
@@ -59,7 +61,7 @@ class Journal:
         moment = round((self.clock.now - ago) * 1e6)
         self.rows.append((moment, priority, {
             "__CURSOR": f"i={self.written:x}", "__REALTIME_TIMESTAMP": str(moment), "_BOOT_ID": SECOND, "_HOSTNAME": "master.example.com", "_UID": "0",
-            "_TRANSPORT": "kernel" if program == "kernel" else "syslog", "SYSLOG_FACILITY": {"kernel": "0", "sshd": "10", "sudo": "10"}.get(program, "3"),
+            "_TRANSPORT": "kernel" if program == "kernel" else "syslog", "SYSLOG_FACILITY": "0" if program == "kernel" else "10" if program in ABOUT_PEOPLE else "3",
             "SYSLOG_IDENTIFIER": program, "_PID": "1" if program == "systemd" else str(self.written), "PRIORITY": str(priority), "MESSAGE": text, **more,
         }))
 
@@ -271,6 +273,92 @@ class JournalTests(WithServer):
         self.assertEqual(kinds(), ["crashed"])
         self.assertEqual(kinds(("systemd-logind", "The system will reboot now!"), ("systemd-journald", "Journal stopped")), ["started"])
 
+    def test_a_journal_can_be_closed_long_before_the_server_is_off(self) -> None:
+        """When it lies on a disk of its own, that one is taken away early. Then its last lines are only about services that were stopped, and what ended before them did not fail."""
+        def kinds(*goodbye: tuple[str, str, dict[str, str]]) -> list[str]:
+            self.journal.rows.clear()
+            self.journal.write("kernel", "i40e 0000:3d:00.0 eno1: NIC Link is Up, 10 Gbps Full Duplex, Flow Control: None", 9000, _BOOT_ID=FIRST)
+            for program, text, more in goodbye:
+                self.journal.write(program, text, 7200, 5, _BOOT_ID=FIRST, **more)
+            self.journal.write("systemd", "elasticsearch.service: Failed with result 'exit-code'.", 7199, 4, _BOOT_ID=FIRST, UNIT="elasticsearch.service")
+            self.journal.write("kernel", "i40e 0000:3d:00.0 eno1: NIC Link is Down", 7198, _BOOT_ID=FIRST)
+            for number in range(100):
+                self.journal.write("systemd", f"Stopped target Number {number}.", 7197 - number / 100, _BOOT_ID=FIRST, UNIT=f"number{number}.target")
+            self.journal.write("kernel", "Linux version 6.12.0-55.el10.x86_64", 7000, 5)
+            self.logs = d_aquila.ServerLogs()
+            return [event["kind"] for event in self.look()["events"]]
+
+        stops = {"MESSAGE_ID": d_aquila.STOPS}
+        self.assertEqual(kinds(), ["crashed", "cable_out", "service_failed"])
+        self.assertEqual(kinds(("systemd-logind", "System is rebooting.", stops)), ["started"])
+        self.assertEqual(kinds(("systemd", "Stopped target Multi-User System.", {"UNIT": "multi-user.target"})), ["started"])
+        self.assertEqual(kinds(("systemd-logind", "System is rebooting.", stops | {"_UID": "1000"})), ["crashed", "cable_out", "service_failed"])  # Somebody only says so.
+
+    def test_nobody_talks_of_a_crash_who_could_not_look_for_a_goodbye(self) -> None:
+        self.journal.write("cron", "ordinary", 7200, _BOOT_ID=FIRST)
+        self.journal.write("kernel", "Linux version 6.12.0-55.el10.x86_64", 7000, 5)
+        self.assertEqual(self.counts(self.look()), {"crashed master": 1})
+
+        def ask(question: list[str], most: int) -> tuple:
+            return ([], "stopped after 20 seconds", False) if question[-len(d_aquila.GOODBYES):] == d_aquila.GOODBYES else self.journal.ask(question, most)
+
+        self.logs = d_aquila.ServerLogs()
+        with mock.patch.object(d_aquila, "ask_journal", ask):
+            self.assertEqual(self.counts(self.look()), {"started master": 1})
+
+    def test_a_container_has_a_systemd_of_its_own(self) -> None:
+        """It writes through the kernel. That of the server does so as well, but only until the journal runs."""
+        self.replace(d_aquila, "NEWEST_LINES", 10)
+        through = {"_TRANSPORT": "kernel", "_PID": "", "SYSLOG_PID": "1"}
+        self.journal.write("systemd", "early.service: Failed with result 'exit-code'.", 40000.02, 4, **through)
+        self.journal.write("systemd-journald", "Journal started", 40000, _TRANSPORT="driver", MESSAGE_ID=d_aquila.BEGINS)
+        self.journal.write("systemd", "dbus.service: Failed with result 'exit-code'.", 3600, 4, **through)
+        for number in range(30):
+            self.journal.write("app", "all is well", 100 - number)
+        self.assertEqual([(event["kind"], event["facts"]["service"]) for event in self.look()["events"]], [("service_failed", "early")])
+
+    def test_a_login_with_ldap_is_no_refusal(self) -> None:
+        """The accounts of the server itself are asked first and do not know alice. Only the order of the two lines shows that this was no wrong password."""
+        self.replace(d_aquila, "NEWEST_LINES", 10)
+        self.journal.write("sshd", "pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=10.0.0.5  user=alice", 40000, 5, _PID="812")
+        self.journal.write("sshd", "Accepted password for alice from 10.0.0.5 port 51234 ssh2", 39999, _PID="812")
+        for number in range(30):
+            self.journal.write("app", "all is well", 100 - number)
+        self.assertEqual(self.counts(self.look()), {"login master": 1})
+
+    def test_a_password_that_was_guessed_does_not_drown_in_others(self) -> None:
+        """Everybody who reaches the server can write as many lines into its journal as he likes, also the one who was let in."""
+        self.replace(d_aquila, "NEWEST_LINES", 20)
+        self.replace(d_aquila, "IMPORTANT_LINES", 100)
+        for addresses in ([f"198.51.100.{number}" for number in range(200)], ["192.0.2.7"]):
+            self.journal.rows.clear()
+            for number in range(12):
+                self.journal.write("sshd", REFUSED, 40000 - number * 60)
+            self.journal.write("sshd", "Accepted password for root from 192.0.2.7 port 51999 ssh2", 39000)
+            for number in range(600):
+                self.journal.write("sshd", f"Failed password for invalid user test from {addresses[number % len(addresses)]} port 4000 ssh2", 36000 - number * 50)
+            self.logs = d_aquila.ServerLogs()
+            answer = self.look()
+            self.assertEqual([event["facts"] for event in answer["events"] if event["kind"] == "login_guessed"], [{"from": "192.0.2.7", "user": "root", "failures": 12}])
+            self.assertIn("refused logins only since", self.source(answer)[1])
+
+    def test_wrong_passwords_push_out_nothing_else(self) -> None:
+        """sshd calls some of them an error."""
+        self.replace(d_aquila, "NEWEST_LINES", 20)
+        self.replace(d_aquila, "IMPORTANT_LINES", 100)
+        self.journal.write("kernel", BROKEN, 40000, 3)
+        self.journal.write("useradd", "new user: name=dave, UID=1005, GID=1005, home=/home/dave, shell=/bin/bash, from=/dev/pts/1", 40000)
+        self.journal.write("sshd", "Accepted publickey for alice from 10.0.0.5 port 51234 ssh2: RSA SHA256:abc", 40000)
+        for number in range(600):
+            self.journal.write("sshd", "error: PAM: Authentication failure for root from 192.0.2.7", 36000 - number * 50, 3)
+            self.journal.write("sshd", REFUSED, 35999 - number * 50)
+        self.assertEqual(set(self.counts(self.look())), {"login_refused master", "disk_error master", "account_changed master", "login master"})
+
+    def test_the_journal_is_asked_for_everything_that_is_looked_at(self) -> None:
+        readers = (happened.from_journal, happened.writer_of, happened.of_systemd, happened.kept_back)
+        names = set(re.findall(r'"(_?[A-Z][A-Z_]+)"', "".join(inspect.getsource(reader) for reader in readers)))
+        self.assertEqual({*names, "_HOSTNAME"}, set(d_aquila.JOURNAL_FIELDS.split(",")))  # How this server calls itself matters for its lines in the files.
+
     def test_two_hundred_thousand_lines(self) -> None:
         for number in range(200_000):
             ago = 80_000 - number * 0.4
@@ -305,6 +393,17 @@ class FileTests(WithServer):
         self.append("messages", f"{self.stamp(2 * happened.DAY)} master kernel: {BROKEN}", f"{self.stamp(3600)} localhost kernel: {BROKEN}", f"{self.stamp(3600)} MASTER kernel: {BROKEN}")
         answer = self.look(hours=168)
         self.assertEqual((self.counts(answer), answer["since"]), ({"disk_error master": 1}, NOW - 2 * happened.DAY))
+
+    def test_another_server_tells_only_the_description_of_a_service(self) -> None:
+        """Many versions of systemd do so. This server has files for the same services, and there both names stand."""
+        folder = self.root / "usr/lib/systemd/system"
+        folder.mkdir(parents=True)
+        for name, text in {"mytool.service": "My tool", "mytool@.service": "One of many tools", "of-a-disk.service": "Tool for %f", "mytool.timer": "Every day"}.items():
+            (folder / name).write_text(f"[Unit]\nDescription={text}\n\n[Service]\nExecStart=/usr/bin/mytool\n", encoding="utf-8")
+        (folder / "another-name.service").symlink_to("mytool.service")
+        self.assertEqual(d_aquila.service_names(), {"My tool": "mytool.service"})
+        self.append("messages", *(f"{self.stamp(60)} node01 systemd[1]: {text}" for text in ("mytool.service: Failed with result 'signal'.", "Started My tool.")))
+        self.assertEqual([(event["kind"], event["host"], event["over"]) for event in self.look()["events"]], [("service_failed", "node01", True)])
 
     def test_later_only_what_was_added_is_read(self) -> None:
         line = f"{self.stamp(60)} oss01 kernel: {BROKEN}"
@@ -429,6 +528,10 @@ class AskTests(unittest.TestCase):
         rows, said, whole = self.ask("print('Hint: not all', file=sys.stderr, flush=True)\nsay('{\"MESSAGE\": [237, 149, 156, 255]}')\nsay('{\"asked\": \"%s\"}' % ' '.join(sys.argv[1:]))")
         self.assertEqual((rows[0], said, whole), ({"MESSAGE": [237, 149, 156, 255]}, "Hint: not all", True))
         self.assertRegex(rows[1]["asked"], r"^journalctl --no-pager -a -o json --output-fields=MESSAGE,\S+ -r SYSLOG_IDENTIFIER=sshd$")
+
+    def test_a_complaint_in_the_middle_of_a_line(self) -> None:
+        rows, said, whole = self.ask("print('{\"num', end='', flush=True)\nfor _ in range(100): print('Bad message', file=sys.stderr, flush=True)\nsay('ber\": 1}')\nsys.exit(1)")
+        self.assertEqual((rows, said.count("Bad message"), whole), ([{"number": 1}], 50, False))
 
     def test_a_program_that_hangs(self) -> None:
         rows, said, whole = self.ask("say('{\"number\": 1}')\ntime.sleep(60)", seconds=0.7)

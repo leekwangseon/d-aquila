@@ -340,6 +340,21 @@ function warrantyGroups(rows, open) {
   }).join("");
 }
 
+// Whether somebody hears of it before a warranty ends.
+function drawWarrantyNews() {
+  const { alert_channels: channels, in_use: used } = careData.alarms || {};
+  if (!channels) return put("warrantyNews", "");
+  const ways = used.filter((name) => !channels.urgent_only.includes(name)).map((name) => CHANNEL_NAMES[name]);
+  const on = channels.enabled_events.includes("warranty.ends");
+  put("warrantyNews", careRow(on && ways.length
+    ? { tone: "ok", title: t`끝나기 전에 미리 알립니다: ${ways.join(", ")}`, detail: t("끝나기 90일, 30일, 7일 전과 끝나는 날 아침 9시에 한 번씩 보냅니다.") }
+    : {
+      tone: "todo", title: t("끝나기 전에 알림을 받을 곳이 없습니다"), go: can("alerts.manage") && ["care:alarms", t("장애 알림 열기")],
+      detail: !used.length ? t("장애 알림에서 메일을 켜면 끝나기 90일, 30일, 7일 전과 끝나는 날에 미리 알려 드립니다.")
+        : on ? t("지금 켜진 알림은 급한 장애만 받습니다. 장애 알림에서 메일을 켜거나 '모든 장애'로 바꾸세요.") : t("장애 알림의 '무엇을 알릴까요?'에서 장비 보증 알림을 켜세요.")
+    }));
+}
+
 function fillWarranty({ servers, others }) {
   const open = new Set([...document.querySelectorAll("#warrantyServers details[open]")].map((box) => box.dataset.model));
   const [storage, rest] = [servers.filter((row) => row.storage), servers.filter((row) => !row.storage)];
@@ -734,6 +749,7 @@ const PROBLEM_NOTES = {
   "cluster.silent": t("연결된 클러스터에서 5분 동안 소식이 없을 때"),
   "cluster.problem": t("연결된 클러스터가 장애를 전해 올 때. 전할 클러스터는 클러스터 목록에서 고릅니다."),
   "aquila.off": t("다시 켜지면 언제부터 꺼져 있었는지 알려 줍니다"),
+  "warranty.ends": t("끝나기 90일, 30일, 7일 전과 끝나는 날 아침에 한 번씩. 날짜는 '장비 보증'에 적습니다."),
   "approval.request": t("승인할 작업이 들어왔을 때"),
   "approval.decision": t("승인하거나 반려했을 때"),
   "approval.auto_submit": t("승인한 작업이 저절로 들어갔을 때"),
@@ -1395,7 +1411,7 @@ function careStates() {
 }
 
 const CARE_PAGES = {
-  checks: drawChecks, versions: drawVersions, warranty: () => fillForm(careForms.warrantyForm), links: drawLinks, alarms: drawAlarms,
+  checks: drawChecks, versions: drawVersions, warranty: () => { drawWarrantyNews(); fillForm(careForms.warrantyForm); }, links: drawLinks, alarms: drawAlarms,
   people: drawPeoplePage, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings
 };
 
@@ -1452,7 +1468,7 @@ function resetCare() {
   element("centerForm").reset();
   [alarmPeople, telegramChats] = [[], []];
   put("aliveState", "");
-  ["warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions", "clusterSentRows"].forEach((id) => { element(id).innerHTML = ""; });
+  ["warrantyNews", "warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions", "clusterSentRows"].forEach((id) => { element(id).innerHTML = ""; });
   carePage = "checks";
 }
 

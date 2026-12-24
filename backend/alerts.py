@@ -15,7 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -47,6 +47,17 @@ AWAY = 600
 # On a phone nobody reads more than this of a list.
 MOST_ON_A_PHONE = 10
 
+# A warranty is told so many days before it ends. 0 is its last day.
+WARRANTY_DAYS = (90, 30, 7, 0)
+# In the morning, when somebody is there who can ask for an offer.
+WARRANTY_HOUR = 9
+# One that ended longer ago was over before D-aquila was told about it. The list on the page shows it.
+WARRANTY_OVER = 30
+# When no mail gets out for so long, the next one tells it.
+WARRANTY_TRIES = 7 * 86400
+# So many devices stand in one mail.
+WARRANTY_ROWS = 100
+
 HOT, COOL = 85, 80
 FULL, ROOMY = 90, 88
 
@@ -64,6 +75,8 @@ PROBLEMS = {
     "cluster.silent": "다른 클러스터의 소식 끊김",
     "cluster.problem": "다른 클러스터의 장애",
     "aquila.off": "D-aquila 서버가 꺼졌다 켜짐",
+    # Nothing is broken here, so this never becomes a problem in the book. See Warranties.
+    "warranty.ends": "장비 보증이 곧 끝남",
 }
 # Something does not work right now, and somebody has to know at night as well. A disk that may fail one day can wait, see is_urgent.
 URGENT = {"node.down", "slurm.down", "storage.down", "disk.failed", "part.failed", "aquila.off", "cluster.silent"}
@@ -554,6 +567,33 @@ class Writer:
         ]
         return say(item["title"]), "\n".join(lines + ([] if short else [self.footer()]))
 
+    def warranties(self, rows: list[dict[str, Any]], today: date, short: bool = False) -> tuple[str, str]:
+        """rows: name, label, model, tag and until, the first one to end first."""
+        say = self.say
+
+        def left(until: str) -> str:
+            days = (date.fromisoformat(until) - today).days
+            return say(f"{days}일 남음" if days > 0 else f"{-days}일 지남" if days else "오늘까지")
+
+        about = left(rows[0]["until"]) if len({row["until"] for row in rows}) == 1 else say("만료 안내")
+        title = say(f"{rows[0]['label']} 외 {len(rows) - 1}대") if len(rows) > 1 else rows[0]["label"]
+        lines = [say(f"{self.place}에서 보증이 곧 끝나거나 이미 끝난 장비가 {len(rows)}대 있습니다."), ""]
+        shown = rows[:MOST_ON_A_PHONE if short else WARRANTY_ROWS]
+        for until in dict.fromkeys(row["until"] for row in shown):
+            lines.append(f"- {until} ({left(until)})")
+            for row in shown:
+                if row["until"] == until:
+                    lines.append("  " + " · ".join(filter(None, (row["label"], row["model"], row["tag"] and f"{say('서비스 태그')} {row['tag']}"))))
+            lines.append("")
+        if len(rows) > len(shown):
+            lines += [say(f"그 밖에 장비 {len(rows) - len(shown)}대가 더 있습니다."), ""]
+        if not short:
+            lines += [
+                say("연장하려면 장비를 산 곳에 서비스 태그를 알려 주고 견적을 받으세요."),
+                say("연장했으면 관리/설정의 장비 보증에 새 날짜를 적으세요. 보증이 끝나기 90일, 30일, 7일 전과 끝나는 날에 한 번씩 알려 드립니다."), self.footer(),
+            ]
+        return f"{say('장비 보증')} {about}: {title}", "\n".join(lines)
+
     def footer(self) -> str:
         return "\n" + self.say(f"{self.place}의 D-aquila가 보냈습니다. 받을 내용은 관리/설정의 장애 알림에서 바꿉니다.")
 
@@ -775,6 +815,46 @@ class Absence:
         return self.item
 
 
+class Warranties:
+    """Knows which warranties people have to hear about. It looks once a day, and a device is told once for each of WARRANTY_DAYS."""
+
+    def __init__(self, path: Path, rows: Callable[[date], list[dict[str, Any]]]) -> None:
+        self.path = path
+        self.rows = rows  # Every device with a date, the first one to end first.
+        data = _load(path)
+        self.day = str(data.get("day") or "")
+        self.devices: dict[str, dict[str, Any]] = data.get("devices") or {}
+
+    @staticmethod
+    def reached(days: int) -> int | None:
+        """The last of WARRANTY_DAYS that has come. None: it is too early, or over for too long."""
+        return min((step for step in WARRANTY_DAYS if days <= step), default=None) if days >= -WARRANTY_OVER else None
+
+    def look(self, now: float, today: date) -> None:
+        devices = {}
+        for row in self.rows(today):
+            step = self.reached(row["days"])
+            before = self.devices.get(row["name"]) or {}
+            if step is not None:
+                same = (before.get("until"), before.get("step")) == (row["until"], step)
+                about = {key: str(row.get(key) or "") for key in ("name", "label", "model", "tag", "until")}
+                about["tag"] = about["tag"] or str(row.get("serial") or "")  # What the server says of itself, when nobody typed it.
+                devices[row["name"]] = {**about, "step": step, "since": before["since"] if same else now, "told": before["told"] if same else []}
+        self.day, self.devices = str(today), devices
+        self.save()
+
+    def news(self, channel: str, now: float) -> list[dict[str, Any]]:
+        return [row for row in self.devices.values() if channel not in row["told"] and now - row["since"] < WARRANTY_TRIES]
+
+    def told(self, channel: str, rows: list[dict[str, Any]]) -> None:
+        for row in rows:
+            row["told"].append(channel)
+        self.save()
+
+    def save(self) -> None:
+        _save(self.path, {"day": self.day, "devices": self.devices})
+
+
 class Pulse:
     """Tells a service elsewhere every minute that this server is alive. The service raises the alarm when it hears nothing any more: a server that is off cannot."""
 
@@ -812,6 +892,7 @@ class Watcher:
         self.job_queue: Callable[[], list[dict[str, Any]]] | None = None
         self.job_history: Callable[[str], list[dict[str, Any]] | None] = lambda _job: None
         self.job_exit: Callable[[str], str] = lambda _job: ""
+        self.warranties: Warranties | None = None
 
     def step(self, now: float | None = None, wait: float = 20) -> None:
         now = time.time() if now is None else now
@@ -825,6 +906,7 @@ class Watcher:
         self.tell_absence(now)
         self.tell_problems(now)
         self.problems.save()
+        self.tell_warranties(now)
         self.pulse.step(str(self.settings().get("alive_url") or "").strip(), now)
         if self.jobs.items and self.job_queue:
             try:
@@ -873,6 +955,32 @@ class Watcher:
                     for item in ended:
                         item["told"].remove(channel)
         self.problems.clean(channels)
+
+    def tell_warranties(self, now: float) -> None:
+        """Nobody has to get up for this, so whoever wants only what is urgent does not hear of it."""
+        settings, writer = self.settings(), self.writer()
+        if not self.warranties or "warranty.ends" not in (settings.get("enabled_events") or []):
+            return
+        channels = [name for name in messages.channels_in_use(settings) if name not in (settings.get("urgent_only") or [])]
+        local = datetime.fromtimestamp(now, writer.zone)
+        # Nothing is ticked off while nobody can be told. Before a message that is late it looks again: somebody may have typed a new date since the morning.
+        waiting = [name for name in channels if self.retry.ready(name, now) and (self.warranties.day != str(local.date()) or self.warranties.news(name, now))]
+        if not waiting or local.hour < WARRANTY_HOUR:
+            return
+        writer.language = settings.get("language") or "ko"
+        try:
+            self.warranties.look(now, local.date())
+        except Exception as exc:  # noqa: BLE001 - The list of the servers comes from other programs. The next round tries again.
+            log.debug("Could not look at the warranties: %s", exc)
+            return
+        for channel in waiting:
+            rows = self.warranties.news(channel, now)
+            if not rows:
+                continue
+            subject, text = writer.warranties(rows, local.date(), channel in messages.MESSENGERS)
+            payload = [{**{key: row[key] for key in ("name", "label", "model", "tag", "until")}, "days": (date.fromisoformat(row["until"]) - local.date()).days} for row in rows]
+            if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.warranty", {"warranties": payload})):
+                self.warranties.told(channel, rows)
 
     def _send(self, name: str, now: float, action: Callable[[], None]) -> bool:
         try:
