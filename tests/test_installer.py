@@ -62,9 +62,10 @@ class Parts(unittest.TestCase):
 
 
 class Installer(Parts):
-    def prometheus(self, **situation) -> tuple[str, str, str]:
-        lines = self.run_part('detect_prometheus; tell_notes; echo "$BUNDLED_PROMETHEUS $PROMETHEUS_URL $(prometheus_port)"', **situation).splitlines()
-        return tuple(lines[-1].split())
+    def prometheus(self, first: str = "", **situation) -> tuple[str, str, str]:
+        """What is decided: (start the bundled one, address, port). OWN is what Docker knows about a Prometheus of an earlier installation."""
+        commands = f'docker() {{ [ -n "${{OWN:-}}" ] && echo "$OWN"; }}; sleep() {{ :; }}; {first} detect_prometheus; tell_notes; echo "$BUNDLED_PROMETHEUS $PROMETHEUS_URL $(prometheus_port)"'
+        return tuple(self.run_part(commands, **situation).splitlines()[-1].split())
 
     def test_a_running_prometheus_is_used(self):
         self.assertEqual(self.prometheus(answers={"localhost:9090": PROMETHEUS}, ports=(9090,)), ("false", "http://localhost:9090", "9090"))
@@ -83,6 +84,16 @@ class Installer(Parts):
             answers={"localhost:9090": COCKPIT, "localhost:9091": PROMETHEUS}, ports=(9090, 9091), D_AQUILA_PROMETHEUS_URL="http://localhost:9091"
         )
         self.assertEqual(found, ("false", "http://localhost:9091", "9091"))
+
+    def test_an_update_right_after_a_restart_keeps_the_port(self):
+        """The bundled one has its port already, but does not answer yet. It is no other program, and no other one takes its place."""
+        own = {"D_AQUILA_PROMETHEUS_URL": "http://localhost:9091", "D_AQUILA_BUNDLED_PROMETHEUS": "true", "OWN": "true --web.listen-address=127.0.0.1:9091"}
+        for others in ({}, {"localhost:9090": COCKPIT}, {"localhost:9090": PROMETHEUS}):
+            self.assertEqual(self.prometheus(answers=others, ports=(9090, 9091), **own), ("true", "http://localhost:9091", "9091"))
+        soon = f"sleep() {{ curl() {{ echo '{PROMETHEUS}'; }}; }}; MODE=monitor; COLLECT=true;"
+        self.assertEqual(self.prometheus(soon, ports=(9090, 9091), **own), ("true", "http://localhost:9091", "9091"))
+        stopped = {**own, "OWN": own["OWN"].replace("true", "false")}
+        self.assertEqual(self.prometheus(ports=(9090, 9091), **stopped), ("true", "http://localhost:9092", "9092"))  # Then the port belongs to somebody else.
 
     def test_an_own_port_can_be_chosen(self):
         self.assertEqual(self.prometheus(D_AQUILA_PROMETHEUS_URL="http://localhost:19090/"), ("true", "http://localhost:19090", "19090"))
@@ -439,7 +450,7 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
         self.assertNotIn("complete", said)
 
     def test_a_missing_prometheus_is_told_and_not_replaced(self):
-        said = self.run_part('MODE=monitor COLLECT=false; detect_prometheus; tell_notes; echo "$BUNDLED_PROMETHEUS $PROMETHEUS_URL"')
+        said = self.run_part('docker() { return 1; }; MODE=monitor COLLECT=false; detect_prometheus; tell_notes; echo "$BUNDLED_PROMETHEUS $PROMETHEUS_URL"')
         self.assertEqual(said.splitlines()[-1], "false http://localhost:9090")
         self.assertIn("sudo D_AQUILA_COLLECT=true bash scripts/install.sh", said)
 

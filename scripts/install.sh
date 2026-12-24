@@ -549,7 +549,17 @@ port_in_use() {
 }
 
 find_prometheus() {
-  local url
+  local url try end=$((SECONDS + 60))
+  if own_prometheus; then
+    # After a restart of the server it needs a while until it answers. That is no reason to go to another one.
+    for try in $(seq 30); do
+      is_prometheus "$PROMETHEUS_URL" && return 0
+      [ "$try" != 1 ] || log "The bundled Prometheus does not answer yet. Waiting up to a minute."
+      [ "$SECONDS" -lt "$end" ] || break
+      sleep 2
+    done
+    return 1
+  fi
   for url in "$PROMETHEUS_URL" "http://localhost:9090" "http://127.0.0.1:9090"; do
     if is_prometheus "$url"; then
       PROMETHEUS_URL="$url"
@@ -603,7 +613,7 @@ detect_prometheus() {
   fi
 
   port="$(prometheus_port)"
-  if port_in_use "$port"; then
+  if port_in_use "$port" && ! own_prometheus; then
     taken="$port"
     for port in 9091 9092 9093 9094 9095 9096 9097 9098 9099; do
       port_in_use "$port" || break
