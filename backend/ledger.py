@@ -473,7 +473,7 @@ class Ledger:
         elif state == "empty" and before not in {"", "empty"}:
             what = "taken-out"
         if what:
-            db.execute("INSERT INTO disks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (now, box["id"], box.get("name") or box["id"], bay["slot"], what, str(bay.get("model") or model), serial or was, was if what == "replaced" else "", str(bay.get("why") or "")[:200]))
+            db.execute("INSERT INTO disks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (now, box["id"], box.get("name") or box["id"], bay.get("called") or bay["slot"], what, str(bay.get("model") or model), serial or was, was if what == "replaced" else "", str(bay.get("why") or "")[:200]))
         if old != (serial or was, state, str(bay.get("model") or model)):
             # An empty bay keeps the number of its last disk, so that the next one is seen as a new one.
             db.execute("INSERT OR REPLACE INTO bays VALUES (?, ?, ?, ?, ?)", (box["id"], bay["slot"], serial or was, state, str(bay.get("model") or model)))

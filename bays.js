@@ -33,7 +33,8 @@ function bayPlaces(shape, count) {
   return places.slice(0, count);
 }
 
-const bayName = (bay) => t`슬롯 ${bay.slot}`;
+// Some disks hang straight on the mainboard. Then nobody knows their bays, and "called" is what they are found by.
+const bayName = (bay) => (bay.called ? t`디스크 ${bay.called}` : t`슬롯 ${bay.slot}`);
 const bayState = (bay) => (BAY_STATES[bay.state] ? bay.state : "unknown");
 
 // What the label of a disk calls 16 TB has 16 000 000 000 000 bytes.
@@ -96,7 +97,7 @@ function layBays(host, { shape, slots }, form) {
     const button = make("button", "bay");
     button.type = "button";
     ["left", "top", "width", "height"].forEach((side, part) => { button.style[side] = `${(place[part] * 100).toFixed(3)}%`; });
-    button.append(make("span", "", slots[index].slot));
+    button.append(make("span", "", slots[index].called ? "" : slots[index].slot));
     return button;
   });
   const [, , wide, tall] = places[0] || [0, 0, 1, 1];
@@ -108,7 +109,8 @@ function layBays(host, { shape, slots }, form) {
   field.append(...buttons);
   front.append(field);
   host.replaceChildren(front, key);
-  if (!shape.sure || !shapeFits(shape, slots.length)) host.append(make("p", "bay-note", t("번호의 위치는 추정입니다. 디스크를 빼기 전에 장비에 적힌 번호나 일련번호를 확인하세요.")));
+  if (slots.some(({ called }) => called)) host.append(make("p", "bay-note", t("이 디스크들이 어느 자리에 꽂혀 있는지는 알 수 없습니다. 빼기 전에 디스크에 적힌 일련번호를 확인하세요.")));
+  else if (!shape.sure || !shapeFits(shape, slots.length)) host.append(make("p", "bay-note", t("번호의 위치는 추정입니다. 디스크를 빼기 전에 장비에 적힌 번호나 일련번호를 확인하세요.")));
   host.bays = { form, field, places, buttons, key };
   Charts.hideTip();
   bindBays(host.bays);

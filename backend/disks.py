@@ -22,6 +22,7 @@ import base64
 import contextlib
 import hashlib
 import http.client
+import itertools
 import json
 import logging
 import math
@@ -34,7 +35,7 @@ import time
 import traceback
 import zlib
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, tzinfo
 from typing import Any, NamedTuple
@@ -215,8 +216,22 @@ def make_bay(slot: int, state: str, why: str = "", **more: Any) -> Bay:
     return {"slot": slot, "state": state, "size": None, "model": "", "serial": "", "heat": None, "why": why, "percent": None, "device": "", "group": "", **more}
 
 
-def make_box(key: str, source: str, looked: float, bays: list[Bay], shape: dict[str, Any], *, vendor: str, model: str, name: str = "", host: str = "", inside: bool = False) -> Box:
-    return {"id": key, "host": host, "inside": inside, "name": name, "vendor": vendor, "model": model, **shape, "slots": bays, "source": source, "looked": looked}
+def make_box(
+    key: str, source: str, looked: float, bays: list[Bay], shape: dict[str, Any],
+    *, vendor: str, model: str, name: str = "", host: str = "", inside: bool = False, gaps: str = "unknown", small: bool | None = None,
+) -> Box:
+    """What begins with "_" is only for together(), which takes it away in the end, from the bays as well.
+
+    "gaps" is what a bay counts as that the source does not mention: "empty" where it lists every disk, else "unknown". "" says that somebody
+    made up the numbers, so there is nothing between them. "small" is for shape_of(), when a disk that vanished comes back into the picture.
+    """
+    about = {"id": key, "host": host, "inside": inside, "name": name, "vendor": vendor, "model": model, **shape}
+    return {**about, "slots": bays, "source": source, "looked": looked, "_gaps": gaps, "_small": small}
+
+
+def name_of(bay: Bay) -> str:
+    """How people find a disk: by the number of its bay, or by its own name when that number was only made up."""
+    return bay.get("called") or f"{bay['slot']}"
 
 
 def has_disk(bay: Bay) -> bool:
@@ -227,14 +242,24 @@ NOT_LISTED, NO_NEWS, SERVER_OFF = "not listed", "no news", "the server is off"
 GONE, TAKEN_OUT = "gone since", "taken out"  # A server says so too when a disk is not there any more.
 
 
+def gap(slot: int, otherwise: str) -> Bay:
+    return make_bay(slot, otherwise, NOT_LISTED if otherwise == "unknown" else "")
+
+
 def all_bays(bays: Iterable[Bay], count: int, first: int, otherwise: str) -> list[Bay]:
-    """Every bay of a box, in the order of the numbers. The ones that the source left out get the state that is passed."""
+    """Every bay of a box. The page draws them by their place in this list, so no number is left out. What the source does not mention gets the state that is passed."""
     there = {bay["slot"]: bay for bay in bays}
-    slot = first
-    while len(there) < min(count, MOST_BAYS):
-        there.setdefault(slot, make_bay(slot, otherwise, NOT_LISTED if otherwise == "unknown" else ""))
-        slot += 1
-    return [there[slot] for slot in sorted(there)]
+    last = max([first + min(count, MOST_BAYS) - 1, *there])
+    return [there.get(slot) or gap(slot, otherwise) for slot in range(min([first, *there]), last + 1)]
+
+
+def first_bay(there: Collection[int], count: int, usual: int) -> int:
+    """The number of the first bay. Most boxes begin with 0 or 1, but some go on where another one ends: 8 to 15, or 25 to 48."""
+    if not there or not count:
+        return usual
+    low, high = min(there), max(there)
+    start = high - (high - usual) % count
+    return start if start <= low else low if high - low < count else usual
 
 
 def is_gap(bay: Bay) -> bool:
@@ -242,18 +267,24 @@ def is_gap(bay: Bay) -> bool:
     return bay["state"] == "empty" or bay["why"] == NOT_LISTED
 
 
+def unknown_now(bay: Bay, why: str) -> Bay:
+    """A disk of which nobody knows how it is now. Which one it is stays readable, and "_before" keeps what was wrong with it: nobody has said that it is well again."""
+    trouble = (bay["why"] or bay["state"]) if bay["state"] in {"failed", "warn", "rebuild"} else ""
+    return {**bay, "state": "unknown", "why": why, "heat": None, "percent": None, "_before": bay.get("_before", trouble)}
+
+
 def quiet(box: Box, why: str) -> Box:
-    """A box of which nobody knows how it is now. Which disks are in it stays readable."""
-    return {**box, "slots": [{**bay, "state": "unknown", "why": why, "heat": None, "percent": None} for bay in box["slots"]]}
-
-
-def is_there(bay: Bay) -> bool:
-    """Whether somebody sees this disk now, and does not only remember it."""
-    return bay["state"] not in {"empty", "unknown"} and not bay["why"].startswith((GONE, TAKEN_OUT))
+    return {**box, "slots": [unknown_now(bay, why) for bay in box["slots"]]}
 
 
 def is_quiet(bay: Bay) -> bool:
-    return bay["state"] == "unknown" and bay["why"].startswith((NO_NEWS, SERVER_OFF))
+    """Whether nobody says anything about this bay now. "_seen" is true when somebody else sees the disk, and only how it is remains open."""
+    return bay["state"] == "unknown" and bay["why"].startswith((NO_NEWS, SERVER_OFF)) and not bay.get("_seen")
+
+
+def is_there(bay: Bay) -> bool:
+    """Whether somebody sees this disk now, and does not only remember it. How it is does not matter here."""
+    return has_disk(bay) and not is_quiet(bay) and not bay["why"].startswith((GONE, TAKEN_OUT, NOT_LISTED))
 
 
 def outdated(box: Box, now: float, zone: tzinfo | None) -> Box:
@@ -261,7 +292,7 @@ def outdated(box: Box, now: float, zone: tzinfo | None) -> Box:
     return quiet(box, f"{NO_NEWS} since {clock(looked, zone, day=now - looked >= DAY)}" if looked else NO_NEWS)
 
 
-NO_SERIAL = re.compile(r"0*|X{3,}|N/?A|NONE|NULL|UNKNOWN|NOT (AVAILABLE|SPECIFIED)|REDACTED")
+NO_SERIAL = re.compile(r"0*|X{3,}|[-.?*]+|N/?A|NONE|NULL|UNKNOWN|UNSPECIFIED|NOT[ _]?(AVAILABLE|SPECIFIED|PRESENT|APPLICABLE)|REDACTED|DEFAULT STRING|TO BE FILLED BY O\.?E\.?M\.?")
 
 
 def serial_of(bay: Mapping[str, Any]) -> str:
@@ -329,19 +360,18 @@ def of_servers(series: Iterable[Mapping[str, Any]], now: float, zone: tzinfo | N
         labels, there = about.get(box, {}), bays.get(box, {})
         for slot, bay in there.items():
             bay["heat"], bay["percent"] = values.get(("d_aquila_disk_celsius", box, slot)), values.get(("d_aquila_disk_rebuilt_percent", box, slot))
-        vendor, model = words(labels.get("vendor")), words(labels.get("model"))
+        vendor, model, count = words(labels.get("vendor")), words(labels.get("model")), whole(labels.get("bays")) or 0
         inside = labels.get("inside") == "1" if labels else name == "inside"
-        # A RAID controller lists only disks. Then a gap is an empty bay as well.
-        otherwise = "empty" if labels.get("whole") == "1" or name.startswith("raid") else "unknown"
-        count = max(whole(labels.get("bays")) or 0, len(there))
+        # A RAID controller lists only disks. Then a gap is an empty bay as well. The numbers of the disks without any enclosure are made up.
+        gaps = "" if name == "inside" else "empty" if labels.get("whole") == "1" or name.startswith("raid") else "unknown"
         # Only the numbers themselves tell whether the first bay is 0 or 1. HPE begins with 1.
-        first = 0 if 0 in there or (max(there, default=0) < count and not plain(vendor).startswith("hp")) else 1
-        slots = all_bays(there.values(), count, first, otherwise)
+        usual = 0 if 0 in there or (max(there, default=0) < max(count, len(there)) and not plain(vendor).startswith("hp")) else 1
+        slots = all_bays(there.values(), count, first_bay(there, count, usual), gaps) if gaps else [there[slot] for slot in sorted(there)]
         if not slots:
             continue
         # Every server that sees a shelf reads the same number from it. The front of a server often has one that its twin has as well.
         key = name.lower() if WORLD_WIDE.fullmatch(name.lower()) and not inside else f"{server}/{name}"
-        one = make_box(key, "server", read.get(server, 0.0), slots, shape_of(vendor, model, len(slots)), vendor=vendor, model=model, host=server, inside=inside)
+        one = make_box(key, "server", read.get(server, 0.0), slots, shape_of(vendor, model, len(slots)), vendor=vendor, model=model, host=server, inside=inside, gaps=gaps)
         found.append(one if now - one["looked"] <= NEWS_FOR else outdated(one, now, zone))
     return found
 
@@ -355,8 +385,24 @@ class Refused(Exception):
     """The account is not the right one."""
 
 
+class NotAllowed(Refused):
+    """The account is the right one, but it may not see this."""
+
+
 class Without(Exception):
     """Somebody answers, but he knows nothing of disks."""
+
+
+class TooLong(TimeoutError):
+    """The time of one look is over. That says nothing against the question that comes next."""
+
+
+class Busy(OSError):
+    """Somebody answers, but he has no time for this question right now."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
 
 
 def basic(board: power.Board) -> str:
@@ -371,7 +417,7 @@ class Known:
         self.state = ""
         self.due = -math.inf
         self.answer: tuple[float, list[Box]] | None = None  # When it was asked, and what it said. Only the last complete answer.
-        self.notes: dict[str, Any] = {}  # Its key, and how it wants to be asked.
+        self.notes: dict[str, Any] = {}  # Its key, how it wants to be asked, and what it said about every single drive.
         self.slow: dict[str, tuple[float, Any]] = {}  # What hardly ever changes, and when it was asked.
         self.strange = ""  # What the log knows already.
 
@@ -388,7 +434,7 @@ class Talk:
 
     def say(self, path: str, headers: dict[str, str], *body: str | None) -> tuple[int, Mapping[str, str], str]:
         if time.monotonic() > self.until:
-            raise TimeoutError("this takes too long")
+            raise TooLong("this takes too long")
         return self.ask(self.place + path, headers, *body)
 
 
@@ -461,22 +507,23 @@ class Sources:
                 known.state, known.due = "refused", opens
                 return
             known.notes["token"], known.notes["session"] = self.turns.key(known.board)
-            self._look_now(known)
+            wrong = self._look_now(known)
             self.turns.keep(known.board, (known.notes.get("token", ""), known.notes.get("session", "")))
-            if known.state == "refused" and not known.notes.get("let in"):
+            if wrong:
                 self.turns.shut(known.board, known.due)
 
-    def _look_now(self, known: Known) -> None:
-        began, strange = time.monotonic(), ""
+    def _look_now(self, known: Known) -> bool:
+        """Whether the account is wrong. Then nobody else has to try it."""
+        began, strange, slow, wrong = time.monotonic(), "", False, False
         try:
             known.answer = began, self._read(known, began + self.LONGEST)
             state = "ok"
-        except Refused:
-            state = "refused"
+        except Refused as exc:
+            state, wrong = "refused", not isinstance(exc, NotAllowed)
         except Without:
-            state = "silent" if known.answer else "without"  # One that knew it before is only starting anew.
-        except OSError:
-            state = "silent"
+            state = "silent" if known.answer and known.answer[1] else "without"  # One that knew some before is only starting anew.
+        except OSError as exc:
+            state, slow = "silent", isinstance(exc, TooLong)
         except Exception as exc:  # noqa: BLE001 - one strange answer must not stop the others. The text of the exception may hold a secret, so it is not told.
             own = {__file__, getattr(sys.modules.get(type(self).__module__), "__file__", __file__)}
             place = next((f"line {frame.lineno} of {os.path.basename(frame.filename)}" for frame in reversed(traceback.extract_tb(exc.__traceback__)) if frame.filename in own), "?")
@@ -485,16 +532,13 @@ class Sources:
         if strange and strange != known.strange:
             log.error("Could not understand what %s says about its %s (%s)", known.board.server, self.ABOUT, strange)
         known.strange = strange
-        if state != "ok":
-            self._start_over(known)
-        known.state = state
+        if state != "ok" and not slow:
+            known.slow = {name: (-math.inf, *rest) for name, (_, *rest) in known.slow.items()}  # Somebody may have changed something, so all of it is asked anew.
+        known.state, now = state, time.monotonic()
         # Whoever calls every minute is not exact to the second. After a wrong password every second counts: many lock an account after a few of them.
-        known.due = began + self.PAUSES[state] - 0.5 if state in {"ok", "silent"} else time.monotonic() + self.PAUSES[state]
-
-    @staticmethod
-    def _start_over(known: Known) -> None:
-        """Whoever was away may be another one now."""
-        known.slow.clear()
+        # One that needed long for its answers gets a rest that is as long.
+        known.due = max(began + self.PAUSES[state] - 0.5, 2 * now - began) if state in {"ok", "silent"} else now + self.PAUSES[state]
+        return wrong
 
     def look(self, boards: Iterable[power.Board]) -> None:
         """Ask all that are due. This is called again and again; how often somebody is really asked depends on what he said last."""
@@ -683,7 +727,7 @@ def boxes_of_an_array(name: str, system: dict[str, Any], enclosures: list[dict[s
             continue
         vendor, model = maker(about.get("vendor") or system.get("vendor-name")), (product if main else "") or words(about.get("model"))
         title = name if main else words(about.get("name")) or f"{name} enclosure {enclosure}"
-        found.append(make_box(f"{name}/{enclosure}", "array", looked, slots, shape_of_an_enclosure(vendor, model, about, len(slots)), vendor=vendor, model=model, name=title))
+        found.append(make_box(f"{name}/{enclosure}", "array", looked, slots, shape_of_an_enclosure(vendor, model, about, len(slots)), vendor=vendor, model=model, name=title, gaps="empty"))
     return found
 
 
@@ -714,11 +758,11 @@ class Arrays(Sources):
             raise OSError("no enclosure")  # It is only starting. Every array has one.
         talk.signed_in = True  # The key is good, so from here on a "no" is about the question.
         places = self._maybe(talk, known, PLACES)  # Without it, a bay with no disk in the other list is an empty one.
-        if "system" not in known.slow:
-            system = self._maybe(talk, known, SYSTEM)
-            if system:
-                known.slow["system"] = time.monotonic(), system[0]
-        return boxes_of_an_array(known.board.server, known.slow.get("system", (0, {}))[1], enclosures, places, drives, looked)
+        when, system = known.slow.get("system", (-math.inf, {}))
+        if time.monotonic() - when > DAY and (answer := self._maybe(talk, known, SYSTEM)):
+            system = answer[0]
+            known.slow["system"] = time.monotonic(), system
+        return boxes_of_an_array(known.board.server, system, enclosures, places, drives, looked)
 
     def _maybe(self, talk: Talk, known: Known, path: str) -> list[dict[str, Any]]:
         """What an older array may not know, or not tell this account."""
@@ -782,16 +826,21 @@ STATE = {
     "enabled": "", "standbyoffline": "", "updating": "", "starting": "", "intest": "", "absent": "empty", "standbyspare": "spare",
     "disabled": "warn", "unavailableoffline": "warn", "degraded": "warn",
 }
+# What a RAID controller calls its disks, at Dell and at Lenovo.
 RAID = {
-    "online": "ok", "nonraid": "ok", "ready": "ok", "failed": "failed", "missing": "failed", "unconfiguredbad": "failed", "rebuilding": "rebuild",
-    "offline": "warn", "blocked": "warn", "degraded": "warn", "foreign": "warn",
+    "online": "ok", "nonraid": "ok", "jbod": "ok", "ready": "ok", "readytoconfigure": "ok", "available": "ok", "normal": "ok", "unconfigured": "ok", "unconfiguredgood": "ok", "ugood": "ok",
+    "spare": "spare", "hotspare": "spare", "globalhotspare": "spare", "dedicatedhotspare": "spare", "rebuild": "rebuild", "rebuilding": "rebuild", "copyback": "rebuild", "replacing": "rebuild",
+    "failed": "failed", "missing": "failed", "removed": "failed", "bad": "failed", "unconfiguredbad": "failed", "unconfiguredbadforeign": "failed",
+    "offline": "warn", "blocked": "warn", "degraded": "warn", "foreign": "warn", "unconfiguredgoodforeign": "warn", "predictivefailure": "warn", "predictedfailure": "warn",
 }
-# These only add something to the ones above. "InAFailedArray" is about the other disks of its group.
-LIGHT = {"ok": "ok", "fail": "failed", "rebuild": "rebuild", "predictivefailureanalysis": "warn", "hotspare": "spare"}
+# "InAFailedArray" is about the other disks of its group.
+LIGHT = {"ok": "ok", "fail": "failed", "rebuild": "rebuild", "predictivefailureanalysis": "warn", "hotspare": "spare", "inacriticalarray": "", "inafailedarray": ""}
 HPE_REASON = {
     "failed": "failed", "unrecoverable": "failed", "communicationfailure": "failed", "failedduetopredictivespareactivation": "failed", "rebuilding": "rebuild",
-    "predictivefail": "warn", "notsupported": "warn", "sizenotvalid": "warn", "nonauthenticdrive": "warn", "carriercommunicationfailure": "warn", "erasefailed": "warn",
+    "predictivefail": "warn", "notsupported": "warn", "sizenotvalid": "warn", "nonauthenticdrive": "warn", "carriercommunicationfailure": "warn", "erasefailed": "warn", "eraseaborted": "warn",
+    "zoned": "", "eraseinprogress": "", "queuedforerase": "", "erasecompleted": "", "transientdatadrive": "",
 }
+SILENT = {"", "unknown", "none", "na", "notapplicable"}  # With these a maker says that he has nothing to say.
 FILLING = re.compile(r"rebuild|copy ?back|replace", re.I)
 OFF = {"Off", "PoweringOff", "PoweringOn"}
 
@@ -800,7 +849,12 @@ DELL_PLACE = re.compile(r"Disk\.(?:Bay\.(\d+)|Direct\.(\d+)-\d+):(.+)")
 # "SATA Drive Box 3 Bay 4", "Slot=0:Port=1I:Box=1:Bay=4" and "1I:1:4". A port with an E leads out of the server.
 HPE_PLACE = re.compile(r"(?:port\W*(\w+)\W+)?box\W*(\d+)\W+bay\W*(\d+)|^(\d+[IE]):(\d+):(\d+)$", re.I)
 HPE_CAGE = re.compile(r"(\d+[IE]):(\d+)", re.I)
-NUMBERED = re.compile(r"(?:bay|slot|disk|drive|nvme)[ ._:#=-]*(?:\d+:)*(\d+)", re.I)
+# "Slot=7:Bay=1" is the first disk on the card in slot 7, so the bay counts before everything else.
+NUMBERED = re.compile(r"^(?:.*bay|.*?(?:slot|disk|drive|nvme))[ ._:#=-]*(?:\d+:)*(\d+)", re.I)
+# A Supermicro names the enclosure only in the address of the drive: /redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.1/Drives/Disk.Bay.5
+OWN_CHASSIS = re.compile(r"/Chassis/([^/]+)/Drives/")
+# At Dell, Lenovo and Supermicro the name of a drive tells its bay, so nobody else ever gets it. Others only count their drives, and may count them anew when one is gone.
+OWN_BAY = re.compile(r"Disk\.(Bay\.|Direct\.)?\d")
 # Some makers sell the right to ask. That is no wrong password.
 LICENSE = re.compile(r"licen[cs]e", re.I)
 
@@ -819,6 +873,13 @@ def only_link(value: dict[str, Any]) -> bool:
     return len(value) == 1 and bool(link(value))
 
 
+def describes(drive: dict[str, Any]) -> bool:
+    """Whether an answer says anything about a disk. Some come with a good status and hold only an excuse, or no more than a name."""
+    status = part(drive, "Status")
+    says = status.get("Health"), status.get("State"), drive.get("SerialNumber"), drive.get("Model"), drive.get("CapacityBytes"), drive.get("CapacityMiB")
+    return any(plain(value) not in {"", "0"} for value in says)
+
+
 LISTS = ("Members", "Drives")
 MOST_PAGES = 50  # No list is longer, except one of a BMC that went astray.
 
@@ -832,32 +893,52 @@ def meaning(table: dict[str, str], word: Any, what: str) -> tuple[str, str]:
     return (table.get(plain(word), "unknown") if plain(word) else ""), f"{what} {words(word)}"
 
 
+def spoken(word: Any) -> Any:
+    return None if plain(word) in SILENT else word
+
+
+def hpe_reasons(drive: dict[str, Any]) -> list[tuple[str, str]]:
+    """["PredictiveFail"] -> [("warn", "predictive fail")]"""
+    said = drive.get("DiskDriveStatusReasons")
+    reasons = filter(spoken, said if isinstance(said, list) else [])
+    return [(HPE_REASON.get(plain(reason), "unknown"), re.sub(r"(?<=[a-z])(?=[A-Z])", " ", words(reason)).lower()) for reason in reasons]
+
+
 def state_in_a_bmc(drive: dict[str, Any]) -> tuple[str, str, float | None]:
     """How a disk is, why, and how far it is filled. Every maker has words of his own, and the worst of them counts."""
-    dell, hpe, reasons = part(drive, "Oem", "Dell"), part(drive, "Oem", "Hpe"), drive.get("DiskDriveStatusReasons")
-    physical, lenovo, light = part(dell, "DellPhysicalDisk"), part(drive, "Oem", "Lenovo").get("DriveStatus"), drive.get("StatusIndicator")
-    status = part(hpe, "DriveStatus") or part(drive, "Status")
-    raid = next((said for said in (physical.get("RaidStatus"), dell.get("RaidStatus"), part(dell, "DellPCIeSSD").get("RaidStatus")) if plain(said) not in {"", "unknown"}), None)
+    dell, hpe, overall = part(drive, "Oem", "Dell"), part(drive, "Oem", "Hpe"), part(drive, "Status")
+    physical, own = part(dell, "DellPhysicalDisk"), part(hpe, "DriveStatus")
+    hot = plain(part(hpe, "TemperatureStatus").get("Health")) in {"warning", "critical"}
+    raid = next(filter(None, map(spoken, (physical.get("RaidStatus"), dell.get("RaidStatus"), part(dell, "DellPCIeSSD").get("RaidStatus")))), None)
     jobs = [(physical.get("OperationName"), physical.get("OperationPercentCompletePercent")), *((job.get("OperationName"), job.get("PercentageComplete")) for job in rows(drive.get("Operations")))]
     filled = [number(percent) for name, percent in jobs if FILLING.search(words(name))]
     spare = plain(drive.get("HotspareType")) in {"global", "dedicated", "chassis"} or plain(drive.get("DiskDriveUse")) == "spare"
     found = [
-        meaning(HEALTH, status.get("Health"), "health"),
-        meaning(STATE, status.get("State"), "state"),
+        # At HPE there is one health for the disk alone and one for everything about it. The latter is bad as well when the disk is only hot.
+        meaning(HEALTH, None if hot and own.get("Health") else overall.get("Health"), "health"),
+        meaning(HEALTH, own.get("Health"), "health"),
+        meaning(STATE, overall.get("State"), "state"),
+        meaning(STATE, own.get("State"), "state"),
         meaning(RAID, raid, "RAID status"),
-        (RAID.get(plain(lenovo), ""), f"status {words(lenovo)}"),
-        (LIGHT.get(plain(light), ""), f"light {words(light)}"),
-        *((HPE_REASON.get(plain(reason), ""), re.sub(r"(?<=[a-z])(?=[A-Z])", " ", words(reason)).lower()) for reason in (reasons if isinstance(reasons, list) else [])),
+        meaning(RAID, spoken(part(drive, "Oem", "Lenovo").get("DriveStatus")), "status"),
+        meaning(LIGHT, spoken(drive.get("StatusIndicator")), "light"),
+        *hpe_reasons(drive),
         ("warn" if drive.get("FailurePredicted") is True or "present" in plain(physical.get("PredictiveFailureState")) else "", "predicted failure"),
+        ("warn" if hot else "", "too hot"),
+        ("warn" if plain(hpe.get("FaultLED")) in {"lit", "blinking"} else "", "fault light"),
         ("rebuild" if filled else "", ""),
         ("spare" if spare else "", ""),
     ]
     said = {state for state, _ in found}
+    # A disk that the controller misses is "Absent" too, but its bay is no empty one.
+    if "empty" in said and not ("failed" in said and (words(drive.get("SerialNumber")) or words(drive.get("Model")))):
+        return "empty", "", None
     # A word that nobody knows is not outdone by an "OK" beside it.
-    state = next((state for state in ("empty", "failed", "rebuild", "warn", "unknown", "spare", "ok") if state in said), "unknown")
-    if state in {"empty", "spare", "ok"}:
-        return state, "", None
-    why = [reason for one, reason in found if one in ({"unknown"} if state == "unknown" else {"failed", "warn"})]
+    state = next((state for state in ("failed", "rebuild", "warn", "unknown", "spare", "ok") if state in said), "unknown")
+    if state in {"spare", "ok"}:
+        # HPE reads the health of some disks only once. What it says then may be months old.
+        return ("unknown", "its health is only read when the server starts", None) if plain(hpe.get("HealthUpdated")) == "boot" else (state, "", None)
+    why = [reason for one, reason in found if one in ({"unknown"} if state == "unknown" else {"failed", "warn", "empty"})]
     if state != "unknown":
         why.append(words(physical.get("ErrorDescription")))
     percent = next((percent for percent in filled if percent is not None), None) if state == "rebuild" else None
@@ -865,13 +946,21 @@ def state_in_a_bmc(drive: dict[str, Any]) -> tuple[str, str, float | None]:
 
 
 def dell_cage(name: str) -> str:
-    """Several controllers can share the bays of one server, so there the enclosure counts without its controller."""
+    """Several controllers can share the bays of one Dell, so there the enclosure counts without its controller."""
     return re.sub(r"^(Enclosure\.Internal\.[\d-]+):.*", r"\1", name)
 
 
 def hpe_cage(port: str, box: str, controller: str) -> tuple[str, bool]:
     """A cage in the server, or a shelf outside. The first bays of a cage often hang on one port and the rest on another."""
     return (f"{controller}:{port}:{box}", False) if port.endswith("E") else (f"box {box}", True)
+
+
+def other_cage(drive: dict[str, Any], controller: str) -> str:
+    """The enclosure at all other makers. A Lenovo names one and the same chassis for every drive, also for the M.2 ones that begin with bay 0 as well, so the controller belongs to it."""
+    own = OWN_CHASSIS.search(link(drive))
+    chassis = unquote(own[1]) if own else last(link(part(drive, "Links", "Chassis")))
+    names_it = controller and re.match(rf"{re.escape(controller)}(\W|$)", chassis)  # HA-RAID.0.StorageEnclosure.1
+    return chassis if names_it or not chassis else f"{chassis} {controller}".strip()
 
 
 def place_of(drive: dict[str, Any], controller: str) -> tuple[str, bool, int | None]:
@@ -887,7 +976,7 @@ def place_of(drive: dict[str, Any], controller: str) -> tuple[str, bool, int | N
         cage, inside = hpe_cage((boxed[1] or boxed[4] or "").upper(), boxed[2] or boxed[5], controller)
         numbers.append(boxed[3] or boxed[6])
     else:
-        cage, inside = last(link(part(drive, "Links", "Chassis"))), True
+        cage, inside = other_cage(drive, controller), True
         numbers += [found[1] for found in map(NUMBERED.search, labels) if found]
     return cage, inside, next((slot for slot in map(bay_number, numbers) if slot is not None), None)
 
@@ -895,10 +984,11 @@ def place_of(drive: dict[str, Any], controller: str) -> tuple[str, bool, int | N
 class Disk(NamedTuple):
     """A disk that a BMC lists, and where it sits."""
 
-    cage: str  # The enclosure in the words of the BMC. "" when it only says that the disk is in the server.
+    cage: str  # The enclosure in the words of the BMC. "" when it does not say in which one the disk is.
     inside: bool
-    slot: int | None
+    slot: int | None  # None when nobody can say which bay it is.
     controller: str
+    called: str  # The name that the BMC has for it.
     chassis: str  # Where the BMC tells more about the enclosure.
     small: bool | None  # A 2.5 inch disk, if somebody says so.
     bay: Bay
@@ -906,7 +996,7 @@ class Disk(NamedTuple):
 
 def disk_of(drive: dict[str, Any], controller: str) -> Disk:
     cage, inside, slot = place_of(drive, controller)
-    state, why, percent = ("unknown", drive["unreadable"], None) if "unreadable" in drive else state_in_a_bmc(drive)
+    state, why, percent = state_in_a_bmc(drive)
     bay = make_bay(slot or 0, state, why)
     if state != "empty":
         volume = last(link(next(iter(rows(part(drive, "Links").get("Volumes"))), {}))).partition(":")[0]
@@ -916,33 +1006,103 @@ def disk_of(drive: dict[str, Any], controller: str) -> Disk:
             percent=percent, group=f"volume {volume}" if volume.isdigit() else volume,
         )
     form = words(part(drive, "Oem", "Dell", "DellPhysicalDisk").get("DriveFormFactor")) or words(drive.get("FormFactor"))
-    return Disk(cage, inside, slot, controller, link(part(drive, "Links", "Chassis")), bool(re.search(r"2[._]5|edsff", form, re.I)) if form else None, bay)
+    small = bool(re.search(r"2[._]5|edsff", form, re.I)) if form else None
+    return Disk(cage, inside, slot, controller, words(drive.get("Id")) or words(drive.get("Name")), link(part(drive, "Links", "Chassis")), small, bay)
 
 
-def in_cages(disks: Iterable[Disk]) -> dict[tuple[str, bool], list[Disk]]:
-    """The disks by enclosure, one for every bay. A disk may be listed twice, and two disks may claim the same bay."""
-    cages: dict[tuple[str, bool], dict[int, Disk]] = {}
-    seen: dict[str, tuple[dict[int, Disk], int]] = {}
-    for disk in sorted(disks, key=lambda disk: disk.bay["state"] == "empty"):
-        if disk.bay["state"] == "empty":
-            cages.setdefault((disk.cage, disk.inside), {}).setdefault(disk.slot, disk)  # Another controller may know the disk in it.
-            continue
+def beside_the_others(disks: list[Disk]) -> list[Disk]:
+    """A drive of which the BMC does not say where it is belongs to the others of its controller, when all of those are in one enclosure."""
+    cages: dict[str, set[tuple[str, bool]]] = {}
+    for disk in disks:
+        if disk.cage:
+            cages.setdefault(disk.controller, set()).add((disk.cage, disk.inside))
+    found = []
+    for disk in disks:
+        its = cages.get(disk.controller, set())
+        cage, inside = (disk.cage, disk.inside) if disk.cage else next(iter(its)) if len(its) == 1 else (disk.controller, disk.inside)
+        found.append(disk._replace(cage=cage, inside=inside))
+    return found
+
+
+def one_disk(one: Disk, other: Disk) -> Disk:
+    """Two entries about the same disk as one. Whoever knows the bay says where it is, and the worse word about it counts."""
+    place, twin = sorted((one, other), key=lambda disk: (disk.slot is None, disk.controller))
+    worse, better = sorted((place.bay, twin.bay), key=lambda bay: WORST_FIRST.index(bay["state"]))
+    about = {name: worse[name] or better[name] for name in (*DESCRIBES, "heat")}
+    return place._replace(small=twin.small if place.small is None else place.small, bay={**worse, **about})
+
+
+def each_once(disks: Iterable[Disk]) -> list[Disk]:
+    """Two controllers can list the same disk, and so can two lists of one controller. A serial number that one controller has in two bays is no real one."""
+    bays: dict[tuple[str, str], set[tuple[str, int]]] = {}
+    for disk in disks:
+        if disk.slot is not None:
+            bays.setdefault((serial_of(disk.bay), disk.controller), set()).add((disk.cage, disk.slot))
+    worthless = {"", *(serial for (serial, _), its in bays.items() if len(its) > 1)}
+    found: list[Disk] = []
+    known: dict[str, int] = {}
+    for disk in disks:
         serial = serial_of(disk.bay)
-        bays, slot = seen.get(serial, ({}, 0)) if serial else ({}, 0)
-        twin = bays.get(slot)
-        if not twin or (twin.controller == disk.controller and slot != disk.slot):
-            # A second disk with the same number sits behind another controller, where the numbers start anew.
-            for cage in (disk.cage, f"{disk.cage} {disk.controller}".strip()):
-                bays = cages.setdefault((cage, disk.inside), {})
-                if disk.slot is not None and disk.slot not in bays:
-                    slot = disk.slot
-                    break
-            else:
-                slot = next(free for free in range(len(bays) + 1) if free not in bays)
-            seen[serial], twin = (bays, slot), None
-        if not twin or WORST_FIRST.index(disk.bay["state"]) < WORST_FIRST.index(twin.bay["state"]):
-            bays[slot] = disk._replace(slot=slot, bay={**disk.bay, "slot": slot})
-    return {cage: list(bays.values()) for cage, bays in cages.items() if bays}
+        if serial in worthless or serial not in known:
+            known[serial] = len(found)
+            found.append(disk)
+        else:
+            found[known[serial]] = one_disk(found[known[serial]], disk)
+    return found
+
+
+def claims(disks: Iterable[Disk], name_of: Callable[[Disk], str]) -> dict[tuple[str, bool, int | None], list[Disk]]:
+    """Who says that he is in which bay. Two entries are two disks only when their serial numbers say so."""
+    found: dict[tuple[str, bool, int | None], list[Disk]] = {}
+    for disk in disks:
+        bay, serial = found.setdefault((name_of(disk), disk.inside, disk.slot), []), serial_of(disk.bay)
+        twin = next((place for place, other in enumerate(bay) if not serial or serial_of(other.bay) in {"", serial}), None) if disk.slot is not None else None
+        if twin is None:
+            bay.append(disk)
+        else:
+            bay[twin] = one_disk(bay[twin], disk)
+    return found
+
+
+CROWDED = "the BMC names two disks for this bay"
+
+
+def in_cages(disks: list[Disk], notes: dict[str, Any]) -> dict[tuple[str, bool], list[Disk]]:
+    """The disks by enclosure, every one of them once, and one in a bay.
+
+    Nobody gets a bay only because it is free there: then a good disk would cover a dead one. When the disks of two controllers claim the same bay,
+    each controller has a box of its own. When those of one controller do, or when the BMC names no bay, nobody knows where they are: they are in
+    a box of their own as well, without a number. "notes" keeps both in mind for a week, so that nothing moves only because one of the two is dead.
+    """
+    there, now = each_once([disk for disk in disks if disk.bay["state"] != "empty"]), time.monotonic()
+    apart, crowded = notes.setdefault("apart", {}), notes.setdefault("crowded", {})
+    for (cage, _, slot), several in claims(there, lambda disk: disk.cage).items():
+        if slot is not None and len({disk.controller for disk in several}) > 1:
+            apart[cage] = now
+
+    def name_of(disk: Disk) -> str:
+        return f"{disk.cage} {disk.controller}" if now - apart.get(disk.cage, -math.inf) < WEEK else disk.cage
+
+    found: dict[tuple[str, bool], list[Disk]] = {}
+    marks = []
+    for (name, inside, slot), several in claims(there, name_of).items():
+        if slot is not None and len(several) > 1:
+            crowded[name, slot] = now
+        if slot is not None and now - crowded.get((name, slot), -math.inf) >= WEEK:
+            found.setdefault((name, inside), []).append(several[0])
+            continue
+        found.setdefault((f"{name} loose".strip(), inside), []).extend(disk._replace(slot=None) for disk in several)
+        if slot is not None:
+            marks.append(((name, inside), several[0]._replace(bay=make_bay(slot, "unknown", CROWDED))))
+    for disk in disks:
+        if disk.bay["state"] == "empty" and disk.slot is not None:
+            its = found.setdefault((name_of(disk), disk.inside), [])
+            if disk.slot not in {other.slot for other in its}:  # Another controller may know the disk in it.
+                its.append(disk)
+    for cage, mark in marks:
+        if cage in found:  # A box with nothing but such bays tells nobody anything.
+            found[cage] = [disk for disk in found[cage] if disk.slot != mark.slot] + [mark]
+    return found
 
 
 def new_enough(system: dict[str, Any]) -> bool:
@@ -958,6 +1118,45 @@ def new_enough(system: dict[str, Any]) -> bool:
 
 
 ROOT, SYSTEMS = "/redfish/v1/", "/redfish/v1/Systems"
+# How a BMC says that the account is wrong when its status does not say so: an iLO sends 400 and "UnauthorizedLoginAttempt".
+NO_ACCOUNT = re.compile(r"unauthori[sz]ed|credential|authenticat|log ?in failed|(invalid|wrong|incorrect)[^.{}]{0,20}(user|password)", re.I)
+REST = 40.0  # Seconds that one look keeps for the questions after the ones about the drives.
+ROUND = 3600.0  # So old the answer about one drive may be, because a slow BMC does not get through with all of them in one look.
+
+
+def smart_corner(system: dict[str, Any]) -> str:
+    """An iLO 5 keeps the disks of its Smart Array in a corner of their own."""
+    return link(part(system, "Oem", "Hpe", "Links", "SmartStorage"))
+
+
+class Said(NamedTuple):
+    """What a BMC has said about one drive on its lists."""
+
+    system: str
+    controller: str
+    asked: float = -math.inf
+    told: float = -math.inf  # When the last good answer came.
+    disk: Disk | None = None  # What it said.
+    trouble: str = ""  # Why there was no good one the last time.
+    look: float = 0.0  # When the look began in which it said this.
+    since: float = math.inf  # When the look began in which the trouble began.
+
+
+def run_anew(before: dict[str, Said], said: dict[str, Said]) -> bool:
+    """Whether another disk answers at an address than before. Then the addresses of all others may have changed as well, because some BMCs count their drives anew when one is gone."""
+    was, now = ({place: serial_of(one.disk.bay) for place, one in lists.items() if one.disk} for lists in (before, said))
+    return any(was.get(place, serial) != serial for place, serial in now.items())
+
+
+class Lists(NamedTuple):
+    """What a disk that is missing has to be compared with."""
+
+    began: float  # When this look began.
+    drives: list[tuple[float, float]]  # For every drive that is listed: when it said last who it is, and since when it cannot be read.
+
+    def prove(self, missed: float) -> bool:
+        """Whether a disk that is missed since then is really gone. Every drive that has not said since then who it is may be this one, only not if it could not be read before that already."""
+        return not any(told < missed <= trouble for told, trouble in self.drives)
 
 
 class Redfish(Talk):
@@ -965,7 +1164,8 @@ class Redfish(Talk):
 
     def __init__(self, ask: Ask, known: Known, until: float) -> None:
         super().__init__(ask, known.board.address, until)
-        self.known = known
+        self.known, self.began = known, time.time()
+        self.answered = self.tired = False
         root = self.slowly(ROOT, self.root)
         can, hpe = part(root, "ProtocolFeaturesSupported", "ExpandQuery"), plain(root.get("Vendor")).startswith("hp") or "Hpe" in part(root, "Oem")
         # How it puts whole drives into one answer instead of links to them. HPE refuses every way but the first.
@@ -980,16 +1180,22 @@ class Redfish(Talk):
         return value
 
     def maybe(self, name: str, ask: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-        """The same for what is only good to know. A BMC that breaks down over it is spared this question for a day."""
-        if not self.can(name):
-            return {}
-        try:
-            return self.slowly(name, ask)
-        except (TimeoutError, ConnectionError):
-            self.cannot(name)
-            raise
-        except (Refused, Without, OSError):
-            return self.known.slow.get(name, (0, {}))[1]
+        """The same for what is only good to know. A BMC that breaks down over it is spared this question for a day, and what it said about its disks still counts."""
+        if self.can(name) and not self.tired:
+            try:
+                return self.slowly(name, ask)
+            except (NotAllowed, Without):
+                self.cannot(name)
+            except Refused:
+                self.cannot(name)
+                raise
+            except (TimeoutError, ConnectionError) as exc:
+                self.tired = True
+                if not isinstance(exc, TooLong):
+                    self.cannot(name)
+            except OSError:
+                pass
+        return self.known.slow.get(name, (0, {}))[1]
 
     def root(self) -> dict[str, Any]:
         """Who is there. This question needs no account, so nobody gets one who does not know Redfish."""
@@ -1010,39 +1216,54 @@ class Redfish(Talk):
 
     def get(self, place: str, way: str = "") -> tuple[int, dict[str, Any]]:
         while True:
-            token = self.known.notes.get("token")
-            account = {"X-Auth-Token": token} if token else {"Authorization": basic(self.known.board)}
-            status, headers, text = self.say(quote(place, safe="/:@!$&'()*+,;=~%?") + way, {"Accept": "application/json", **account})
+            account = self.account()
+            status, _, text = self.say(quote(place, safe="/:@!$&'()*+,;=~%?") + way, {"Accept": "application/json", **account})
             if status in {429, 503}:
-                raise OSError(f"HTTP {status}")
+                raise Busy(status)
             if status not in {401, 403}:
-                self.known.notes["let in"] = True  # So the account is a good one. If something is refused later, it is only that.
+                self.answered = True
                 return status, answer_in(text)
             if LICENSE.search(text):
                 raise Without
-            self.sign_in(status, headers)
+            if "Authorization" in account and status == 401:
+                raise Refused
+            # A key that is new, or was good for another question, is no wrong one. A "401" says that it is, so there it has to be both.
+            if "Authorization" in account or self.signed_in + self.answered > (status == 401):
+                raise NotAllowed
+            if self.signed_in:
+                self.cannot("session")  # It gives out keys and does not take them.
+            self.known.notes["token"] = ""
 
-    def sign_in(self, status: int, headers: Mapping[str, str]) -> None:
-        """A BMC may have been told to take no account with a question, only a session. Then it does not offer "Basic" when it says no.
+    def account(self) -> dict[str, str]:
+        """Who is asking. A session is one login for all questions. With the password in every question, each of them is a login, and a BMC that asks a directory needs seconds for it."""
+        if not self.known.notes.get("token") and self.can("session"):
+            self.sign_in()
+        token = self.known.notes.get("token")
+        return {"X-Auth-Token": token} if token else {"Authorization": basic(self.known.board)}
 
-        There is one try in one look, because each of them may count as a wrong password.
-        """
-        if status == 403:
-            raise Refused  # It knows the account, but does not let it see this.
-        offers = next((value for name, value in headers.items() if name.lower() == "www-authenticate"), "")
-        self.known.notes.pop("let in", None)
-        had_one, place = self.known.notes.pop("token", None), link(part(self.slowly(ROOT, self.root), "Links", "Sessions"))
-        if self.signed_in or not place or (not had_one and "basic" in offers.lower()):
-            raise Refused
-        self.signed_in = True
+    def sign_in(self) -> None:
+        """A BMC that has no sessions, or no room for one more, gets the password with every question for a day."""
+        self.signed_in, place = True, link(part(self.slowly(ROOT, self.root), "Links", "Sessions"))
+        if not place:
+            return self.cannot("session")
         account = json.dumps({"UserName": self.known.board.user, "Password": self.known.board.password})
-        status, headers, _ = self.say(place, {"Accept": "application/json", "Content-Type": "application/json"}, account)
+        try:
+            status, headers, text = self.say(place, {"Accept": "application/json", "Content-Type": "application/json"}, account)
+        except OSError as exc:
+            if not isinstance(exc, TooLong):
+                self.cannot("session")
+            raise
         token = next((value for name, value in headers.items() if name.lower() == "x-auth-token"), "")
-        if status not in {200, 201} or not token:
+        if status in {200, 201} and token:
+            # Some tell a whole address, and only the place in it counts.
+            place = urlsplit(next((value for name, value in headers.items() if name.lower() == "location"), "")).path
+            self.known.notes.update(token=token, session=place if link({"@odata.id": place}) else "")
+        elif LICENSE.search(text):
+            raise Without
+        elif status in {401, 403} or NO_ACCOUNT.search(text):
             raise Refused
-        # Some tell a whole address, and only the place in it counts.
-        place = urlsplit(next((value for name, value in headers.items() if name.lower() == "location"), "")).path
-        self.known.notes.update(token=token, session=place if link({"@odata.id": place}) else "")
+        else:
+            self.cannot("session")
 
     def page(self, place: str) -> dict[str, Any]:
         status, answer = self.get(place)
@@ -1082,8 +1303,9 @@ class Redfish(Talk):
         if tried:
             try:
                 status, answer = self.get(place, self.way)
-            except (TimeoutError, ConnectionError):
-                self.cannot(kind)  # So much at once may take too long. The next time in small pieces.
+            except (TimeoutError, ConnectionError) as exc:
+                if not isinstance(exc, TooLong):
+                    self.cannot(kind)  # So much at once may take too long. The next time in small pieces.
                 raise
             if status == 200 and answer and "error" not in answer and is_complete(answer):
                 return answer
@@ -1108,26 +1330,79 @@ class Redfish(Talk):
         except FileNotFoundError:
             raise Without from None
 
-    def drive(self, one: dict[str, Any]) -> dict[str, Any]:
-        """A drive with everything about it. One that cannot be read has only its name."""
-        if not only_link(one):
-            return one
-        status, answer = self.get(link(one))
-        return answer if status == 200 and answer and "error" not in answer else {**one, "Id": last(link(one)), "unreadable": f"the BMC cannot read it (HTTP {status})"}
-
-    def drives(self, storage: str) -> Iterator[tuple[str, dict[str, Any]]]:
-        """Every drive of a system, with the name of the controller that lists it."""
-        for controller in self.members(storage):
+    def drives(self, system: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Every drive on the lists of a system, with the name of the controller. Some BMCs say no more there than where it lives."""
+        for controller in self.members(link(system.get("Storage"))) if link(system.get("Storage")) else ():
             place = link(controller)
             if place and self.way and self.can("one") and any(map(only_link, rows(controller.get("Drives")))):
                 controller = self.full(place, "one")
                 if any(map(only_link, rows(controller.get("Drives")))):
                     self.cannot("one")
             for drive in rows(controller.get("Drives")):
-                yield last(place), self.drive(drive)
+                yield last(place), drive
+        if smart_corner(system):
+            yield from self.smart_drives(smart_corner(system))
+
+    def read(self, listed: Iterable[tuple[str, str, dict[str, Any]]]) -> tuple[dict[str, list[Disk]], float, Lists]:
+        """The disks behind the drives on the lists, by system, from when the oldest answer about them is, and what tells whether a missing disk is gone.
+
+        A drive that hangs or says nonsense does not touch the others. Its last good answer counts for a while. Then it is an unknown disk, in the bay where it was.
+        """
+        before, said, links = self.known.notes.get("drives", {}), {}, []
+        for system, controller, one in listed:
+            place, now = link(one), time.monotonic()
+            if place in said:
+                continue  # Two controllers can name the same place.
+            if describes(one):
+                said[place or f"{controller} {len(said)}"] = Said(system, controller, now, now, disk_of(one, controller), look=self.began)
+            elif place:
+                said[place] = before.get(place, Said(system, controller))._replace(system=system, controller=controller)
+                links.append(place)
+        self.known.notes["drives"] = said
+        self.ask_about(links, said)
+        if run_anew(before, said):  # Then one that cannot be read may be another one than before.
+            said.update({place: one._replace(since=self.began) for place, one in said.items() if one.trouble})
+        found: dict[str, list[Disk]] = {}
+        now = oldest = time.monotonic()
+        for place, one in said.items():
+            disk = one.disk or disk_of({"@odata.id": place, "Id": last(place)}, one.controller)
+            if now - one.told < (Boards.GOOD_FOR if one.trouble else ROUND):
+                oldest = min(oldest, one.told)
+            elif one.trouble:
+                disk = disk._replace(bay=unknown_now(disk.bay, one.trouble))
+            else:
+                raise TooLong("there are more drives than time")
+            found.setdefault(one.system, []).append(disk)
+        return found, time.time() - (now - oldest), Lists(self.began, [(one.look, one.since) for place, one in said.items() if not OWN_BAY.match(last(place))])
+
+    def ask_about(self, links: list[str], said: dict[str, Said]) -> None:
+        """Where the BMC gives only links, every drive is a question of its own. The one that has waited longest comes first, so a slow BMC gets through with all of them after a few looks."""
+        hanging, answered, failure = 0, len(links) < len(said), None
+        for place in sorted(links, key=lambda place: said[place].asked):
+            if hanging == 3 or time.monotonic() > self.until - REST:
+                break  # The others have their turn the next time.
+            one = said[place]
+            try:
+                status, answer = self.get(place)
+            except TooLong:
+                break
+            except (Refused, OSError) as exc:
+                hanging, failure = hanging + 1, exc
+                reason = f"HTTP {exc.status}" if isinstance(exc, Busy) else "not allowed" if isinstance(exc, Refused) else "no answer"
+                said[place] = one._replace(asked=time.monotonic(), trouble=f"the BMC cannot read it ({reason})", since=one.since if one.trouble else self.began)
+                if isinstance(exc, Refused) and not isinstance(exc, NotAllowed) and said[place].trouble != one.trouble:
+                    raise  # Each further question may count as one more wrong password. When only this drive says no the next time as well, it is not the password.
+                continue
+            hanging, answered, now = 0, True, time.monotonic()
+            if status == 200 and describes(answer):
+                said[place] = Said(one.system, one.controller, now, now, disk_of({"@odata.id": place, **answer}, one.controller), look=self.began)
+            else:
+                reason = "says nothing about it" if status == 200 else f"cannot read it (HTTP {status})"
+                said[place] = one._replace(asked=now, told=-math.inf, trouble=f"the BMC {reason}", since=one.since if one.trouble else self.began)
+        if failure and not answered:
+            raise failure  # Not one of them says anything, so it is the BMC and not a drive.
 
     def smart_controllers(self, corner: str) -> Iterator[tuple[str, dict[str, Any]]]:
-        """An iLO 5 keeps the disks of its Smart Array in a corner of their own."""
         links = self.slowly(corner, lambda: part(self.get(corner)[1], "Links"))
         for kind in ("ArrayControllers", "HostBusAdapters"):
             for controller in self.members(link(links.get(kind)) or f"{corner.rstrip('/')}/{kind}/"):
@@ -1138,7 +1413,7 @@ class Redfish(Talk):
         for place, links in self.smart_controllers(corner):
             for name, folder in (("PhysicalDrives", "DiskDrives"), ("UnconfiguredDrives", "UnconfiguredDrives")):
                 for drive in self.listed(link(links.get(name)) or f"{place}/{folder}/"):
-                    yield last(place), self.drive(drive)
+                    yield last(place), drive
 
     def smart_cages(self, corner: str) -> dict[str, dict[str, Any]]:
         """How many bays the cages have. One with two ports is there twice, with a part of the bays each."""
@@ -1159,66 +1434,71 @@ class Redfish(Talk):
 
 
 class Boards(Sources):
-    """What the BMCs of the servers say about their disks: iDRAC, iLO, XCC, Supermicro and OpenBMC. They are slow, so they are asked every five minutes."""
+    """What the BMCs of the servers say about their disks: iDRAC, iLO, XCC, Supermicro and OpenBMC. They are slow, so they are asked every five minutes.
+
+    Some are so slow that one look is not enough for all drives. Then the next one goes on, and "looked" is the time of the oldest answer.
+    """
 
     PAUSES = {"ok": 300.0, "silent": 120.0, "refused": 900.0, "without": 900.0}
     GOOD_FOR = 900.0
     LONGEST = 240.0
 
     def _read(self, known: Known, until: float) -> list[Box]:
-        bmc, looked, before = Redfish(self.ask, known, until), time.time(), known.answer[1] if known.answer else []
-        systems = [bmc.needed(place) for place in bmc.slowly(SYSTEMS, bmc.systems)]
-        if systems and all(system.get("PowerState") in OFF for system in systems):
-            # What it says about the disks now is from yesterday, or it lists none.
-            return [quiet({**box, "looked": looked}, SERVER_OFF) for box in before]
-        listed, cages, server = [], {}, None
-        for system in systems:
-            storage, corner = link(system.get("Storage")), link(part(system, "Oem", "Hpe", "Links", "SmartStorage"))
-            if storage or corner:
-                server = server or system
-                listed += [*(bmc.drives(storage) if storage else ()), *(bmc.smart_drives(corner) if corner else ())]
-            if corner:
-                cages.update(bmc.maybe(f"{corner} cages", lambda corner=corner: bmc.smart_cages(corner)))
-        if not server:
+        bmc, before = Redfish(self.ask, known, until), known.notes.setdefault("boxes", {})
+        systems = {place: bmc.needed(place) for place in bmc.slowly(SYSTEMS, bmc.systems)}
+        # A board with GPUs can be a system as well. It has no disks, and it can be on while the server is off, so each of them counts for itself.
+        systems = {place: system for place, system in systems.items() if system.get("PowerState") in OFF or link(system.get("Storage")) or smart_corner(system)}
+        if not systems:
             raise Without
-        disks = self._placed(known, listed)
-        if new_enough(server):
+        running = {place: system for place, system in systems.items() if system.get("PowerState") not in OFF}
+        disks, looked, lists = bmc.read([(place, *drive) for place, system in running.items() for drive in bmc.drives(system)])
+        found: list[Box] = []
+        for place in systems:
+            boxes = before.get(place, [])
+            if place not in running:
+                # What it says about the disks now is from yesterday, or it lists none.
+                boxes = [quiet({**box, "looked": looked}, SERVER_OFF) for box in boxes]
+            else:
+                # Where nothing is listed any more, the bays are empty. together() knows what was in them.
+                boxes = self._boxes(known, bmc, running[place], disks.get(place, []), looked) or [
+                    {**box, "looked": looked, "slots": [make_bay(bay["slot"], "empty") for bay in box["slots"]]} for box in boxes
+                ]
+                taken = {box["id"] for other, its in before.items() if other != place for box in its}
+                before[place] = boxes = [{**box, "id": f"{box['id']} {last(place)}"} if box["id"] in taken else box for box in boxes]
+            found += boxes
+        return [{**box, "_lists": lists} for box in found]
+
+    def _boxes(self, known: Known, bmc: Redfish, system: dict[str, Any], disks: list[Disk], looked: float) -> list[Box]:
+        """The boxes of one system. How many bays they have comes last, because it is only good to know."""
+        corner = smart_corner(system)
+        cages = dict(bmc.maybe(f"{corner} cages", lambda: bmc.smart_cages(corner))) if corner else {}
+        if new_enough(system):
             for place in sorted({disk.chassis for disk in disks if "Enclosure." in disk.chassis}):
                 about, cage = bmc.maybe(place, lambda place=place: bmc.enclosure(place)), dell_cage(last(place))
                 cages[cage] = {**cages.get(cage, {}), **about, "bays": max(about.get("bays", 0), cages.get(cage, {}).get("bays", 0))}
-        boxes = [self._box(known.board.server, server, cage, inside, found, cages.get(cage, {}), looked) for (cage, inside), found in in_cages(disks).items()]
-        # Where nothing is listed any more, the bays are empty. together() knows what was in them, and that a server which starts lists nothing for a while.
-        return boxes or [{**box, "looked": looked, "slots": [make_bay(bay["slot"], "empty") for bay in box["slots"]]} for box in before]
-
-    @staticmethod
-    def _placed(known: Known, listed: list[tuple[str, dict[str, Any]]]) -> list[Disk]:
-        """The disks with their bays. One that the BMC lists but cannot describe is where it was the last time, or else beside the others of its controller."""
-        before, found = known.notes.get("disks", {}), []
-        for controller, drive in sorted(listed, key=lambda one: "unreadable" in one[1]):
-            disk, place = disk_of(drive, controller), link(drive)
-            if "unreadable" in drive and place in before:
-                disk = before[place]._replace(bay={**before[place].bay, "state": "unknown", "why": drive["unreadable"], "heat": None, "percent": None})
-            elif "unreadable" in drive and not disk.cage:
-                disk = disk._replace(cage=next((other.cage for _, other in found if other.controller == controller), ""))
-            if disk.slot is not None or has_disk(disk.bay):
-                found.append((place, disk))
-        known.notes["disks"] = dict(found)
-        return [disk for _, disk in found]
+        found = in_cages(beside_the_others(disks), known.notes)
+        return [self._box(known.board.server, system, cage, inside, its, cages.get(its[0].cage, {}), looked) for (cage, inside), its in found.items()]
 
     @staticmethod
     def _box(server: str, system: dict[str, Any], cage: str, inside: bool, disks: list[Disk], about: dict[str, Any], looked: float) -> Box:
-        host, told, numbers = short(server), about.get("bays", 0), {disk.slot for disk in disks}
+        host, told = short(server), about.get("bays", 0)
         vendor, model = maker(system.get("Manufacturer")), hardware.clean(words(system.get("Model")))
         units = hardware.known_units(vendor, model) if inside else None
         if not inside:
             model = re.sub(r"\s+\d+:\d+$", "", about.get("model") or about.get("name") or "")
-        first = 0 if vendor == "Dell" or 0 in numbers else 1
-        # Dell lists only disks, and so does a RAID controller that has said how many bays there are. The others do not say what a gap means.
-        slots = all_bays((disk.bay for disk in disks), max(told, max(numbers) + 1 - first), first, "empty" if vendor == "Dell" or told else "unknown")
+        name, shared = about.get("name") or re.sub(r"^\d+ ", "", disks[0].cage), re.sub(r"(^| )loose$", "", cage.removeprefix(disks[0].cage)).strip()
+        name = " ".join(filter(None, (name if re.search(r"[a-z]", name, re.I) else "", shared)))  # Where two controllers share an enclosure, theirs belongs to it.
+        if disks[0].slot is None:
+            # The numbers are made up here, so the name that the BMC has for the disk has to help.
+            gaps, slots = "", [{**disk.bay, "slot": number, "device": disk.called} for number, disk in enumerate(disks, 1)]
+        else:
+            # Dell lists only disks, and so does a RAID controller that has said how many bays there are. The others do not say what a gap means.
+            gaps, numbers = "empty" if vendor == "Dell" or told else "unknown", {disk.slot for disk in disks}
+            first = first_bay(numbers, told, 0 if vendor == "Dell" or 0 in numbers else 1)
+            slots = all_bays(({**disk.bay, "slot": disk.slot} for disk in disks), told, first, gaps)
         small = next((disk.small for disk in disks if disk.small is not None), None)
-        name = about.get("name") or (cage if re.search(r"[a-z]", cage, re.I) else "")
-        key = f"{host}/bmc/{cage.replace('/', '-') or 'disks'}"
-        return make_box(key, "bmc", looked, slots, shape_of(vendor, model, len(slots), units, small), vendor=vendor, model=model, name=name, host=host, inside=inside)
+        key, shape = f"{host}/bmc/{cage.replace('/', '-') or 'disks'}", shape_of(vendor, model, len(slots), units, small)
+        return make_box(key, "bmc", looked, slots, shape, vendor=vendor, model=model, name=name, host=host, inside=inside, gaps=gaps, small=small)
 
 
 # ---------------------------------------------------------------------------
@@ -1236,8 +1516,8 @@ def is_news(box: Box) -> bool:
 
 
 def is_plain(box: Box) -> bool:
-    """The disks of a server that are in no enclosure. Somebody made up their numbers, so only a serial number can tell where one of them sits."""
-    return box["source"] == "server" and box["id"].endswith("/inside")
+    """Disks of which nobody knows the bays. Somebody made up their numbers, so only a serial number can tell where one of them sits."""
+    return not box["_gaps"]
 
 
 def origin(key: str) -> str:
@@ -1245,66 +1525,126 @@ def origin(key: str) -> str:
     return key.rpartition("/")[0]
 
 
-def put_back(box: Box, disks: dict[str, dict[str, Any]], seen: BySerial, named: BySerial | None, zone: tzinfo | None) -> None:
+def filled(box: Box, first: int = MOST_BAYS) -> Box:
+    """The same box without holes between its numbers, because the page draws the bays by their place in the list. Made up numbers have no bays between them."""
+    if is_plain(box) or not box["slots"]:
+        return box
+    return {**box, "slots": all_bays(box["slots"], 0, min(first, *(bay["slot"] for bay in box["slots"])), box["_gaps"])}
+
+
+def same_disk(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """By the serial number, and where one of the two has none, by the name."""
+    mine, its = serial_of(one), serial_of(other)
+    return mine == its if mine and its else bool(one["device"]) and one["device"] == other["device"]
+
+
+def keep_numbers(bays: list[Bay], disks: Mapping[str, Mapping[str, Any]]) -> list[Bay]:
+    """Made up numbers that stay: every disk keeps the one that it had, also when another one is gone. A new disk gets the number of a missing one, best of the one with its name."""
+    left, kept, new = dict(disks), {}, []
+    for bay in bays:
+        slot = next((slot for slot, disk in left.items() if same_disk(bay, disk)), None)
+        if slot is None:
+            new.append(bay)
+        else:
+            del left[slot]
+            kept[int(slot)] = bay
+    for bay in new:
+        if left:
+            slot = min(left, key=lambda slot: (left[slot]["device"] != bay["device"], int(slot)))
+            del left[slot]
+        else:
+            slot = next(free for free in range(1, len(kept) + 2) if free not in kept)
+        kept[int(slot)] = bay
+    return [{**kept[slot], "slot": slot} for slot in sorted(kept)]
+
+
+def put_back(box: Box, shelf: dict[str, Any], seen: BySerial, named: BySerial | None, home: str, zone: tzinfo | None) -> None:
     """Shows the disks that were in this box and are not listed any more in their old bays, and remembers the ones that are.
 
-    "seen" are all disks that somebody sees, with the server when it is only known that they are somewhere in it.
+    "shelf" is what is remembered of the box. "seen" are all disks that somebody sees, with the server when it is only known that they are somewhere in it.
     "named" are those that the server of this box speaks of, also the ones that it misses. None is a server that says nothing.
+    "home" is the server when a disk that is somewhere in it may be in this box, and "" when the server would know.
     """
-    bays, looked, news = {bay["slot"]: bay for bay in box["slots"]}, box["looked"], is_news(box)
-    missing = {}
+    disks, looked, news = shelf["disks"], box["looked"], is_news(box)
+    if is_plain(box):
+        box["slots"] = keep_numbers([bay for bay in box["slots"] if bay["state"] != "empty"], disks)
+    # After a silence nobody can say whether the server was off, and is only starting now.
+    if not news:
+        shelf["quiet"] = True
+    elif shelf.pop("quiet", False) or looked - shelf.get("seen", looked) > DOUBT:
+        shelf["back"] = looked
+    starting = box["source"] != "array" and 0 <= looked - shelf.get("back", -math.inf) < DOUBT
+    lists = box.get("_lists") or Lists(looked, [])  # An array says everything at once.
+    bays, missing = {bay["slot"]: bay for bay in box["slots"]}, {}
     for slot, disk in list(disks.items()):
         bay, serial = bays.get(int(slot)), serial_of(disk)
         if bay and (has_disk(bay) or (news and not is_gap(bay))):
             continue
-        if not news:  # Nobody knows how it is now, but which disk it was stays readable.
+        elsewhere = any(host != home for host in seen.find(serial))
+        if not news and not elsewhere:  # Nobody knows how it is now, but which disk it was stays readable.
             bays[int(slot)] = make_bay(int(slot), "unknown", box["slots"][0]["why"], **{name: disk[name] for name in DESCRIBES})
+            if disk.get("sure"):
+                bays[int(slot)].update(_gone=disk["gone"], _before=f"{GONE} {clock(disk['gone'], zone)}")
             continue
         told = named is not None and bool(named.find(serial))
         # Either the server has spoken of it and does not any more, or everybody knows by now that the bay is empty.
-        settled = not told and ((named is not None and disk.get("told")) or looked - disk.get("gone", looked) > WEEK)
-        if settled or any(host != box["host"] for host in seen.find(serial)):
+        settled = not told and ((named is not None and disk.get("told")) or (disk.get("sure", False) and looked - disk["gone"] > WEEK))
+        if settled or elsewhere:
             del disks[slot]
         else:
             disk["told"] = told or disk.get("told", False)
             missing[int(slot)] = disk
-    # When most of them are gone at once, that is no proof: a server that starts lists its disks only after a while. An array names every empty bay.
+    # A server that starts lists its disks one after the other, so then it is no proof when some of them are gone, and neither is it at any time when most of them
+    # are gone at once. An array names every empty bay.
     waiting = [disk for disk in missing.values() if not disk.get("sure")]
     sure = len(waiting) <= len(disks) - len(missing) or (len(waiting) == 1 and box["source"] == "array")
     for slot, disk in missing.items():
-        disk.setdefault("gone", looked)
-        disk["sure"] = disk.get("sure") or sure or looked - disk["gone"] >= DOUBT
+        disk["gone"] = min(disk.get("gone", lists.began), lists.began)
+        disk["sure"] = disk.get("sure", False) or (not starting and lists.prove(disk["gone"]) and (sure or looked - disk["gone"] >= DOUBT))
         why = f"{GONE if disk['sure'] else f'{NOT_LISTED} since'} {clock(disk['gone'], zone)}"
         bays[slot] = {**make_bay(slot, "failed" if disk["sure"] else "unknown", why, **{name: disk[name] for name in DESCRIBES}), "_gone": disk["gone"]}
     for bay in box["slots"]:
         if has_disk(bay):
             disks[str(bay["slot"])] = {name: bay[name] for name in DESCRIBES}
     box["slots"] = [bays[slot] for slot in sorted(bays)]
+    # Where it begins stays as well, also when the first bay is empty by now.
+    box["slots"] = filled(box, *shelf.get("slots", ())[:1])["slots"]
+    if not news:  # A BMC that says that its server is off speaks now, but what it knows about the disks is older.
+        box["slots"] = [{**(bay if is_quiet(bay) else unknown_now(bay, bays[min(bays)]["why"])), "_looked": shelf.get("seen", looked)} for bay in box["slots"]]
 
 
 def remembered(boxes: list[Box], memory: dict[str, Any], zone: tzinfo | None) -> list[Box]:
     """Arrays and BMCs list what is there and forget the rest, so this remembers it: a disk that vanished is a broken one until its bay gets another."""
     shelves = memory.setdefault("disks", {})
     listed = {box["id"]: box for box in boxes if box["source"] != "server"}
-    seen, named, lost = BySerial(), {}, {}
+    seen, named, theirs, lost = BySerial(), {}, {}, {}
     for box in boxes:
+        if box["source"] == "server" and not box["inside"]:
+            theirs.setdefault(box["host"], []).append(box)
+        # A disk at no enclosure is somewhere in its server, so the bay in which the BMC of this one saw it is still the best that anybody knows.
+        somewhere = box["host"] if box["source"] == "server" and is_plain(box) else None
         for bay in box["slots"]:
             if is_there(bay):
-                # A disk at no enclosure is somewhere in its server, so the bay in which the BMC of this one saw it is still the best that anybody knows.
-                seen.add(serial_of(bay), box["host"] if is_plain(box) else None)
+                seen.add(serial_of(bay), somewhere)
             if box["source"] == "server":
                 named.setdefault(box["host"], BySerial()).add(serial_of(bay), bay)
     for key, shelf in shelves.items():
         # A whole shelf is not listed any more, but another one at the same controllers is.
         beside = next((box for box in listed.values() if origin(box["id"]) == origin(key) and is_news(box)), None) if key not in listed else None
         if beside:
-            lost[key] = {**shelf["box"], "looked": beside["looked"], "slots": [make_bay(slot, "empty") for slot in shelf["slots"]]}
+            # An older version of this program did not write down what begins with "_".
+            box = {"_gaps": "unknown", "_small": None, **shelf["box"]}
+            lost[key] = {**box, "looked": beside["looked"], "_lists": beside.get("_lists"), "slots": [make_bay(slot, "empty") for slot in shelf["slots"]]}
     for key, box in {**listed, **lost}.items():
-        shelf = shelves.setdefault(key, {"disks": {}})
-        if key in listed and (is_news(box) or "box" not in shelf):
-            shelf.update(box={name: value for name, value in box.items() if name not in {"slots", "looked"}}, slots=[bay["slot"] for bay in box["slots"]], seen=box["looked"])
-        put_back(box, shelf["disks"], seen, named.get(box["host"]), zone)
-    newest = max((box["looked"] for box in boxes), default=0.0)
+        shelf, news = shelves.setdefault(key, {"disks": {}}), is_news(box)
+        itself = not box["inside"] and any(common_disks(one, {"slots": [*shelf["disks"].values()]}) for one in theirs.get(box["host"], ()))  # Its server sees this shelf as well.
+        put_back(box, shelf, seen, named.get(box["host"]), "" if itself else box["host"], zone)
+        if news or "seen" not in shelf:
+            shelf["seen"] = box["looked"]  # When its source last said something. A list without this box counts as well.
+        if key in listed and (news or "box" not in shelf):
+            shelf.update(box={name: value for name, value in box.items() if name not in {"slots", "looked", "_lists"}}, slots=[bay["slot"] for bay in box["slots"]])
+    # Only what this program has asked itself. The clock of a server may be wrong by years.
+    newest = max((box["looked"] for box in listed.values()), default=0.0)
     for key in [key for key, shelf in shelves.items() if newest - shelf["seen"] > SEASON or not (shelf["disks"] or key in listed)]:
         del shelves[key]
     return boxes + [box for key, box in lost.items() if key in shelves]
@@ -1319,14 +1659,24 @@ def rank(bay: Bay) -> int:
 def one_bay(mine: Bay, its: Bay) -> Bay:
     """What two sources say about one bay. The number of the first one counts."""
     # A server knows best to which pool a disk belongs, and how Linux calls it.
-    first, second = (its, mine) if its["_from"] == "server" and mine["_from"] != "server" else (mine, its)
+    first, second = (its, mine) if its.get("_from") == "server" and mine.get("_from") != "server" else (mine, its)
     for gone, other in ((first, second), (second, first)):
-        # That a BMC does not list a disk any more says less than what the server knows about it. "Empty" is a better word only after a day, when a server has told what it missed.
-        if "_gone" in gone and "_gone" not in other and (other["state"] not in {"empty", "unknown"} or (other["state"] == "empty" and other["_looked"] - gone["_gone"] > DAY)):
+        if "_gone" not in gone or "_gone" in other:
+            continue
+        # That a BMC does not list a disk any more says less than what somebody else knows about it. "Empty" is a better word only from a server, and after a day: until then it tells what it misses.
+        knows = has_disk(other) and not is_quiet(other)
+        if knows or (other["state"] == "empty" and other.get("_from") == "server" and other["_looked"] - gone["_gone"] > DAY):
             return {**other, "slot": mine["slot"]}
     if has_disk(first) and has_disk(second) and serial_of(first) and serial_of(second) and not one_serial(serial_of(first), serial_of(second)):
-        return {**max(first, second, key=lambda bay: bay["_looked"]), "slot": mine["slot"]}  # Somebody changed the disk between the two looks.
+        # Somebody changed the disk. What one of the two says now counts more than what is only remembered of the other, and otherwise the later disk is the right one.
+        return {**max(first, second, key=lambda bay: (not is_quiet(bay) and "_gone" not in bay, bay.get("_gone", bay["_looked"]))), "slot": mine["slot"]}
     worst, other = sorted((first, second), key=rank)
+    # Who said that the disk is broken or gone is silent now, and that the other one sees no fault, or no disk, is no proof: only the server with the pool knows what the
+    # pool says, and only the BMC what its controller expects. Another server that has taken over the pool does know, when it says that the disk is well.
+    took_over = worst["state"] in {"ok", "spare"} and worst["group"] and worst.get("_from") == other.get("_from") == "server"
+    if other.get("_before") and not worst.get("_before") and worst["state"] in {"ok", "spare", "unknown", "empty"} and not took_over:
+        seen = is_there(worst)
+        worst, other = {**other, "_seen": seen, "_looked": max(worst["_looked"], other["_looked"]) if seen else other["_looked"]}, worst
     if worst["state"] == "empty":
         return {**worst, "slot": mine["slot"]}
     same, about = worst["state"] == other["state"], {name: first[name] or second[name] for name in (*DESCRIBES, "heat")}
@@ -1337,15 +1687,18 @@ def one_bay(mine: Bay, its: Bay) -> Bay:
 def joined(base: Box, other: Box, shift: int = 0) -> Box:
     """Two views of one box as one. The numbers of the first count, and the look of whoever knows the model."""
     bays = {bay["slot"]: bay for bay in base["slots"]}
+    # Where the numbers differ, an empty bay at the end may only be a wrong guess of the first number.
+    real = [bay["slot"] for bay in other["slots"] if has_disk(bay) or not shift]
     for bay in other["slots"]:
         slot = bay["slot"] + shift
         if slot in bays:
             bays[slot] = one_bay(bays[slot], bay)
-        elif has_disk(bay) or not shift:  # Where the numbers differ, an empty bay at the end may only be a wrong guess of the first number.
+        elif real and real[0] <= bay["slot"] <= real[-1]:
             bays[slot] = {**bay, "slot": slot}
     knows = other if other["units_from"] == "model" and base["units_from"] != "model" else base
     look = {name: knows[name] for name in ("vendor", "model", "units", "units_from", "shape")}
-    return {**base, **look, "name": base["name"] or other["name"], "slots": [bays[slot] for slot in sorted(bays)], "looked": max(base["looked"], other["looked"])}
+    small = other["_small"] if base["_small"] is None else base["_small"]
+    return {**base, **look, "name": base["name"] or other["name"], "slots": [bays[slot] for slot in sorted(bays)], "looked": max(base["looked"], other["looked"]), "_small": small}
 
 
 def common_disks(one: Box, other: Box) -> list[tuple[Bay, Bay]]:
@@ -1365,97 +1718,162 @@ def shift_of(pairs: list[tuple[Bay, Bay]]) -> int | None:
 
 
 def moved(to: Box, source: Box) -> tuple[Box, Box]:
-    """Both boxes, after the first one took over what the second one says about the disks in it."""
-    taken = {id(its): one_bay(mine, its) for mine, its in common_disks(to, source)}
+    """Both boxes, after the first one took over what the second one says about the disks in it. When there is no disk left in the second one, it has no bays any more."""
+    # Where one source only remembers a disk and another one sees by now that it is not there, somebody has moved it.
+    taken = {id(its): one_bay(mine, its) for mine, its in common_disks(to, source) if mine.get("_seen", True)}
     if not taken:
         return to, source
-    news = {bay["slot"]: bay for bay in taken.values()}
+    news, left = {bay["slot"]: bay for bay in taken.values()}, [bay for bay in source["slots"] if id(bay) not in taken]
     to = {**to, "slots": [news.get(bay["slot"], bay) for bay in to["slots"]], "looked": max(to["looked"], source["looked"])}
-    return to, {**source, "slots": [bay for bay in source["slots"] if id(bay) not in taken]}
+    return to, {**source, "slots": left if any(map(has_disk, left)) else []}
 
 
 def serials(box: Box) -> set[str]:
     return {serial_of(bay) for bay in box["slots"]} - {""}
 
 
-def first_number(box: Box) -> int | None:
-    return box["slots"][0]["slot"] if box["slots"] else None
+def same_numbers(one: Box, other: Box) -> bool:
+    """Whether two boxes have their disks in the same bays. It is all that there is without serial numbers, so they have to begin with the same number, and most disks have to fit."""
+    if not one["slots"] or not other["slots"]:
+        return False
+    mine, its = ({bay["slot"] for bay in box["slots"] if has_disk(bay)} for box in (one, other))
+    return one["slots"][0]["slot"] == other["slots"][0]["slot"] and len(mine & its) * 2 > max(len(mine), len(its))
+
+
+def view(box: Box) -> str:
+    """Who says something about which shelf. The number of the shelf alone is not enough, because two of them may have the same."""
+    return f"{box['host']} {box['id']}" if box["source"] == "server" else box["id"]
+
+
+def by_shelf(views: list[Box], same: Mapping[str, str]) -> list[list[Box]]:
+    """All views of one shelf together. The disks in it decide, because not every maker gives each shelf a number of its own."""
+    disks = {id(box): serials(box) for box in views}
+
+    def alike(one: Box, two: Box) -> bool:
+        ours, theirs, neighbours = disks[id(one)], disks[id(two)], one["host"] == two["host"]
+        if one["id"] == two["id"] or same.get(view(one), one["id"]) == same.get(view(two), two["id"]):
+            return not ours or not theirs or not ours.isdisjoint(theirs) or bool(common_disks(one, two))
+        if one["source"] == two["source"]:
+            both = len(ours & theirs)
+        else:
+            both = len(common_disks(one, two)) if neighbours else 0
+        return both * 2 >= min(len(ours), len(theirs)) and both > (0 if neighbours else 1) and shift_of(common_disks(one, two)) is not None
+
+    groups: list[list[Box]] = []
+    for box in sorted(views, key=lambda box: not disks[id(box)]):
+        its = [group for group in groups if any(alike(box, other) for other in group)]
+        if not disks[id(box)] and len(its) > 1:
+            its = []  # Two shelves have this number, and without serial numbers nobody can say which of them this is.
+        groups = [group for group in groups if not any(group is other for other in its)] + [[*itertools.chain(*its), box]]
+    return groups
 
 
 def one_shelf(boxes: list[Box], memory: dict[str, Any]) -> list[Box]:
     """A shelf that two servers see, or a server and its BMC, is one box.
 
-    Its two sides may have different names. Its place in the rack hangs on the name, so the one that was chosen stays, also while only the
-    other side is there. That is memory["same"]: another name -> the chosen one.
+    Its two sides may have different names, and two shelves may have the same one. Its place in the rack hangs on the name, so whatever name it got
+    it keeps, whoever is silent and whoever else comes to see it. That is memory["same"]: view -> name of the shelf, the oldest first.
     """
     same = memory.setdefault("same", {})
     shelves = [box for box in boxes if not box["inside"] and box["source"] != "array"]
-    disks, named = {id(box): serials(box) for box in shelves}, {}
-    for box in shelves:
-        if disks[id(box)]:
-            named.setdefault(box["id"], []).append(box)
-    for other, name in list(same.items()):
-        pairs = [(one, two) for one in named.get(name, ()) for two in named.get(other, ())]
-        if pairs and not any(common_disks(one, two) for one, two in pairs):
-            del same[other]  # These are two shelves by now.
-    for place, one in enumerate(shelves):
-        for two in shelves[place + 1:]:
-            names = {same.get(box["id"], box["id"]) for box in (one, two)}
-            if len(names) == 1 or not disks[id(one)] or not disks[id(two)]:
-                continue
-            neighbours = one["host"] == two["host"]
-            if one["source"] == two["source"]:
-                alike = len(disks[id(one)] & disks[id(two)])
-            else:
-                alike = len(common_disks(one, two)) if neighbours else 0
-            if alike * 2 >= min(len(disks[id(one)]), len(disks[id(two)])) and alike > (0 if neighbours else 1) and shift_of(common_disks(one, two)) is not None:
-                # The number that a server reads from the shelf comes first, then a name that is in use already.
-                name, other = sorted(names, key=lambda key: ("/bmc/" in key, key not in same.values(), key))
-                for key in [other, *(key for key, value in same.items() if value == other)]:
-                    same[key] = name
     # The server that has a pool on it is the owner. The BMC comes last, it knows nothing of pools.
-    shelves.sort(key=lambda box: (box["source"] != "server", not any(bay["group"] for bay in box["slots"]), not is_news(box), hardware.natural(box["host"])))
-    groups: dict[str, list[Box]] = {}
-    for box in shelves:
-        group = groups.setdefault(same.get(box["id"], box["id"]), [])
-        for place, base in enumerate(group):
-            pairs = common_disks(base, box)
-            if pairs or not serials(base) or not disks[id(box)]:
-                shift = shift_of(pairs) if pairs else 0
-                group[place] = moved(base, box)[0] if shift is None else joined(base, box, shift)
-                break
+    shelves.sort(key=lambda box: (box["source"] != "server", not any(bay["group"] for bay in box["slots"]), hardware.natural(box["host"])))
+    order, age, wishes = {id(box): place for place, box in enumerate(shelves)}, {key: place for place, key in enumerate(same)}, []
+    for group in by_shelf([box for box in shelves if not is_plain(box)], same):
+        group.sort(key=lambda box: order[id(box)])
+        oldest = min(age.keys() & set(map(view, group)), key=lambda key: age[key], default="")
+        first = min(group, key=lambda box: (box["source"] == "bmc", box["id"]))  # A number that a server reads from the shelf itself is a better name than the one of a BMC.
+        name = same.get(oldest, first["id"])
+        wishes.append((name not in {box["id"] for box in group}, age.get(oldest, len(age)), order[id(group[0])], name, first, group))
+    names: dict[str, list[Box]] = {}
+    late = []
+    for *_, name, first, group in sorted(wishes, key=lambda wish: wish[:3]):
+        if name in names:
+            late.append((first, group))
         else:
-            group.append(box)  # Nobody has shown this shelf yet. It may have the same number as another one, because not every maker gives each of them one of its own.
-    found = [{**box, "id": f"{box['host']}/{name}" if place else name} for name, group in groups.items() for place, box in enumerate(group)]
+            names[name] = group
+    for first, group in late:
+        own = f"{first['host']}/{first['id']}"
+        names[next(name for name in itertools.chain((first["id"], own), (f"{own} {number}" for number in itertools.count(2))) if name not in names)] = group
+    found = []
+    for name, (base, *others) in names.items():
+        same.update(dict.fromkeys(map(view, (base, *others)), name))
+        for box in sorted(others, key=lambda box: not common_disks(base, box)) if len(others) > 1 else others:
+            pairs = common_disks(base, box)
+            shift = shift_of(pairs) if pairs else 0
+            base = moved(base, box)[0] if shift is None else joined(base, box, shift)
+        found.append({**base, "id": name})
+    for box in filter(is_plain, shelves):
+        for place, shelf in enumerate(found):
+            found[place], box = moved(shelf, box)
+        found.append(box)
     return [box for box in boxes if box["inside"] or box["source"] == "array"] + found
+
+
+def in_their_shelves(boxes: list[Box]) -> list[Box]:
+    """A server whose kernel knows nothing of enclosures lists the disks of a shelf like those in its own front. When only its BMC knows the shelf, they belong there."""
+    found, views = list(boxes), {}
+    for place, box in enumerate(boxes):
+        if box["source"] == "server":
+            views.setdefault(box["host"], []).append(place)
+    for place, shelf in enumerate(boxes):
+        its = views.get(shelf["host"], []) if shelf["source"] == "bmc" and not shelf["inside"] else []
+        if any(common_disks(boxes[view], shelf) for view in its if not boxes[view]["inside"]):
+            continue  # The server knows this shelf itself.
+        for front in its:
+            found[place], found[front] = moved(found[place], found[front])
+    return found
 
 
 def one_front(boxes: list[Box]) -> list[Box]:
     """A server and its BMC speak about the same disks. The BMC knows the numbers that stand on the metal of the front, the server knows its pools and its shelves."""
-    boards = [box for box in boxes if box["source"] == "bmc" and box["inside"]]
-    found = [box for box in boxes if box["source"] != "server" and not (box["source"] == "bmc" and box["inside"])]
-    fronts: dict[str, list[int]] = {}
-    for place, box in enumerate(boards):
-        fronts.setdefault(box["host"], []).append(place)
-    for mine in (box for box in boxes if box["source"] == "server"):
-        sides = fronts.get(mine["host"], [])
-        pairs = {place: common_disks(boards[place], mine) for place in sides}
-        front = max(sides, key=lambda place: (len(pairs[place]), len(boards[place]["slots"])), default=None)
-        if mine["inside"] and front is not None:
-            shift = shift_of(pairs[front])
-            if not (serials(mine) and serials(boards[front])) and first_number(mine) == first_number(boards[front]):
-                shift = 0  # Without serial numbers, the numbers of the bays have to do.
-            if shift is not None and not is_plain(mine):
-                boards[front] = joined(boards[front], mine, shift)
+    boards: dict[str, list[Box]] = {}
+    servers, found = [], []
+    for box in boxes:
+        if box["source"] == "server":
+            servers.append(box)
+        elif box["source"] == "bmc" and box["inside"]:
+            boards.setdefault(box["host"], []).append(box)
+        else:
+            found.append(box)
+    fronts = Counter(box["host"] for box in servers if box["inside"] and not is_plain(box))
+    # What sits in a shelf for sure comes first, and the disks of which nobody knows the bay come last.
+    for mine in sorted(servers, key=lambda box: (box["inside"], is_plain(box))):
+        sides = boards.get(mine["host"], [])
+        for place, side in enumerate(sides):
+            if not mine["inside"] or (is_plain(side) and not is_plain(mine)):
+                mine, sides[place] = moved(mine, side)  # A BMC may list the disks of a shelf as if they were in the server.
+        cages = {place: common_disks(side, mine) for place, side in enumerate(sides) if side["slots"] and not is_plain(side)}
+        if mine["inside"] and not is_plain(mine) and cages:
+            front = max(cages, key=lambda place: (len(cages[place]), len(sides[place]["slots"])))
+            shift = shift_of(cages[front])
+            if not (serials(mine) and serials(sides[front])) and len(cages) == fronts[mine["host"]] == 1 and same_numbers(mine, sides[front]):
+                shift = 0  # Without serial numbers, the numbers of the bays have to do. With several boxes on one side that would be a guess.
+            if shift is not None:
+                for place in cages.keys() - {front}:
+                    sides[place], mine = moved(sides[place], mine)
+                sides[front] = joined(sides[front], mine, shift)
                 continue
-        for place in sides:
-            if mine["inside"]:
-                boards[place], mine = moved(boards[place], mine)
-            else:
-                mine, boards[place] = moved(mine, boards[place])  # A BMC may list the disks of a shelf as if they were in the server.
+        if mine["inside"]:
+            for place, side in enumerate(sides):
+                sides[place], mine = moved(side, mine)
         if not mine["inside"] or any(map(has_disk, mine["slots"])):
             found.append(mine)
-    return found + [box for box in boards if box["slots"]]
+    return found + [side for sides in boards.values() for side in sides]
+
+
+def finished(box: Box) -> Box:
+    """A box the way the page gets it, without what only this file has to know."""
+    bays = []
+    for bay in filled(box)["slots"]:
+        why = f"{bay['why']}, before that: {bay['_before']}" if bay.get("_before") else bay["why"]
+        bays.append({**{name: value for name, value in bay.items() if not name.startswith("_")}, "why": why})
+        if is_plain(box):  # Nobody may look for "bay 3" when that is no number of a bay.
+            bays[-1]["called"] = bay["device"] or bay["serial"] or f"{bay['slot']}"
+    about = {name: value for name, value in box.items() if not name.startswith("_")}
+    if sum(map(sum, box["shape"]["groups"])) < len(bays):
+        about.update(shape_of(box["vendor"], box["model"], len(bays), box["units"] if box["units_from"] == "model" else None, box["_small"]))
+    return {**about, "slots": bays}
 
 
 def together(boxes: Iterable[Box], memory: dict[str, Any], zone: tzinfo | None = None) -> list[Box]:
@@ -1463,12 +1881,8 @@ def together(boxes: Iterable[Box], memory: dict[str, Any], zone: tzinfo | None =
     found = remembered([{**box, "slots": [dict(bay) for bay in box["slots"]]} for box in boxes], memory, zone)
     for box in found:
         for bay in box["slots"]:
-            bay.update(_from=box["source"], _looked=box["looked"])
-    found = one_front(one_shelf(found, memory))
-    for box in found:
-        box["slots"] = [{name: value for name, value in bay.items() if not name.startswith("_")} for bay in box["slots"]]
-        if sum(map(sum, box["shape"]["groups"])) < len(box["slots"]):
-            box.update(shape_of(box["vendor"], box["model"], len(box["slots"]), box["units"] if box["units_from"] == "model" else None))
+            bay.update(_from=box["source"], _looked=bay.get("_looked", box["looked"]))
+    found = [finished(box) for box in one_front(one_shelf(in_their_shelves(found), memory)) if box["slots"]]
     return sorted(found, key=lambda box: (hardware.natural(box["host"] or box["name"]), not box["inside"], -len(box["slots"]), hardware.natural(box["id"])))
 
 
@@ -1491,12 +1905,34 @@ def problems(boxes: Iterable[Box]) -> list[dict[str, Any]]:
 LARGEST = 32 * 1024 * 1024  # More than this is no list of disks.
 
 
+def time_left(until: float) -> float:
+    left = until - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("too slow")
+    return left
+
+
+class Line(ssl.SSLSocket):
+    """A connection that also counts the time of the whole question. The usual timeout begins anew with every piece, so whoever sends one letter after the other would never come to an end."""
+
+    step, until = 0.0, 0.0
+
+    def hurry(self, step: float, until: float) -> None:
+        self.step, self.until = step, until
+        self.settimeout(min(step, time_left(until)))
+
+    def recv_into(self, *into: Any, **more: Any) -> int:
+        self.hurry(self.step, self.until)
+        return super().recv_into(*into, **more)
+
+
 class Web:
     """Asks over HTTPS. A thread keeps its connection as long as it talks to the same address, because a BMC needs long to open one."""
 
     def __init__(self, timeout: float) -> None:
         self.timeout = timeout
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.context.sslsocket_class = Line
         # Almost every board has made its certificate itself, and an old one knows only what is forbidden elsewhere.
         self.context.check_hostname, self.context.verify_mode = False, ssl.CERT_NONE
         self.context.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
@@ -1513,9 +1949,10 @@ class Web:
 
     def __call__(self, url: str, headers: Mapping[str, str], body: str | None = None, way: str = "") -> tuple[int, dict[str, str], str]:
         """The question holds secrets, and some exceptions repeat it. So those that are not about the network leave only their name behind."""
+        until = time.monotonic() + 3 * self.timeout
         try:
             for _ in range(4):
-                status, answered, text = self._ask(url, dict(headers), body, way or ("GET" if body is None else "POST"))
+                status, answered, text = self._ask(url, dict(headers), body, way or ("GET" if body is None else "POST"), until)
                 target = urljoin(url, answered.get("location", url)) if status in {301, 302, 303, 307, 308} and body is None and not way else url
                 if target == url or self._host(target) != self._host(url):
                     break  # Another host would get to know the account.
@@ -1536,8 +1973,8 @@ class Web:
             raise OSError("only https")
         return place.hostname, place.port or 443
 
-    def _ask(self, url: str, headers: dict[str, str], body: str | None, way: str) -> tuple[int, dict[str, str], str]:
-        host, path, until = self._host(url), urlsplit(url)._replace(scheme="", netloc="", fragment="").geturl() or "/", time.monotonic() + 2 * self.timeout
+    def _ask(self, url: str, headers: dict[str, str], body: str | None, way: str, until: float) -> tuple[int, dict[str, str], str]:
+        host, path = self._host(url), urlsplit(url)._replace(scheme="", netloc="", fragment="").geturl() or "/"
         while True:
             old = getattr(self.kept, "line", None)
             if old and old[0] != host:
@@ -1547,6 +1984,10 @@ class Web:
                 self.kept.line = host, http.client.HTTPSConnection(*host, timeout=self.timeout, context=self.context)
             line = self.kept.line[1]
             try:
+                if not line.sock:
+                    line.timeout = min(self.timeout, time_left(until))
+                    line.connect()
+                line.sock.hurry(self.timeout, until)
                 line.request(way, path, None if body is None else body.encode(), headers)
                 answer = line.getresponse()
                 break
@@ -1556,20 +1997,18 @@ class Web:
                     raise
                 # The other side had hung up in the meantime. Once more with a new connection.
         answered = {name.lower(): value for name, value in answer.getheaders()}
-        data = b"".join(self._pieces(answer, until))
+        data = b"".join(self._pieces(answer))
         if answered.get("content-encoding") == "gzip":  # Nobody asked for that, but some do it.
             data = zlib.decompressobj(31).decompress(data, LARGEST)
         return answer.status, answered, data.decode("utf-8", errors="replace")
 
     @staticmethod
-    def _pieces(answer: http.client.HTTPResponse, until: float) -> Iterator[bytes]:
+    def _pieces(answer: http.client.HTTPResponse) -> Iterator[bytes]:
         size = 0
         while piece := answer.read1(65536):
             size += len(piece)
             if size > LARGEST:
                 raise OSError("too much")
-            if time.monotonic() > until:
-                raise TimeoutError("too slow")
             yield piece
 
 

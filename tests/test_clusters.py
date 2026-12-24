@@ -382,11 +382,11 @@ class Requests(WithABook):
     def test_the_clock_of_the_center_jumps(self):
         """Silence is measured without it: a cluster that says nothing any more must not look fine because the clock went back."""
         self.send(as_bytes())
-        row, real = d_aquila.connected_clusters()[0], time.time()
+        row = d_aquila.connected_clusters()[0]
         def quiet(clock, waited):  # noqa: E306
-            self.book._taken[ONE] = time.monotonic() - waited
-            about = d_aquila.heard_of(row, real + clock)
-            return about["quiet"] and round(about["quiet"]), round(real + clock - about["heard"])
+            now, self.book._taken[ONE] = time.time() + clock, time.monotonic() - waited
+            about = d_aquila.heard_of(row, now)
+            return about["quiet"] and round(about["quiet"]), round(now - about["heard"])
         self.assertEqual(quiet(30, 30), (30, 30))
         self.assertEqual(quiet(-86400 * 365, 400), (400, 400))
         self.assertEqual(quiet(-86400 * 365, 20), (20, 20))

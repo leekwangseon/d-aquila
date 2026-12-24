@@ -3947,6 +3947,11 @@ def name_of_box(box: disks.Box, labels: dict[str, str]) -> str:
     return f"{label} ({box['called']})" if label else box["called"]
 
 
+def name_of_disk(box: disks.Box, bay: disks.Bay, labels: dict[str, str]) -> str:
+    """Within the server that it belongs to."""
+    return disks.name_of(bay) if box["inside"] else f"{name_of_box(box, labels)} {disks.name_of(bay)}"
+
+
 def disks_in_short() -> dict[str, Any]:
     """For the overview: how many disks there are, and in which boxes somebody has to look at some of them."""
     labels, count, troubles = rack_layout()[3], 0, []
@@ -3955,7 +3960,8 @@ def disks_in_short() -> dict[str, Any]:
         for state in ("failed", "warn"):
             bays = [bay for bay in box["slots"] if bay["state"] == state]
             if bays:
-                troubles.append({"name": name_of_box(box, labels), "state": state, "slots": [bay["slot"] for bay in bays], "why": bays[0]["why"] if len(bays) == 1 else ""})
+                named = any(bay.get("called") for bay in bays)
+                troubles.append({"name": name_of_box(box, labels), "state": state, "slots": [disks.name_of(bay) if named else bay["slot"] for bay in bays], "named": named, "why": bays[0]["why"] if len(bays) == 1 else ""})
     return {"count": count, "troubles": sorted(troubles, key=lambda trouble: trouble["state"] != "failed")}
 
 
@@ -3983,7 +3989,7 @@ def disk_cells(labels: dict[str, str]) -> dict[str, dict[str, Any]]:
     for box in disks_view() or []:
         if box["host"]:
             found.setdefault(disks.short(box["host"]), []).extend(
-                {"name": f"{bay['slot']}" if box["inside"] else f"{name_of_box(box, labels)} {bay['slot']}", "level": DISK_LEVELS.get(bay["state"], "ok")} for bay in box["slots"]
+                {"name": name_of_disk(box, bay, labels), "level": DISK_LEVELS.get(bay["state"], "ok")} for bay in box["slots"]
             )
     return {server: parts.counted(several) for server, several in found.items() if any(one["level"] != "empty" for one in several)}
 
@@ -3994,7 +4000,7 @@ def numbered_disks(labels: dict[str, str]) -> dict[str, list[dict[str, str]]]:
     for box in disks_view() or []:
         if box["host"]:
             found.setdefault(disks.short(box["host"]), []).extend(
-                {"kind": "disk", "name": f"{bay['slot']}" if box["inside"] else f"{name_of_box(box, labels)} {bay['slot']}", "model": bay["model"], "maker": "", "serial": bay["serial"], "firmware": ""} for bay in box["slots"] if bay["serial"]
+                {"kind": "disk", "name": name_of_disk(box, bay, labels), "model": bay["model"], "maker": "", "serial": bay["serial"], "firmware": ""} for bay in box["slots"] if bay["serial"]
             )
     return found
 
@@ -4734,7 +4740,7 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
         boxes = disks_view() or []
         if boxes:
             count, given = sum(1 for box in boxes for bay in box["slots"] if bay["state"] != "empty"), rack_layout()[3]
-            found.append(check("disks-fine", count, [f"{name_of_box(box, given)} #{bay['slot']}" for state in ("failed", "warn") for box in boxes for bay in box["slots"] if bay["state"] == state]))
+            found.append(check("disks-fine", count, [f"{name_of_box(box, given)} {bay.get('called') or '#%s' % bay['slot']}" for state in ("failed", "warn") for box in boxes for bay in box["slots"] if bay["state"] == state]))
         looked_at = [(server["label"], one) for server in parts_view() or [] for several in server["parts"].values() for one in several if one["level"] not in {"empty", "unknown"} and not one.get("quiet")]
         if looked_at:
             found.append(check("parts-fine", sum(not one.get("spare") for _, one in looked_at), [f"{label} {one['name']}" for level in parts.TROUBLES for label, one in looked_at if one["level"] == level]))

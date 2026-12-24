@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import re
 import socket
 import tempfile
 import time
@@ -9,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from backend import d_aquila, disk_words, language
+from backend import d_aquila, disk_words, disks, language
 
 
 class Words(unittest.TestCase):
@@ -24,6 +26,20 @@ class Words(unittest.TestCase):
                 self.assertRegex(korean, language.KOREAN)
                 self.assertNotRegex(english, language.KOREAN)
 
+    def test_no_reason_of_the_program_was_forgotten(self):
+        source = (Path(__file__).parent.parent / "scripts" / "disk-states.py").read_text(encoding="utf-8")
+        lines = {line.targets[0].id: line.value for line in ast.parse(source).body if isinstance(line, ast.Assign) and isinstance(line.targets[0], ast.Name)}
+        tables = [ast.literal_eval(lines[name]) for name in ("REASONS", "PLAIN")]
+        reasons = {reason for table in tables for reason in table.values() if reason} | {ast.literal_eval(lines["NO_TOOL"])}
+        states = set(ast.literal_eval(lines["WORST_FIRST"]))
+        reasons |= set(re.findall(r'"(?:failed|warn|doubt)", "([^"]*[a-z][^"]*)"(?!:)', source)) - states | {"tank " + said for said in re.findall(r'" (does not answer[^"]+)"', source)}
+        self.assertGreater(len(reasons), 40)
+        for reason in sorted(reasons):
+            reason = reason.replace("as {}", "as 1 other").replace("{}", "tank") + "tank" * reason.endswith(" ")
+            for part in disk_words.korean(reason).split(" · "):
+                with self.subTest(reason):
+                    self.assertTrue(language.KOREAN.search(part) or part == "tank", part)
+
     def test_values_stay(self):
         for reason, korean, english in (
             ("gone since 12-24 14:31", "12-24 14:31부터 보이지 않음", "gone since 12-24 14:31"),
@@ -31,13 +47,38 @@ class Words(unittest.TestCase):
             ("3 read errors", "읽기 오류 3번", "3 read errors"),
             ("1 media error", "미디어 오류 1번", "1 media error"),
             ("storcli64 has not answered since 09:10", "09:10부터 storcli64 응답 없음", "storcli64 has not answered since 09:10"),
+            ("the tool of the RAID controller has not answered since 09:10", "09:10부터 RAID 컨트롤러의 프로그램 응답 없음", "the tool of the RAID controller has not answered since 09:10"),
+            ("zpool does not answer, so nobody knows whether a pool has trouble with this disk", "zpool 응답 없음 · 이 디스크를 쓰는 곳에 문제가 있는지 알 수 없음",
+             "zpool does not answer · nobody knows whether a pool has trouble with this disk"),
+            ("tank is not here any more, and it called this disk broken: too many errors, 3 read errors",
+             "tank: 지금 이 서버에 없음 · 그때 이 디스크를 고장으로 봄: 오류가 너무 많음 · 읽기 오류 3번",
+             "tank: no longer on this server · it called this disk broken at that time: too many errors · 3 read errors"),
+            ("the server has just started and has not found this disk yet", "서버를 막 켜서 아직 찾지 못함", "the server has just started and has not found it yet"),
             ('says "Leftover"', '알려 준 상태: "Leftover"'.replace('"', ""), "it says: Leftover"),
             ("was thrown out of md0: faulty", "md0에서 빠짐: 고장으로 표시됨", "was thrown out of md0: marked as broken"),
             ("tank misses the disk that had this name: cannot open", "tank에서 이 이름의 디스크를 찾지 못함: 열 수 없음", "tank misses the disk that had this name: cannot be opened"),
             ("the BMC cannot read it (HTTP 404)", "원격 관리 보드가 읽지 못함 (HTTP 404)", "the BMC cannot read it (HTTP 404)"),
+            ("the BMC cannot read it (no answer)", "원격 관리 보드가 읽지 못함 (답이 없음)", "the BMC cannot read it (no answer)"),
+            ("no news since 14:31, before that: 12 write errors", "14:31부터 새 소식 없음 · 쓰기 오류 12번 (그 전 상태)", "no news since 14:31 · 12 write errors (before that)"),
+            ("the server is off, before that: gone since 14:31", "서버가 꺼져 있음 · 14:31부터 보이지 않음 (그 전 상태)", "the server is off · gone since 14:31 (before that)"),
+            ("no news since 14:31, before that: fault light, warn", "14:31부터 새 소식 없음 · 고장 표시등이 켜짐 (그 전 상태) · 이상 징후가 있음 (그 전 상태)",
+             "no news since 14:31 · its fault light is on (before that) · a warning (before that)"),
         ):
             with self.subTest(reason):
                 self.assertEqual(self.both(reason), (korean, english))
+
+    def test_no_word_of_hpe_is_left_in_english(self):
+        for word, state in disks.HPE_REASON.items():
+            if state:
+                reason, = (reason for name in self.HPE if disks.plain(name) == word for _, reason in disks.hpe_reasons({"DiskDriveStatusReasons": [name]}))
+                with self.subTest(reason):
+                    self.assertRegex(disk_words.korean(reason), language.KOREAN)
+
+    # As they are written in the manual.
+    HPE = (
+        "Failed", "Unrecoverable", "CommunicationFailure", "FailedDueToPredictiveSpareActivation", "Rebuilding", "PredictiveFail", "NotSupported", "SizeNotValid",
+        "NonAuthenticDrive", "CarrierCommunicationFailure", "EraseFailed", "EraseAborted",
+    )
 
     def test_several_reasons_stay_several(self):
         self.assertEqual(self.both("fault light, 12 write errors, at the same time as 1 other"),

@@ -509,7 +509,7 @@ def disks_now(boxes: Iterable[dict[str, Any]] | None) -> dict[str, Any]:
         for bay in box["slots"]:
             count[bay["state"]] += 1
             if bay["state"] in {"failed", "warn", "rebuild"}:
-                rows.append({"name": box["name"], "slot": bay["slot"], **{key: bay.get(key) for key in ("state", "why", "model", "serial", "size", "percent")}})
+                rows.append({"name": box["name"], "slot": bay.get("called") or bay["slot"], **{key: bay.get(key) for key in ("state", "why", "model", "serial", "size", "percent")}})
     order = {"failed": 0, "rebuild": 1, "warn": 2}
     return {"count": sum(count.values()) - count["empty"], "states": {key: count[key] for key in ("ok", "spare", "rebuild", "warn", "failed", "unknown")}, "rows": sorted(rows, key=lambda row: (order[row["state"]], natural(row["name"]), row["slot"]))}
 
@@ -542,7 +542,7 @@ def one_line(names: list[str], **values: Any) -> list[dict[str, Any]]:
 
 
 def bays_that(state: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
-    return lambda report: one_line([f"{row['name']} #{row['slot']}" for row in report["storage"]["disks"]["rows"] if row["state"] == state])
+    return lambda report: one_line([f"{row['name']} {row['slot'] if isinstance(row['slot'], str) else '#%s' % row['slot']}" for row in report["storage"]["disks"]["rows"] if row["state"] == state])
 
 
 def parts_that(level: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:

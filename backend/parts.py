@@ -400,7 +400,6 @@ class Bmc(disks.Redfish):
 
     def __init__(self, ask: disks.Ask, known: disks.Known, until: float) -> None:
         super().__init__(ask, known, until)
-        self.tired = False
         self.stumbled = False  # Something that should be there was not answered as a whole.
 
     def get(self, place: str, way: str = "") -> tuple[int, dict[str, Any]]:
@@ -726,11 +725,6 @@ class Servers(disks.Sources):
     def __init__(self, ask: disks.Ask, zone: tzinfo | None = None, turns: disks.Turns | None = None, book: Book | None = None) -> None:
         super().__init__(ask, zone, turns)
         self.book = book or Book()
-
-    @staticmethod
-    def _start_over(known: disks.Known) -> None:
-        """Everything is asked anew, but the last answer stays until there is another one."""
-        known.slow = {name: (-math.inf, *rest) for name, (_, *rest) in known.slow.items()}
 
     def address(self, server: str) -> str:
         """Where the page of a BMC is."""

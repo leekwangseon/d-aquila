@@ -706,9 +706,13 @@ function storageTroubles() {
 
 // One line for every box, however many of its disks fail together.
 function diskTroubles() {
-  return (latestDisks.troubles || []).map(({ name, state, slots, why }) => ({
+  // "named": the slots are names of disks, because nobody knows their bays.
+  const title = (name, broken, named, which) => (named
+    ? (broken ? t`${name} 디스크 고장 (${which})` : t`${name} 디스크 이상 징후 (${which})`)
+    : (broken ? t`${name} 디스크 고장 (슬롯 ${which})` : t`${name} 디스크 이상 징후 (슬롯 ${which})`));
+  return (latestDisks.troubles || []).map(({ name, state, slots, named, why }) => ({
     level: state === "failed" ? "bad" : "warn",
-    title: state === "failed" ? t`${name} 디스크 고장 (슬롯 ${someOf(slots)})` : t`${name} 디스크 이상 징후 (슬롯 ${someOf(slots)})`,
+    title: title(name, state === "failed", named, someOf(slots)),
     detail: [fromServer(why), t("하드웨어 화면의 랙에서 어느 디스크인지 볼 수 있습니다.")].filter(Boolean).join(". ")
   }));
 }

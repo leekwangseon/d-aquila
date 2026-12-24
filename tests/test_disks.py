@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import timedelta, timezone
 from pathlib import Path
@@ -191,7 +192,7 @@ class AnArray(unittest.TestCase):
     def test_a_real_one(self):
         box, = boxes_of(map(drive, range(28)), places(84, range(28)))
         self.assertEqual(picture(box), "o" * 28 + "." * 56)
-        self.assertEqual({name: value for name, value in box.items() if name != "slots"}, {
+        self.assertEqual({name: value for name, value in box.items() if name != "slots" and name[0] != "_"}, {
             "id": "me5-1/0", "host": "", "inside": False, "name": "me5-1", "vendor": "Dell", "model": "PowerVault ME5084", "units": 5, "units_from": "model",
             "shape": {"groups": [[14, 14, 14], [14, 14, 14]], "order": "row", "upright": False, "sure": True}, "source": "array", "looked": NOW,
         })
@@ -393,6 +394,20 @@ class AskingArrays(Looking):
         self.assertEqual(self.paths(30), QUESTIONS)
         self.assertEqual((self.sources.boxes()[0]["looked"], self.array.logins), (NOW + 60, 1))
 
+    def test_what_the_array_is_called(self):
+        """It is asked once a day, and after every trouble, because then somebody may have put another one in its place."""
+        self.look()
+        self.array.answers["/api/show/system"] = {"system": [{**SYSTEM, "product-id": "ME5224"}]}
+        for later, silent, model in ((60, False, "PowerVault ME5084"), (120, True, "PowerVault ME5224")):
+            if silent:
+                with mock.patch.object(self.array, "answer", side_effect=TimeoutError):
+                    self.look(60)
+            self.look(later)
+            self.assertEqual(self.sources.boxes()[0]["model"], model)
+        self.array.answers["/api/show/system"] = {"system": [SYSTEM]}
+        self.assertEqual((self.paths(DAY - 60), self.paths(61)), (QUESTIONS, [*QUESTIONS, "/api/show/system"]))
+        self.assertEqual(self.sources.boxes()[0]["model"], "PowerVault ME5084")
+
     def test_whoever_calls_every_minute_is_never_exact(self):
         self.look()
         for later in (59.8, 60.1, 59.9, 60.2):
@@ -541,9 +556,9 @@ class AskingArrays(Looking):
             self.assertEqual(self.paths(), ["/api/login", "/api/show/enclosures"])
         self.assertEqual(self.trouble(), {"silent": ["me5-1"]})
 
-    def test_sixteen_at_a_time(self):
-        self.boards = {f"me5-{number}": f"10.0.1.{number}" for number in range(32)}
-        together, lock, busy, most = threading.Barrier(16, timeout=20), threading.Lock(), [0], [0]
+    def test_thirty_two_at_a_time(self):
+        self.boards = {f"me5-{number}": f"10.0.1.{number}" for number in range(64)}
+        together, lock, busy, most = threading.Barrier(32, timeout=20), threading.Lock(), [0], [0]
 
         def ask(url, headers, body=None):
             with lock:
@@ -556,7 +571,7 @@ class AskingArrays(Looking):
 
         self.sources.ask = ask
         self.look()
-        self.assertEqual((most, len(self.trouble()["silent"])), ([16], 32))
+        self.assertEqual((most, len(self.trouble()["silent"])), ([32], 64))
 
 
 # ---------------------------------------------------------------------------
@@ -572,24 +587,35 @@ class Bmc:
     """Its answers by place. "ways" is how it can put whole members into a list instead of links to them."""
 
     def __init__(self, places, ways=()):
-        self.places, self.ways = {name.rstrip("/"): answer for name, answer in places.items()}, ways
-        self.basic, self.offers, self.tokens, self.logins = True, 'Basic realm="RedfishService"', set(), 0
+        self.places, self.ways, self.password = {name.rstrip("/"): answer for name, answer in places.items()}, ways, PASSWORD
+        self.basic, self.sessions, self.tokens = True, True, set()  # Which ways to log in it knows, and who is in.
+        self.logins, self.wrong = 0, 0  # How often it had to look up the account. Every question with "Basic" is a login as well.
 
     def full(self, one):
         return self.places.get(one["@odata.id"].rstrip("/"), one)
+
+    def knows(self, headers):
+        if "X-Auth-Token" in headers:
+            return headers["X-Auth-Token"] in self.tokens
+        self.logins += 1
+        right = self.basic and headers.get("Authorization") == "Basic " + base64.b64encode(f"monitor:{self.password}".encode()).decode()
+        self.wrong += not right
+        return right
 
     def answer(self, path, headers, body):
         place, _, query = path.partition("?")
         place = place.rstrip("/")
         if place == "/redfish/v1/SessionService/Sessions" and body is not None:
+            if not self.sessions:
+                return 400, {}, '{"error": {"message": "The maximum number of sessions is reached."}}'
             self.logins += 1
-            if json.loads(body) != {"UserName": "monitor", "Password": PASSWORD}:
+            if json.loads(body) != {"UserName": "monitor", "Password": self.password}:
+                self.wrong += 1
                 return 401, {}, "{}"
             self.tokens = {f"token{self.logins}"}
             return 201, {"x-auth-token": f"token{self.logins}"}, "{}"
-        account = "Basic " + base64.b64encode(f"monitor:{PASSWORD}".encode()).decode()
-        if place != "/redfish/v1" and not (self.basic and headers.get("Authorization") == account) and headers.get("X-Auth-Token") not in self.tokens:
-            return 401, {"www-authenticate": self.offers} if self.offers else {}, '{"error": {"message": "Unable to authenticate."}}'
+        if place != "/redfish/v1" and not self.knows(headers):
+            return 401, {}, '{"error": {"message": "Unable to authenticate."}}'
         answer = self.places.get(place)
         if isinstance(answer, int):
             return answer, {}, '{"error": {"message": "It does not work."}}'
@@ -720,17 +746,42 @@ def of_lenovo(number, **more):
     }
 
 
-def xcc(drives, model="ThinkSystem SR650 V2", vendor="Lenovo", expand=None, ways=()):
-    return a_bmc(vendor, {**at("/redfish/v1/Systems/1"), "Manufacturer": vendor, "Model": model}, {"RAID_Slot4": drives}, expand, ways)
+HOME = "/redfish/v1/Systems/1"
+XCC, ITS_CONTROLLER = "oss01/bmc/1 RAID_Slot4", f"{HOME}/Storage/RAID_Slot4"
+FRONT, DRIVES = "oss01/bmc/box 1", f"{SMART}/ArrayControllers/0/DiskDrives"
 
 
-class ABmc(Looking):
+def xcc(drives, model="ThinkSystem SR650 V2", vendor="Lenovo", expand=None, ways=(), **others):
+    """One chassis for everything, whatever controller a drive belongs to."""
+    return a_bmc(vendor, {**at(HOME), "Manufacturer": vendor, "Model": model}, {"RAID_Slot4": drives, **others}, expand, ways)
+
+
+class AskingBmcs(Looking):
+    """One BMC, and what the page gets from it in the end."""
+
     KIND = disks.Boards
 
-    def put(self, bmc, server="oss01"):
-        self.boards[server], self.network.there["10.0.0.31"] = "10.0.0.31", bmc
+    def put(self, bmc):
+        """A new one, of which nobody knows anything yet."""
+        self.sources, self.memory = disks.Boards(self.network, UTC), {}
+        self.boards["oss01"], self.network.there["10.0.0.31"] = "10.0.0.31", bmc
         return bmc
 
+    def seen(self, *others):
+        self.memory = json.loads(json.dumps(self.memory, allow_nan=False))
+        return {box["id"]: box for box in disks.together([*self.sources.boxes(), *others], self.memory, UTC)}
+
+    def shown(self, *others):
+        return {name: picture(box) for name, box in self.seen(*others).items()}
+
+    def take(self, index, controller=ITS_CONTROLLER):
+        """A disk that is not on the list of its controller any more."""
+        its = self.network.there["10.0.0.31"].places[controller]
+        its["Drives@odata.count"] -= 1
+        return its["Drives"].pop(index)
+
+
+class ABmc(AskingBmcs):
     def test_an_idrac_with_a_raid_controller_and_a_shelf(self):
         self.put(idrac9())
         asked = self.paths()
@@ -745,8 +796,8 @@ class ABmc(Looking):
         self.assertEqual(bay(shelf, 4), {
             "slot": 4, "state": "ok", "size": 4000225165312, "model": "TOSHIBA MG04ACA4", "serial": "XEDUMMY004", "heat": None, "why": "", "percent": None, "device": "", "group": "",
         })
-        self.assertEqual(asked[:4], ["/redfish/v1/", "/redfish/v1/Systems", EMBEDDED, f"{EMBEDDED}/Storage?{FIRST_LEVEL}"])
-        self.assertEqual((len(asked), len(self.paths(299)), len(self.paths(1))), (11, 0, 6))  # Four controllers have drives. The three enclosures are asked once a day.
+        self.assertEqual(asked[:5], ["/redfish/v1/", "/redfish/v1/SessionService/Sessions", "/redfish/v1/Systems", EMBEDDED, f"{EMBEDDED}/Storage?{FIRST_LEVEL}"])
+        self.assertEqual((len(asked), len(self.paths(299)), len(self.paths(1))), (12, 0, 6))  # Four controllers have drives. The three enclosures are asked once a day.
 
     def test_a_disk_that_the_raid_controller_has_given_up(self):
         broken = of_dell(5, SHELF, "RAID.Slot.4-1", raid="Failed", health="Critical")
@@ -787,16 +838,17 @@ class ABmc(Looking):
         self.assertFalse([path for path in asked if "?" in path and not path.endswith(f"?{DOT}")])
 
     def test_an_ilo_that_lists_a_disk_in_both_places(self):
-        """There they have different sizes, because one place counts in MiB. It is still one disk."""
-        bmc = self.put(ilo5())
-        home = "/redfish/v1/Systems/1/Storage/DA000000"
-        twin = {
-            "Id": "0", "SerialNumber": "HPDUMMY1I01", "Model": "HPE EG001200JWJNQ", "CapacityBytes": 1200243695616, "Status": {"Health": "OK", "State": "Enabled"},
-            "PhysicalLocation": {"PartLocation": {"ServiceLabel": "Slot=0:Port=1I:Box=1:Bay=1"}},
-        }
-        bmc.places[home]["Drives"] = [{**at(f"{home}/Drives/0"), **twin}]
-        self.look()
-        self.assertEqual(self.pictures(), {"oss01/bmc/box 1": "oF..os.o"})
+        """There they have different sizes, because one place counts in MiB. It is still one disk, also when one of the two does not say where it is."""
+        home = f"{HOME}/Storage/DA000000"
+        for label in ("Slot=0:Port=1I:Box=1:Bay=1", ""):
+            bmc = self.put(ilo5())
+            twin = {
+                "Id": "0", "SerialNumber": "HPDUMMY1I01", "Model": "HPE EG001200JWJNQ", "CapacityBytes": 1200243695616, "Status": {"Health": "OK", "State": "Enabled"},
+                "PhysicalLocation": {"PartLocation": {"ServiceLabel": label}},
+            }
+            bmc.places[home]["Drives"] = [{**at(f"{home}/Drives/0"), **twin}]
+            self.look(1000)
+            self.assertEqual(self.pictures(), {"oss01/bmc/box 1": "oF..os.o"}, label)
 
     def test_an_ilo_without_the_corner(self):
         """servermanagementportal.ext.hpe.com, cut. Newer ones have all drives in the usual place."""
@@ -813,17 +865,16 @@ class ABmc(Looking):
 
     def test_an_xcc(self):
         self.put(xcc([of_lenovo(1), of_lenovo(2), of_lenovo(4, Status={"State": "Enabled", "Health": "Warning"}, FailurePredicted=True)], expand={"ExpandAll": True}, ways=(ALL,)))
-        self.assertEqual(len(self.paths()), 5)
+        self.assertEqual(len(self.paths()), 6)
         box, = self.sources.boxes()
         self.assertEqual((box["vendor"], box["model"], picture(box), said(bay(box, 4))), ("Lenovo", "ThinkSystem SR650 V2", "oo?w", ("warn", "health Warning, predicted failure")))
 
     def test_one_that_gives_only_links(self):
         for expand in (None, {"ExpandAll": False, "Levels": False, "Links": False, "MaxLevels": 0, "NoLinks": False}):
-            self.sources = disks.Boards(self.network, UTC)
             self.put(xcc([of_lenovo(number) for number in range(4)], "SYS-6029P-TR", "Supermicro", expand))
             asked = self.paths()
-            self.assertEqual((len(asked), [path for path in asked if "?" in path]), (5 + 4, []))
-            self.assertEqual(self.pictures(), {"oss01/bmc/1": "oooo"})
+            self.assertEqual((len(asked), [path for path in asked if "?" in path]), (6 + 4, []))
+            self.assertEqual(self.pictures(), {XCC: "oooo"})
             self.assertEqual(self.sources.boxes()[0]["slots"][0]["slot"], 0)
 
     def test_one_that_refuses_to_put_all_into_one_answer(self):
@@ -831,11 +882,10 @@ class ABmc(Looking):
             bmc = self.put(xcc([of_lenovo(1), of_lenovo(2)], expand=DELL_EXPAND, ways=(FIRST_LEVEL,)))
             answers = bmc.answer
             with mock.patch.object(bmc, "answer", side_effect=lambda path, headers, body: (status, {}, text) if "?" in path else answers(path, headers, body)):
-                self.sources = disks.Boards(self.network, UTC)
                 self.assertEqual(len([path for path in self.paths(1000) if "?" in path]), 2)  # Once for a list and once for one thing.
-                self.assertEqual(self.pictures(), {"oss01/bmc/1": "oo"})
+                self.assertEqual(self.pictures(), {XCC: "oo"})
                 self.assertFalse([path for path in self.paths(300) if "?" in path])
-                self.assertEqual(self.pictures(), {"oss01/bmc/1": "oo"})
+                self.assertEqual(self.pictures(), {XCC: "oo"})
                 self.sources._known["oss01"].slow.clear()
                 self.assertEqual(len([path for path in self.paths(DAY) if "?" in path]), 2)
 
@@ -852,19 +902,24 @@ class ABmc(Looking):
             for later, state in ((0, {"silent": ["oss01"]}), (120, {"silent": ["oss01"]}), (120, {})):
                 self.look(later)
                 self.assertEqual(self.trouble(), state)
-        self.assertEqual(self.pictures(), {"oss01/bmc/1": "oo"})
+        self.assertEqual(self.pictures(), {XCC: "oo"})
 
     def test_an_old_one_that_complains_before_it_answers(self):
         bmc = self.put(xcc([of_lenovo(1), of_lenovo(2)]))
         answers = bmc.answer
-        with mock.patch.object(bmc, "answer", side_effect=lambda *asked: (*answers(*asked)[:2], '{"error": {"message": "No sufficient LICENSE"}}' + answers(*asked)[2])):
+
+        def complains(path, headers, body):
+            status, answered, text = answers(path, headers, body)
+            return status, answered, '{"error": {"message": "No sufficient LICENSE"}}' + text
+
+        with mock.patch.object(bmc, "answer", side_effect=complains):
             self.look()
-        self.assertEqual(self.pictures(), {"oss01/bmc/1": "oo"})
+        self.assertEqual(self.pictures(), {XCC: "oo"})
 
     def test_a_drive_that_cannot_be_read(self):
         bmc = self.put(xcc([of_lenovo(1), of_lenovo(2)]))
         self.look()
-        bmc.places["/redfish/v1/Systems/1/Storage/RAID_Slot4/Drives/Disk.2"] = 500
+        bmc.places[f"{ITS_CONTROLLER}/Drives/Disk.2"] = 500
         self.look(300)
         box, = self.sources.boxes()
         self.assertEqual((picture(box), said(bay(box, 2)), bay(box, 2)["serial"]), ("o?", ("unknown", "the BMC cannot read it (HTTP 500)"), "LEDUMMY002"))
@@ -872,58 +927,328 @@ class ABmc(Looking):
         self.look()
         self.assertEqual([[said(one) for one in box["slots"]] for box in self.sources.boxes()], [[("ok", ""), ("unknown", "the BMC cannot read it (HTTP 500)")]])
 
+    def test_a_drive_that_does_not_answer(self):
+        """The others count all the same. Its last answer is good for a while, and then it is an unknown disk in its old bay."""
+        for trouble, why in ((503, "HTTP 503"), (429, "HTTP 429"), (TimeoutError, "no answer"), (ConnectionResetError, "no answer")):
+            bmc = self.put(xcc([of_lenovo(1), of_lenovo(2), of_lenovo(3)]))
+            self.look(1000)
+            began, answers = self.now, bmc.answer
+            bmc.places[f"{ITS_CONTROLLER}/Drives/Disk.1"]["FailurePredicted"] = True
+
+            def hangs(path, headers, body):
+                if not path.endswith("Disk.2"):
+                    return answers(path, headers, body)
+                if isinstance(trouble, int):
+                    return trouble, {}, ""
+                raise trouble
+
+            with mock.patch.object(bmc, "answer", side_effect=hangs):
+                for later, seen, looked in ((300, "woo", 0), (300, "woo", 0), (300, "w?o", 900)):
+                    self.look(later)
+                    box, = self.sources.boxes()
+                    self.assertEqual((picture(box), box["looked"] - NOW - began, self.trouble()), (seen, looked, {}), why)
+                self.assertEqual((said(bay(box, 2)), bay(box, 2)["serial"]), (("unknown", f"the BMC cannot read it ({why})"), "LEDUMMY002"))
+            self.look(300)
+            self.assertEqual(self.pictures(), {XCC: "woo"})
+
+    def test_a_drive_that_never_answered(self):
+        """It has a bay as well, as soon as its name says which."""
+        bmc = self.put(xcc([of_lenovo(1), of_lenovo(2)]))
+        bmc.places[f"{ITS_CONTROLLER}/Drives/Disk.2"] = 503
+        self.look()
+        box, = self.sources.boxes()
+        self.assertEqual((box["id"], picture(box), said(bay(box, 2)), self.trouble()), (XCC, "o?", ("unknown", "the BMC cannot read it (HTTP 503)"), {}))
+
+    def count(self, bmc, *bays, unread=(), trouble=503):
+        """The drives at an iLO, each of them a question of its own. Their addresses are numbers in the order in which it finds them, and say nothing about the bays."""
+        bmc.places["/redfish/v1"].pop("ProtocolFeaturesSupported", None)
+        bmc.places[f"{SMART}/ArrayControllers/0/UnconfiguredDrives"] = {"Members": []}
+        bmc.places[DRIVES] = {"Members": [at(f"{DRIVES}/{number}/") for number in range(len(bays))]}
+        bmc.places.update({f"{DRIVES}/{number}": trouble if bay in unread else of_smart_array("1I", 1, bay) for number, bay in enumerate(bays)})
+        return bmc
+
+    def test_a_drive_that_cannot_be_read_after_a_new_start(self):
+        """The program does not know any more which disk lives at this address. So nobody can say that the one that is missing is gone, however long that takes."""
+        bmc = self.put(self.count(ilo5(), 1, 2, 3, 4, 5))
+        self.look()
+        self.assertEqual(self.shown(), {FRONT: "ooooo..."})
+        self.sources = disks.Boards(self.network, UTC)
+        self.count(bmc, 1, 2, 3, 4, 5, unread=[3])
+        for later in [300] * 10 + [8 * DAY]:
+            self.look(later)
+            seen = self.seen()
+            self.assertEqual({name: picture(box) for name, box in seen.items()}, {FRONT: "oo?oo...", f"{FRONT} loose": "?"})
+            self.assertEqual((said(bay(seen[FRONT], 3)), bay(seen[FRONT], 3)["serial"]), (("unknown", "not listed since 2026-12-24 00:05"), "HPDUMMY1I03"))
+            self.assertEqual((said(bay(seen[f"{FRONT} loose"], 1)), bay(seen[f"{FRONT} loose"], 1)["device"]), (("unknown", "the BMC cannot read it (HTTP 503)"), "2"))
+        self.count(bmc, 1, 2, 3, 4, 5)
+        self.look(300)
+        self.assertEqual(self.shown(), {FRONT: "ooooo..."})
+
+    def test_the_only_drive_of_a_box_cannot_be_read_after_a_new_start(self):
+        bmc = self.put(xcc([of_lenovo(1)], M2=[of_lenovo(0, Id="M2.0", SerialNumber="M2DUMMY0")]))
+        self.look()
+        self.assertEqual(self.shown(), {XCC: "o", "oss01/bmc/1 M2": "o"})
+        self.sources = disks.Boards(self.network, UTC)
+        bmc.places[f"{HOME}/Storage/M2/Drives/M2.0"] = 503
+        for _ in range(10):
+            self.look(300)
+            self.assertEqual(self.shown(), {XCC: "o", "oss01/bmc/1 M2": "?", "oss01/bmc/M2 loose": "?"})
+
+    def test_one_disk_is_gone_and_another_one_cannot_be_read(self):
+        """They are two disks when the BMC could not read the other one before that already, or has read it since then. Nobody knows it only when both begin at the same time."""
+        for trouble, before, looks in (
+            *((trouble, [4], [([4], "ooo?F...")]) for trouble in (503, 404, {})),
+            (503, [], [([4], "oooo?...")] * 2 + [([4], "ooo??...")] * 6 + [([], "ooooF..."), ([4], "ooooF...")]),
+            (503, [2], [([4], "oooo?..."), ([2], "ooooF...")]),
+        ):
+            bmc = self.put(self.count(ilo5(), 1, 2, 3, 4, 5))
+            self.look()
+            self.count(bmc, 1, 2, 3, 4, 5, unread=before, trouble=trouble)
+            for _ in range(4):
+                self.look(300)
+                self.shown()
+            for unread, seen in looks:
+                self.count(bmc, 1, 2, 3, 4, unread=unread, trouble=trouble)
+                self.look(300)
+                self.assertEqual(self.shown(), {FRONT: seen}, (trouble, before, unread))
+
+    def test_an_address_that_names_the_bay(self):
+        """The drive that cannot be read is the one in this bay, so the one that is missing in another bay is gone."""
+        for drives in ([of_lenovo(slot) for slot in (1, 2, 3)], [{**of_lenovo(slot), "Id": f"Disk.Bay.{slot}"} for slot in (1, 2, 3)], [of_dell(slot, controller="RAID_Slot4") for slot in (1, 2, 3)]):
+            bmc = self.put(xcc(drives))
+            self.look()
+            self.shown()
+            its, _ = self.take(0), self.take(1)
+            bmc.places[ITS_CONTROLLER]["Drives"].insert(0, its)
+            bmc.places[its["@odata.id"]] = 503
+            self.look(300)
+            self.assertEqual(list(self.shown().values()), ["ooF"], its)
+            self.sources = disks.Boards(self.network, UTC)
+            self.look(300)
+            self.assertEqual(list(self.shown().values()), ["?oF"], its)
+
+    def test_an_ilo_counts_its_drives_anew(self):
+        """One is gone, and all behind it have another address. So the one that cannot be read may be any of those that are missing, also when somebody else could not be read there before."""
+        for before in ([], [2]):
+            bmc = self.put(self.count(ilo5(), 1, 2, 3, 4, 5))
+            self.look()
+            self.count(bmc, 1, 2, 3, 4, 5, unread=before)
+            for _ in range(4):
+                self.look(300)
+                self.shown()
+            self.count(bmc, 2, 3, 4, 5, unread=[3])
+            for _ in range(8):
+                self.look(300)
+                self.assertEqual(self.shown(), {FRONT: "?o?oo..."}, before)
+            self.count(bmc, 2, 3, 4, 5)
+            self.look(300)
+            self.assertEqual(self.shown(), {FRONT: "Foooo..."}, before)
+
+    def test_a_slow_ilo_counts_its_drives_anew(self):
+        """It needs two looks for all of them. After the first one, a part of what is known is still from before."""
+        bmc = self.put(self.count(ilo5(), *range(1, 61)))
+        answers = bmc.answer
+
+        def slow(path, headers, body):
+            self.now += 4
+            return answers(path, headers, body)
+
+        with mock.patch.object(bmc, "answer", side_effect=slow):
+            for _ in range(3):
+                self.look(500)
+            self.assertEqual(self.shown(), {FRONT: "o" * 60})
+            self.count(bmc, *range(1, 10), *range(11, 61))
+            for picture_now in ("o" * 9 + "?" + "o" * 49 + "?", "o" * 9 + "F" + "o" * 50, "o" * 9 + "F" + "o" * 50):
+                self.look(500)
+                self.assertEqual(self.shown(), {FRONT: picture_now})
+
+    def test_when_no_drive_answers(self):
+        """Three in a row are enough to know that. Then it is the BMC, and it is silent."""
+        bmc = self.put(xcc([of_lenovo(number) for number in range(8)]))
+        for number in range(8):
+            bmc.places[f"{ITS_CONTROLLER}/Drives/Disk.{number}"] = 503
+        self.assertEqual(len([path for path in self.paths() if "/Drives/" in path]), 3)
+        self.assertEqual((self.trouble(), self.pictures()), ({"silent": ["oss01"]}, {}))
+        bmc = self.put(xcc([of_lenovo(number) for number in range(8)]))
+        self.look()
+        for number in range(8):
+            bmc.places[f"{ITS_CONTROLLER}/Drives/Disk.{number}"] = 503
+        for later in (300, 120, 120, 120, 120, 120):
+            self.look(later)
+        self.assertEqual((self.trouble(), self.pictures()), ({"silent": ["oss01"]}, {XCC: "????????"}))
+
+    def test_a_slow_one_that_gives_only_links(self):
+        """60 drives with four seconds each are more than one look has time for. The next one goes on where this one stopped, and the BMC gets a rest that is as long."""
+        bmc = self.put(xcc([of_lenovo(number) for number in range(60)]))
+        answers, told = bmc.answer, {}
+
+        def slow(path, headers, body):
+            self.now += 4
+            told[path] = self.now
+            return answers(path, headers, body)
+
+        def look():
+            began = self.now = self.now + 1
+            self.assertGreater(len(self.look()), 40)
+            took = self.now - began
+            self.assertLessEqual(took, disks.Boards.LONGEST - disks.REST + 4)
+            self.assertEqual(self.look(took - 1), [])
+            return {box["id"]: (picture(box), box["looked"] - NOW) for box in self.sources.boxes()}, self.trouble()
+
+        def oldest():
+            return min(when for path, when in told.items() if "/Drives/" in path)
+
+        with mock.patch.object(bmc, "answer", side_effect=slow):
+            self.assertEqual(look(), ({}, {"silent": ["oss01"]}))
+            began = self.now
+            self.assertEqual(look(), ({XCC: ("o" * 60, oldest())}, {}))
+            self.assertLess(told["/redfish/v1/"], began)  # What it said about itself still counts, so all of the time is for the drives.
+            bmc.places[f"{ITS_CONTROLLER}/Drives/Disk.7"]["Status"] = {"Health": "Critical", "State": "Enabled"}
+            look()
+            self.assertEqual(look(), ({XCC: ("o" * 7 + "F" + "o" * 52, oldest())}, {}))
+        self.assertEqual(bmc.logins, 1)
+
+    def test_an_answer_that_says_nothing(self):
+        """Its status is good and there is nothing in it. That is no proof that the disk is gone."""
+        place = f"{ITS_CONTROLLER}/Drives/Disk.2"
+        for nothing in ({}, at(place), {**at(place), "Id": "Disk.2", "Name": "Drive"}, {**at(place), "Status": {}, "SerialNumber": None}, {"error": {"message": "busy"}}, {"Members": []}):
+            bmc = self.put(xcc([of_lenovo(1), of_lenovo(2), of_lenovo(3)]))
+            self.look(1000)
+            self.shown()
+            bmc.places[place] = nothing
+            self.look(300)
+            self.assertEqual(self.shown(), {XCC: "o?o"}, nothing)
+            box = self.seen()[XCC]
+            self.assertEqual((said(bay(box, 2)), bay(box, 2)["serial"]), (("unknown", "the BMC says nothing about it"), "LEDUMMY002"), nothing)
+
     def test_a_list_that_is_not_complete(self):
         """It says itself how long it is. A disk that was only left out is not gone. But one that is missing again and again is."""
         bmc = self.put(xcc([of_lenovo(1), of_lenovo(2), of_lenovo(3)]))
         self.look()
-        controller = bmc.places["/redfish/v1/Systems/1/Storage/RAID_Slot4"]
-        left_out = controller["Drives"].pop()
+        controller = bmc.places[ITS_CONTROLLER]
+        controller["Drives"].pop()
         for later, seen, looked in ((300, "ooo", 0), (120, "oo", 420), (300, "oo", 720)):
             self.look(later)
-            self.assertEqual((self.pictures(), self.sources.boxes()[0]["looked"]), ({"oss01/bmc/1": seen}, NOW + looked))
+            self.assertEqual((self.pictures(), self.sources.boxes()[0]["looked"]), ({XCC: seen}, NOW + looked))
         controller["Drives"].pop()
         self.look(300)
-        self.assertEqual((self.pictures(), self.sources.boxes()[0]["looked"]), ({"oss01/bmc/1": "oo"}, NOW + 720))
+        self.assertEqual((self.pictures(), self.sources.boxes()[0]["looked"]), ({XCC: "oo"}, NOW + 720))
         controller["Drives@odata.count"] = 1
         self.look(120)
-        self.assertEqual(self.pictures(), {"oss01/bmc/1": "o"})
-        home = "/redfish/v1/Systems/1/Storage"
-        bmc.places[home].update({"Members": [], "Members@odata.count": 1, "Members@odata.nextLink": f"{home}?$skip=1"})
-        controller["Drives"].append(left_out)
-        second, answers = (200, {}, json.dumps({"Members": [at(f"{home}/RAID_Slot4")], "Members@odata.count": 1})), bmc.answer
-        with mock.patch.object(bmc, "answer", side_effect=lambda path, headers, body: second if path.endswith("?$skip=1") else answers(path, headers, body)):
-            self.look(300)
-        self.assertEqual((self.pictures(), self.sources.boxes()[0]["looked"]), ({"oss01/bmc/1": "o?o"}, NOW + 1440))
+        self.assertEqual(self.pictures(), {XCC: "o"})
+
+    def test_a_list_in_several_pages(self):
+        bmc = self.put(xcc([of_lenovo(1)], M2=[of_lenovo(0, Id="M2.0", SerialNumber="M2DUMMY0")], M3=[of_lenovo(0, Id="M3.0", SerialNumber="M3DUMMY0")]))
+        home, answers = f"{HOME}/Storage", bmc.answer
+        controllers = bmc.places[home]["Members"]
+
+        def pages(path, headers, body):
+            if path.partition("?")[0] != home:
+                return answers(path, headers, body)
+            number = int(path.partition("?$skip=")[2] or 0)
+            following = {"Members@odata.nextLink": f"{home}?$skip={number + 1}"} if number < 2 else {}
+            return 200, {}, json.dumps({"Members": [controllers[number]], "Members@odata.count": 3, **following})
+
+        with mock.patch.object(bmc, "answer", side_effect=pages):
+            self.look()
+        self.assertEqual((self.pictures(), self.trouble()), ({XCC: "o", "oss01/bmc/1 M2": "o", "oss01/bmc/1 M3": "o"}, {}))
 
     def test_a_controller_that_cannot_be_read(self):
         """Then nobody knows whether its disks are still there, so the last complete answer counts."""
         bmc = self.put(xcc([of_lenovo(1), of_lenovo(2)]))
         self.look()
         for broken in (500, None):
-            bmc.places["/redfish/v1/Systems/1/Storage/RAID_Slot4"] = broken
+            bmc.places[ITS_CONTROLLER] = broken
             self.look(300)
-            self.assertEqual((self.pictures(), self.sources.boxes()[0]["looked"]), ({"oss01/bmc/1": "oo"}, NOW))
+            self.assertEqual((self.pictures(), self.sources.boxes()[0]["looked"]), ({XCC: "oo"}, NOW))
 
     def test_a_server_that_is_switched_off(self):
-        bmc = self.put(xcc([of_lenovo(1), of_lenovo(2)]))
+        for state in ("Off", "PoweringOff", "PoweringOn"):
+            bmc = self.put(xcc([of_lenovo(1), of_lenovo(2)]))
+            self.look(1000)
+            bmc.places[HOME]["PowerState"] = state
+            bmc.places[ITS_CONTROLLER]["Drives"] = []
+            self.look(300)
+            box, = self.sources.boxes()
+            self.assertEqual((picture(box), said(bay(box, 2)), bay(box, 2)["serial"]), ("??", ("unknown", "the server is off"), "LEDUMMY002"), state)
+            self.assertEqual((box["looked"], self.trouble()), (NOW + self.now, {}), state)
+
+    def test_a_server_that_is_switched_on_again(self):
+        """Its BMC lists the disks one after the other. The ones that are not there yet are no broken ones, until it had enough time."""
+        bmc = self.put(xcc([of_lenovo(slot) for slot in range(1, 7)]))
         self.look()
-        bmc.places["/redfish/v1/Systems/1"]["PowerState"] = "Off"
-        bmc.places["/redfish/v1/Systems/1/Storage/RAID_Slot4"]["Drives"] = []
+        self.shown()
+        bmc.places[HOME]["PowerState"] = "Off"
         self.look(300)
-        box, = self.sources.boxes()
-        self.assertEqual((picture(box), said(bay(box, 2)), bay(box, 2)["serial"], box["looked"], self.trouble()), ("??", ("unknown", "the server is off"), "LEDUMMY002", NOW + 300, {}))
+        self.assertEqual(self.shown(), {XCC: "??????"})
+        bmc.places[HOME]["PowerState"] = "On"
+        late = [self.take(4), self.take(3)]
+        for later in (300, 300, 1200):
+            self.look(later)
+            self.assertEqual(self.shown(), {XCC: "ooo??o"})
+        self.assertEqual(said(bay(self.seen()[XCC], 4)), ("unknown", "not listed since 2026-12-24 00:10"))
+        bmc.places[ITS_CONTROLLER]["Drives"].append(late[1])
+        self.look(600)
+        self.assertEqual((self.shown(), said(bay(self.seen()[XCC], 5))), ({XCC: "oooo" + "Fo"}, ("failed", "gone since 2026-12-24 00:10")))
+        self.take(0)  # By now it runs, and one that vanishes is a broken one at once.
+        self.look(300)
+        self.assertEqual(self.shown(), {XCC: "FoooFo"})
+
+    def test_a_server_that_goes_down_slowly(self):
+        """Its BMC lists no disks any more some minutes before it says that the server is off. Hours later that is still no proof that they are gone."""
+        bmc = self.put(xcc([of_lenovo(slot) for slot in range(1, 5)]))
+        its = bmc.places[ITS_CONTROLLER]
+        self.look()
+        self.shown()
+        all_of_them, its["Drives"], its["Drives@odata.count"] = its["Drives"], [], 0
+        self.look(300)
+        self.assertEqual((self.shown(), said(bay(self.seen()[XCC], 1))), ({XCC: "????"}, ("unknown", "not listed since 2026-12-24 00:05")))
+        for state, later in (("Off", 300), ("Off", 2 * HOUR), ("On", 300), ("On", 1500)):
+            bmc.places[HOME]["PowerState"] = state
+            self.look(later)
+            self.assertEqual(self.shown(), {XCC: "????"}, (state, later))
+        its["Drives"] = all_of_them[:3]
+        self.look(300)
+        self.assertEqual((self.shown(), said(bay(self.seen()[XCC], 4))), ({XCC: "oooF"}, ("failed", "gone since 2026-12-24 00:05")))
+
+    def test_a_board_beside_the_server(self):
+        """A board with GPUs can be a system of its own. It is on while the server is off, or does not say so, and it has no disks."""
+        for power_state in ("On", None):
+            bmc = self.put(xcc([of_lenovo(1), of_lenovo(2)]))
+            bmc.places["/redfish/v1/Systems"]["Members"].append(at("/redfish/v1/Systems/HGX_Baseboard_0"))
+            bmc.places["/redfish/v1/Systems/HGX_Baseboard_0"] = {**at("/redfish/v1/Systems/HGX_Baseboard_0"), "PowerState": power_state, "SystemType": "Physical"}
+            self.look(1000)
+            self.assertEqual(self.shown(), {XCC: "oo"})
+            bmc.places[HOME]["PowerState"] = "Off"
+            bmc.places[ITS_CONTROLLER].update({"Drives": [], "Drives@odata.count": 0})
+            for later in (300, 1800, 1800):
+                self.look(later)
+                self.assertEqual((self.shown(), said(bay(self.seen()[XCC], 1)), self.trouble()), ({XCC: "??"}, ("unknown", "the server is off"), {}), power_state)
+
+    def test_two_systems_with_disks(self):
+        """The names of their boxes are the same. Each of them has a box of its own, and that one of them is off says nothing about the other."""
+        bmc, other = self.put(xcc([of_lenovo(1), of_lenovo(2)])), "/redfish/v1/Systems/2"
+        for place, answer in list(bmc.places.items()):
+            if place.startswith(HOME):
+                bmc.places[place.replace(HOME, other)] = json.loads(json.dumps(answer).replace(HOME, other).replace("LEDUMMY", "ZZDUMMY"))
+        bmc.places["/redfish/v1/Systems"]["Members"].append(at(other))
+        self.look()
+        self.assertEqual(self.shown(), {XCC: "oo", f"{XCC} 2": "oo"})
+        for off, seen in ((other, {XCC: "oo", f"{XCC} 2": "??"}), (HOME, {XCC: "??", f"{XCC} 2": "oo"})):
+            bmc.places[HOME]["PowerState"] = bmc.places[other]["PowerState"] = "On"
+            bmc.places[off]["PowerState"] = "Off"
+            self.look(300)
+            self.assertEqual(self.shown(), seen)
 
     def test_one_that_only_knows_ipmi(self):
         for reason in (ConnectionRefusedError(), ssl.SSLError("wrong version number")):
             with mock.patch.object(Network, "__call__", side_effect=reason):
-                self.sources = disks.Boards(self.network, UTC)
                 self.put(None)
                 self.look()
                 self.assertEqual((self.trouble(), self.look(899)), ({"without": ["oss01"]}, []))
         for status, text in ((404, "<html>Not found</html>"), (200, "<html>{Welcome}</html>"), (200, '{"hello": "world"}')):
             bmc = self.put(mock.Mock())
             bmc.answer.return_value = status, {}, text
-            self.sources = disks.Boards(self.network, UTC)
             self.assertEqual((self.paths(1000), self.trouble()), (["/redfish/v1/"], {"without": ["oss01"]}))
 
     def test_one_without_the_licence(self):
@@ -935,18 +1260,46 @@ class ABmc(Looking):
 
     def test_a_wrong_password_is_not_tried_again_and_again(self):
         self.put(xcc([of_lenovo(1)]))
-        self.assertEqual(self.paths(password="wrong"), ["/redfish/v1/", "/redfish/v1/Systems"])
+        self.assertEqual(self.paths(password="wrong"), ["/redfish/v1/", "/redfish/v1/SessionService/Sessions"])
         self.assertEqual((self.trouble(), self.look(899, "wrong")), ({"refused": ["oss01"]}, []))
         self.assertEqual(len(self.look(1, "wrong")), 2)
         self.look(1)
-        self.assertEqual((self.trouble(), self.pictures()), ({}, {"oss01/bmc/1": "o"}))
+        self.assertEqual((self.trouble(), self.pictures()), ({}, {XCC: "o"}))
 
-    def test_one_that_takes_only_a_session(self):
-        """Newer iDRACs can be told so. Then they do not offer "Basic" when they say no."""
+    def test_one_that_says_no_in_other_words(self):
+        """An iLO sends 400 to a wrong password. That is no reason to try it once more in another way."""
         bmc = self.put(xcc([of_lenovo(1)]))
-        bmc.basic, bmc.offers = False, ""
+        no, answers = (400, {}, '{"error": {"@Message.ExtendedInfo": [{"MessageId": "Base.1.4.UnauthorizedLoginAttempt"}]}}'), bmc.answer
+        with mock.patch.object(bmc, "answer", side_effect=lambda path, headers, body: no if body else answers(path, headers, body)):
+            self.assertEqual(self.paths(password="wrong"), ["/redfish/v1/", "/redfish/v1/SessionService/Sessions"])
+            self.assertEqual((self.trouble(), self.look(899, "wrong")), ({"refused": ["oss01"]}, []))
+
+    def test_a_password_that_is_changed_in_the_middle(self):
+        """Then it is tried once, and not once for every drive or enclosure that is left."""
+        for sessions in (True, False):
+            for where, before in (("/Drives/", 3), ("/Chassis/", 1)):
+                bmc, asked = self.put(idrac9()), []
+                bmc.places["/redfish/v1"].pop("ProtocolFeaturesSupported")
+                bmc.sessions, answers = sessions, bmc.answer
+                self.look(1000)
+
+                def changed(path, headers, body):
+                    asked.append(path)
+                    if len([path for path in asked if where in path]) == before:
+                        bmc.password, bmc.tokens = "another", set()
+                    return answers(path, headers, body)
+
+                with mock.patch.object(bmc, "answer", side_effect=changed):
+                    self.look(DAY + 1)
+                self.assertEqual((len([path for path in asked if where in path]), bmc.wrong, self.trouble()), (before, 1, {"refused": ["oss01"]}), (sessions, where))
+                self.assertEqual((self.look(899), len(self.look(1)) > 0, bmc.wrong, self.look(899)), ([], True, 2, []), (sessions, where))
+
+    def test_one_login_for_all_questions(self):
+        """Newer iDRACs can be told to take nothing else. And where a directory knows the accounts, every login takes seconds."""
+        bmc = self.put(xcc([of_lenovo(1)]))
+        bmc.basic = False
         self.look()
-        self.assertEqual((self.pictures(), bmc.logins), ({"oss01/bmc/1": "o"}, 1))
+        self.assertEqual((self.pictures(), bmc.logins), ({XCC: "o"}, 1))
         self.assertFalse([path for path in self.paths(300) if "Session" in path])
         bmc.tokens = set()  # It started anew.
         self.look(300)
@@ -954,6 +1307,45 @@ class ABmc(Looking):
         self.look(300, "wrong")
         self.assertEqual((self.trouble(), bmc.logins), ({"refused": ["oss01"]}, 3))
         self.assertEqual(self.look(899, "wrong"), [])
+
+    def test_one_that_gives_no_session(self):
+        """It knows none, has no room for one more, or does not take the key that it has given out itself. Then the account goes along with every question, for a day."""
+        for name, change in (
+            ("none", lambda bmc: bmc.places["/redfish/v1"].pop("Links")), ("no room", lambda bmc: setattr(bmc, "sessions", False)),
+            ("a key for nothing", lambda bmc: setattr(bmc, "knows", lambda headers: "X-Auth-Token" not in headers and Bmc.knows(bmc, headers))),
+        ):
+            bmc = self.put(xcc([of_lenovo(1)]))
+            change(bmc)
+            self.look(1000)
+            self.assertEqual((self.trouble(), self.pictures(), bmc.wrong), ({}, {XCC: "o"}, 0), name)
+            self.assertFalse([path for path in self.paths(300) if "Session" in path], name)
+            self.assertEqual((self.trouble(), self.pictures(), bmc.wrong), ({}, {XCC: "o"}, 0), name)
+
+    def test_a_drive_that_the_account_may_not_see(self):
+        """The others still count. One without sessions that says 401 to it seems to mean the password, until it says so again and only there."""
+        for no, sessions, first in ((403, True, {}), (401, True, {}), (403, False, {}), (401, False, {"refused": ["oss01"]})):
+            bmc = self.put(xcc([of_lenovo(1), of_lenovo(2)]))
+            bmc.sessions, bmc.places[f"{ITS_CONTROLLER}/Drives/Disk.1"] = sessions, no
+            self.look(1000)
+            self.assertEqual(self.trouble(), first, (no, sessions))
+            for later in (900, 300):
+                self.look(later)
+                box, = self.sources.boxes()
+                self.assertEqual((picture(box), said(bay(box, 1)), self.trouble()), ("?o", ("unknown", "the BMC cannot read it (not allowed)"), {}), (no, sessions))
+
+    def test_one_that_says_403_when_it_has_forgotten_the_key(self):
+        bmc = self.put(xcc([of_lenovo(1)]))
+        self.look()
+        answers = bmc.answer
+
+        def forbidden(path, headers, body):
+            status, answered, text = answers(path, headers, body)
+            return (403 if status == 401 else status), answered, text
+
+        bmc.tokens = set()
+        with mock.patch.object(bmc, "answer", side_effect=forbidden):
+            self.look(300)
+        self.assertEqual((self.trouble(), self.sources.boxes()[0]["looked"], bmc.logins, bmc.wrong), ({}, NOW + 300, 2, 0))
 
     def test_an_account_that_may_not_see_everything(self):
         bmc = self.put(idrac9())
@@ -976,22 +1368,69 @@ class ABmc(Looking):
             return answers(path, headers, body)
 
         with mock.patch.object(bmc, "answer", side_effect=falls_over):
-            for _ in range(4):
-                self.look(120)
-        self.assertEqual((self.trouble(), len(self.pictures())), ({}, 3))
+            asked = [len([path for path in self.paths(300) if "Chassis" in path]) for _ in range(4)]
+        self.assertEqual((asked, self.trouble(), len(self.pictures())), ([1, 1, 1, 0], {}, 3))  # Not more than one in a look, and each of them once a day.
+
+    def test_the_time_is_over_before_a_question(self):
+        """That says nothing against the question, so the next look asks it as always."""
+        self.put(idrac9())
+        always = self.paths()
+        for before, question in (("/redfish/v1/", "Sessions"), (EMBEDDED, f"?{FIRST_LEVEL}"), (f"{EMBEDDED}/Storage/BOSS.Slot.6-1?{FIRST_LEVEL}", "Chassis")):
+            bmc = self.put(idrac9())
+            answers = bmc.answer
+
+            def slow(path, headers, body):
+                self.now += 300 if path == before else 0
+                return answers(path, headers, body)
+
+            with mock.patch.object(bmc, "answer", side_effect=slow):
+                self.assertFalse([path for path in self.paths(1000) if question in path], before)
+            self.assertEqual([path for path in self.paths(1000) if question in path], [path for path in always if question in path], before)
+            self.assertEqual((self.trouble(), len(self.pictures())), ({}, 3), before)
+
+    def test_its_enclosures_do_not_answer_any_more(self):
+        """How many bays they have is known from yesterday, also when the whole BMC was silent in between."""
+        for silent in (False, True):
+            bmc = self.put(idrac9())
+            self.look(1000)
+            before, answers = self.pictures(), bmc.answer
+            self.assertEqual(sorted(map(len, before.values())), [2, 12, 24])
+            if silent:
+                del self.network.there["10.0.0.31"]
+                self.look(300)
+                self.network.there["10.0.0.31"] = bmc
+
+            def hangs(path, headers, body):
+                if "Chassis" in path:
+                    raise TimeoutError
+                return answers(path, headers, body)
+
+            with mock.patch.object(bmc, "answer", side_effect=hangs):
+                for later in (DAY + 1, 300):
+                    self.look(later)
+                    self.assertEqual((self.pictures(), self.trouble()), (before, {}), silent)
 
     def test_a_link_that_leads_away_is_not_followed(self):
         bmc = self.put(xcc([of_lenovo(1)]))
-        bmc.places["/redfish/v1/Systems/1/Storage/RAID_Slot4"]["Drives"] += [at("https://192.0.2.9/redfish/v1/x"), at("//192.0.2.9/redfish/v1/x"), at("/api/logout"), at(7)]
+        bmc.places[ITS_CONTROLLER]["Drives"] += [at("https://192.0.2.9/redfish/v1/x"), at("//192.0.2.9/redfish/v1/x"), at("/api/logout"), at(7)]
         self.look()
         self.assertEqual({asked.split()[0] for asked in self.network.asked}, {"10.0.0.31"})
         self.assertFalse([asked for asked in self.network.asked if "192.0.2.9" in asked or "logout" in asked])
-        self.assertEqual(self.pictures(), {"oss01/bmc/1": "o"})
+        self.assertEqual(self.pictures(), {XCC: "o"})
 
     def test_a_server_without_any_disk(self):
-        self.put(xcc([]))
+        bmc = self.put(xcc([]))
         self.look()
         self.assertEqual((self.trouble(), self.pictures()), ({}, {}))
+        del bmc.places[HOME]["Storage"]
+        self.look(300)
+        self.assertEqual(self.trouble(), {"without": ["oss01"]})
+
+    def test_a_serial_number_that_is_none(self):
+        """When one controller names the same one for several disks, they are not one disk."""
+        self.put(xcc([of_lenovo(slot, SerialNumber="ABCDEFGH") for slot in range(3)]))
+        self.look()
+        self.assertEqual(self.shown(), {XCC: "ooo"})
 
     def test_a_disk_that_two_controllers_list(self):
         """It is one disk. The worse word counts."""
@@ -1002,18 +1441,117 @@ class ABmc(Looking):
         self.assertEqual(picture(box), "...w" + "." * 20)
 
     def test_two_disks_with_the_same_number(self):
-        """Every controller may begin with its own first bay."""
-        bmc = xcc([of_lenovo(0), of_lenovo(1)])
-        home = "/redfish/v1/Systems/1/Storage"
-        bmc.places[home]["Members"].append(at(f"{home}/M2"))
-        bmc.places[f"{home}/M2"] = {**at(f"{home}/M2"), "Drives": [
-            {**at(f"{home}/M2/Drives/0"), **of_lenovo(0, SerialNumber="M2DUMMY0", Model="M.2")}, {"Id": "Disk.7", "Status": {"State": "Absent"}}, {"Id": "Disk.1", "Status": {"State": "Absent"}},
-        ]}
-        self.put(bmc)
+        """Every controller may begin with its own first bay. A small disk to start from never covers a dead one of the front, whoever is listed first."""
+        for turned in (False, True):
+            bmc = self.put(xcc([of_lenovo(slot) for slot in range(4)], M2=[of_lenovo(0, Id="M2.0", SerialNumber="M2DUMMY0", Model="M.2"), {"Id": "Disk.1", "Status": {"State": "Absent"}}]))
+            if turned:
+                bmc.places[f"{HOME}/Storage"]["Members"].reverse()
+            self.look(1000)
+            self.assertEqual(self.shown(), {XCC: "oooo", "oss01/bmc/1 M2": "o."}, turned)
+            self.take(0)
+            for later in (300, 3 * DAY):
+                self.look(later)
+                self.assertEqual(self.shown(), {XCC: "Fooo", "oss01/bmc/1 M2": "o."}, turned)
+
+    def test_two_controllers_at_one_front(self):
+        """They can share its bays. When both name a disk in the same one, each of them gets a box of its own, and nothing moves when one of these disks dies."""
+        one, two, front = "RAID.Integrated.1-1", "RAID.Integrated.1-2", "oss01/bmc/Enclosure.Internal.0-1"
+        nothing_else, no_disk = {"CPU.1": None, "BOSS.Slot.6-1": None, "RAID.Slot.4-1": None}, {"Status": {"State": "Absent"}, "SerialNumber": None}
+        self.put(idrac9(**{one: [of_dell(0), of_dell(1), of_dell(4, **no_disk)], two: [of_dell(4, controller=two), of_dell(5, controller=two)], **nothing_else}))
         self.look()
-        self.assertEqual({box["id"]: [(one["slot"], one["model"]) for one in box["slots"] if one["model"]] for box in self.sources.boxes()}, {
-            "oss01/bmc/1": [(0, "ST300MM0048"), (1, "ST300MM0048")], "oss01/bmc/1 M2": [(0, "M.2")], "oss01/bmc/disks": [],
-        })
+        self.assertEqual(self.shown(), {front: "oo..oo" + "." * 18})
+        self.put(idrac9(**{one: [of_dell(0), of_dell(1)], two: [of_dell(1, controller=two, SerialNumber="ZZDUMMY1"), of_dell(2, controller=two)], **nothing_else}))
+        self.look(1000)
+        self.assertEqual(self.shown(), {f"{front} {one}": "oo" + "." * 22, f"{front} {two}": ".oo" + "." * 21})
+        self.assertEqual({box["name"] for box in self.sources.boxes()}, {f"Backplane 1 {one}", f"Backplane 1 {two}"})
+        self.take(1, f"{EMBEDDED}/Storage/{one}")
+        for later in (300, 3 * DAY):
+            self.look(later)
+            self.assertEqual(self.shown(), {f"{front} {one}": "oF" + "." * 22, f"{front} {two}": ".oo" + "." * 21})
+        self.look(8 * DAY)  # Nobody has claimed the same bay for a week, and nobody misses the dead one any more. So it is one front again.
+        self.assertEqual(self.shown(), {front: "ooo" + "." * 21})
+
+    def test_two_disks_of_one_controller_in_one_bay(self):
+        """Then nobody knows where they are. The bay is an unknown one, and both disks are still there to see, with the names that the BMC has for them."""
+        twins = [of_lenovo(2, Id=f"Twin.{number}", SerialNumber=f"ZZDUMMY{number}") for number in (1, 2)]
+        self.put(xcc([of_lenovo(1), *twins, of_lenovo(3)]))
+        self.look()
+        seen = self.seen()
+        self.assertEqual({name: picture(box) for name, box in seen.items()}, {XCC: "o?o", f"{XCC} loose": "oo"})
+        self.assertEqual((said(bay(seen[XCC], 2)), [one["device"] for one in seen[f"{XCC} loose"]["slots"]]), (("unknown", "the BMC names two disks for this bay"), ["Twin.1", "Twin.2"]))
+        self.take(1)
+        self.look(300)
+        self.assertEqual(self.shown(), {XCC: "o?o", f"{XCC} loose": "Fo"})
+        self.look(8 * DAY)
+        self.assertEqual(self.shown(), {XCC: "ooo"})
+
+    def test_disks_without_a_number(self):
+        """The numbers are made up, so they must not change: the one that died is red, and the others stay where they are."""
+        drives = [{"Id": f"CAE913{letter}", "Name": "Secondary Storage Device", "Model": "MM1000GFJTE", "SerialNumber": f"HPDUMMY{letter}", "Status": {"Health": "OK"}} for letter in "ABCD"]
+        self.put(xcc(drives))
+        self.look()
+        box, = self.seen().values()
+        self.assertEqual((box["id"], box["name"], picture(box), bay(box, 2)["device"]), ("oss01/bmc/RAID_Slot4 loose", "RAID_Slot4", "oooo", "CAE913B"))
+        self.assertEqual([one["called"] for one in box["slots"]], ["CAE913A", "CAE913B", "CAE913C", "CAE913D"])
+        self.take(1)
+        self.look(300)
+        box, = self.seen().values()
+        self.assertEqual((picture(box), bay(box, 2)["serial"], bay(box, 3)["serial"]), ("oFoo", "HPDUMMYB", "HPDUMMYC"))
+        self.sources = disks.Boards(self.network, UTC)  # Started anew, and one cannot be read. Its name tells which one that is.
+        self.network.there["10.0.0.31"].places[f"{ITS_CONTROLLER}/Drives/CAE913A"] = 503
+        self.look(300)
+        self.assertEqual(self.shown(), {box["id"]: "?Foo"})
+
+    def test_the_front_and_the_rear_of_a_supermicro(self):
+        """Both begin with bay 0, and only the address of a drive tells in which enclosure it is. The one it was asked at does as well as the one in its answer."""
+        name = "HA-RAID.0.StorageEnclosure"
+
+        def drive(cage, slot):
+            place = f"/redfish/v1/Chassis/{name}.{cage}/Drives/Disk.Bay.{slot}"
+            return {**at(place), "Id": str(slot), "Name": f"Disk.Bay.{slot}", "Model": "ST16000NM001G", "SerialNumber": f"ZZDUMMY{cage}{slot}", "Status": {"Health": "OK", "State": "Enabled"}}
+
+        for told in (True, False):
+            front, rear = [drive(0, slot) for slot in range(4)], [drive(1, slot) for slot in range(2)]
+            self.put(a_bmc("Supermicro", {**at(HOME), "Manufacturer": "Supermicro", "Model": "SSG-640SP-E1CR60"}, {"HA-RAID": front + rear}))
+            for one in self.network.there["10.0.0.31"].places.values():
+                if "SerialNumber" in one and not told:
+                    del one["@odata.id"]
+            self.look(1000)
+            self.assertEqual(self.shown(), {f"oss01/bmc/{name}.0": "oooo", f"oss01/bmc/{name}.1": "oo"}, told)
+            self.take(0, f"{HOME}/Storage/HA-RAID")
+            self.look(300)
+            self.assertEqual(self.shown(), {f"oss01/bmc/{name}.0": "Fooo", f"oss01/bmc/{name}.1": "oo"}, told)
+
+    def test_a_drive_that_two_controllers_name(self):
+        """It is asked once, and it belongs to the first of them."""
+        bmc = self.put(xcc([of_lenovo(1), of_lenovo(2)], Other=[]))
+        bmc.places[f"{HOME}/Storage/Other"].update({"Drives": [at(f"{ITS_CONTROLLER}/Drives/Disk.1")], "Drives@odata.count": 1})
+        self.assertEqual(len([path for path in self.paths() if path.endswith("Disk.1")]), 1)
+        self.assertEqual(self.pictures(), {XCC: "oo"})
+
+    def test_a_gap_in_the_numbers(self):
+        """The page draws the bays by their place in the list, so every number is there."""
+        self.put(xcc([of_lenovo(slot) for slot in (0, 1, 2, 7)]))
+        self.look()
+        self.assertEqual(self.shown(), {XCC: "ooo????o"})
+        self.take(3)
+        self.look(300)
+        self.assertEqual(self.shown(), {XCC: "ooo????F"})
+        self.take(0)
+        self.look(300)
+        self.assertEqual(self.shown(), {XCC: "Foo????F"})
+        self.look(8 * DAY)  # Nobody misses the two any more, but the other disks are still in the second and the third bay.
+        box = self.seen()[XCC]
+        self.assertEqual((picture(box), box["slots"][0]["slot"]), ("?oo", 0))
+
+    def test_a_front_that_begins_with_another_number(self):
+        """A second cage of a Dell goes on where the first one ends."""
+        cage = "Enclosure.Internal.0-2"
+        bmc = self.put(idrac9(**{"RAID.Integrated.1-1": [of_dell(slot, cage) for slot in (9, 10, 14)], "CPU.1": None, "BOSS.Slot.6-1": None, "RAID.Slot.4-1": None}))
+        bmc.places[f"/redfish/v1/Chassis/{cage}:RAID.Integrated.1-1"] = {"Id": "x", "Oem": {"Dell": {"DellEnclosure": {"SlotCount": 8}}}}
+        self.look()
+        box, = self.seen().values()
+        self.assertEqual((picture(box), box["slots"][0]["slot"]), (".oo...o.", 8))
 
 
 class TheWordsOfAllMakers(unittest.TestCase):
@@ -1054,6 +1592,44 @@ class TheWordsOfAllMakers(unittest.TestCase):
         ):
             self.assertEqual(disks.state_in_a_bmc(drive), (state, why, percent), drive)
 
+    def test_no_word_is_passed_over(self):
+        """A good one beside it does not outdo a bad one, and neither one that nobody knows."""
+        fine, bad = {"Health": "OK", "State": "Enabled"}, {"Health": "Critical", "State": "Enabled"}
+
+        def lenovo(word, **status):
+            return {"Status": {**fine, **status}, "Oem": {"Lenovo": {"DriveStatus": word}}}
+
+        def hpe(status, **own):
+            return {"Status": status, "Oem": {"Hpe": own}}
+
+        for drive, state, why in (
+            (hpe(bad, DriveStatus=fine), "failed", "health Critical"),
+            (hpe(bad, DriveStatus={"State": "Enabled"}), "failed", "health Critical"),
+            (hpe(fine, DriveStatus={"Health": "OK", "State": "Degraded"}), "warn", "state Degraded"),
+            (hpe({"Health": "Warning", "State": "Enabled"}, DriveStatus=fine), "warn", "health Warning"),
+            # When it is only hot, the health of everything about it is bad and its own is not.
+            (hpe(bad, DriveStatus=fine, TemperatureStatus={"Health": "Critical"}), "warn", "too hot"),
+            (hpe(bad, DriveStatus=bad, TemperatureStatus={"Health": "Critical"}), "failed", "health Critical, too hot"),
+            (hpe(bad, TemperatureStatus={"Health": "Critical"}), "failed", "health Critical, too hot"),
+            (hpe(fine, FaultLED="Lit"), "warn", "fault light"),
+            (hpe(fine, FaultLED="Off"), "ok", ""),
+            (hpe(fine, HealthUpdated="Boot"), "unknown", "its health is only read when the server starts"),
+            (hpe(bad, HealthUpdated="Boot"), "failed", "health Critical"),
+            (hpe(fine, HealthUpdated="Periodic"), "ok", ""),
+            ({"Status": fine, "DiskDriveStatusReasons": ["SomethingNew"]}, "unknown", "something new"),
+            ({"Status": fine, "DiskDriveStatusReasons": ["SomethingNew", "Failed"]}, "failed", "failed"),
+            ({"Status": fine, "DiskDriveStatusReasons": ["EraseInProgress"]}, "ok", ""),
+            (lenovo("Dancing"), "unknown", "status Dancing"),
+            (lenovo("Dancing", Health="Warning"), "warn", "health Warning"),
+            (lenovo("Online"), "ok", ""), (lenovo("JBOD"), "ok", ""), (lenovo(None), "ok", ""), (lenovo("Unknown"), "ok", ""),
+            (lenovo("Global Hot Spare"), "spare", ""), (lenovo("Hot Spare"), "spare", ""), (lenovo("Rebuilding"), "rebuild", ""),
+            (lenovo("Predicted Failure"), "warn", "status Predicted Failure"), (lenovo("Missing"), "failed", "status Missing"),
+            ({"Status": fine, "StatusIndicator": "Blinking"}, "unknown", "light Blinking"),
+            ({"Status": {"State": "Absent"}, "SerialNumber": "LEDUMMY001", "Oem": {"Lenovo": {"DriveStatus": "Missing"}}}, "failed", "state Absent, status Missing"),
+            ({"Status": {"State": "Absent"}, "Oem": {"Lenovo": {"DriveStatus": "Missing"}}}, "empty", ""),
+        ):
+            self.assertEqual(disks.state_in_a_bmc(drive)[:2], (state, why), drive)
+
     def test_where_a_disk_sits(self):
         for drive, where in (
             ({"Id": "Disk.Bay.5:Enclosure.External.0-1:RAID.Slot.1-1"}, ("Enclosure.External.0-1:RAID.Slot.1-1", False, 5)),
@@ -1066,11 +1642,31 @@ class TheWordsOfAllMakers(unittest.TestCase):
             ({"PhysicalLocation": {"PartLocation": {"LocationType": "Bay", "LocationOrdinalValue": 0}}, "Name": "Drive 7"}, ("", True, 0)),
             ({"PhysicalLocation": {"PartLocation": {"LocationType": "Bay", "LocationOrdinalValue": 65535}}, "Name": "Drive 7"}, ("", True, 7)),
             ({"PhysicalLocation": {"PartLocation": {"LocationType": "Bay", "LocationOrdinalValue": -1}}}, ("", True, None)),
-            ({"Name": "Disk.Bay.3", "Links": {"Chassis": at("/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0")}}, ("HA-RAID.0.StorageEnclosure.0", True, 3)),
+            ({"Name": "Disk.Bay.3", "Links": {"Chassis": at("/redfish/v1/Chassis/HA-RAID.0.StorageEnclosure.0")}}, ("HA-RAID.0.StorageEnclosure.0 C1", True, 3)),
+            ({"Name": "Disk.Bay.3", "Links": {"Chassis": at("/redfish/v1/Chassis/C1.0.StorageEnclosure.0")}}, ("C1.0.StorageEnclosure.0", True, 3)),
+            ({"Name": "Disk.Bay.3", "Links": {"Chassis": at("/redfish/v1/Chassis/C10.StorageEnclosure.0")}}, ("C10.StorageEnclosure.0 C1", True, 3)),
+            ({**at("/redfish/v1/Chassis/C1.StorageEnclosure.1/Drives/Disk.Bay.3"), "Name": "Disk.Bay.3", "Links": {"Chassis": at("/redfish/v1/Chassis/1")}}, ("C1.StorageEnclosure.1", True, 3)),
+            ({**at("/redfish/v1/Systems/1/Storage/C1/Drives/3"), "Name": "Disk.Bay.3", "Links": {"Chassis": at("/redfish/v1/Chassis/1")}}, ("1 C1", True, 3)),
+            ({"PhysicalLocation": {"PartLocation": {"ServiceLabel": "Slot=7:Bay=1"}}}, ("", True, 1)),
             ({"Name": "Physical Disk 0:1:5"}, ("", True, 5)),
             ({"Name": "Secondary Storage Device"}, ("", True, None)),
         ):
             self.assertEqual(disks.place_of(drive, "C1"), where, drive)
+
+    def test_two_entries_about_one_disk(self):
+        """Whoever knows the bay says where it is, and the worse word counts, whichever of the two comes first."""
+        here = disks.disk_of({"Id": "Disk.3", "SerialNumber": "LEDUMMY003", "Status": {"Health": "OK"}}, "C2")
+        nowhere = disks.disk_of({"Id": "7A", "SerialNumber": "LEDUMMY003", "Status": {"Health": "Critical"}}, "C1")
+        for both in ((here, nowhere), (nowhere, here)):
+            one, = disks.each_once(both)
+            self.assertEqual((one.slot, one.controller, one.bay["state"]), (3, "C2", "failed"))
+
+    def test_a_disk_that_does_not_say_where_it_is(self):
+        """It belongs to the others of its controller, when all of those are in one enclosure."""
+        nowhere = disks.disk_of({"Id": "7A", "SerialNumber": "LEDUMMY003"}, "C1")
+        for cages, place in ((("one",), ("one", False)), (("one", "two"), ("C1", True)), ((), ("C1", True))):
+            others = [nowhere._replace(cage=cage, inside=False, slot=1) for cage in cages]
+            self.assertEqual(disks.beside_the_others([nowhere, *others])[0][:2], place)
 
     def test_several_answers_in_one_text(self):
         for text, answer in (
@@ -1115,7 +1711,7 @@ class Servers(unittest.TestCase):
             *a_shelf(), *(disk_row(slot) for slot in range(84) if slot not in {22, 60}), a_gap(60),
             disk_row(22, state="rebuild", why="resilvering"), row("d_aquila_disk_rebuilt_percent", 45, box=JBOD, slot="22"), row("d_aquila_disk_celsius", 31, box=JBOD, slot="21"),
         )
-        self.assertEqual({name: value for name, value in box.items() if name not in {"slots", "shape"}}, {
+        self.assertEqual({name: value for name, value in box.items() if name not in {"slots", "shape"} and name[0] != "_"}, {
             "id": JBOD, "host": "oss01", "inside": False, "name": "", "vendor": "DELL", "model": "ME484", "units": 5, "units_from": "model", "source": "server", "looked": NOW - 20,
         })
         self.assertEqual(picture(box), "o" * 22 + "r" + "o" * 37 + "." + "o" * 23)
@@ -1128,6 +1724,20 @@ class Servers(unittest.TestCase):
         for whole, name, state in (("1", JBOD, "."), ("0", JBOD, "?"), ("0", "raid0-32", ".")):
             box, = of_servers(*a_shelf(box=name, bays=8, whole=whole), *(disk_row(slot, name) for slot in range(8) if slot != 3))
             self.assertEqual(picture(box), f"ooo{state}oooo")
+
+    def test_every_number_is_there(self):
+        """The page draws the bays by their place in the list, so a number that is left out would move all that come after it."""
+        for name, bays, slots, first, seen in (
+            (JBOD, 20, (*range(10), *range(20, 30)), 0, "o" * 10 + "?" * 10 + "o" * 10), ("raid0-32", 5, (0, 1, 2, 3, 12), 0, "oooo" + "." * 8 + "o"), (JBOD, 0, (3, 5), 1, "??o?o"),
+        ):
+            box, = of_servers(*a_shelf(box=name, bays=bays, whole="0"), *(disk_row(slot, name) for slot in slots))
+            self.assertEqual((picture(box), [one["slot"] for one in box["slots"]]), (seen, list(range(first, first + len(seen)))))
+            self.assertGreaterEqual(sum(map(sum, box["shape"]["groups"])), len(seen))
+
+    def test_numbers_that_go_on_where_another_box_ends(self):
+        for bays, slots, first in ((8, range(8, 16), 8), (8, (9, 12), 9), (24, range(25, 49), 25), (24, (30, 48), 25), (12, (11, 12), 1), (12, (5, 13), 5)):
+            box, = of_servers(*a_shelf(model="Box", vendor="ACME", bays=bays), *map(disk_row, slots))
+            self.assertEqual((box["slots"][0]["slot"], len(box["slots"]), [one["slot"] for one in box["slots"] if one["state"] == "ok"]), (first, bays, list(slots)), (bays, slots))
 
     def test_numbers_from_one(self):
         for vendor, bays, slots, first in (
@@ -1171,6 +1781,14 @@ class Servers(unittest.TestCase):
         box, = of_servers(row("d_aquila_disks_read_seconds", NOW), disk_row(0, "inside", group=""), disk_row(1, "inside", group=""))
         self.assertEqual((box["id"], box["inside"], picture(box)), ("oss01/inside", True, "oo"))
 
+    def test_nobody_looks_for_a_bay_that_has_no_number(self):
+        """Disks that hang on the mainboard have made up numbers. They are found by their own names."""
+        rows = [row("d_aquila_disks_read_seconds", NOW), disk_row(0, "inside", group="", device="nvme0n1"), disk_row(1, "inside", group="", device="", serial="XIDUMMY9")]
+        box, = disks.together(of_servers(*rows), {}, UTC)
+        self.assertEqual([(disks.name_of(one), one["called"]) for one in box["slots"]], [("nvme0n1", "nvme0n1"), ("XIDUMMY9", "XIDUMMY9")])
+        box, = disks.together(of_servers(*a_shelf(bays=4), disk_row(0)), {}, UTC)
+        self.assertEqual([(disks.name_of(one), one.get("called")) for one in box["slots"]], [("0", None), ("1", None), ("2", None), ("3", None)])
+
     def test_one_serial_number_in_two_lengths(self):
         for one, other, same in (
             ("ZLDUMMY1", "ZLDUMMY10000C1234567", True), ("ZLDUMMY10000C1234567", "ZLDUMMY1", True), ("ZLDUMMY1", "ZLDUMMY1", True), ("ZLDUMMY1", "ZLDUMMY2", False),
@@ -1184,12 +1802,10 @@ class Servers(unittest.TestCase):
     def test_strange_series(self):
         nowhere = [disk_row(2), disk_row(-1), disk_row(100000)]
         nowhere[0]["metric"]["slot"] = "?"
-        box, = of_servers(
-            *a_shelf(bays=3), disk_row(0, state="dancing"), disk_row(1), disk_row(1, state="failed", why="seen twice"), *nowhere,
-            row("d_aquila_disk_celsius", float("nan"), box=JBOD, slot="1"), row("up"),
-        )
-        self.assertEqual([said(one) for one in box["slots"]], [("unknown", 'says "dancing"'), ("failed", "seen twice"), ("empty", "")])
-        self.assertIsNone(bay(box, 1)["heat"])
+        for twice in ([disk_row(1), disk_row(1, state="failed", why="seen twice")], [disk_row(1, state="failed", why="seen twice"), disk_row(1)]):
+            box, = of_servers(*a_shelf(bays=3), disk_row(0, state="dancing"), *twice, *nowhere, row("d_aquila_disk_celsius", float("nan"), box=JBOD, slot="1"), row("up"))
+            self.assertEqual([said(one) for one in box["slots"]], [("unknown", 'says "dancing"'), ("failed", "seen twice"), ("empty", "")])
+            self.assertIsNone(bay(box, 1)["heat"])
         self.assertEqual(of_servers(), [])
 
 
@@ -1211,9 +1827,12 @@ class Together(unittest.TestCase):
         self.assertEqual(boxes, before)
         self.memory = json.loads(json.dumps(self.memory))
         self.assertEqual(json.loads(json.dumps(found)), found)
+        self.assertEqual(len({box["id"] for box in found}), len(found))
         for box in found:
-            self.assertEqual({tuple(sorted(one)) for one in box["slots"]}, {tuple(sorted(disks.make_bay(0, "ok")))})
-            self.assertEqual([one["slot"] for one in box["slots"]], sorted({one["slot"] for one in box["slots"]}))
+            self.assertFalse([name for name in box if name.startswith("_")])
+            self.assertEqual({tuple(sorted(one.keys() - {"called"})) for one in box["slots"]}, {tuple(sorted(disks.make_bay(0, "ok")))})
+            numbers = [one["slot"] for one in box["slots"]]
+            self.assertEqual(numbers, sorted(set(numbers)) if box["id"].endswith("/inside") else list(range(numbers[0], numbers[0] + len(numbers))))
             self.assertGreaterEqual(sum(map(sum, box["shape"]["groups"])), len(box["slots"]))
         return found
 
@@ -1245,6 +1864,12 @@ class ADiskThatVanished(Together):
         box, = self.together(an_array([0, 1, 40], disk40={"serial-number": drive(2)["serial-number"]}), later=60)
         self.assertEqual(picture(box), "oo" + "." * 38 + "o" + "." * 43)
 
+    def test_it_sits_somewhere_else_and_nobody_knows_how_it_is(self):
+        self.together(self.bmc(range(4)))
+        board = self.bmc([0, 1, 2, 9])
+        board["slots"][9].update(state="unknown", why="its health is only read when the server starts", serial="XIDUMMY003")
+        self.assertEqual(picture(self.together(board, later=300)[0]), "ooo......?" + "." * 14)
+
     def test_a_source_that_is_silent_loses_nothing(self):
         self.together(an_array())
         box, = self.together(disks.quiet(an_array(), "no news since 00:00"), later=HOUR)
@@ -1260,6 +1885,20 @@ class ADiskThatVanished(Together):
             self.assertEqual((picture(box)[:5], bay(box, 0)["why"], bay(box, 0)["serial"]), (f"{state * 4}.", why, "XIDUMMY000"))
         box, = self.together(self.bmc(range(4)), later=60)
         self.assertEqual(picture(box)[:5], "oooo.")
+
+    def test_the_clock_of_a_server_is_wrong(self):
+        """It is ahead by months. Nobody forgets the disks of the others because of that."""
+        self.together(an_array())
+        less, ahead = an_array([slot for slot in range(28) if slot != 7]), OneShelf().seen("oss01")
+        for _ in range(2):
+            found = disks.together([{**less, "looked": NOW + 60}, {**ahead, "looked": NOW + 100 * DAY}], self.memory, UTC)
+            self.assertEqual([said(bay(box, 7)) for box in found if box["id"] == "me5-1/0"], [("failed", "gone since 2026-12-24 00:01")])
+
+    def test_our_own_clock_was_wrong(self):
+        """The BMC was silent and came back while the clock was ahead by days. By the right time that is still to come, so nobody waits for it."""
+        for board, later in ((self.bmc(range(4)), 0), (disks.quiet(self.bmc(range(4)), "no news since 00:00"), HOUR), (self.bmc(range(4)), 9 * DAY)):
+            self.together(board, later=later)
+        self.assertEqual(picture(self.together(self.bmc(range(3)), later=-8 * DAY)[0])[:5], "oooF.")
 
     def test_the_second_disk_of_a_pair(self):
         self.together(self.bmc(range(2)))
@@ -1277,7 +1916,8 @@ class ADiskThatVanished(Together):
             box, = self.together(listed(*slots), later=300)
             self.assertEqual(picture(box), seen)
         box, = self.together(disks.quiet(listed(1, 4), "no news since 00:10"), later=300)
-        self.assertEqual((picture(box), said(bay(box, 5)), bay(box, 5)["serial"]), ("?????", ("unknown", "no news since 00:10"), "LEDUMMY005"))
+        self.assertEqual((picture(box), said(bay(box, 1)), bay(box, 5)["serial"]), ("?????", ("unknown", "no news since 00:10"), "LEDUMMY005"))
+        self.assertEqual(said(bay(box, 5)), ("unknown", "no news since 00:10, before that: gone since 2026-12-24 00:10"))
         box, = self.together(listed(1, 4), later=300)
         self.assertEqual((picture(box), bay(box, 5)["why"]), ("oF?oF", "gone since 2026-12-24 00:10"))
 
@@ -1301,6 +1941,11 @@ class OneShelf(Together):
     def seen(self, server, slots=range(4), name=JBOD, bays=4, **labels):
         box, = of_servers(*a_shelf(server, name, bays=bays, model="Box"), *(disk_row(slot, name, server, **labels) for slot in slots))
         return box
+
+    def by_minutes(self, *boxes):
+        """The shelf out of views that were not asked at the same time: (box, minutes)."""
+        found, = disks.together([{**box, "looked": NOW + 60 * minutes} for box, minutes in boxes], self.memory, UTC)
+        return found
 
     def test_two_servers_see_it(self):
         """The one with the pool is the owner, and only it knows how the disks do."""
@@ -1337,12 +1982,149 @@ class OneShelf(Together):
         two["slots"][3] = disks.make_bay(3, "empty")
         self.assertEqual(picture(self.together(disks.quiet(one, "no news since 00:00"), two)[0]), "ooo.")
 
+    def test_the_owner_falls_silent_after_a_disk_broke(self):
+        """The other server sees no fault, because only the one with the pool knows it. That is no repair."""
+        for state, why, before in (("failed", "faulted", "faulted"), ("failed", "", "failed"), ("warn", "12 read errors", "12 read errors"), ("rebuild", "", "rebuild")):
+            owner, idle = self.seen("oss01"), self.seen("oss02", group="")
+            owner["slots"][2].update(state=state, why=why)
+            silent, spare = disks.quiet(owner, "no news since 00:00"), self.seen("oss02", group="", state="spare")
+            for views, others in (((silent, idle), "o"), ((idle, silent), "o"), ((silent, spare), "s")):
+                box, = self.together(*views)
+                self.assertEqual((picture(box), said(bay(box, 2)), bay(box, 2)["serial"]), (f"{others * 2}?{others}", ("unknown", f"no news since 00:00, before that: {before}"), "ZZDUMMY002"))
+            box, = self.together(disks.quiet(silent, "the server is off"), idle)
+            self.assertEqual(said(bay(box, 2)), ("unknown", f"the server is off, before that: {before}"))
+            idle["slots"][2].update(state="failed", why="does not answer")
+            self.assertEqual(said(bay(self.together(silent, idle)[0], 2)), ("failed", "does not answer"))
+            # The other one has taken over the pool, so now it is the one that knows.
+            self.assertEqual([picture(self.together(silent, self.seen("oss02", state=well))[0]) for well in ("ok", "spare")], ["oooo", "ssss"])
+
+    def test_the_owner_falls_silent_after_a_disk_died(self):
+        """The other server sees an empty bay. So the disk has not come back, and that nobody misses it any more has nobody said."""
+        for why in ("gone since 2026-12-24 00:00", "faulted"):
+            owner, idle = self.seen("oss01"), self.seen("oss02", group="")
+            owner["slots"][2].update(state="failed", why=why)
+            idle["slots"][2] = disks.make_bay(2, "empty")
+            self.assertEqual(said(bay(self.together(owner, idle)[0], 2)), ("failed", why))
+            silent = disks.quiet(owner, "no news since 00:00")
+            for views in ((silent, idle), (idle, silent), (silent, idle, self.of_the_bmc_without(2))):
+                box, = self.together(*views, later=2 * DAY)
+                self.assertEqual((picture(box), said(bay(box, 2)), bay(box, 2)["serial"]), ("oo?o", ("unknown", f"no news since 00:00, before that: {why}"), "ZZDUMMY002"))
+            idle["slots"][2] = {**idle["slots"][3], "slot": 2, "serial": "ZZDUMMY999"}
+            box, = self.together(silent, idle)
+            self.assertEqual((picture(box), bay(box, 2)["serial"]), ("oooo", "ZZDUMMY999"))
+
+    def test_the_board_falls_silent_after_a_disk_died(self):
+        """It remembers nothing itself, this program does. The other server would say for a day what it misses, so then its word counts."""
+        server = self.seen("oss01", [0, 1, 3], group="")
+        self.together(self.of_the_bmc(), server)
+        self.assertEqual(said(bay(self.together(self.of_the_bmc_without(2), server, later=300)[0], 2)), ("failed", "gone since 2026-12-24 00:05"))
+        silent = disks.quiet(self.of_the_bmc_without(2), "no news since 00:05")
+        for later, seen in ((300, "oo?o"), (DAY - 300, "oo?o"), (60, "oo.o")):
+            box, = self.together(silent, server, later=later)
+            self.assertEqual(picture(box), seen)
+            if seen == "oo?o":
+                self.assertEqual((bay(box, 2)["why"], bay(box, 2)["serial"]), ("no news since 00:05, before that: gone since 2026-12-24 00:05", "ZZDUMMY002"))
+
+    def test_the_one_with_the_pool_does_not_know_better(self):
+        """It is silent as well, or it does not know how the disk is. Then what the other one had said stays open, whatever the BMC says."""
+        idle = self.seen("oss02", group="")
+        idle["slots"][3].update(state="failed", why="does not answer")
+        for owner in (disks.quiet(self.seen("oss01"), "no news"), self.seen("oss01", state="unknown", why='says "dancing"')):
+            box, = self.together(owner, disks.quiet(idle, "no news"), self.of_the_bmc())
+            self.assertEqual((picture(box), bay(box, 3)["why"]), ("ooo?", "no news, before that: does not answer"))
+
+    def test_the_owner_is_silent_and_somebody_changed_the_disk(self):
+        """One of the others was asked before that and one after it. The later one is right, but it has to have seen a disk."""
+        silent, idle, board = disks.quiet(self.seen("oss01", state="rebuild"), "no news"), self.seen("oss02", group=""), self.of_the_bmc()
+        board["slots"][1].update(serial="ZZDUMMY888")
+        for asked, state, serial in ((5, "unknown", "ZZDUMMY001"), (15, "ok", "ZZDUMMY888")):
+            box = self.by_minutes((silent, 0), (idle, 10), (board, asked))
+            self.assertEqual((bay(box, 1)["state"], bay(box, 1)["serial"]), (state, serial))
+        idle["slots"][1] = disks.make_bay(1, "empty")
+        self.assertEqual(said(bay(self.by_minutes((silent, 0), (idle, 10), (board, 5)), 1)), ("ok", ""))
+
+    def test_the_owner_is_silent_and_one_board_is_in_doubt(self):
+        """It lists no disk at all at the moment, so it has not seen the old one either."""
+        silent, one, two = disks.quiet(self.seen("oss01", state="failed", why="faulted"), "no news"), self.of_the_bmc(), {**self.of_the_bmc(), "id": f"oss02/bmc/{SHELF}:RAID.Slot.4-1", "host": "oss02"}
+        self.by_minutes((silent, 0), (one, 0), (two, 0))
+        two["slots"][1].update(serial="ZZDUMMY888")
+        box = self.by_minutes((silent, 0), ({**one, "slots": [disks.make_bay(slot, "empty") for slot in range(4)]}, 10), (two, 5))
+        self.assertEqual((picture(box), bay(box, 1)["serial"]), ("?o??", "ZZDUMMY888"))
+
+    def test_the_owner_is_silent_and_the_next_disk_died_as_well(self):
+        """That the other server sees an empty bay at 00:10 does not make the disk that the silent one remembers from 00:00 any younger."""
+        silent, idle, board = disks.quiet(self.seen("oss01", state="failed", why="faulted"), "no news"), self.seen("oss02", group=""), self.of_the_bmc()
+        board["slots"][1].update(serial="ZZDUMMY888")
+        self.by_minutes((silent, 0), (idle, 0), (board, 3))
+        idle["slots"][1] = disks.make_bay(1, "empty")
+        box = self.by_minutes((silent, 0), (idle, 10), (self.of_the_bmc_without(1), 5))
+        self.assertEqual((said(bay(box, 1)), bay(box, 1)["serial"]), (("failed", "gone since 2026-12-24 00:05"), "ZZDUMMY888"))
+
+    def test_a_broken_disk_that_was_moved_while_the_owner_is_silent(self):
+        """He remembers it in its old bay. The other server sees by now that it is not there, so what is said about it in the front is no news about the shelf."""
+        owner, idle, front = self.seen("oss01"), self.seen("oss02", range(3), group=""), ADiskThatVanished.bmc([3], serial="ZZDUMMY{:03}")
+        for box in (owner, front):
+            box["slots"][3].update(state="failed", why="faulted")
+        found = self.together(disks.quiet(owner, "no news since 00:00"), idle, front)
+        self.assertEqual([(box["id"], picture(box)[:4]) for box in found], [(front["id"], "...F"), (JBOD, "ooo?")])
+        self.assertEqual(bay(found[1], 3)["why"], "no news since 00:00, before that: faulted")
+
+    def test_a_disk_that_turns_up_while_the_board_is_silent(self):
+        """It was gone, and now it is in the front of the other server."""
+        board, owner, idle = self.of_the_bmc_without(3), self.seen("oss02", range(3)), self.seen("oss01", range(3), group="")
+        self.together(self.of_the_bmc(), self.seen("oss02"), self.seen("oss01", group=""))
+        self.assertEqual([picture(box) for box in self.together(board, owner, idle, later=300)], ["oooF"])
+        front, silent = ADiskThatVanished.bmc([3], "oss02", serial="ZZDUMMY{:03}"), disks.quiet(board, "no news since 00:05")
+        self.assertEqual([picture(box)[:4] for box in self.together(silent, owner, idle, later=300)], ["ooo?"])
+        self.assertEqual([(box["id"], picture(box)[:4]) for box in self.together(silent, owner, idle, front, later=300)], [(front["id"], "...o"), (JBOD, "ooo.")])
+
+    def test_two_silent_ones_and_both_had_said_something(self):
+        """The one with the pool knew best."""
+        owner, idle, board = self.seen("oss01"), self.seen("oss02", group=""), self.of_the_bmc()
+        owner["slots"][1].update(state="failed", why="faulted")
+        board["slots"][1].update(state="warn", why="predicted failure")
+        for views in ((owner, board), (owner, idle, board)):
+            box, = self.together(*(box if box is idle else disks.quiet(box, "no news since 00:00") for box in views))
+            self.assertEqual(said(bay(box, 1)), ("unknown", "no news since 00:00, before that: faulted"))
+
+    def test_the_owner_is_silent_and_a_board_does_not_list_the_disk(self):
+        """The other server sees it, so the bay is not empty and the disk is not gone. Only how it is remains open."""
+        owner, idle, board = self.seen("oss01"), self.seen("oss02", group=""), self.of_the_bmc()
+        owner["slots"][3].update(state="rebuild")
+        self.together(owner, idle, board)
+        for later in (300, 300, 8 * DAY):
+            box, = self.together(disks.quiet(owner, "no news since 00:00"), idle, self.of_the_bmc_without(3), later=later)
+            self.assertEqual((picture(box), said(bay(box, 3)), bay(box, 3)["serial"]), ("ooo?", ("unknown", "no news since 00:00, before that: rebuild"), "ZZDUMMY003"))
+
     def test_its_two_sides_have_names_of_their_own(self):
         one, two = self.seen("oss01", name="0x500a0980000000aa"), self.seen("oss02", name="0x500a0980000000bb", group="")
         self.assertEqual([box["id"] for box in self.together(two, one)], ["0x500a0980000000aa"])
         self.assertEqual([box["id"] for box in self.together(two)], ["0x500a0980000000aa"])  # Its place in the rack hangs on the name.
         other = self.seen("oss02", range(4, 8), "0x500a0980000000bb", 8)
         self.assertEqual({box["id"] for box in self.together(one, other)}, {"0x500a0980000000aa", "0x500a0980000000bb"})
+
+    def test_the_name_stays(self):
+        """Whoever comes to see it later or falls silent, whoever owns the pool, and whichever name comes first in the alphabet."""
+        one, two = self.seen("oss02", name="0x500a0980000000bb"), self.seen("oss01", name="0x500a0980000000aa")
+        for views in ((one,), (one, two), (two, one), (two,), (disks.quiet(one, "no news since 00:00"), two), (two, self.of_the_bmc()), (self.of_the_bmc(),), (one,)):
+            self.assertEqual([box["id"] for box in self.together(*views, later=300)], ["0x500a0980000000bb"])
+
+    def test_two_names_become_one(self):
+        """One of the two servers can read the serial numbers only now. The older name stays."""
+        old, new = "0x500a0980000000bb", "0x500a0980000000aa"
+        one, two = self.seen("oss02", name=old), self.seen("oss01", name=new, group="")
+        nameless = {**two, "slots": [{**one, "serial": ""} for one in two["slots"]]}
+        for views, names in (((one,), {old}), ((one, nameless), {old, new}), ((one, two), {old}), ((two,), {old})):
+            self.assertEqual({box["id"] for box in self.together(*views)}, names)
+
+    def test_two_bmcs_at_one_shelf(self):
+        """That neither of them lists a disk any more is no proof that somebody took it out."""
+        one, two = self.of_the_bmc(), {**self.of_the_bmc(), "id": f"oss02/bmc/{SHELF}:RAID.Slot.4-1", "host": "oss02"}
+        less = [{**box, "slots": [*box["slots"][:3], disks.make_bay(3, "empty")]} for box in (one, two)]
+        self.assertEqual([(box["id"], picture(box)) for box in self.together(one, two)], [(one["id"], "oooo")])
+        self.assertEqual([picture(box) for box in self.together(less[0], two, later=60)], ["oooo"])  # They are not asked at the same time.
+        for later, seen in ((300, "oooF"), (2 * DAY, "oooF"), (4 * DAY, "oooF"), (2 * DAY, "ooo.")):
+            self.assertEqual([(box["id"], picture(box)) for box in self.together(*less, later=later)], [(one["id"], seen)])
 
     def test_two_shelves_with_the_same_number(self):
         """Not every maker gives each of them one of its own. Then none of them may hide the other."""
@@ -1352,6 +2134,13 @@ class OneShelf(Together):
         self.assertEqual([(box["id"], picture(box)) for box in found], [(JBOD, "oooo"), (f"oss02/{JBOD}", "....oooF")])
         found = self.together(one, two, self.seen("oss03", range(4, 8), bays=8, group=""), self.seen("oss04", group=""))
         self.assertEqual([(box["id"], picture(box)) for box in found], [(JBOD, "oooo"), (f"oss02/{JBOD}", "....oooF")])
+        # A third server cannot read the serial numbers. Nobody can say which of the two it sees, so it is not added to any of them.
+        found = self.together(one, two, self.seen("oss05", serial="", state="failed", why="does not answer"))
+        self.assertEqual([(box["id"], picture(box)) for box in found], [(JBOD, "oooo"), (f"oss02/{JBOD}", "....oooF"), (f"oss05/{JBOD}", "FFFF")])
+        # Each of them keeps its name, also while the other one is not to be seen.
+        self.assertEqual([(box["id"], picture(box)) for box in self.together(two)], [(f"oss02/{JBOD}", "....oooF")])
+        self.assertEqual([(box["id"], picture(box)) for box in self.together(disks.quiet(one, "no news since 00:00"), two)], [(JBOD, "????"), (f"oss02/{JBOD}", "....oooF")])
+        self.assertEqual([(box["id"], picture(box)) for box in self.together(one)], [(JBOD, "oooo")])
 
     def test_a_disk_that_was_moved_between_two_looks(self):
         one, two = self.seen("oss01", range(6), bays=8), self.seen("oss02", range(6), bays=8, group="")
@@ -1360,16 +2149,30 @@ class OneShelf(Together):
         box, = self.together(one, two)
         self.assertEqual(picture(box), "Fooooo.o")
 
-    def test_two_shelves_with_one_disk_in_common(self):
-        """Somebody carried a disk from one to the other. That does not make them one."""
-        one, two = self.seen("oss01", range(8), "0x500a0980000000aa", 8), self.seen("oss02", range(7, 15), "0x500a0980000000bb", 15)
-        self.assertEqual(len(self.together(one, two)), 2)
+    def test_two_shelves_with_some_disks_in_common(self):
+        """Somebody carried them from one to the other. That does not make them one."""
+        for ours, theirs in ((range(8), range(7, 15)), (range(8), range(6, 14)), (range(2), range(1, 5))):
+            self.memory = {}
+            self.assertEqual(len(self.together(self.seen("oss01", ours, "0x500a0980000000aa", 16), self.seen("oss02", theirs, "0x500a0980000000bb", 16))), 2, theirs)
+
+    def test_a_server_that_counts_the_other_way_round(self):
+        """Then only the serial numbers tell which bay is which."""
+        one, two = self.seen("oss01"), self.seen("oss02", group="")
+        two["slots"] = [{**bay, "slot": 3 - bay["slot"]} for bay in reversed(two["slots"])]
+        two["slots"][0].update(state="failed", why="does not answer")
+        box, = self.together(one, two)
+        self.assertEqual((picture(box), [bay["serial"] for bay in box["slots"]]), ("oooF", [f"ZZDUMMY{slot:03}" for slot in range(4)]))
 
     @staticmethod
     def of_the_bmc():
         """The same shelf, as the BMC of the server sees it."""
         bays = [disks.make_bay(slot, "ok", model="ST16000NM001G", serial=f"ZZDUMMY{slot:03}") for slot in range(4)]
         return disks.make_box(f"oss01/bmc/{SHELF}:RAID.Slot.4-1", "bmc", NOW, bays, disks.shape_of("Dell", "PowerVault MD1400", 4), vendor="Dell", model="PowerVault MD1400", host="oss01")
+
+    def of_the_bmc_without(self, slot):
+        box = self.of_the_bmc()
+        box["slots"][slot] = disks.make_bay(slot, "empty")
+        return box
 
     def test_a_server_and_its_bmc(self):
         """The name that the server reads from the shelf is the better one."""
@@ -1380,9 +2183,8 @@ class OneShelf(Together):
         self.assertEqual([one["id"] for one in self.together(view)], [JBOD])
 
     def test_the_board_misses_what_the_server_sees(self):
-        view = self.of_the_bmc()
-        self.together(view, self.seen("oss01"))
-        box, = self.together({**view, "slots": [*view["slots"][:3], disks.make_bay(3, "empty")]}, self.seen("oss01"), later=300)
+        self.together(self.of_the_bmc(), self.seen("oss01"))
+        box, = self.together(self.of_the_bmc_without(3), self.seen("oss01"), later=300)
         self.assertEqual(picture(box), "oooo")
 
 
@@ -1420,6 +2222,35 @@ class OneFront(Together):
             one["slot"] += 1  # It counts from 1 and the board from 0. Nobody can say which bay is which.
         self.assertEqual([picture(box)[:5] for box in self.together(board, server)], ["oooo.", "ooow."])
 
+    def test_without_serial_numbers_and_another_controller(self):
+        """Two disks at a second controller have the numbers 0 and 1 as well. Nobody can say that they are those of the front."""
+        def nameless(box):
+            return {**box, "slots": [{**one, "serial": ""} for one in box["slots"]]}
+
+        board, front = nameless(ADiskThatVanished.bmc(range(8))), nameless(self.server(range(8)))
+        rear = nameless(self.server(range(2), "raid1-252", 2))
+        rear["slots"][1].update(state="failed", why="8 media errors")
+        self.assertEqual([(box["id"], picture(box)[:9]) for box in self.together(board, rear)], [("oss01/bmc/Enclosure.Internal.0-1", "oooooooo."), ("oss01/raid1-252", "oF")])
+        seen = {box["id"]: picture(box)[:9] for box in self.together(board, front, rear)}
+        self.assertEqual(seen, {"oss01/bmc/Enclosure.Internal.0-1": "oooooooo.", "oss01/raid0-32": "oooooooo.", "oss01/raid1-252": "oF"})
+
+    def test_the_board_falls_silent_after_a_disk_broke(self):
+        """Its controller expected more of the disk than Linux does."""
+        board, server = ADiskThatVanished.bmc(range(4)), self.server(range(4))
+        board["slots"][1].update(state="failed", why="RAID status Failed")
+        for sees in (server, {**server, "slots": [disks.make_bay(1, "empty") if one["slot"] == 1 else one for one in server["slots"]]}):  # A dead disk may be none at all for Linux.
+            box, = self.together(disks.quiet(board, "no news since 00:00"), sees)
+            self.assertEqual((picture(box)[:5], bay(box, 1)["why"]), ("o?oo.", "no news since 00:00, before that: RAID status Failed"))
+
+    def test_a_health_that_the_board_does_not_know(self):
+        """The server can still know it."""
+        board, server = ADiskThatVanished.bmc(range(4)), self.server(range(4))
+        board["slots"][1].update(state="unknown", why="its health is only read when the server starts")
+        self.assertEqual(picture(self.together(board)[0])[:5], "o?oo.")
+        self.assertEqual(picture(self.together(board, server)[0])[:5], "oooo.")
+        server["slots"][1].update(state="failed", why="faulted")
+        self.assertEqual(picture(self.together(board, server)[0])[:5], "oFoo.")
+
     def test_a_silent_board_and_other_disks(self):
         """The numbers are the same by chance. The serial numbers say that these are other disks."""
         board, plain = disks.quiet(ADiskThatVanished.bmc(range(2)), "no news since 00:00"), self.server(range(2), "inside", 2, serial="ZZDUMMY{:03}")
@@ -1446,6 +2277,15 @@ class OneFront(Together):
             board["slots"][slot + 4].update(serial=f"ZZDUMMY{slot:03}", state="warn" if slot == 1 else "ok", why="predicted failure" if slot == 1 else "")
         front, box = self.together(board, shelf)
         self.assertEqual((picture(front)[:4], len([one for one in front["slots"] if one["serial"]]), box["id"], picture(box)), ("oooo", 4, JBOD, "owoo"))
+        self.memory = {}  # Without any other disk, nothing is left of a front.
+        self.assertEqual([box["id"] for box in self.together(ADiskThatVanished.bmc(range(4), serial="ZZDUMMY{:03}"), shelf)], [JBOD])
+
+    def test_a_server_that_counts_the_other_way_round(self):
+        board, server = ADiskThatVanished.bmc(range(4)), self.server(range(4), bays=4)
+        server["slots"] = [{**bay, "slot": 3 - bay["slot"]} for bay in reversed(server["slots"])]
+        server["slots"][0].update(state="failed", why="12 media errors")
+        box, = self.together(board, server)
+        self.assertEqual((picture(box)[:5], bay(box, 3)["serial"]), ("oooF.", "XIDUMMY003"))
 
     def test_a_bay_that_only_the_board_misses(self):
         """Whoever sees a disk in it knows better. That it is empty is believed after a day, because until then the server would have told what it missed."""
@@ -1463,6 +2303,19 @@ class OneFront(Together):
         box, = self.together(board, server)
         self.assertEqual(set(picture(box)), {"?"})
 
+    def test_two_cages_that_the_server_counts_as_one_box(self):
+        """Its numbers 5 and 6 are at the rear. They say nothing about the bays 5 and 6 at the front, neither that there is a disk nor that there is none."""
+        front, rear = ADiskThatVanished.bmc([0, 1, 2, 3, 6, 7]), {**ADiskThatVanished.bmc(range(2), serial="ZZDUMMY{:03}"), "id": "oss01/bmc/Enclosure.Internal.0-2"}
+        front["slots"][6].update(state="failed", why="health Critical")
+        server = self.server([0, 1, 2, 3, 5, 6, 7], bays=8)
+        for slot, serial in ((5, "ZZDUMMY000"), (6, "ZZDUMMY001")):
+            server["slots"][slot]["serial"] = serial
+        found = self.together(front, rear, server)
+        self.assertEqual([picture(box)[:8] for box in found], ["oooo..Fo", "oo......"])
+        found = self.together(*(disks.quiet(box, "no news since 00:00") for box in (front, rear)), server)
+        self.assertEqual([picture(box)[:8] for box in found], ["oooo.??o", "oo??????"])
+        self.assertEqual(said(bay(found[0], 6)), ("unknown", "no news since 00:00, before that: health Critical"))
+
     def test_another_server_is_another_front(self):
         self.assertEqual([box["host"] for box in self.together(ADiskThatVanished.bmc(range(4), "oss02"), self.server(range(4)))], ["oss01", "oss02"])
 
@@ -1473,6 +2326,27 @@ class OneFront(Together):
         for bays, state, serial in (((300, 0), "r", "ZZDUMMY777"), ((0, 300), "F", "XIDUMMY001")):
             box, = disks.together([{**board, "looked": NOW - bays[0]}, {**server, "looked": NOW - bays[1]}], {}, UTC)
             self.assertEqual((picture(box)[:4], bay(box, 1)["serial"]), (f"o{state}oo", serial))
+
+
+    def test_off_just_after_somebody_changed_a_disk(self):
+        """That the server is off is new, but what its BMC says about the disks is as old as its last list."""
+        board, server = ADiskThatVanished.bmc(range(4)), self.server(range(4))
+        self.together(board, server)
+        server["slots"][1].update(serial="ZZDUMMY777", state="rebuild")
+        silent = {**disks.quiet(server, "no news since 00:04"), "looked": NOW + 240}
+        box, = disks.together([{**disks.quiet(board, "the server is off"), "looked": NOW + 600}, silent], self.memory, UTC)
+        self.assertEqual((said(bay(box, 1)), bay(box, 1)["serial"]), (("unknown", "no news since 00:04, before that: rebuild"), "ZZDUMMY777"))
+
+    def test_a_new_disk_that_the_board_has_never_listed(self):
+        """It misses the old one since 00:05, and the server saw the new one until 00:10. The later one is right, whoever is silent."""
+        board, server = ADiskThatVanished.bmc(range(3)), self.server(range(4))
+        self.together(ADiskThatVanished.bmc(range(4)), server)
+        self.assertEqual(picture(self.together(board, self.server(range(3)), later=300)[0])[:4], "oooF")
+        server["slots"][3].update(serial="ZZDUMMY777", state="rebuild")
+        silent = {**disks.quiet(server, "no news since 00:10"), "looked": NOW + 600}
+        for its in (board, disks.quiet(board, "the server is off")):
+            box, = disks.together([{**its, "looked": NOW + 1200}, silent], copy.deepcopy(self.memory), UTC)
+            self.assertEqual((said(bay(box, 3)), bay(box, 3)["serial"]), (("unknown", "no news since 00:10, before that: rebuild"), "ZZDUMMY777"))
 
 
 class DisksAtNoEnclosure(Together):
@@ -1526,9 +2400,11 @@ class DisksAtNoEnclosure(Together):
         self.assertEqual(picture(box), self.front("oo."))
 
     def test_one_that_only_the_board_misses(self):
-        """Linux still reads it, so it is fine, and it is where it was."""
+        """Linux still reads it, so it is fine, and it is where it was. When Linux does not know how it is, it is still not gone."""
         for later in (300, 8 * DAY):
             self.assertEqual([picture(box) for box in self.together(self.board(21, 22), self.server(1, 2, 3), later=later)], [self.front("ooo")])
+            box, = self.together(self.board(21, 22), self.server(1, 2, 3, state="unknown", why="no word about its health"), later=60)
+            self.assertEqual((picture(box), bay(box, 23)["why"]), (self.front("oo?"), "no word about its health"))
 
     def test_one_that_only_the_server_misses(self):
         box, = self.together(self.board(21, 22, 23), self.dead(), later=300)
@@ -1538,6 +2414,90 @@ class DisksAtNoEnclosure(Together):
         other = {**self.server(3), "id": "oss02/inside", "host": "oss02"}
         found = self.together(self.board(21, 22), self.server(1, 2), other, later=300)
         self.assertEqual([(box["host"], picture(box)) for box in found], [("oss01", self.front("oo.")), ("oss02", "o")])
+
+
+class AShelfOfWhichLinuxKnowsNothing(Together):
+    """Its kernel has no driver for enclosures, so it lists the four disks of the shelf like the two in its front. Only the BMC knows where they are."""
+
+    def setUp(self):
+        super().setUp()
+        self.front, self.shelf, self.without = ADiskThatVanished.bmc(range(2)), OneShelf.of_the_bmc(), OneShelf().of_the_bmc_without(3)
+
+    @staticmethod
+    def server(*numbers, name="inside", **last):
+        """The two disks in the front and these of the shelf, and how it speaks about the last one of them."""
+        many = 2 + len(numbers)
+        box = OneFront.server(range(many), name, many)
+        for number, one in zip(numbers, box["slots"][2:]):
+            one["serial"] = f"ZZDUMMY{number:03}"
+        box["slots"][-1].update(last)
+        return box
+
+    def shown(self, *boxes, later=0):
+        return [(box["id"], picture(box)[:5]) for box in self.together(*boxes, later=later)]
+
+    def test_every_disk_is_where_the_board_sees_it(self):
+        for name in ("inside", "raid0-32"):
+            front, shelf = self.together(self.front, self.shelf, self.server(0, 1, 2, 3, name=name, state="failed", why="faulted"))
+            self.assertEqual([(box["id"], picture(box)[:5]) for box in (front, shelf)], [(self.front["id"], "oo..."), (self.shelf["id"], "oooF")])
+            self.assertEqual((said(bay(shelf, 3)), bay(shelf, 0)["group"]), (("failed", "faulted"), "VD 0"))
+
+    def test_one_that_died(self):
+        self.together(self.front, self.shelf, self.server(0, 1, 2, 3))
+        front, shelf = self.together(self.front, self.without, self.server(0, 1, 2, 3, state="failed", why="gone since 2026-12-24 00:04"), later=300)
+        self.assertEqual((picture(front)[:3], picture(shelf), said(bay(shelf, 3))), ("oo.", "oooF", ("failed", "gone since 2026-12-24 00:04")))
+
+    def test_one_that_only_the_board_misses(self):
+        self.together(self.front, self.shelf, self.server(0, 1, 2, 3))
+        for later in (300, 8 * DAY):
+            self.assertEqual(self.shown(self.front, self.without, self.server(0, 1, 2, 3), later=later), [(self.front["id"], "oo..."), (self.shelf["id"], "oooo")])
+
+    def test_a_server_that_does_know_the_shelf(self):
+        """What it lists beside it is not in there any more, whatever the BMC remembers."""
+        self.together(self.front, self.shelf, self.server(), OneShelf().seen("oss01"))
+        for board in ([self.without], [disks.quiet(self.without, "no news since 00:05")], [disks.quiet(self.shelf, "no news since 00:00")], []):
+            memory = copy.deepcopy(self.memory)
+            self.assertEqual(self.shown(self.front, *board, self.server(3), OneShelf().seen("oss01", range(3)), later=300), [(self.front["id"], "oo..."), ("oss01/inside", "o"), (JBOD, "ooo.")])
+            self.memory = memory
+
+    def test_a_disk_in_another_server(self):
+        """The BMC is silent, and somebody has put a disk of its shelf into the second server."""
+        other = {**OneFront.server([3], "inside", 1, serial="ZZDUMMY{:03}"), "id": "oss02/inside", "host": "oss02"}
+        self.assertEqual(self.shown(disks.quiet(self.shelf, "no news since 00:00"), other), [(self.shelf["id"], "????"), ("oss02/inside", "o")])
+
+    def test_a_front_beside_a_shelf_that_the_server_knows(self):
+        """A disk that Linux reads and the BMC does not list any more is still where it was."""
+        shelf, board = OneShelf().seen("oss01"), ADiskThatVanished.bmc(range(6))
+        for slot in range(4):
+            board["slots"][slot + 2]["serial"] = f"ZZDUMMY{slot:03}"  # This BMC lists the disks of the shelf as its own.
+        self.assertEqual(self.shown(board, self.server(), shelf), [(board["id"], "oo???"), (JBOD, "oooo")])
+        board["slots"][1] = disks.make_bay(1, "empty")
+        self.assertEqual(self.shown(board, self.server(), shelf, later=300), [(board["id"], "oo???"), (JBOD, "oooo")])
+
+
+class HowLongItWaits(unittest.TestCase):
+    def test_a_step_and_the_whole_question(self):
+        """One step has its own limit, and the last one only what is left for the question."""
+        for left, waits in ((100, 5), (5, 5), (2, 2)):
+            line = mock.Mock()
+            with mock.patch.object(disks.time, "monotonic", return_value=1000.0):
+                disks.Line.hurry(line, 5, 1000.0 + left)
+            line.settimeout.assert_called_once_with(waits)
+        with mock.patch.object(disks.time, "monotonic", return_value=1000.0), self.assertRaises(TimeoutError):
+            disks.Line.hurry(mock.Mock(), 5, 1000.0)
+
+    def test_opening_a_connection_is_a_step_as_well(self):
+        waits = []
+
+        def connect(line):
+            waits.append(line.timeout)
+            raise ConnectionRefusedError
+
+        with mock.patch.object(disks.time, "monotonic", return_value=1000.0), mock.patch.object(disks.http.client.HTTPSConnection, "connect", connect):
+            for left in (100, 2):
+                with self.assertRaises(ConnectionRefusedError):
+                    disks.web(5)._ask("https://192.0.2.1/", {}, None, "GET", 1000.0 + left)
+        self.assertEqual(waits, [5, 2])
 
 
 class Problems(unittest.TestCase):
@@ -1579,7 +2539,6 @@ class Secrets(Looking):
                 return super().__call__(url, headers, body)
 
         bmc = idrac9()
-        bmc.basic, bmc.offers = False, ""
         network = Chatty()
         network.there = {"10.0.0.21": Array([drive(0)], ways=("hash",)), "10.0.0.31": bmc}
         self.boards = {"me5-1": "10.0.0.21"}
@@ -1661,6 +2620,11 @@ class TheRealNetwork(unittest.TestCase):
                     self.answer(200, b"", Transfer_Encoding="chunked", Content_Length="")
                     cls.dripping.wait(20)
                     self.close_connection = True
+                elif name in {"/slow-header", "/slow-body", "/slow/redfish/v1/"}:
+                    self.wfile.write(b"HTTP/1.1 200 OK\r\n" + (b"Content-Length: 1000\r\n\r\n" if name == "/slow-body" else b"X-Long: "))
+                    self.close_connection = True
+                    while not cls.dripping.wait(0.05):
+                        self.wfile.write(b"x")
                 else:
                     self.answer(404 if name == "/lost" else 200, b'{"hello": 1}')
 
@@ -1747,6 +2711,19 @@ class TheRealNetwork(unittest.TestCase):
         self.assertEqual(len(self.ask(f"{self.place}/large", {})[2]), 300000)
         with self.assertRaises(TimeoutError):
             disks.web(0.3)(f"{self.place}/drips", {})
+
+    def test_an_answer_that_comes_a_letter_at_a_time(self):
+        """No single letter keeps anybody waiting for long, so the whole question has an end as well. Whoever hangs here holds up everybody else."""
+        for name in ("slow-header", "slow-body"):
+            began = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                disks.web(0.3)(f"{self.place}/{name}", {})
+            self.assertLess(time.monotonic() - began, 5, name)
+        boards = disks.Boards(disks.web(0.3), UTC)
+        began = time.monotonic()
+        boards.look([power.Board(name, f"{urlsplit(self.place).netloc}/slow", "monitor", PASSWORD, "") for name in ("oss01", "oss02")])
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertEqual(boards.trouble()["silent"], ["oss01", "oss02"])
 
     def test_an_error_does_not_repeat_the_question(self):
         secret = "s3cret"

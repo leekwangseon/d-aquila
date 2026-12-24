@@ -277,7 +277,10 @@ def judge_bays(boxes: Iterable[dict[str, Any]]) -> Findings:
             weak = f"{place} weak"
             if state in {"failed", "warn"}:
                 what = [bay["why"], bay["model"], f"일련번호 {bay['serial']}" if bay["serial"] else "", bay["group"]]
-                title = f"{box['name']} {bay['slot']}번 디스크 고장" if state == "failed" else f"{box['name']} {bay['slot']}번 디스크 이상 징후"
+                if bay.get("called"):  # Nobody knows the number of its bay.
+                    title = f"{box['name']}의 {bay['called']} 디스크 고장" if state == "failed" else f"{box['name']}의 {bay['called']} 디스크 이상 징후"
+                else:
+                    title = f"{box['name']} {bay['slot']}번 디스크 고장" if state == "failed" else f"{box['name']} {bay['slot']}번 디스크 이상 징후"
                 found.bad.append(Problem("disk.failed", place if state == "failed" else weak, title, " · ".join(filter(None, what)) or "디스크를 확인하세요."))
             if state not in {"failed", "unknown"}:
                 found.good.add(f"disk.failed:{place}")
