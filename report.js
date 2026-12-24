@@ -348,7 +348,7 @@ function reportCover({ range, cover, made, cluster }) {
         <p class="report-cover-time">${reportSpanText(range)}</p>
       </div>
       <dl>
-        ${row(t("클러스터"), cluster)}
+        ${row(t("클러스터", "one"), cluster)}
         ${row(t("기간"), `${reportDate(range.begin)} ~ ${reportDate(range.end)} (${t`${range.days}일`})`)}
         ${row(t("작성"), [cover.company, cover.person].filter(Boolean).join(" · "))}
         ${row(t("연락처"), cover.phone)}

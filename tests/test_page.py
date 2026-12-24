@@ -85,7 +85,7 @@ class CodesOfTheReport(unittest.TestCase):
         self.assertGreater(len(codes), 15)
         self.assertEqual(codes - self.words("REPORT_MISSING"), set())
         self.assertEqual({rule.code for rule in report.RULES if rule.urgent != "plan"} - self.words("REPORT_REASONS"), set())
-        self.assertEqual(set(alerts.PROBLEMS) - self.words("REPORT_TROUBLES"), set())
+        self.assertEqual({kind for kind in alerts.PROBLEMS if not kind.startswith("cluster.")} - self.words("REPORT_TROUBLES"), set())
 
     def test_every_change_has_a_name(self):
         """The change log and the report show them. A new one needs its words in AUDIT_NAMES of logs.js."""

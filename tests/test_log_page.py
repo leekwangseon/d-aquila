@@ -33,6 +33,8 @@ EXPLAINED = {
     "부품 이상 징후: 1": "평소와 다르다고",
     "D-aquila 서버가 꺼졌다 켜졌습니다": "다른 서버들을 살피지 못했고",
     "D-aquila가 멈췄다가 다시 시작했습니다": "D-aquila가 멈춰 있었습니다",
+    "소식 끊김": "소식을 보내지 않았습니다",
+    "1 · 1": "다른 클러스터에서 생긴 일",
 }
 # What to do about a part hangs on the reason, which backend/parts.py writes behind its name. None: the words for any part.
 REASONS = {

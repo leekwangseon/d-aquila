@@ -72,6 +72,14 @@ const CHANGE_DISK = t("먼저 중요한 파일을 다른 곳에 복사해 두세
 // What D-aquila finds itself has a title of the server (alerts.Problem). The first pattern that fits explains it, and tests/test_log_page.py knows
 // which one has to fit.
 const LOG_PROBLEMS = [
+  // Told by another cluster: its name stands before the dot, and what is wrong there behind it.
+  [/^.+ · /, { icon: "server", means: t("연결된 다른 클러스터에서 생긴 일을 그곳의 D-aquila가 알려 왔습니다."), advice: t("클러스터 화면에서 그 클러스터를 찾아 그곳의 D-aquila를 열고, 거기서 자세한 내용을 확인하세요.") }],
+  [/소식 끊김$/, {
+    icon: "away",
+    means: t("연결된 다른 클러스터의 D-aquila가 5분 넘게 소식을 보내지 않았습니다. 그곳의 서버가 꺼졌거나 네트워크가 끊겼을 때 생깁니다. 그동안 그 클러스터에 장애가 나도 여기서는 알 수 없습니다."),
+    advice: t("그 클러스터의 D-aquila 화면이 열리는지 먼저 확인하세요. 열리지 않으면 그곳의 담당자에게 서버와 네트워크를 확인해 달라고 하세요."),
+    later: t("지금은 다시 소식이 옵니다. 끊겨 있던 동안에 생긴 일은 그곳의 D-aquila에서 확인하세요.")
+  }],
   [/Slurm에서만 꺼짐$/, { icon: "power", means: t("서버는 켜져 있는데 Slurm이 이 서버를 쓸 수 없다고 알렸습니다. 서버를 다시 켠 뒤나 그 서버의 slurmd 서비스가 멈췄을 때 많이 생기고, 그동안 그곳에서는 작업이 돌지 않습니다."), advice: t("그 서버에서 slurmd 서비스가 돌고 있는지 확인하세요. 돌고 있는데도 그대로이면 Slurm을 관리하는 사람에게 이 서버를 다시 쓰게 해 달라고 하세요.") }],
   [/꺼짐$/, { icon: "power", means: t("Slurm이 이 서버를 쓸 수 없다고 알렸습니다. 서버가 꺼졌거나 네트워크가 끊겼을 때 가장 많이 생기고, 그동안 그곳에서는 작업이 돌지 않습니다."), advice: WAKE_NODE }],
   [/점검 상태$/, { icon: "tool", means: t("이 서버는 새 작업을 받지 않고 쉬고 있습니다. 관리자가 점검하려고 쉬게 했거나, Slurm이 문제를 찾아 스스로 뺐을 때 생깁니다."), advice: t("일부러 쉬게 했다면 할 일이 없습니다. 아니라면 사유에 적힌 문제를 고친 뒤 다시 작업을 받게 하세요.") }],
@@ -1034,8 +1042,12 @@ const staysInLog = (box, html) => written.get(box) === html || (written.has(box)
 
 function writeLog(box, html) {
   if (staysInLog(box, html)) return;
+  // Whoever is here with the keyboard stays on the same button.
+  const doors = () => [...box.querySelectorAll("a, button")];
+  const place = doors().indexOf(document.activeElement);
   written.set(box, html);
   box.innerHTML = html;
+  if (place >= 0) doors()[place]?.focus({ preventScroll: true });
 }
 
 // New lines come in on top of a box as well. Whoever reads further down in it keeps the line before the eyes. Another question starts at the top.
@@ -1053,12 +1065,12 @@ function writeLogLines(box, lines, question = "") {
 }
 
 // Every piece keeps its element as long as it is there. So nothing closes, and nobody loses the keyboard, when news come in.
-function arrangeLog(list, pieces) {
+function arrangeLog(list, pieces, tag = "div") {
   const focused = list.contains(document.activeElement) ? document.activeElement : null;
   const before = new Map([...list.children].map((item) => [item.dataset.key, item]));
   let next = list.firstElementChild;
   pieces.forEach(({ key, draw }) => {
-    const item = before.get(key) || document.createElement("div");
+    const item = before.get(key) || document.createElement(tag);
     before.delete(key);
     item.dataset.key = key;
     draw(item);
@@ -1179,11 +1191,13 @@ const AUDIT_NAMES = {
   "policy.update": t("작업 규칙 바꾸기"), "template.save": t("작업 템플릿 저장"), "template.delete": t("작업 템플릿 지우기"),
   "prometheus.update": t("지켜볼 서버 바꾸기"), "prometheus.follow": t("지켜볼 서버가 저절로 바뀜"), "storage.forget": t("저장소 지우기"), "storage.array.add": t("저장소 장비 더하기"), "storage.array.remove": t("저장소 장비 빼기"), "prometheus.address": t("Prometheus 주소 바꾸기"), "prometheus.test": t("Prometheus 연결 시험"), "prometheus.apply": t("Prometheus에 설정 반영"),
   "ondemand.update": t("Open OnDemand 주소 바꾸기"), "site.update": t("클러스터 이름과 위치 바꾸기"), "facility.update": t("전산실 배치 바꾸기"), "racks.arrange": t("랙 배치와 서버 이름 바꾸기"), "servers.name": t("서버 이름 바꾸기"),
+  "clusters.add": t("클러스터 추가"), "clusters.code": t("클러스터의 새 코드 만들기"), "clusters.change": t("클러스터의 이름과 알림 바꾸기"), "clusters.remove": t("클러스터 지우기"),
+  "clusters.connect": t("중앙에 연결"), "clusters.page": t("중앙에 알리는 화면 주소 바꾸기"), "clusters.disconnect": t("중앙과 연결 끊기"),
   "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.test": t("시험 알림 보내기"),
   "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기"),
   "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.test": t("리포트를 시험으로 보내기")
 };
-const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility)/, "server"], [/^access/, "key"], [/^alerts/, "alarm"]];
+const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters)/, "server"], [/^access/, "key"], [/^alerts/, "alarm"]];
 
 function takeLogChanges({ audit }) {
   const entries = audit.filter((entry) => Date.parse(entry.time)).map((entry) => ({ ...entry, key: JSON.stringify([entry.time, entry.user, entry.action, entry.status]) }));

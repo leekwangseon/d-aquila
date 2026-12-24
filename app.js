@@ -15,7 +15,7 @@ let latestApprovals = [];
 let refreshTimer = null;
 let currentUser = { username: "", role: "", permissions: [] };
 // What this installation is: "monitor" only watches, "full" has jobs, files and Jupyter as well.
-let installed = { mode: "full", collects: true, admins_only: false, ondemand_url: "" };
+let installed = { mode: "full", collects: true, admins_only: false, ondemand_url: "", clusters: false };
 
 const loginScreen = document.querySelector("#loginScreen");
 const appShell = document.querySelector("#appShell");
@@ -28,6 +28,7 @@ const viewTitle = document.querySelector("#viewTitle");
 
 const viewTitles = {
   overview: t("운영 개요"),
+  clusters: t("클러스터"),
   resources: t("리소스 사용량"),
   graphs: t("그래프"),
   hardware: t("하드웨어"),
@@ -60,7 +61,7 @@ function onlyWatches() {
 }
 
 function learnInstallation(auth) {
-  installed = { mode: auth.mode, collects: auth.collects, admins_only: auth.admins_only, ondemand_url: auth.ondemand_url };
+  installed = { mode: auth.mode, collects: auth.collects, admins_only: auth.admins_only, ondemand_url: auth.ondemand_url, clusters: Boolean(auth.clusters) };
   document.body.classList.toggle("monitor-mode", onlyWatches());
   document.body.classList.toggle("reads-prometheus", !installed.collects);
   document.body.classList.toggle("no-login", auth.auth_mode === "disabled");
@@ -88,6 +89,7 @@ function showApp(auth) {
     element.hidden = !can(element.dataset.permission);
   });
   showSubmitButtons(can("jobs.submit"));
+  showClusterMenu(installed.clusters);
   // Settings that a person may see but not change.
   document.querySelectorAll("fieldset[data-manage]").forEach((fields) => { fields.disabled = !fields.dataset.manage.split(" ").some(can); });
   // Do not show one person's folder to the next one who logs in here.
@@ -97,6 +99,7 @@ function showApp(auth) {
   if (isNewUser) resetCare();
   if (isNewUser) resetLogs();
   if (isNewUser) resetReport();
+  if (isNewUser) resetClusters();
   if (isNewUser) selectJobTab(onlyWatches() ? "queue" : "mine");
   if (isNewUser) openView(startView());
   else if (inLogs()) openLogs(); // They were taken off the page when the session ended.
@@ -536,6 +539,7 @@ async function refreshData() {
   if (inParts()) loadParts();
   if (currentView === "settings") loadCare();
   if (inLogs()) loadLogs();
+  if (inClusters()) loadClusters();
   const pieces = [
     () => BIG_LISTS[currentView]?.(),
     renderAlerts,
@@ -568,6 +572,7 @@ function switchView(view) {
   if (view === "logs") openLogs();
   if (view === "report") openReport();
   showReportPages(view === "report");
+  if (view === "clusters") openClusters();
   // There is nothing to list before the first answers.
   if (arrived) BIG_LISTS[view]?.();
 }

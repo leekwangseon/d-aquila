@@ -1486,7 +1486,7 @@ def most_in_an_hour(times: list[float]) -> int:
 
 
 # Which topic a problem of alerts.py belongs to. All others are about jobs.
-PROBLEM_TOPICS = {"gpu.hot": "hardware", "part.failed": "hardware", "disk.failed": "storage", "disk.full": "storage", "storage.down": "storage", "target.down": "service", "aquila.off": "system"}
+PROBLEM_TOPICS = {"gpu.hot": "hardware", "part.failed": "hardware", "disk.failed": "storage", "disk.full": "storage", "storage.down": "storage", "target.down": "service", "aquila.off": "system", "cluster.silent": "network", "cluster.problem": "service"}
 
 
 class Answer:
@@ -1526,7 +1526,7 @@ class Answer:
         if ended is not None and ended < self.since:
             return
         kind, place, title = item["kind"], item["place"], item["title"]
-        of_this_server = kind in {"slurm.down", "disk.full", "aquila.off"} or place.startswith("/") or place == "prometheus"
+        of_this_server = kind in {"slurm.down", "disk.full", "aquila.off", "cluster.silent", "cluster.problem"} or place.startswith("/") or place == "prometheus"
         size, begin, until = (self.now - self.since) / PIECES, max(item["since"], self.since), self.now if ended is None else ended
         self._events.append(({
             "id": event_id("problem", kind, f"{place}:{int(item['since'])}"), "kind": "problem", "level": "bad" if ended is None else "warn", "topic": PROBLEM_TOPICS.get(kind, "jobs"),

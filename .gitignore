@@ -15,3 +15,4 @@ generated/audit.log
 generated/submissions/
 generated/metrics.sqlite3*
 generated/ledger.*
+generated/clusters.sqlite3*

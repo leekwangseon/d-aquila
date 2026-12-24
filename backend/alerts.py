@@ -29,7 +29,7 @@ INTERVAL = 30
 # A problem must last this long before it is told, and be gone this long before its end is told.
 START_AFTER = 120
 # Slurm needs up to five minutes to call a node down. Its exporters stop at once, and would get a message of their own.
-START_AFTER_KIND = {"target.down": 330}
+START_AFTER_KIND = {"target.down": 330, "cluster.problem": 0}  # The other D-aquila waited already.
 END_AFTER = 120
 # A problem that comes back within an hour is unsteady. Its end is told only after a longer quiet time.
 UNSTEADY_WITHIN = 3600
@@ -60,10 +60,13 @@ PROBLEMS = {
     "part.failed": "서버 부품 고장과 이상 징후",
     "storage.down": "저장소 서버 응답 없음",
     "target.down": "수집 프로그램 중단",
+    # These two are only offered where other clusters send their news, see alert_events in d_aquila.py.
+    "cluster.silent": "다른 클러스터의 소식 끊김",
+    "cluster.problem": "다른 클러스터의 장애",
     "aquila.off": "D-aquila 서버가 꺼졌다 켜짐",
 }
 # Something does not work right now, and somebody has to know at night as well. A disk that may fail one day can wait, see is_urgent.
-URGENT = {"node.down", "slurm.down", "storage.down", "disk.failed", "part.failed", "aquila.off"}
+URGENT = {"node.down", "slurm.down", "storage.down", "disk.failed", "part.failed", "aquila.off", "cluster.silent"}
 EVENTS = {
     **PROBLEMS,
     "approval.request": "승인 요청",
@@ -80,6 +83,7 @@ class Problem:
     place: str
     title: str
     detail: str = ""
+    since: float | None = None  # When it began, where that is known better than from the first look that showed it.
 
     @property
     def key(self) -> str:
@@ -269,6 +273,31 @@ def judge_bays(boxes: Iterable[dict[str, Any]]) -> Findings:
     return found
 
 
+def judge_clusters(rows: Iterable[dict[str, Any]], known: dict[str, bool], when: Callable[[float], str], patience: float) -> Findings:
+    """Look at the other clusters. `known` holds the problems about them that are remembered, and whether they are open.
+
+    A cluster that was never heard is still to be connected. What it told before it went silent stays as it was.
+    """
+    found, rows = Findings(), list(rows)
+    heard = [row for row in rows if row["heard"] is not None]
+    silent = [row for row in heard if row["quiet"] > patience]
+    here = {f"cluster.silent:{row['id']}" for row in rows} | {f"cluster.problem:{row['id']}" for row in rows if row["tell"]}
+    found.gone |= {key for key in known if ":".join(key.split(":", 2)[:2]) not in here}
+    for row in heard:
+        place = row["id"]
+        told = {f"{place}:{problem['key']}": problem for problem in row["problems"]} if row["tell"] else {}
+        if row in silent:
+            why = "연결된 클러스터가 한꺼번에 조용해졌습니다. 이 서버의 네트워크부터 확인하세요." if len(silent) == len(heard) > 1 else "그 서버의 D-aquila가 꺼졌거나, 두 서버 사이의 네트워크가 끊겼을 수 있습니다."
+            found.bad.append(Problem("cluster.silent", place, f"{row['name']} 소식 끊김", f"{when(row['heard'])}부터 소식이 없습니다. {why}"))
+            told = {key: problem for key, problem in told.items() if known.get(f"cluster.problem:{key}")}
+        else:
+            found.good.add(f"cluster.silent:{place}")
+            if row["problems_all"] <= len(row["problems"]):  # Otherwise one that is missing may only have found no room.
+                found.good |= {key for key in known if key.startswith(f"cluster.problem:{place}:")} - {f"cluster.problem:{key}" for key in told}
+        found.bad += [Problem("cluster.problem", key, f"{row['name']} · {problem['title']}", problem.get("detail") or "", problem.get("since")) for key, problem in told.items()]
+    return found
+
+
 def judge_parts(servers: Iterable[dict[str, Any]]) -> Findings:
     """The same for every other part of the servers. What was never different, such as a power supply without a cable, is no trouble (see parts.py)."""
     found = Findings()
@@ -297,7 +326,9 @@ DISKS_SILENT = Problem("disk.full", "?", "저장소 응답 없음", "연결된 �
 
 
 def is_urgent(key: str) -> bool:
-    kind, place = key.split(":", 1)
+    kind, _, place = key.partition(":")
+    if kind == "cluster.problem":  # As urgent as it is there: behind the id of the cluster stands its own key.
+        return is_urgent(place.partition(":")[2])
     return key == DISKS_SILENT.key or (kind in URGENT and not place.endswith(" weak"))
 
 
@@ -401,7 +432,7 @@ class ProblemBook:
 
     def update(self, found: Findings, now: float) -> None:
         for problem in found.bad:
-            item = self.items.setdefault(problem.key, {"kind": problem.kind, "since": now, "opened": None, "told": []})
+            item = self.items.setdefault(problem.key, {"kind": problem.kind, "since": problem.since or now, "opened": None, "told": []})
             if item.get("closed"):  # Its end was not told yet, and now it goes on.
                 self.past = [row for row in self.past if (row["kind"], row["place"], row["since"]) != (problem.kind, problem.place, item["since"])]
             item.update(title=problem.title, detail=problem.detail, seen=now, ended=None, closed=None)
@@ -457,6 +488,10 @@ class ProblemBook:
         for key, item in list(self.items.items()):
             if item.get("closed") and not in_use & set(item["told"]):
                 del self.items[key]
+
+    def known(self, kinds: set[str]) -> dict[str, bool]:
+        """The remembered problems of these kinds, and whether they are open."""
+        return {key: bool(item["opened"] and not item.get("closed")) for key, item in list(self.items.items()) if item["kind"] in kinds}
 
     def open_problems(self) -> list[dict[str, Any]]:
         rows = [item for item in self.items.values() if item["opened"] and not item.get("closed")]

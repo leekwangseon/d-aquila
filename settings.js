@@ -565,11 +565,13 @@ const howToEquip = (names) => careRow({
   <p class="care-hint">${t("이 서버에서 그 서버들로 비밀번호 없이 SSH 접속이 되어야 합니다. 디스크 없이 이미지로 부팅하는 노드는 이미지에도 넣어야 다시 켠 뒤에 남아 있습니다.")}</p>`;
 
 // Without https a page may not use the clipboard by itself. What is selected can always be copied.
+function copyBeside(button) {
+  getSelection().selectAllChildren(button.previousElementSibling);
+  button.textContent = document.execCommand("copy") ? t("복사했습니다") : t("Ctrl+C를 누르세요");
+  setTimeout(() => { button.textContent = t("복사"); }, 3000);
+}
 element("watchedMissing").addEventListener("click", ({ target }) => {
-  if (!("copy" in target.dataset)) return;
-  getSelection().selectAllChildren(target.previousElementSibling);
-  target.textContent = document.execCommand("copy") ? t("복사했습니다") : t("Ctrl+C를 누르세요");
-  setTimeout(() => { target.textContent = t("복사"); }, 3000);
+  if ("copy" in target.dataset) copyBeside(target);
 });
 
 element("storageLink").addEventListener("click", async ({ target }) => {
@@ -729,6 +731,8 @@ const PROBLEM_NOTES = {
   "disk.failed": t("디스크가 고장 났거나 곧 고장 날 것 같을 때"),
   "part.failed": t("팬, 전원 장치, 메모리 같은 서버 부품이 고장 났거나 이상할 때"),
   "target.down": t("서버나 GPU의 값이 더 들어오지 않을 때"),
+  "cluster.silent": t("연결된 클러스터에서 5분 동안 소식이 없을 때"),
+  "cluster.problem": t("연결된 클러스터가 장애를 전해 올 때. 전할 클러스터는 클러스터 목록에서 고릅니다."),
   "aquila.off": t("다시 켜지면 언제부터 꺼져 있었는지 알려 줍니다"),
   "approval.request": t("승인할 작업이 들어왔을 때"),
   "approval.decision": t("승인하거나 반려했을 때"),
@@ -1359,7 +1363,7 @@ element("templateForm").addEventListener("submit", async (event) => {
 // --- the list on the left, and loading --------------------------------------------------------
 
 function careStates() {
-  const { admin, alarms, access, links, policy } = careData;
+  const { admin, alarms, access, links, policy, clusterSetup } = careData;
   const states = {};
   if (admin?.checks) {
     const [wrong, missing, unknown] = ["warn", "todo", "unknown"].map(checksIn);
@@ -1382,6 +1386,7 @@ function careStates() {
     const groups = new Set([...model.installed_admins.groups, ...Object.keys(ROLES).flatMap((role) => model[`${role}_groups`])]).size;
     states.people = links?.auth?.mode === "disabled" ? ["off", t("로그인 없음")] : ["ok", t`${users}명, 그룹 ${groups}개`];
   }
+  if (clusterSetup?.clusters) states.clusters = clusterCareState(clusterSetup);
   if (policy?.policy) {
     const waiting = latestApprovals.filter((item) => item.status === "pending").length;
     states.jobs = waiting ? ["warn", t`승인 요청 ${waiting}개`] : policy.policy.enabled ? ["ok", t("제출할 수 있음")] : ["off", t("제출 꺼짐")];
@@ -1391,7 +1396,7 @@ function careStates() {
 
 const CARE_PAGES = {
   checks: drawChecks, versions: drawVersions, warranty: () => fillForm(careForms.warrantyForm), links: drawLinks, alarms: drawAlarms,
-  people: drawPeoplePage, place: () => fillForm(careForms.placeForm), jobs: drawJobSettings
+  people: drawPeoplePage, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings
 };
 
 function drawCare() {
@@ -1442,9 +1447,12 @@ function resetCare() {
     showChange(entry);
   });
   element("arrayForm").reset();
+  element("clusterAddForm").reset();
+  element("clusterAddForm").hidden = true;
+  element("centerForm").reset();
   [alarmPeople, telegramChats] = [[], []];
   put("aliveState", "");
-  ["warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions"].forEach((id) => { element(id).innerHTML = ""; });
+  ["warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions", "clusterSentRows"].forEach((id) => { element(id).innerHTML = ""; });
   carePage = "checks";
 }
 
@@ -1461,7 +1469,7 @@ async function loadCare(again = false) {
     drawCare();
   };
   await Promise.all([
-    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux),
+    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("clusterSetup", "/api/clusters/settings"), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux),
     ask("watched", "/api/prometheus/config", linux && installed.collects), ask("policy", "/api/job-policy", jobsHere), ask("partitions", "/api/partitions", jobsHere), ask("templates", "/api/job-templates", jobsHere)
   ]);
 }

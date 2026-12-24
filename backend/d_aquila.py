@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import heapq
 import html
@@ -34,8 +35,9 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.requests import ClientDisconnect
 
-from backend import accounts, alerts, disk_words, disks, file_transfer, happened, hardware, host_mounts, jupyter, language, ledger, live, login_guard, lustre, messages, metrics_history, network, parts, power, report, request_origin, slurm_jobs, upkeep, watched
+from backend import accounts, alerts, clusters, disk_words, disks, file_transfer, happened, hardware, host_mounts, jupyter, language, ledger, live, login_guard, lustre, messages, metrics_history, network, parts, power, report, request_origin, slurm_jobs, upkeep, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 
@@ -47,6 +49,8 @@ AUDIT_LOG_PATH = GENERATED_DIR / "audit.log"
 HISTORY = metrics_history.History(GENERATED_DIR / "metrics.sqlite3")
 SERVER_SAMPLER = metrics_history.ServerSampler()
 RECENT = metrics_history.Recent()
+CLUSTER_BOOK = clusters.Book(GENERATED_DIR / "clusters.sqlite3")
+CLUSTER_SENDER = clusters.Sender()
 PROMETHEUS_URL = os.getenv("D_AQUILA_PROMETHEUS_URL", "http://localhost:9090").rstrip("/")
 ENABLE_SUBMIT = os.getenv("D_AQUILA_ENABLE_SUBMIT", "false").lower() in {"1", "true", "yes", "on"}
 COMMAND_TIMEOUT = int(os.getenv("D_AQUILA_COMMAND_TIMEOUT", "10"))
@@ -77,6 +81,10 @@ OPS_PATHS = {
     "/api/admin",
     "/api/alert-channels",
     "/api/audit",
+    "/api/clusters",
+    "/api/clusters/curves",
+    "/api/clusters/settings",
+    "/api/clusters/summary",
     "/api/discovery",
     "/api/history/nodes",
     "/api/ipmi",
@@ -104,6 +112,7 @@ async def lifespan(_app: FastAPI):
     KEEPER.start()
     MONTHLY.start()
     threading.Thread(target=send_events, name="event-messages", daemon=True).start()
+    threading.Thread(target=tell_centers, name="cluster-news", daemon=True).start()
     yield
     if not IS_WINDOWS:
         TURNS.leave(disks.web(3), 4)
@@ -131,7 +140,8 @@ async def auth_middleware(request: Request, call_next):
     changes = request.method not in {"GET", "HEAD", "OPTIONS"}
     if changes and not request_origin.same_origin(request.headers):
         return JSONResponse({"detail": request_origin.REFUSAL, "message": request_origin.REFUSAL}, status_code=403)
-    public_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me"}
+    # The news of another cluster is signed. That is checked where it arrives.
+    public_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me", clusters.PATH}
     if path.startswith("/api/"):
         # Asks the server for the groups of this person. An LDAP server that is slow must not hold up everybody else.
         refusal = None if path in public_paths else await run_in_threadpool(refuse_reader, path, request.cookies.get(SESSION_COOKIE))
@@ -524,6 +534,9 @@ def load_runtime_config() -> dict[str, Any]:
             "site": {},
             "storage_arrays": [],
             "report": default_report(),
+            "clusters": [],
+            "centers": [],
+            "installation": "",
         }
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -545,6 +558,9 @@ def load_runtime_config() -> dict[str, Any]:
         "site": data.get("site") or {},
         "storage_arrays": data.get("storage_arrays") or [],
         "report": {**default_report(), **(data.get("report") or {})},
+        "clusters": clusters.kept_rows(data.get("clusters")),
+        "centers": clusters.kept_rows(data.get("centers")),
+        "installation": str(data.get("installation") or ""),
     }
 
 
@@ -936,6 +952,7 @@ def me(d_aquila_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)
         "admins_only": MODE.admins_only and AUTH_MODE != "disabled",
         "ondemand_url": ondemand_url(),
         "role": user_role(username),
+        "clusters": has_permission(username, "ops.view") and bool(connected_clusters()),
         "permissions": [key for key in permission_matrix() if has_permission(username, key)] if username else [],
     }
 
@@ -2472,9 +2489,14 @@ def has_answered(row: dict[str, Any]) -> bool:
 ASKED_PROMETHEUS: set[str] = set()
 
 
+# What the last look at the cluster showed, for whoever wants to know it without asking Slurm and Prometheus again.
+LOOKED: dict[str, Any] = {"at": -math.inf, "nodes": [], "heat": {}}
+
+
 def look_at_cluster() -> alerts.Findings:
     found = alerts.Findings()
     names: dict[str, str] = {}
+    nodes: list[dict[str, Any]] = []
     if not IS_WINDOWS:
         nodes, quiet = look_at_slurm(found)
         storage = storage_view()
@@ -2499,7 +2521,9 @@ def look_at_cluster() -> alerts.Findings:
                 follow_servers(nodes, storage["servers"], [row["lastError"] for row in rows])
             except Exception:  # noqa: BLE001 - a list that cannot be written must not end the watching.
                 log.exception("Could not bring the lists of Prometheus in line with the servers")
-    found.add(alerts.judge_heat(gpu_heat(names)))
+    heat = gpu_heat(names)
+    LOOKED.update(at=time.monotonic(), nodes=nodes, heat=heat)
+    found.add(alerts.judge_heat(heat))
     return found
 
 
@@ -2517,6 +2541,11 @@ def look_at_disks() -> alerts.Findings:
 def look_at_bays() -> alerts.Findings:
     labels = rack_layout()[3]
     return alerts.judge_bays({**box, "name": name_of_box(box, labels)} for box in disks_view() or [])
+
+
+def look_at_clusters() -> alerts.Findings:
+    known = WATCHER.problems.known({"cluster.silent", "cluster.problem"})
+    return alerts.judge_clusters(cluster_rows(), known, message_writer().when, clusters.OLD)
 
 
 def look_at_parts() -> alerts.Findings:
@@ -2548,7 +2577,7 @@ def message_writer() -> alerts.Writer:
 
 WATCHER = alerts.Watcher(
     GENERATED_DIR,
-    [alerts.Look(look_at_cluster), alerts.Look(look_at_disks, alerts.DISKS_SILENT), alerts.Look(look_at_bays), alerts.Look(look_at_parts)],
+    [alerts.Look(look_at_cluster), alerts.Look(look_at_disks, alerts.DISKS_SILENT), alerts.Look(look_at_bays), alerts.Look(look_at_parts), alerts.Look(look_at_clusters)],
     lambda: RUNTIME_CONFIG.get("alert_channels") or {},
     message_writer,
 )
@@ -4357,8 +4386,12 @@ def set_server_name(request: ServerNameRequest, username: str = Cookie(default=N
 def alert_events() -> dict[str, str]:
     """What can be told here. Jobs and approvals only happen where D-aquila has them, and Windows has neither Slurm nor Prometheus."""
     if IS_WINDOWS:
-        return {kind: alerts.PROBLEMS[kind] for kind in ("gpu.hot", "disk.full")}
-    return alerts.PROBLEMS if MODE.monitor else alerts.EVENTS
+        events = {kind: alerts.PROBLEMS[kind] for kind in ("gpu.hot", "disk.full", "cluster.silent", "cluster.problem")}
+    else:
+        events = alerts.PROBLEMS if MODE.monitor else alerts.EVENTS
+    others = connected_clusters()
+    asked_for = {"cluster.silent": bool(others), "cluster.problem": any(row.get("tell") for row in others)}
+    return {kind: words for kind, words in events.items() if asked_for.get(kind, True)}
 
 
 def alert_problems() -> list[str]:
@@ -4852,9 +4885,14 @@ def ask_accounting(command: list[str], timeout: int) -> str:
     return slurm_jobs.run_slurm(command, timeout=timeout)
 
 
+def own_troubles() -> list[dict[str, Any]]:
+    """Without those that other clusters told: the report goes to the customer of this one."""
+    return [row for row in WATCHER.problems.history() if not row["kind"].startswith("cluster.")]
+
+
 NO_SLURM_HERE = "D-aquila Windows Edition에서는 Slurm을 쓰지 않습니다."
 KEEPER = ledger.Keeper(LEDGER, ledger.Sources(
-    servers=lambda: ledger_servers(), troubles=lambda: WATCHER.problems.history(), storage=lambda: storage_now(), disks=lambda: ledger_disks(), graphs=lambda day: past_of_graphs(day),
+    servers=lambda: ledger_servers(), troubles=lambda: own_troubles(), storage=lambda: storage_now(), disks=lambda: ledger_disks(), graphs=lambda day: past_of_graphs(day),
     prometheus=lambda day: {} if IS_WINDOWS else past_of_prometheus(day), old_storage=lambda begin, end: past_of_storage(begin, end), slurm=lambda command, timeout: ask_accounting(command, timeout),
 ))
 
@@ -5004,7 +5042,463 @@ def test_report_mail(request: ReportSettingsRequest, username: str = Cookie(defa
 MONTHLY = report.Monthly(LEDGER, lambda: bool(report_settings()["monthly"] and report_settings()["recipients"]), lambda begin, end: send_report(begin, end, report_settings()["recipients"], report_settings()["language"]))
 
 
-PAGE_FILES = {"index.html", "app.js", "bays.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "english.js", "files.js", "hardware3d.js", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "racks.js", "report.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
+# ---------------------------------------------------------------------------
+# Several clusters on one screen, and somebody who notices when one goes silent. See clusters.py.
+# ---------------------------------------------------------------------------
+
+
+CLUSTERS_LOCK = threading.Lock()
+
+
+def connected_clusters() -> list[dict[str, Any]]:
+    """The clusters that may send their news here. Each row has the key, so it never goes to the page as it is."""
+    return RUNTIME_CONFIG.get("clusters") or []
+
+
+def centers() -> list[dict[str, Any]]:
+    """Where this D-aquila sends its own news."""
+    return RUNTIME_CONFIG.get("centers") or []
+
+
+def own_cluster_name() -> str:
+    return configured_site_location()["name"] or socket.gethostname().split(".")[0]
+
+
+# --- what is sent ---
+
+
+def installation_id() -> str:
+    """Another one for every installation, also when somebody copied the settings or the whole disk to another server."""
+    if not RUNTIME_CONFIG.get("installation"):
+        RUNTIME_CONFIG["installation"] = secrets.token_hex(8)
+        save_runtime_config()
+    machine = server_file("/etc/machine-id").strip() or socket.gethostname()
+    return hashlib.sha256(f"{RUNTIME_CONFIG['installation']} {machine}".encode()).hexdigest()[:16]
+
+
+def count_parts() -> dict[str, int] | None:
+    """Fans, power supplies, memory and so on, of all servers. The disks are counted on their own."""
+    kinds = [several for server in parts_view() or [] for several in server["parts"].values()]
+    if not kinds:
+        return None
+    found = Counter(part["level"] for several in kinds for part in several if not (part.get("quiet") or part["level"] == "unknown"))
+    return {"all": sum(part["level"] != "empty" for several in kinds for part in several), "failed": found["bad"], "warn": found["warn"]}
+
+
+def measured_summary() -> dict[str, Any]:
+    """The numbers of this cluster. Slurm is not asked for it: they come from the last look at the cluster, and from what the graphs are made of."""
+    recent = HISTORY.rows(time.time() - 60)
+    now = recent[-1][1] if recent else {}
+    fresh = time.monotonic() - LOOKED["at"] < clusters.OLD
+    rows, names = [dict(row) for row in LOOKED["nodes"]] if fresh else [], hardware_names()
+    if IS_WINDOWS:
+        others = [{**own_server_row(), "on": True}]
+    else:
+        answers = answers_of(names)
+        others = beside_slurm(rows, names, {}, storage_view(), answers)
+        add_uptime(others, names, {}, answers)
+    conditions, everything = [alerts.node_condition(row["state"]) for row in rows], [*rows, *others]
+    alone = len(everything) == 1 and socket.gethostname().split(".")[0] in names_of(everything[0])
+    measured = rows or (others if alone else [])
+
+    def share(name: str) -> float | None:
+        # Of a cluster without exporters nobody knows this. The value of one server would look like that of all.
+        return now.get(name, now.get(f"server_{name}") if alone else None)
+
+    def total(name: str, of: list[dict[str, Any]]) -> int | None:
+        return sum(int(row.get(name) or 0) for row in of) or None
+
+    cards = total("gpu_total", everything)
+    heat = max((LOOKED["heat"] if fresh else {}).items(), key=lambda item: item[1], default=None)
+    disks_here = disks_in_short()
+    broken = {state: sum(len(trouble["slots"]) for trouble in disks_here["troubles"] if trouble["state"] == state) for state in ("failed", "warn")}
+    return {
+        "nodes": {"all": len(rows), "usable": conditions.count("idle") + conditions.count("busy"), "busy": conditions.count("busy"), "idle": conditions.count("idle"),
+                  "drained": conditions.count("warn"), "down": conditions.count("down")} if rows else None,
+        "servers": {"all": len(everything), "up": sum(row.get("on") is True for row in everything), "unknown": sum(row.get("on") is None for row in everything)},
+        "cpu": {"percent": share("cpu"), "all": total("cpu_total", measured), "used": sum(row["cpu_alloc"] for row in rows) if rows else None},
+        "gpu": {"percent": now.get("gpu"), "all": cards, "used": sum(row["gpu_alloc"] for row in rows) if rows and cards else None},
+        "memory": {"percent": share("memory"), "total_bytes": (total("mem_total_mb", measured) or 0) * 1024**2 or None},
+        "hottest": {"server": heat[0], "celsius": round(heat[1], 1)} if heat else None,
+        "jobs": {"running": now.get("jobs_running"), "waiting": now.get("jobs_pending")},
+        "storage": [{"name": disk["mountpoint"], "percent": disk["usage_percent"], "total_bytes": disk["total_bytes"]} for disk in every_disk()][:clusters.MOST_STORAGE],
+        "watts": now.get("power"),
+        "disks": {"all": disks_here["count"], **broken} if disks_here["count"] else None,
+        "parts": count_parts(),
+        "alone": alone,
+        "at": time.monotonic(),
+    }
+
+
+MEASURED = InTime(measured_summary, {}, good_for=15)
+# Slurm writes behind a reason who set it: "[alice@2026-12-24T10:00:00]". Names of people stay here.
+SET_BY = re.compile(r"\s*\[[^\[\]@\s]+@[^\[\]\s]*\]")
+
+
+def cluster_summary(wait: float = 20) -> dict[str, Any]:
+    """What this cluster tells others: names of servers and numbers. What it heard from other clusters is not passed on,
+    or two that watch each other would never stop."""
+    measured = MEASURED.take(wait)
+    if time.monotonic() - measured.get("at", -math.inf) > clusters.OLD:
+        measured = {}
+    going_on = sorted((row for row in own_troubles() if row["ended"] is None), key=lambda row: row["since"])
+    zone = SERVER_ZONE.key if SERVER_ZONE and SERVER_ZONE.key else datetime.now(SERVER_ZONE).astimezone(SERVER_ZONE).strftime("%z")
+    return {
+        "form": clusters.FORM, "name": own_cluster_name(), "time": round(time.time(), 1), "zone": zone, "build": PAGE_MARK,
+        **{key: value for key, value in measured.items() if key != "at"},
+        "problems": [{"kind": row["kind"], "key": f"{row['kind']}:{row['place']}", "title": row["title"][:200], "detail": SET_BY.sub("", row["detail"])[:300], "since": round(row["since"], 1)} for row in going_on[:clusters.MOST_PROBLEMS]],
+        "problems_all": len(going_on),
+    }
+
+
+def tell_center(center: dict[str, Any]) -> dict[str, Any]:
+    return CLUSTER_SENDER.send(center, {**cluster_summary(), "installation": installation_id(), "page": center.get("page") or ""})
+
+
+def tell_centers() -> None:
+    """Every center has a thread of its own, so that one that does not answer holds up nobody."""
+    time.sleep(50)  # Until then the cluster was looked at once.
+    while True:
+        for center in list(centers()):
+            if not CLUSTER_SENDER.busy(center["id"]):
+                threading.Thread(target=tell_center, args=(center,), name="cluster-news", daemon=True).start()
+        time.sleep(clusters.EVERY)
+
+
+# --- what arrives ---
+
+
+def take_news(cluster: str, number: int, signed: str, body: bytes) -> tuple[int, dict[str, Any], str]:
+    """Look at a message: the status, the answer, and the key to sign it with."""
+    row = next((row for row in connected_clusters() if row["id"] == cluster), None)
+    if not clusters.is_signed(row and row["key"], number, body, signed):
+        return 403, {"reason": "code"}, ""
+    reason = CLUSTER_BOOK.receive(cluster, number, body, time.time())
+    if not reason:
+        return 200, {"ok": True, "name": row["name"]}, row["key"]
+    more = {"number": (CLUSTER_BOOK.last(cluster) or {"number": 0})["number"]} if reason == "number" else {}
+    return 400 if reason == "form" else 409, {"reason": reason, **more}, row["key"]
+
+
+async def read_at_most(request: Request, most: int) -> bytes | None:
+    """The body, or None as soon as it is too long."""
+    size = request.headers.get("content-length", "")
+    if size and not (size.isdecimal() and len(size) < 10 and int(size) <= most):
+        return None
+    body = b""
+    async for part in request.stream():
+        body += part
+        if len(body) > most:
+            return None
+    return body
+
+
+@app.post(clusters.PATH)
+async def cluster_news(request: Request) -> Response:
+    """The summary of another cluster. Whoever sends it has no session here: it is signed with the key of its connection code.
+
+    What is refused has to be refused cheaply, because anybody can send something here.
+    """
+    cluster, number, signed = (request.headers.get(name, "") for name in (clusters.ID_HEADER, clusters.NUMBER_HEADER, clusters.SIGNATURE_HEADER))
+    if not clusters.well_formed(cluster, number, signed):
+        return JSONResponse({"reason": "code"}, status_code=403)
+    hang_up = {"Connection": "close"}  # Or the rest of the body would still be taken in, however long it is.
+    try:
+        body = await asyncio.wait_for(read_at_most(request, clusters.MOST_BYTES), clusters.TIMEOUT)
+    except (asyncio.TimeoutError, ClientDisconnect):
+        return JSONResponse({"reason": "slow"}, status_code=408, headers=hang_up)
+    if body is None:
+        return JSONResponse({"reason": "size"}, status_code=413, headers=hang_up)
+    status, answer, key = await run_in_threadpool(take_news, cluster, int(number), signed, body)
+    text = json.dumps(answer, ensure_ascii=False, separators=(",", ":")).encode()
+    headers = {clusters.SIGNATURE_HEADER: clusters.signature(key, "answer", int(number), text)} if key else {}
+    return Response(text, status_code=status, media_type="application/json", headers=headers)
+
+
+# --- the screen of all clusters ---
+
+
+def heard_of(row: dict[str, Any], now: float) -> dict[str, Any]:
+    """The last news of a cluster, and for how long it has been quiet while this center was listening. None: the center has only just begun to listen.
+
+    The clock of this server can be set back, and it goes on while a virtual machine rests. So the waiting is measured without it.
+    """
+    last, waited = CLUSTER_BOOK.last(row["id"]), CLUSTER_BOOK.waited(row["id"], STARTED)
+    if not last:
+        return {"heard": None, "quiet": None, "summary": {}}
+    heard = last["heard"] if now - last["heard"] > waited - 5 else now - waited
+    return {"heard": heard, "quiet": waited if waited > clusters.OLD or now - heard <= clusters.OLD else None, "summary": last["summary"]}
+
+
+def cluster_rows() -> list[dict[str, Any]]:
+    """The connected clusters for alerts.judge_clusters. Right after the start of this server nobody can be called silent."""
+    now, rows = time.time(), []
+    for row in connected_clusters():
+        about = heard_of(row, now)
+        shown = clusters.card(about["summary"], about["heard"] or now)
+        known = about["quiet"] is not None
+        rows.append({"id": row["id"], "name": row["name"], "tell": bool(row.get("tell")), "heard": about["heard"] if known else None, "quiet": about["quiet"],
+                     "problems": shown["problems"], "problems_all": shown["problems_all"]})
+    return rows
+
+
+def shown_cluster(row: dict[str, Any], now: float) -> dict[str, Any]:
+    about = heard_of(row, now)
+    shown = clusters.card(about["summary"], about["heard"] or now)
+    return {
+        "id": row["id"], "name": row["name"], "here": False, "state": clusters.state_of(shown, about["heard"], about["quiet"]),
+        "heard": about["heard"], "ago": None if about["heard"] is None else round(max(now - about["heard"], 0)), "old": about["heard"] is None or now - about["heard"] > clusters.OLD,
+        "added": row.get("added"), "tell": bool(row.get("tell")), **shown, "same_build": not shown["build"] or shown["build"] == PAGE_MARK,
+    }
+
+
+def this_cluster(now: float) -> dict[str, Any] | None:
+    """The cluster of this D-aquila as one of them. None for a center that only looks after others."""
+    recent = time.monotonic() - MEASURED.last.get("at", -math.inf) < clusters.EVERY
+    summary = cluster_summary(0 if recent else 5)
+    if summary.get("alone", True) and not summary.get("nodes") and not (summary.get("gpu") or {}).get("all"):
+        return None
+    shown = clusters.card(clusters.checked(summary), now)
+    return {"id": "here", "name": summary["name"], "here": True, "state": clusters.state_of(shown, now, 0), "heard": now, "ago": 0, "old": False, "added": None, "tell": True, **shown, "same_build": True}
+
+
+@app.get("/api/clusters")
+def all_clusters() -> dict[str, Any]:
+    now = time.time()
+    rows = [row for row in (this_cluster(now), *(shown_cluster(row, now) for row in connected_clusters())) if row]
+    states = Counter(row["state"] for row in rows)
+    return {"now": now, "every": clusters.EVERY, "counts": {"all": len(rows), **{state: states[state] for state in clusters.STATES}}, "sums": clusters.sums(rows), "clusters": rows}
+
+
+@app.get("/api/clusters/curves")
+def cluster_curves(hours: int = 24) -> dict[str, Any]:
+    """The small curves of all clusters, at the same points."""
+    if hours not in clusters.SPANS:
+        raise HTTPException(status_code=400, detail="지원하지 않는 항목입니다.")
+    now = time.time()
+    begin, step, count = clusters.grid(hours, now)
+    ids = {row["id"] for row in connected_clusters()}
+    own = HISTORY.read(begin - step, now, count, now)["series"]
+    names = {"cpu": "cpu", "gpu": "gpu", "memory": "memory", "running": "jobs_running", "waiting": "jobs_pending", "watts": "power"}
+    here = {name: own[key][-count:] for name, key in names.items() if key in own}
+    return {"start": begin, "step": step, "count": count, "clusters": {"here": here, **{cluster: lines for cluster, lines in CLUSTER_BOOK.curves(hours, now).items() if cluster in ids}}}
+
+
+# --- setting it up ---
+
+
+class ClusterAddRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    address: str = Field(min_length=1, max_length=300)
+
+
+class ClusterRequest(BaseModel):
+    id: str = Field(max_length=40)
+
+
+class ClusterCodeRequest(ClusterRequest):
+    address: str = Field(default="", max_length=300)
+
+
+class ClusterChangeRequest(ClusterRequest):
+    name: str | None = Field(default=None, max_length=80)
+    tell: bool | None = None
+
+
+class CenterRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=2000)
+    page: str = Field(default="", max_length=300)
+
+
+class CenterPageRequest(ClusterRequest):
+    page: str = Field(default="", max_length=300)
+
+
+def address_in(text: str) -> str:
+    try:
+        return clusters.tidy_address(text)
+    except clusters.Trouble as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def one_of(rows: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
+    row = next((row for row in rows if row["id"] == wanted), None)
+    if not row:
+        raise HTTPException(status_code=404, detail="목록에 없는 클러스터입니다. 화면을 새로 고치세요.")
+    return row
+
+
+def free_name(text: str, cluster: str = "") -> str:
+    name = clusters.text_in(text, 80)
+    if not name:
+        raise HTTPException(status_code=400, detail="클러스터의 이름을 적으세요.")
+    if name.casefold() in {row["name"].casefold() for row in connected_clusters() if row["id"] != cluster}:
+        raise HTTPException(status_code=400, detail="이미 있는 이름입니다. 다른 이름을 적으세요.")
+    return name
+
+
+def in_the_open(address: str) -> bool:
+    return bool(InTime(lambda: clusters.open_to_readers(address), False).take(3))
+
+
+def cluster_settings() -> dict[str, Any]:
+    """Both parts of the settings page. No key is in here."""
+    now = time.time()
+    rows = []
+    for row in connected_clusters():
+        about, new = heard_of(row, now), row.get("code_at") or 0
+        waiting = about["heard"] is None or about["heard"] < new
+        rows.append({"id": row["id"], "name": row["name"], "address": row["address"], "in_the_open": bool(row.get("in_the_open")), "added": row.get("added"), "tell": bool(row.get("tell")),
+                     "waiting": waiting, "code_at": new or None, "heard": about["heard"], "ago": None if about["heard"] is None else round(max(now - about["heard"], 0)),
+                     "own_name": about["summary"].get("name", ""), "state": "waiting" if waiting else shown_cluster(row, now)["state"]})
+    sent = []
+    for row in centers():
+        last = CLUSTER_SENDER.last.get(row["id"])
+        about = {key: last[key] for key in ("ok", "detail")} | {"ago": round(max(now - last["time"], 0)), "good_ago": None if last["good"] is None else round(max(now - last["good"], 0))} if last else None
+        sent.append({"id": row["id"], "address": row["address"], "in_the_open": bool(row.get("in_the_open")), "page": row.get("page") or "", "added": row.get("added"), "name": (last or {}).get("name", ""), "last": about})
+    return {
+        "clusters": rows, "most_clusters": clusters.MOST_CLUSTERS, "centers": sent, "most_centers": clusters.MOST_CENTERS,
+        "own_name": own_cluster_name(), "local_only": MODE.local_only,
+    }
+
+
+@app.get("/api/clusters/settings")
+def get_cluster_settings(request: Request) -> dict[str, Any]:
+    """With an address for the form, for somebody who came here through a tunnel and sees only localhost."""
+    address, port = local_ip(), (request.scope.get("server") or ("", 8000))[1]
+    return {**cluster_settings(), "suggestion": f"http://{address}:{port}" if address and not MODE.local_only else ""}
+
+
+@app.get("/api/clusters/summary")
+def get_cluster_summary() -> dict[str, Any]:
+    """What is sent, for whoever wants to see it before or after."""
+    shown = clusters.card(clusters.checked(cluster_summary()), time.time())
+    return {"name": own_cluster_name(), "values": shown["values"], "problems": shown["problems"], "problems_all": shown["problems_all"], "every": clusters.EVERY}
+
+
+def cluster_admin(token: str | None) -> str | None:
+    user = session_user(token)
+    require_permission(user, "admin.manage")
+    return user
+
+
+@app.post("/api/clusters/add")
+def add_cluster(request: ClusterAddRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Let another cluster send its news here. The code is in this answer and in no other."""
+    user, address = cluster_admin(username), address_in(request.address)
+    row = {"id": clusters.new_id(), "key": clusters.new_key(), "address": address, "in_the_open": in_the_open(address), "added": time.time(), "code_at": time.time(), "tell": False}
+    with CLUSTERS_LOCK:
+        if len(connected_clusters()) >= clusters.MOST_CLUSTERS:
+            raise HTTPException(status_code=400, detail=f"클러스터는 {clusters.MOST_CLUSTERS}개까지 연결할 수 있습니다.")
+        row["name"] = free_name(request.name)
+        RUNTIME_CONFIG["clusters"] = [*connected_clusters(), row]
+        save_runtime_config()
+    audit("clusters.add", user, {"name": row["name"], "address": address})
+    return {"id": row["id"], "code": clusters.make_code(address, row["id"], row["key"]), "settings": cluster_settings()}
+
+
+@app.post("/api/clusters/code")
+def renew_cluster_code(request: ClusterCodeRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Another code for the same cluster, also with another address. The old one stops working."""
+    user = cluster_admin(username)
+    address = address_in(request.address) if request.address.strip() else one_of(connected_clusters(), request.id)["address"]
+    changes = {"key": clusters.new_key(), "address": address, "in_the_open": in_the_open(address), "code_at": time.time()}
+    with CLUSTERS_LOCK:
+        row = {**one_of(connected_clusters(), request.id), **changes}
+        RUNTIME_CONFIG["clusters"] = [row if other["id"] == row["id"] else other for other in connected_clusters()]
+        save_runtime_config()
+    CLUSTER_BOOK.welcome_another(row["id"])
+    audit("clusters.code", user, {"name": row["name"], "address": address})
+    return {"id": row["id"], "code": clusters.make_code(address, row["id"], row["key"]), "settings": cluster_settings()}
+
+
+@app.post("/api/clusters/change")
+def change_cluster(request: ClusterChangeRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Another name, or whether its problems are told here, too."""
+    user = cluster_admin(username)
+    with CLUSTERS_LOCK:
+        row = dict(one_of(connected_clusters(), request.id))
+        if request.name is not None:
+            row["name"] = free_name(request.name, row["id"])
+        if request.tell is not None:
+            row["tell"] = request.tell
+        RUNTIME_CONFIG["clusters"] = [row if other["id"] == row["id"] else other for other in connected_clusters()]
+        save_runtime_config()
+    audit("clusters.change", user, {"name": row["name"], "tell": row["tell"]})
+    return cluster_settings()
+
+
+@app.post("/api/clusters/remove")
+def remove_cluster(request: ClusterRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = cluster_admin(username)
+    with CLUSTERS_LOCK:
+        row = one_of(connected_clusters(), request.id)
+        RUNTIME_CONFIG["clusters"] = [other for other in connected_clusters() if other["id"] != row["id"]]
+        save_runtime_config()
+    CLUSTER_BOOK.forget(row["id"])
+    audit("clusters.remove", user, {"name": row["name"]})
+    return cluster_settings()
+
+
+@app.post("/api/clusters/connect")
+def connect_center(request: CenterRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Send the news of this cluster to the center that made this code, now and from now on.
+
+    A center that does not answer yet is kept all the same: a firewall may still have to be opened. One that says no is not.
+    """
+    user = cluster_admin(username)
+    try:
+        code = clusters.read_code(request.code)
+    except clusters.Trouble as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if code["id"] in {row["id"] for row in connected_clusters()}:
+        raise HTTPException(status_code=400, detail="이 D-aquila에서 만든 코드입니다. 연결할 클러스터의 D-aquila에 붙여 넣으세요.")
+    center = {**code, "page": address_in(request.page) if request.page.strip() else "", "in_the_open": in_the_open(code["address"]), "added": time.time()}
+    # A new code of a center takes the place of the one before.
+    others = [row for row in centers() if row["id"] != center["id"] and row["address"] != center["address"]]
+    if len(others) >= clusters.MOST_CENTERS:
+        raise HTTPException(status_code=400, detail=f"중앙은 {clusters.MOST_CENTERS}곳까지 연결할 수 있습니다.")
+    result = tell_center(center)
+    if result["final"]:
+        if center["id"] not in {row["id"] for row in centers()}:
+            CLUSTER_SENDER.forget(center["id"])
+        raise HTTPException(status_code=400, detail=result["detail"])
+    with CLUSTERS_LOCK:
+        RUNTIME_CONFIG["centers"] = [*(row for row in centers() if row["id"] != center["id"] and row["address"] != center["address"]), center][:clusters.MOST_CENTERS]
+        save_runtime_config()
+    audit("clusters.connect", user, {"address": center["address"]}, "ok" if result["ok"] else "error")
+    return {"ok": result["ok"], "detail": result["detail"], "name": result["name"], "settings": cluster_settings()}
+
+
+@app.post("/api/clusters/page")
+def set_center_page(request: CenterPageRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The address that opens this D-aquila from the screen of the center. It is sent at once, so this also tries the way again."""
+    user = cluster_admin(username)
+    page = address_in(request.page) if request.page.strip() else ""
+    with CLUSTERS_LOCK:
+        before = one_of(centers(), request.id)
+        center = {**before, "page": page}
+        RUNTIME_CONFIG["centers"] = [center if row["id"] == center["id"] else row for row in centers()]
+        save_runtime_config()
+    if page != (before.get("page") or ""):
+        audit("clusters.page", user, {"address": center["address"], "page": page})
+    result = tell_center(center)
+    return {"ok": result["ok"], "detail": result["detail"], "name": result["name"], "settings": cluster_settings()}
+
+
+@app.post("/api/clusters/disconnect")
+def disconnect_center(request: ClusterRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = cluster_admin(username)
+    with CLUSTERS_LOCK:
+        row = one_of(centers(), request.id)
+        RUNTIME_CONFIG["centers"] = [other for other in centers() if other["id"] != row["id"]]
+        save_runtime_config()
+    CLUSTER_SENDER.forget(row["id"])
+    audit("clusters.disconnect", user, {"address": row["address"]})
+    return cluster_settings()
+
+
+PAGE_FILES = {"app.js", "bays.js", "charts.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "english.js", "files.js", "hardware3d.js", "index.html", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "racks.js", "report.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -5040,15 +5534,17 @@ for folder in ("assets", "vendor"):
 WATCHING = {
     "GET": {
         "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/accounts", "/api/accounts/check", "/api/admin",
-        "/api/alert-channels", "/api/audit", "/api/discovery", "/api/hardware", "/api/history", "/api/history/nodes", "/api/ipmi",
-        "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs", "/api/nodes", "/api/partitions", "/api/parts", "/api/parts-log",
-        "/api/parts/{server}", "/api/report", "/api/report.xlsx", "/api/report/settings", "/api/summary", "/api/system", "/api/targets",
+        "/api/alert-channels", "/api/audit", "/api/clusters", "/api/clusters/curves", "/api/clusters/settings", "/api/clusters/summary", "/api/discovery",
+        "/api/hardware", "/api/history", "/api/history/nodes", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs",
+        "/api/nodes", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/report", "/api/report.xlsx", "/api/report/settings",
+        "/api/summary", "/api/system", "/api/targets",
     },
     # These change D-aquila's own settings, and nothing else.
     "POST": {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
-        "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/hardware/layout", "/api/ondemand", "/api/prometheus/address",
-        "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/site",
+        "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/clusters/add", "/api/clusters/change", "/api/clusters/code",
+        "/api/clusters/connect", "/api/clusters/disconnect", "/api/clusters/news", "/api/clusters/page", "/api/clusters/remove", "/api/hardware/layout",
+        "/api/ondemand", "/api/prometheus/address", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/site",
         "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/forget",
     },
 }
