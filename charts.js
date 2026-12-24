@@ -9,14 +9,24 @@ const Charts = (() => {
   const FONT = '11px Inter, "Segoe UI", "Noto Sans KR", sans-serif';
   const PLOT = { top: 10, right: 14, bottom: 22 };
   const timed = new Set();
+  const byName = new Intl.Collator("en", { numeric: true });
   let hover = null;
-  let onZoom = null;
+  let onZoom = null; // nothing while the graphs run with the time: a piece of them would be gone in a moment
 
   function element(tag, className, text) {
     const item = document.createElement(tag);
     if (className) item.className = className;
     if (text !== undefined) item.textContent = text;
     return item;
+  }
+
+  // Many texts are the same as a second ago. Writing them again would make the browser lay out the page for nothing.
+  function write(item, text) {
+    if (item.textContent !== text) item.textContent = text;
+  }
+
+  function change(item, name, value) {
+    if (item.getAttribute(name) !== String(value)) item.setAttribute(name, value);
   }
 
   function svg(tag, attributes = {}, parent = null) {
@@ -256,6 +266,7 @@ const Charts = (() => {
 
   // --- numbers and times -------------------------------------------------
 
+  const NUMBERS = [0, 1, 2].map((digits) => new Intl.NumberFormat(LOCALE, { maximumFractionDigits: digits }));
   const SCALED = { "B/s": ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"], B: ["B", "KB", "MB", "GB", "TB", "PB"], W: ["W", "kW", "MW"] };
 
   function scaleOf(value, unit) {
@@ -277,7 +288,7 @@ const Charts = (() => {
     const [size, name] = scaleOf(value, unit);
     const number = Math.abs(value / size);
     const digits = unit === "count" || Number.isInteger(number) ? 0 : number >= 100 ? 0 : number >= 10 ? 1 : unit === "load" || (unit === "%" && number < 1) ? 2 : 1;
-    const text = number.toLocaleString(LOCALE, { maximumFractionDigits: digits });
+    const text = NUMBERS[digits].format(number);
     const label = unit === "count" || unit === "load" ? "" : name;
     return `${text}${label && !label.startsWith("%") && !label.startsWith("°") ? " " : ""}${label}`;
   }
@@ -305,19 +316,21 @@ const Charts = (() => {
     const two = (value) => String(value).padStart(2, "0");
     const day = `${when.getMonth() + 1}/${when.getDate()}`;
     const time = `${two(when.getHours())}:${two(when.getMinutes())}`;
+    if (span === "seconds") return `${time}:${two(when.getSeconds())}`;
     if (span === "full") return `${day} ${time}:${two(when.getSeconds())}`;
     if (span > 3 * 86400) return day;
     return span > 86400 ? `${day} ${time}` : time;
   }
 
   function timeTicks(start, end, width) {
-    const steps = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 432000, 864000, 1728000];
+    const steps = [10, 15, 20, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 432000, 864000, 1728000];
     const span = end - start;
-    const step = steps.find((value) => (span / value) * (span > 86400 && span <= 3 * 86400 ? 90 : 62) <= width) || 1728000;
+    const room = (step) => (step < 60 ? 72 : span > 86400 && span <= 3 * 86400 ? 90 : 62);
+    const step = steps.find((value) => (span / value) * room(value) <= width) || 1728000;
     const shift = new Date(start * 1000).getTimezoneOffset() * 60;
     const ticks = [];
     for (let tick = Math.ceil((start - shift) / step) * step + shift; tick <= end; tick += step) ticks.push(tick);
-    return ticks;
+    return [ticks, step < 60 ? "seconds" : span];
   }
 
   // --- canvas ------------------------------------------------------------
@@ -355,6 +368,7 @@ const Charts = (() => {
 
   let tip = null;
 
+  // rows: [{ name, value, color }], or what makes them when somebody looks
   function showTip(x, y, title, rows) {
     if (!tip) {
       tip = element("div", "chart-tip");
@@ -362,7 +376,7 @@ const Charts = (() => {
       document.body.append(tip);
     }
     tip.replaceChildren(element("div", "chart-tip-title", title));
-    rows.forEach((row) => {
+    (typeof rows === "function" ? rows() : rows).forEach((row) => {
       const line = element("div", "chart-tip-row");
       const key = element("i");
       key.style.background = row.color || "transparent";
@@ -414,6 +428,11 @@ const Charts = (() => {
       return this.host.offsetParent !== null;
     }
 
+    // The pointer stands still while the time goes on below it: it shows what is there now.
+    keepHover() {
+      if (this.pointer && this.isConnected()) setHover(this.timeAt(this.pointer.x), this);
+    }
+
     timeAt(x) {
       const { start, end } = this.data;
       const part = (x - this.left) / Math.max(this.width - this.left - PLOT.right, 1);
@@ -437,7 +456,7 @@ const Charts = (() => {
         setHover(this.timeAt(this.pointer.x), this);
       });
       this.top.addEventListener("pointerdown", (event) => {
-        if (!this.data || event.button || event.pointerType === "touch") return;
+        if (!this.data || !onZoom || event.button || event.pointerType === "touch") return;
         this.drag = place(event).x;
         this.top.setPointerCapture(event.pointerId);
       });
@@ -487,7 +506,8 @@ const Charts = (() => {
       const { start, end } = this.data;
       context.textAlign = "center";
       context.textBaseline = "top";
-      timeTicks(start, end, this.width - this.left - PLOT.right).forEach((tick) => {
+      const [ticks, span] = timeTicks(start, end, this.width - this.left - PLOT.right);
+      ticks.forEach((tick) => {
         const x = Math.round(this.xOf(tick)) + 0.5;
         if (this.gridTimes) {
           context.strokeStyle = GRID;
@@ -497,7 +517,7 @@ const Charts = (() => {
           context.stroke();
         }
         context.fillStyle = MUTED;
-        const text = clock(tick, end - start);
+        const text = clock(tick, span);
         const half = context.measureText(text).width / 2;
         context.fillText(text, Math.min(Math.max(x, half), this.width - half), this.height - PLOT.bottom + 7);
       });
@@ -520,6 +540,9 @@ const Charts = (() => {
       this.gridTimes = true;
       this.alone = null;
       this.legend = element("div", "chart-legend");
+      this.head = element("div", "chart-legend-row chart-legend-head");
+      this.head.append(element("span"), element("b", "", t("최근")), element("b", "", t("평균")), element("b", "", t("최대")));
+      this.keys = new Map();
       if (options.legend !== false) host.append(this.legend);
     }
 
@@ -538,6 +561,7 @@ const Charts = (() => {
         cancelAnimationFrame(this.frame);
         this.draw(1);
       }
+      this.keepHover();
     }
 
     shown() {
@@ -740,37 +764,46 @@ const Charts = (() => {
       showTip(this.pointer.clientX, this.pointer.clientY, clock(start + index * step, "full"), rows.slice(0, 14));
     }
 
+    legendRow(key) {
+      const row = element("button", "chart-legend-row");
+      row.type = "button";
+      row.title = t("누르면 이 항목만 봅니다");
+      row.append(element("span"), element("b"), element("b"), element("b"));
+      row.firstChild.append(element("i"), document.createTextNode(""));
+      row.addEventListener("click", () => {
+        this.alone = this.alone === key ? null : key;
+        this.drawLegend();
+        this.draw(1);
+      });
+      this.keys.set(key, row);
+      return row;
+    }
+
+    // The rows stay while the numbers in them change. A new row every second would take away the one that is being clicked.
     drawLegend() {
-      const unit = this.options.unit;
-      const head = element("div", "chart-legend-row chart-legend-head");
+      const { unit, max } = this.options;
       const top = this.ceiling();
-      const scale = element("span", "", top < this.options.max ? t`눈금 0–${format(top, unit)}` : "");
+      const scale = this.head.firstChild;
+      write(scale, top < max ? t`눈금 0–${format(top, unit)}` : "");
       scale.title = scale.textContent && t("값이 작아서 잘 보이도록 눈금을 줄였습니다.");
-      head.append(scale, element("b", "", t("최근")), element("b", "", t("평균")), element("b", "", t("최대")));
       const rows = this.lines.map((line) => {
         const values = line.values.filter((value) => value !== null);
-        const row = element("button", "chart-legend-row");
-        row.type = "button";
-        row.title = t("누르면 이 항목만 봅니다");
-        row.setAttribute("aria-pressed", String(this.alone === line.key));
+        const row = this.keys.get(line.key) || this.legendRow(line.key);
+        change(row, "aria-pressed", this.alone === line.key);
         row.classList.toggle("dim", !!this.alone && this.alone !== line.key);
-        const name = element("span");
-        const key = element("i");
-        key.style.background = line.color;
-        key.style.boxShadow = `0 0 8px ${fade(line.color, 0.8)}`;
-        name.append(key, document.createTextNode(line.name));
-        const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
-        const latest = line.values[line.values.length - 1] ?? line.values[line.values.length - 2];
-        const rounded = unit === "count" ? Math.round(mean * 10) / 10 : mean;
-        row.append(name, element("b", "", format(latest, unit)), element("b", "", unit === "count" ? rounded.toLocaleString(LOCALE) : format(mean, unit)), element("b", "", format(Math.max(...values), unit)));
-        row.addEventListener("click", () => {
-          this.alone = this.alone === line.key ? null : line.key;
-          this.drawLegend();
-          this.draw(1);
-        });
+        const [name, latest, mean, most] = row.children;
+        name.firstChild.style.background = line.color;
+        name.firstChild.style.boxShadow = `0 0 8px ${fade(line.color, 0.8)}`;
+        if (name.lastChild.data !== line.name) name.lastChild.data = line.name;
+        const average = values.reduce((sum, value) => sum + value, 0) / values.length;
+        write(latest, format(line.values[line.values.length - 1] ?? line.values[line.values.length - 2], unit));
+        write(mean, unit === "count" ? NUMBERS[1].format(average) : format(average, unit));
+        write(most, format(Math.max(...values), unit));
         return row;
       });
-      this.legend.replaceChildren(...(rows.length ? [head, ...rows] : []));
+      const wanted = rows.length ? [this.head, ...rows] : [];
+      const { children } = this.legend;
+      if (children.length !== wanted.length || wanted.some((row, index) => children[index] !== row)) this.legend.replaceChildren(...wanted);
     }
   }
 
@@ -801,7 +834,7 @@ const Charts = (() => {
 
     set(data, changes = {}) {
       Object.assign(this.options, changes);
-      this.rows = Object.entries(data.nodes || {}).sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }));
+      this.rows = Object.entries(data.nodes || {}).sort(([a], [b]) => byName.compare(a, b));
       this.data = { start: data.start, step: data.step, count: data.count, end: data.start + (data.count - 1) * data.step };
       this.note.textContent = this.rows.length ? "" : this.options.empty || "";
       const all = this.rows.flatMap(([, values]) => values);
@@ -815,6 +848,7 @@ const Charts = (() => {
       const bar = element("i");
       bar.style.background = `linear-gradient(90deg, ${colors.join(", ")})`;
       this.scale.replaceChildren(...(this.rows.length ? [element("span", "", format(this.low, unit)), bar, element("span", "", format(this.high, unit))] : []));
+      this.keepHover();
     }
 
     draw() {
@@ -924,8 +958,9 @@ const Charts = (() => {
     light?.set(width, height, [{ color, points }]);
   }
 
-  // Boxes with one big number each. They are kept, so numbers can count up instead of jumping.
-  function stats(host, items) {
+  // Boxes with one big number each. They are kept, so numbers can count up instead of jumping. Those that change by the
+  // second only glide on: counting and flashing all the time would be too much of it.
+  function stats(host, items, gliding = false) {
     host.classList.add("stat-row");
     const kept = new Map([...host.children].map((box) => [box.dataset.key, box]));
     const boxes = items.map((item) => {
@@ -944,25 +979,29 @@ const Charts = (() => {
       kept.delete(item.key);
       const [label, value, note] = box.children;
       box.style.setProperty("--tone", item.color);
-      label.textContent = item.label;
-      note.textContent = item.note || "";
+      write(label, item.label);
+      write(note, item.note || "");
       const number = typeof item.value === "number" && Number.isFinite(item.value) ? item.value : null;
       box.classList.toggle("text", number === null && !!item.text);
-      if (number === null) value.textContent = item.text || "–";
+      const whole = Number.isInteger(number);
+      const show = (now) => {
+        box.seen = now;
+        write(value, `${format(whole ? Math.round(now) : now, item.unit)}${item.of ? ` / ${item.of}` : ""}`);
+      };
+      const from = box.seen ?? 0;
+      if (number === null || from === number) cancelAnimationFrame(box.frame);
+      if (number === null) {
+        box.seen = null;
+        write(value, item.text || "–");
+      } else if (from === number) show(number);
       else {
-        if (box.number !== undefined && box.number !== null && box.number !== number) {
+        if (!gliding && box.seen !== undefined && box.seen !== null) {
           value.classList.remove("changed");
           requestAnimationFrame(() => value.classList.add("changed"));
         }
-        const from = box.number ?? 0;
-        const whole = Number.isInteger(number);
-        if (from !== number) animate(box, 700, (part) => {
-          const now = from + (number - from) * part;
-          value.textContent = `${format(whole ? Math.round(now) : now, item.unit)}${item.of ? ` / ${item.of}` : ""}`;
-        });
-        else value.textContent = `${format(number, item.unit)}${item.of ? ` / ${item.of}` : ""}`;
+        if (gliding && motion.quiet) show(number);
+        else animate(box, gliding ? 350 : 700, (part) => show(part < 1 ? from + (number - from) * part : number));
       }
-      box.number = number;
       box.points = item.points || [];
       box.color = item.color;
       return box;
@@ -1019,16 +1058,20 @@ const Charts = (() => {
     fill.style.opacity = part > 0 ? 1 : 0;
     shine.style.setProperty("--end", -Math.max(part - 5, 0));
     shine.style.visibility = part > 12 ? "visible" : "hidden";
-    text.textContent = format(known ? (value >= 10 ? Math.round(value) : value) : null, unit);
-    ring.replaceChildren();
-    levels.forEach(([from, shade], index) => {
-      const to = levels[index + 1]?.[0] ?? max;
-      const length = Math.max(((to - from) / max) * 100 - 1, 0);
-      svg("path", { d: arc(53), class: "gauge-ring", pathLength: 100, stroke: shade, "stroke-dasharray": `${length} 200`, "stroke-dashoffset": -(from / max) * 100 }, ring);
-    });
-    caption.children[0].textContent = label;
-    caption.children[1].textContent = note;
-    picture.setAttribute("aria-label", `${label} ${text.textContent}`);
+    write(text, format(known ? (value >= 10 ? Math.round(value) : value) : null, unit));
+    const steps = `${max} ${levels}`;
+    if (host.gauge.steps !== steps) {
+      host.gauge.steps = steps;
+      ring.replaceChildren();
+      levels.forEach(([from, shade], index) => {
+        const to = levels[index + 1]?.[0] ?? max;
+        const length = Math.max(((to - from) / max) * 100 - 1, 0);
+        svg("path", { d: arc(53), class: "gauge-ring", pathLength: 100, stroke: shade, "stroke-dasharray": `${length} 200`, "stroke-dashoffset": -(from / max) * 100 }, ring);
+      });
+    }
+    write(caption.children[0], label);
+    write(caption.children[1], note);
+    change(picture, "aria-label", `${label} ${text.textContent}`);
   }
 
   // Bars made of small lights, like the level meter of a stereo.
@@ -1053,10 +1096,10 @@ const Charts = (() => {
         row = fresh;
       }
       const [name, note, value] = row.firstChild.children;
-      name.textContent = item.name;
+      write(name, item.name);
       name.title = item.name;
-      note.textContent = item.note || "";
-      value.textContent = item.text ?? share(item.value);
+      write(note, item.note || "");
+      write(value, item.text ?? share(item.value));
       const fill = row.lastChild.firstChild;
       fill.style.setProperty("--colors", item.colors || `${fade(item.color, 0.45)}, ${item.color}`);
       requestAnimationFrame(() => fill.style.setProperty("--part", `${Math.min(Math.max(item.value || 0, 0), 100)}%`));
@@ -1093,8 +1136,68 @@ const Charts = (() => {
     host.replaceChildren(picture, list);
   }
 
-  // A honeycomb with one cell for every node. items: [{name, label, color, rows, faint}]
-  function honeycomb(host, items, { onSelect, maxSize = 34, height = 0 } = {}) {
+  let repeatTip = null; // shows the tip of a cell again, with the numbers of now
+
+  // One cell of the honeycomb. It stays while the numbers of its node change.
+  class Cell {
+    constructor(picture, points, size, index, glint, onSelect) {
+      this.size = size;
+      this.node = svg("g", { class: "hex", tabindex: 0, role: "button" }, picture);
+      this.shape = svg("polygon", { points }, this.node);
+      this.shape.style.setProperty("--delay", `${Math.min(index * 14, 500)}ms`);
+      // A wave of light crosses the map.
+      if (glint !== null) svg("polygon", { points, class: "hex-glint", style: `animation-delay: ${glint}s` }, this.node);
+      this.name = size >= 17 ? svg("text", { class: "hex-name", "font-size": Math.min(size * 0.36, 11.5) }, this.node) : null;
+      this.label = size >= 24 ? svg("text", { y: 12, class: "hex-label", "font-size": Math.min(size * 0.36, 11) }, this.node) : null;
+      const show = (x, y) => {
+        repeatTip = () => showTip(x, y, this.item.name, this.item.rows);
+        repeatTip();
+      };
+      const hide = () => {
+        repeatTip = null;
+        hideTip();
+      };
+      const select = () => {
+        hide();
+        onSelect?.(this.item);
+      };
+      this.node.addEventListener("pointermove", (event) => show(event.clientX, event.clientY));
+      this.node.addEventListener("pointerleave", hide);
+      this.node.addEventListener("focus", () => {
+        const box = this.node.getBoundingClientRect();
+        show(box.right, box.top + box.height / 2);
+      });
+      this.node.addEventListener("blur", hide);
+      this.node.addEventListener("click", select);
+      this.node.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        select();
+      });
+    }
+
+    // spoken: also what a screen reader says. That takes longer than all the rest, so not every second.
+    fill(item, spoken) {
+      this.item = item;
+      const ink = item.ink || "#ffffff";
+      this.node.classList.toggle("pulse", !!item.pulse);
+      change(this.shape, "fill", item.color);
+      change(this.shape, "stroke", item.edge || item.color);
+      if (this.label) {
+        write(this.label, item.label || "");
+        change(this.label, "fill", ink);
+      }
+      if (this.name) {
+        write(this.name, item.short || item.name);
+        change(this.name, "y", this.label && item.label ? -2 : 4);
+        change(this.name, "fill", ink);
+      }
+      if (spoken) change(this.node, "aria-label", `${item.name} ${item.rows().map((row) => `${row.name} ${row.value}`).join(", ")}`);
+    }
+  }
+
+  // A honeycomb with one cell for every node. items: [{ name, label, color, rows(), pulse }]
+  function honeycomb(host, items, { onSelect, maxSize = 34, height = 0, moving = false } = {}) {
     host.classList.add("honeycomb");
     host.redraw = () => honeycomb(host, items, { onSelect, maxSize, height });
     if (!host.chart) {
@@ -1104,6 +1207,16 @@ const Charts = (() => {
     const width = host.clientWidth;
     host.drawnWidth = width;
     if (!width) return;
+    const { drawn } = host;
+    if (drawn?.picture.isConnected && drawn.width === width && drawn.cells.length === items.length && items.every((item, index) => item.name === drawn.cells[index].item.name)) {
+      drawn.cells.forEach((cell, index) => cell.fill(items[index], !moving));
+      repeatTip?.();
+      return;
+    }
+    if (drawn?.cells.some((cell) => cell.node.matches(":hover"))) {
+      repeatTip = null;
+      hideTip();
+    }
     // The largest cells with which everything fits.
     let size = maxSize;
     let columns = 1;
@@ -1122,43 +1235,19 @@ const Charts = (() => {
       const angle = (Math.PI / 3) * index - Math.PI / 2;
       return `${(corner * Math.cos(angle)).toFixed(1)},${(corner * Math.sin(angle)).toFixed(1)}`;
     }).join(" ");
-    items.forEach((item, index) => {
+    const cells = items.map((item, index) => {
       const row = Math.floor(index / columns);
       const x = (width - used) / 2 + across / 2 + (index % columns) * across + (row % 2 ? across / 2 : 0);
       const y = size * 1.02 + row * down;
-      const cell = svg("g", { transform: `translate(${x.toFixed(1)} ${y.toFixed(1)})`, class: `hex${item.pulse ? " pulse" : ""}`, tabindex: 0, role: "button", "aria-label": `${item.name} ${item.rows.map((entry) => `${entry.name} ${entry.value}`).join(", ")}` }, picture);
-      const shape = svg("polygon", { points, fill: item.color, stroke: item.edge || item.color }, cell);
-      shape.style.setProperty("--delay", `${Math.min(index * 14, 500)}ms`);
-      // A wave of light crosses the map. The drawing is renewed often, so the wave follows the clock.
-      if (items.length <= 150) svg("polygon", { points, class: "hex-glint", style: `animation-delay: ${((((x + y * 0.6) / 260) % 6) - ((Date.now() / 1000) % 6)).toFixed(2)}s` }, cell);
-      if (size >= 17) {
-        const name = svg("text", { y: size >= 24 && item.label ? -2 : 4, class: "hex-name", "font-size": Math.min(size * 0.36, 11.5), fill: item.ink || "#ffffff" }, cell);
-        name.textContent = item.short || item.name;
-        if (size >= 24 && item.label) svg("text", { y: 12, class: "hex-label", "font-size": Math.min(size * 0.36, 11), fill: item.ink || "#ffffff" }, cell).textContent = item.label;
-      }
-      const show = (clientX, clientY) => showTip(clientX, clientY, item.name, item.rows);
-      cell.addEventListener("pointermove", (event) => show(event.clientX, event.clientY));
-      cell.addEventListener("pointerleave", hideTip);
-      cell.addEventListener("focus", () => {
-        const box = cell.getBoundingClientRect();
-        show(box.right, box.top + box.height / 2);
-      });
-      cell.addEventListener("blur", hideTip);
-      const select = () => {
-        hideTip();
-        onSelect?.(item);
-      };
-      cell.addEventListener("click", select);
-      cell.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          select();
-        }
-      });
+      const cell = new Cell(picture, points, size, index, items.length <= 150 ? (((x + y * 0.6) / 260) % 6).toFixed(2) : null, onSelect);
+      cell.node.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);
+      cell.fill(item, true);
+      return cell;
     });
     const fresh = !host.querySelector("svg");
     host.classList.toggle("entering", fresh && !motion.paused);
     host.replaceChildren(picture);
+    host.drawn = { picture, width, cells };
   }
 
   // The night sky behind the login form, with the constellation this program is named after.
@@ -1271,7 +1360,7 @@ const Charts = (() => {
   motion.show();
 
   return {
-    AQUILA, sky, spread, motion, LineChart, HeatMap, stats, gauge, bars, donut, honeycomb, format, share, clock, fade, ramp, showTip, hideTip,
+    AQUILA, sky, spread, motion, LineChart, HeatMap, stats, gauge, bars, donut, honeycomb, format, share, clock, fade, ramp, showTip, hideTip, byName, write,
     onZoom: (callback) => { onZoom = callback; }
   };
 })();

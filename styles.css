@@ -271,6 +271,18 @@ input[type="checkbox"] {
   background: rgba(6, 9, 17, 0.5);
 }
 
+.range {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.range small {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .segmented button {
   min-height: 30px;
   padding: 0 11px;
@@ -4598,9 +4610,13 @@ button.file-name:hover strong {
     max-width: 170px;
   }
 
+  .range {
+    width: 100%;
+  }
+
   .range-picker {
     display: flex;
-    width: 100%;
+    flex: 1;
   }
 
   .range-picker button {
@@ -4830,6 +4846,10 @@ button.file-name:hover strong {
 .quiet .hex.pulse polygon,
 .quiet .status-pill.running::before {
   animation: none;
+}
+
+.quiet .gauge-fill {
+  transition: none;
 }
 
 .calm .led-track i::after,

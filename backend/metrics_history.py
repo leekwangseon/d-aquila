@@ -116,6 +116,12 @@ class History:
             rows = [(when + later, text) for when, text in rows for later in range(0, COARSE_STEP, step)]
         return _buckets(rows, start - step + 1, step, count)
 
+    def rows(self, since: float) -> list[tuple[int, dict[str, float]]]:
+        """Every single look at the numbers since then, oldest first."""
+        with self._lock:
+            rows = self._open().execute("SELECT t, data FROM fine WHERE t > ? ORDER BY t", (since,)).fetchall()
+        return [(when, json.loads(text)) for when, text in rows]
+
     def close(self) -> None:
         with self._lock:
             if self._db is not None:

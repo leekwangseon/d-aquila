@@ -48,6 +48,7 @@ function showLogin(message = "") {
   if (loginMessage && message) loginMessage.textContent = message;
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = null;
+  stopFollowing();
 }
 
 function can(permission) {
@@ -115,6 +116,7 @@ document.querySelectorAll(".language").forEach((button) => button.addEventListen
 
 async function startSession(auth) {
   showApp(auth);
+  follow();
   await refreshData();
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = setInterval(refreshData, 15000);
@@ -270,7 +272,8 @@ function renderNodeCards(nodes) {
   }
   const bar = (name, note, percent, tone) => `
     <div class="node-bar"><span>${name}<em>${note}</em></span><i style="--part: ${Math.max(0, Math.min(100, percent))}%; --tone: ${tone}"></i></div>`;
-  const usage = (name, value, tone) => (Number.isFinite(measured(value)) ? bar(name, Charts.format(Number(value), "%"), Number(value), tone) : "");
+  // These two change by the second. What they say is written by renderNodeUse, so that the cards stay.
+  const usage = (name, node, key, tone) => (Number.isFinite(measured(node[key])) ? bar(name, "", 0, tone).replace('class="node-bar"', `class="node-bar" data-use="${key}"`) : "");
   const titles = { login: t("로그인·관리 노드"), cpu: t("CPU 노드"), gpu: t("GPU 노드"), storage: t("저장소 서버"), other: t("Slurm 밖의 서버") };
   // The fullest disks of a storage server. One can hold dozens of them.
   const disks = ({ storage }) => {
@@ -297,8 +300,8 @@ function renderNodeCards(nodes) {
               <article class="node-card ${conditionOf(node)}" data-node="${escapeHtml(node.name)}">
                 <header><strong title="${escapeHtml(node.name)}">${escapeHtml(node.name)}</strong><b>${escapeHtml(stateText(node))}</b></header>
                 ${node.kind ? "" : bar(t("CPU 할당"), `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, nodeUsagePercent(node.cpu_alloc, node.cpu_total), TONE.cpu)}
-                ${usage(t("CPU 사용률"), node.cpu_usage_percent, TONE.receive)}
-                ${usage(t("메모리"), node.memory_usage_percent, TONE.memory)}
+                ${usage(t("CPU 사용률"), node, "cpu_usage_percent", TONE.receive)}
+                ${usage(t("메모리"), node, "memory_usage_percent", TONE.memory)}
                 ${Number(node.gpu_total || 0) ? bar(t("GPU 할당"), `${node.gpu_alloc || 0} / ${node.gpu_total}`, nodeUsagePercent(node.gpu_alloc, node.gpu_total), TONE.gpu) : ""}
                 ${disks(node)}
                 ${reason(node) ? `<p>${escapeHtml(reason(node))}</p>` : ""}
@@ -312,6 +315,17 @@ function renderNodeCards(nodes) {
   if (list.drawn === cards) return;
   list.innerHTML = cards;
   list.drawn = cards;
+}
+
+// How busy the servers on the cards are now.
+function renderNodeUse(nodes) {
+  const cards = new Map([...document.querySelectorAll("#nodeCardList [data-node]")].map((card) => [card.dataset.node, card]));
+  nodes.forEach((node) => cards.get(node.name)?.querySelectorAll("[data-use]").forEach((bar) => {
+    const value = measured(node[bar.dataset.use]);
+    if (!Number.isFinite(value)) return;
+    Charts.write(bar.querySelector("em"), Charts.format(value, "%"));
+    bar.querySelector("i").style.setProperty("--part", `${Math.min(Math.max(value, 0), 100).toFixed(1)}%`);
+  }));
 }
 
 // What needs attention now, most important first.
@@ -635,6 +649,8 @@ async function refreshData() {
   latestJobError = jobData.unavailable ? (jobData.error || t("Slurm이 응답하지 않습니다.")) : "";
   jobs = jobData.jobs || [];
   latestApprovals = approvalData.approvals || [];
+  showNow();
+  fetchStorageHistory();
   const turn = ++arrived;
 
   const connected = !summary.unavailable || !system.unavailable || !nodeData.unavailable || !jobData.unavailable || !targetData.unavailable || !logData.unavailable || !ipmiData.unavailable;

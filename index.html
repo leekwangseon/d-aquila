@@ -104,7 +104,10 @@
           <div>
             <h1 id="viewTitle">운영 개요</h1>
           </div>
-          <div class="segmented range-picker" id="rangePicker" role="group" aria-label="그래프 기간"></div>
+          <div class="range" id="range">
+            <div class="segmented range-picker" id="rangePicker" role="group" aria-label="새 값이 들어오는 간격"></div>
+            <small id="rangeSpan"></small>
+          </div>
           <div class="topbar-actions">
             <label class="search">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg>
@@ -150,7 +153,7 @@
               <div class="panel-header">
                 <div>
                   <h2>사용률 추이</h2>
-                  <p>그래프를 끌어서 고르면 그 구간이 확대되고, 두 번 누르면 돌아옵니다.</p>
+                  <p id="usageHint"></p>
                 </div>
               </div>
               <div id="usageChart" class="tall"></div>
@@ -393,7 +396,7 @@
               <div class="panel-header">
                 <div>
                   <h2>저장소 사용률 추이</h2>
-                  <p>여러 서버가 함께 쓰는 저장소가 얼마나 찼는지 보여 줍니다.</p>
+                  <p>여러 서버가 함께 쓰는 저장소가 얼마나 찼는지 보여 줍니다. <b id="storageSpan"></b></p>
                 </div>
               </div>
               <div id="storageHistory"></div>

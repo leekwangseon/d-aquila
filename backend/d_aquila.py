@@ -34,7 +34,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, language, login_guard, lustre, messages, metrics_history, network, power, request_origin, slurm_jobs, upkeep, watched
+from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, language, live, login_guard, lustre, messages, metrics_history, network, power, request_origin, slurm_jobs, upkeep, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 
@@ -79,6 +79,7 @@ OPS_PATHS = {
     "/api/discovery",
     "/api/history/nodes",
     "/api/ipmi",
+    "/api/live/nodes",
     "/api/logs",
     "/api/prometheus/config",
     "/api/targets",
@@ -92,6 +93,7 @@ async def lifespan(_app: FastAPI):
     if not IS_WINDOWS:
         host_mounts.start_watching(accounts.host_root())
     metrics_history.start(HISTORY, collect_metrics)
+    live.start(LIVE)
     WATCHER.start()
     threading.Thread(target=send_events, name="event-messages", daemon=True).start()
     yield
@@ -641,10 +643,7 @@ def lists_are_read(now: dict[str, list[str]]) -> bool:
 
 def write_targets(lists: dict[str, list[str]], slurm: dict[str, str] | None = None, unknown: Iterable[str] = ()) -> None:
     """Write these lists, with the addresses of today. A list that says the same already is left alone, and so are the others."""
-    try:
-        known = watched.names_in(Path(f"{accounts.host_root()}/etc/hosts").read_text(encoding="utf-8", errors="replace"))
-    except OSError:
-        known = {}
+    known = hosts_of_today()
     for key, targets in lists.items():
         job, now = EXPORTERS[key], listed(EXPORTERS[key])
         place = watched.places(now, parse_target_lines(targets), known, slurm, unknown)
@@ -2105,6 +2104,17 @@ def percent(value: float) -> float:
     return value if math.isnan(value) else min(max(value, 0.0), 100.0)
 
 
+def own_cards() -> dict[str, float]:
+    """The graphics cards of this server. They stand for all there are where no DCGM exporter reports any."""
+    local = read_nvidia_smi()["summary"]
+    if not local["count"]:
+        return {}
+    return {
+        "gpu": local["avg_utilization_percent"], "gpu_temp": local["max_temperature_celsius"], "gpu_power": local["total_power_watts"],
+        "gpu_memory": 100 * local["memory_used_mib"] / max(local["memory_total_mib"], 1),
+    }
+
+
 def collect_metrics() -> dict[str, float]:
     """Read the numbers that the graphs show. Whatever is not available is left out."""
     RECENT.look()
@@ -2116,12 +2126,7 @@ def collect_metrics() -> dict[str, float]:
             value = prom_value(query, NO_VALUE)
             values[key] = value if key in {"gpu_temp", "gpu_power"} else percent(value)
     if math.isnan(values.get("gpu", NO_VALUE)):
-        local = read_nvidia_smi()["summary"]
-        if local["count"]:
-            values.update(
-                gpu=local["avg_utilization_percent"], gpu_temp=local["max_temperature_celsius"], gpu_power=local["total_power_watts"],
-                gpu_memory=100 * local["memory_used_mib"] / max(local["memory_total_mib"], 1),
-            )
+        values.update(own_cards())
     if IS_WINDOWS:
         return values
     values.update(power_numbers())
@@ -2290,20 +2295,12 @@ if not IS_WINDOWS and not MODE.monitor:
     WATCHER.job_queue, WATCHER.job_history, WATCHER.job_exit = all_jobs, finished_tasks, job_exit_code
 
 
-@app.get("/api/history/nodes")
-def node_history(metric: str = "cpu", range: str = "6h", start: float | None = None, end: float | None = None) -> dict[str, Any]:
-    """Return one number of every server over time. This comes from Prometheus, and for this server also from D-aquila itself."""
-    if metric not in NODE_QUERIES:
-        raise HTTPException(status_code=400, detail="지원하지 않는 항목입니다.")
-    begin, until = metrics_history.period(range, start, end)
+def lines_of_servers(metric: str, first: int, step: int, count: int) -> tuple[dict[str, list[float | None]], str]:
+    """One number of every server at these times, and what went wrong. It comes from Prometheus, and for this server also from D-aquila itself."""
     unit, query = NODE_QUERIES[metric]
-    step = max(math.ceil((until - begin) / 160 / 15) * 15, 15)
-    first = int(begin) // step * step + step
-    count = max(int(until) - first, 0) // step + 1
-    result = {"metric": metric, "unit": unit, "start": first, "step": step, "count": count, "nodes": {}}
     query = query.replace("{window}", f"{max(step, 60)}s").replace("{rate}", f"{max(step, 120)}s")
     span = {"start": str(first), "end": str(first + (count - 1) * step), "step": str(step)}
-    names, found = {}, []
+    names, found, error = {}, [], ""
     try:
         found = prometheus("/api/v1/query_range", {"query": query, **span}).get("result", [])
         # Asked for the whole period, so that a node that is off now still has its name.
@@ -2312,7 +2309,8 @@ def node_history(metric: str = "cpu", range: str = "6h", start: float | None = N
             for row in prometheus("/api/v1/query_range", {"query": "node_uname_info", **span}).get("result", [])
         }
     except HTTPException as exc:
-        result["error"] = str(exc.detail)
+        error = str(exc.detail)
+    lines: dict[str, list[float | None]] = {}
     digits = 2 if unit == "%" else 1
     for row in found:
         labels = row.get("metric", {})
@@ -2321,14 +2319,32 @@ def node_history(metric: str = "cpu", range: str = "6h", start: float | None = N
         name = server_of(labels, names) if metric == "power" else names.get(host) or labels.get("Hostname") or host
         if not re.fullmatch(r"[\d.]+|\[.*\]", name):
             name = name.split(".")[0]
-        cells = result["nodes"].setdefault(name, [None] * count)
+        cells = lines.setdefault(name, [None] * count)
         for when, text in row.get("values", []):
             place, value = round((float(when) - first) / step), float(text)
             if 0 <= place < count and math.isfinite(value):
                 cells[place] = round(percent(value) if unit == "%" else value, digits)
     for name, cells in own_lines(metric, HISTORY.at(first, step, count)).items():
-        result["nodes"].setdefault(name, [None if cell is None else round(cell, digits) for cell in cells])
-    return result
+        lines.setdefault(name, [None if cell is None else round(cell, digits) for cell in cells])
+    return lines, error
+
+
+def known_metric(metric: str) -> str:
+    if metric not in NODE_QUERIES:
+        raise HTTPException(status_code=400, detail="지원하지 않는 항목입니다.")
+    return metric
+
+
+@app.get("/api/history/nodes")
+def node_history(metric: str = "cpu", range: str = "6h", start: float | None = None, end: float | None = None) -> dict[str, Any]:
+    """Return one number of every server over time."""
+    unit = NODE_QUERIES[known_metric(metric)][0]
+    begin, until = metrics_history.period(range, start, end)
+    step = max(math.ceil((until - begin) / 160 / 15) * 15, 15)
+    first = int(begin) // step * step + step
+    count = max(int(until) - first, 0) // step + 1
+    lines, error = lines_of_servers(metric, first, step, count)
+    return {"metric": metric, "unit": unit, "start": first, "step": step, "count": count, "nodes": lines, **({"error": error} if error else {})}
 
 
 def own_lines(metric: str, kept: dict[str, list[float | None]]) -> dict[str, list[float | None]]:
@@ -2339,6 +2355,77 @@ def own_lines(metric: str, kept: dict[str, list[float | None]]) -> dict[str, lis
     if not parts or not any(cell is not None for cell in parts[0]):
         return {}
     return {socket.gethostname().split(".")[0]: [None if None in cell else sum(cell) for cell in zip(*parts)]}
+
+
+# ---------------------------------------------------------------------------
+# What happens right now. How it is measured is in live.py.
+# ---------------------------------------------------------------------------
+
+
+def hosts_of_today() -> dict[str, str]:
+    """Name -> address, from the server itself. The container keeps the /etc/hosts of its start."""
+    try:
+        return watched.names_in(Path(f"{accounts.host_root()}/etc/hosts").read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return {}
+
+
+def node_exporters() -> dict[str, str]:
+    """Server -> address of its node_exporter, for those that answer Prometheus now."""
+    if IS_WINDOWS:
+        return {}
+    names = {(row["metric"].get("job"), row["metric"].get("instance")): str(row["metric"].get("nodename") or "").split(".")[0] for row in prom_vector("node_uname_info")}
+    known, found = hosts_of_today(), {}
+    for target in prometheus("/api/v1/targets", {"state": "active"}).get("activeTargets", []):
+        labels = target.get("labels", {})
+        name = names.get((labels.get("job"), labels.get("instance")))
+        if name and target.get("health") == "up":
+            place = urllib.parse.urlsplit(str(target.get("scrapeUrl") or ""))
+            address = known.get((place.hostname or "").lower())
+            if address:
+                place = place._replace(netloc=(f"[{address}]" if ":" in address else address) + (f":{place.port}" if place.port else ""))
+            found.setdefault(name, place.geturl())
+    return found
+
+
+def cards_right_now() -> dict[str, float]:
+    return {} if not IS_WINDOWS and prom_value("count(DCGM_FI_DEV_GPU_UTIL)") else own_cards()
+
+
+LIVE = live.Live(socket.gethostname().split(".")[0], RECENT, node_exporters, cards_right_now)
+LIVE_LINES: dict[tuple[str, int], InTime] = {}
+
+
+def live_grid(every: int) -> live.Grid:
+    if every not in live.PACES:
+        raise HTTPException(status_code=400, detail="지원하지 않는 항목입니다.")
+    return LIVE.grid(every)
+
+
+@app.get("/api/live")
+def live_numbers(every: int = 5) -> JSONResponse:
+    """The numbers of right now and of the minutes before: this server, all servers together, and what every single one does."""
+    grid = live_grid(every)
+    kept = [(when, {name: value for name, value in values.items() if not name.startswith("watts:")}) for when, values in HISTORY.rows(grid.since)]
+    return JSONResponse({**grid._asdict(), "series": LIVE.lines(grid, kept), "servers": LIVE.newest(every), "next": LIVE.wait(grid)})
+
+
+def kept_lines(metric: str, every: int) -> tuple[dict[str, live.Line], str]:
+    """One number of every server in these minutes, as Prometheus and D-aquila wrote it down every 15 seconds."""
+    grid, step = LIVE.grid(every), metrics_history.INTERVAL
+    first = grid.since // step * step + step
+    lines, error = lines_of_servers(metric, first, step, (grid.end - first) // step + 1)
+    return {name: [(first + place * step, cell) for place, cell in enumerate(cells) if cell is not None] for name, cells in lines.items()}, error
+
+
+@app.get("/api/live/nodes")
+def live_nodes(metric: str = "cpu", every: int = 5) -> JSONResponse:
+    """One number of every server in the same minutes."""
+    grid = live_grid(every)
+    if (known_metric(metric), every) not in LIVE_LINES:
+        LIVE_LINES[metric, every] = InTime(lambda: kept_lines(metric, every), ({}, ""), good_for=metrics_history.INTERVAL)
+    kept, error = LIVE_LINES[metric, every].take(4)
+    return JSONResponse({"metric": metric, "unit": NODE_QUERIES[metric][0], **grid._asdict(), "nodes": LIVE.servers(metric, grid, kept), **({"error": error} if error else {})})
 
 
 @app.get("/api/targets")
@@ -3410,8 +3497,8 @@ def beside_slurm(rows: list[dict[str, Any]], names: dict[str, str] | None, usage
             node["storage"] = about  # One server can do both.
             continue
         known |= names_here
-        measured = next((usage[name] for name in (server["name"], *((names or {}).get(host) for host in names_here)) if name in usage), {})
-        found.append({"name": server["name"], "addr": server["address"], "kind": "storage", "state": server["state"], "storage": about, **(own_server_row() if server["name"] == own else {}), **measured, "gpu_total": 0})
+        measured_as = next((name for name in (server["name"], *((names or {}).get(host) for host in names_here)) if name in usage), server["name"])
+        found.append({"name": server["name"], "addr": server["address"], "kind": "storage", "state": server["state"], "storage": about, "measured_as": measured_as, **(own_server_row() if server["name"] == own else {}), **usage.get(measured_as, {}), "gpu_total": 0})
         found[-1].update(name=server["name"], state=server["state"])
     for host, name in (names or {}).items():
         # A server that Prometheus no longer asks was taken away. One that does not answer is down.
@@ -3867,7 +3954,7 @@ WATCHING = {
     "GET": {
         "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/accounts", "/api/accounts/check", "/api/admin",
         "/api/alert-channels", "/api/audit", "/api/discovery", "/api/hardware", "/api/history", "/api/history/nodes", "/api/ipmi",
-        "/api/jobs", "/api/jobs/{job_id}", "/api/logs", "/api/nodes", "/api/partitions", "/api/summary", "/api/system", "/api/targets",
+        "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs", "/api/nodes", "/api/partitions", "/api/summary", "/api/system", "/api/targets",
     },
     # These change D-aquila's own settings, and nothing else.
     "POST": {

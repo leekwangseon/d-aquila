@@ -21,7 +21,13 @@ const STORAGE_STATES = {
 };
 const HEAT_LEVELS = [[0, TONE.idle], [75, TONE.warn], [85, TONE.down]];
 const FULL_LEVELS = [[0, TONE.idle], [80, TONE.warn], [90, TONE.down]];
-const RANGES = [["15m", t("15분")], ["1h", t("1시간")], ["6h", t("6시간")], ["24h", t("24시간")], ["7d", t("7일")], ["30d", t("30일")], ["90d", t("90일")]];
+// The buttons at the top: how often a new number comes, and how long the graphs look back then. The last one stands still.
+const RANGES = [
+  ["1s", t("1초"), t("최근 2분"), t("1초마다 새 값이 들어옵니다.")], ["5s", t("5초"), t("최근 10분"), t("5초마다 새 값이 들어옵니다.")],
+  ["10s", t("10초"), t("최근 20분"), t("10초마다 새 값이 들어옵니다.")],
+  ["1h", t("1시간"), t("최근 1시간"), t("그래프를 끌어서 고르면 그 구간이 확대되고, 두 번 누르면 돌아옵니다.")]
+];
+const PACES = { "1s": 1, "5s": 5, "10s": 10 };
 const RANGE_VIEWS = new Set(["overview", "resources", "graphs", "nodes", "power"]);
 const NODE_METRICS = {
   cpu: { most: t("CPU 사용률이"), unit: "%", max: 100, ramp: "cool", tone: TONE.cpu },
@@ -34,8 +40,10 @@ const NODE_METRICS = {
 };
 
 let currentView = "overview";
-let graphRange = { name: RANGES.some(([name]) => name === localStorage.getItem("graphRange")) ? localStorage.getItem("graphRange") : "6h", start: null, end: null };
-let graphData = null;
+let graphRange = { name: RANGES.some(([name]) => name === localStorage.getItem("graphRange")) ? localStorage.getItem("graphRange") : "5s", start: null, end: null };
+let graphData = null; // what the graphs show: the last minutes (liveData) or an hour of the past
+let pastData = null;
+let storageData = null;
 let graphRequest = 0;
 let nodeMetric = "cpu";
 let nodeMapMode = "state";
@@ -46,45 +54,70 @@ let busiestNetwork = 1e6; // the most bytes per second seen, for cards that do n
 
 // --- history --------------------------------------------------------------
 
-function rangeQuery() {
-  return graphRange.start === null ? `range=${graphRange.name}` : `start=${graphRange.start}&end=${graphRange.end}`;
+const graphsAreLive = () => graphRange.name in PACES;
+
+// The numbers of single servers that the open screen needs.
+function nodeMetrics() {
+  return can("ops.view") ? { graphs: [nodeMetric], power: ["power", ...(withoutGpus() ? [] : ["gpu_temp"])] }[currentView] || [] : [];
 }
 
-// The history for the screen that is open. True when it is new.
+// What was written down, for a screen that does not follow the time. True when it is new.
 async function fetchGraphs() {
-  if (!RANGE_VIEWS.has(currentView) && currentView !== "jobs") return false;
   const request = ++graphRequest;
-  const query = rangeQuery();
-  const metrics = can("ops.view") ? { graphs: [nodeMetric], power: ["power", ...(withoutGpus() ? [] : ["gpu_temp"])] }[currentView] || [] : [];
+  if (currentView !== "jobs" && (!RANGE_VIEWS.has(currentView) || graphsAreLive())) return false;
+  const query = currentView === "jobs" || graphRange.start === null ? "range=1h" : `start=${graphRange.start}&end=${graphRange.end}`;
+  const metrics = nodeMetrics();
   const [cluster, ...nodes] = await Promise.allSettled([
     apiGet(`/api/history?${query}`, 15000), ...metrics.map((metric) => apiGet(`/api/history/nodes?metric=${metric}&${query}`, 20000))
   ]);
   if (request !== graphRequest) return false;
-  if (cluster.status === "fulfilled") graphData = cluster.value;
+  if (cluster.status === "fulfilled") [graphData, pastData] = [cluster.value, cluster.value];
   nodes.forEach((answer, index) => { if (answer.status === "fulfilled") nodeGraphs.set(metrics[index], answer.value); });
   document.querySelector(".main").classList.remove("loading-graphs");
   return true;
 }
 
 async function loadGraphs() {
+  follow();
   if (await fetchGraphs()) await drawInPieces();
+}
+
+// A shared storage fills slowly, so this one looks back a month. Where D-aquila is younger than that, it takes the time there is.
+const LONG_AGO = [["30d", t("최근 30일")], ["7d", t("최근 7일")], ["24h", t("최근 24시간")], ["1h", t("최근 1시간")]];
+let storageDue = 0;
+
+async function fetchStorageHistory() {
+  if (!["overview", "graphs"].includes(currentView) || !latestStorage.filesystems?.length || performance.now() < storageDue) return;
+  storageDue = performance.now() + 300000;
+  try {
+    for (const [range, span] of LONG_AGO) {
+      const data = await apiGet(`/api/history?range=${range}`, 15000);
+      const lines = Object.entries(data.series).filter(([name]) => name.startsWith("storage:"));
+      storageData = { ...data, span, series: Object.fromEntries(lines) };
+      if (lines.some(([, line]) => line.filter((value) => value !== null).length > 20)) break;
+    }
+  } catch {
+    storageDue = performance.now() + 60000;
+  }
+  if (currentView === "graphs") drawStorageHistory();
 }
 
 function setRange(name, start = null, end = null) {
   graphRange = { name, start, end };
-  if (start === null) localStorage.setItem("graphRange", name);
+  localStorage.setItem("graphRange", name);
   drawRangePicker();
   document.querySelector(".main").classList.add("loading-graphs");
   loadGraphs();
 }
 
 function drawRangePicker() {
-  const picker = document.querySelector("#rangePicker");
-  picker.hidden = !RANGE_VIEWS.has(currentView);
-  const buttons = RANGES.map(([name, label]) => {
+  const [, , span, about] = RANGES.find(([name]) => name === graphRange.name);
+  document.querySelector("#range").hidden = !RANGE_VIEWS.has(currentView);
+  const buttons = RANGES.map(([name, label, , title]) => {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = label;
+    button.title = title;
     button.setAttribute("aria-pressed", String(graphRange.start === null && graphRange.name === name));
     button.addEventListener("click", () => setRange(name));
     return button;
@@ -100,14 +133,113 @@ function drawRangePicker() {
     button.addEventListener("click", () => setRange(graphRange.name));
     buttons.unshift(button);
   }
-  picker.replaceChildren(...buttons);
+  document.querySelector("#rangePicker").replaceChildren(...buttons);
+  setText("#rangeSpan", graphRange.start === null ? span : "");
+  setText("#usageHint", about);
+  Charts.onZoom(graphsAreLive() ? null : zoom);
 }
 
-Charts.onZoom((start, end) => {
+function zoom(start, end) {
   if (start === null) {
     if (graphRange.start !== null) setRange(graphRange.name);
   } else setRange(graphRange.name, Math.round(start), Math.round(Math.max(end, start + 300)));
-});
+}
+
+// --- right now --------------------------------------------------------------
+
+// The big numbers, the live picture and the map of the servers show this moment, whatever the graphs show.
+let liveData = null;
+let liveCame = Number.NEGATIVE_INFINITY;
+let liveDrawn = Number.NEGATIVE_INFINITY;
+let liveTurn = 0;
+let nodesDue = 0;
+
+const wait = (seconds) => new Promise((done) => setTimeout(done, seconds * 1000));
+const signedIn = () => !document.querySelector("#appShell").classList.contains("locked");
+const liveIsFresh = () => performance.now() - liveCame < 20000;
+
+function stopFollowing() {
+  liveTurn += 1;
+}
+
+// Asks for new numbers as often as the button at the top says, while somebody looks at them.
+async function follow() {
+  const turn = ++liveTurn;
+  let misses = 0;
+  nodesDue = 0;
+  while (turn === liveTurn && !document.hidden && signedIn() && RANGE_VIEWS.has(currentView)) {
+    let rest;
+    try {
+      rest = await takeLive(turn);
+      misses = 0;
+    } catch (error) {
+      console.warn(error);
+      misses += 1;
+      rest = Math.min(2 ** misses, 15);
+      document.querySelector(".main").classList.remove("loading-graphs");
+    }
+    await wait(rest);
+  }
+}
+
+// Returns the seconds until the next number is there.
+async function takeLive(turn) {
+  const every = PACES[graphRange.name] || 5;
+  const nodes = graphsAreLive() && performance.now() >= nodesDue ? takeNodeLines(turn, every) : null;
+  const data = await apiGet(`/api/live?every=${every}`);
+  const came = performance.now();
+  if (nodes) await Promise.race([nodes, wait(0.3)]);
+  if (turn !== liveTurn) return 0;
+  [liveData, liveCame] = [data, came];
+  showNow();
+  if (graphsAreLive()) graphData = data;
+  document.querySelector(".main").classList.remove("loading-graphs");
+  briefly = Charts.motion.quiet && currentView === "overview" && came - liveDrawn < 4900;
+  if (!briefly) liveDrawn = came;
+  await drawInPieces(true);
+  return Math.max(data.next - (performance.now() - came) / 1000, 0.05);
+}
+
+// Hundreds of servers with all their moments are a lot to send and to draw, so these come less often.
+async function takeNodeLines(turn, every) {
+  const metrics = nodeMetrics();
+  if (!metrics.length) return;
+  const begun = performance.now();
+  nodesDue = Number.POSITIVE_INFINITY;
+  const answers = await Promise.allSettled(metrics.map((metric) => apiGet(`/api/live/nodes?metric=${metric}&every=${every}`, 9000)));
+  if (turn !== liveTurn) return;
+  answers.forEach((answer, index) => { if (answer.status === "fulfilled") nodeGraphs.set(metrics[index], answer.value); });
+  const most = Math.max(...answers.map((answer) => Object.keys(answer.value?.nodes || {}).length));
+  nodesDue = begun + Math.max(every, most / 100) * 1000 - 200;
+}
+
+// Puts the newest numbers where the screens look for them. What comes every 15 seconds is an average of the last minutes.
+function showNow() {
+  if (!liveData || !liveIsFresh()) return;
+  const { series, servers, count } = liveData;
+  const put = (place, names) => {
+    if (place) Object.entries(names).forEach(([key, name]) => { if (Number.isFinite(series[name]?.[count - 1])) place[key] = series[name][count - 1]; });
+  };
+  const system = latestSystem;
+  const measuredTogether = Number(latestSummary?.cluster_core_total || 0) > 0 && Number.isFinite(series.cpu?.[count - 1]);
+  if (measuredTogether) {
+    put(latestSummary, { cluster_cpu_usage_percent: "cpu", cluster_memory_usage_percent: "memory" });
+    latestSummary.cluster_memory_used_bytes = (latestSummary.cluster_memory_total_bytes * latestSummary.cluster_memory_usage_percent) / 100;
+    put(latestSummary.network, { rx_bytes_per_sec: "net_rx", tx_bytes_per_sec: "net_tx" });
+  }
+  if (Number(latestSummary?.gpu_total || 0) > 0) put(latestSummary, { gpu_usage_percent: "gpu", max_gpu_temp_celsius: "gpu_temp", gpu_power_watts: "gpu_power" });
+  else if (system?.gpu?.summary?.count) put(system.gpu.summary, { avg_utilization_percent: "gpu", max_temperature_celsius: "gpu_temp", total_power_watts: "gpu_power" });
+  if (system) {
+    put(system.cpu, { usage_percent: "server_cpu", load1: "server_load1", load5: "server_load5", load15: "server_load15" });
+    put(system.network, { rx_bytes_per_sec: "server_net_rx", tx_bytes_per_sec: "server_net_tx" });
+    put(system.memory, { usage_percent: "server_memory" });
+    if (system.memory) system.memory.available_bytes = system.memory.total_bytes * (1 - system.memory.usage_percent / 100);
+  }
+  allServers().forEach((server) => {
+    const now = servers[server.measured_as || shortName(server.name)];
+    if (now) Object.assign(server, { cpu_usage_percent: now.cpu, memory_usage_percent: now.memory });
+  });
+}
 
 // The cluster's own numbers, or those of this server when there is no cluster. The numbers of a cluster that is watched
 // since a minute ago would be a single dot, so they have to fill a part of the time first.
@@ -128,11 +260,13 @@ function serverTrack(name) {
 
 const hasTrack = (name) => !!graphData?.series?.[name]?.some((value) => value !== null);
 
-function drawLines(selector, options, series, tracks) {
+function drawLines(selector, options, series, tracks, source = graphData) {
   const host = document.querySelector(selector);
-  if (!host || !graphData) return;
+  if (!host || !source) return;
   const chart = host.chart || new Charts.LineChart(host, { ...options, series });
-  const data = { ...graphData, series: Object.fromEntries(series.map((item) => [item.key, tracks?.[item.key] ?? graphData.series[item.key] ?? []])) };
+  if (onlyNew && chart.source === source) return;
+  chart.source = source;
+  const data = { ...source, series: Object.fromEntries(series.map((item) => [item.key, tracks?.[item.key] ?? source.series[item.key] ?? []])) };
   chart.set(data, series, options);
 }
 
@@ -154,6 +288,11 @@ function facts(selector, items) {
 }
 
 // --- numbers shared by several screens ------------------------------------
+
+// Between two drawings of a whole screen only that is drawn again what changes by the second.
+let onlyNew = false;
+// A computer that has just enough time for the live picture gets the rest of the overview every five seconds.
+let briefly = false;
 
 const sumOf = (rows, name) => rows.reduce((sum, row) => sum + Number(row[name] || 0), 0);
 const share = (part, whole) => (whole > 0 ? (part / whole) * 100 : Number.NaN);
@@ -223,17 +362,21 @@ function nodeCell(node, mode) {
   const load = measured(node.cpu_usage_percent);
   const cpu = Number.isFinite(load) || node.kind ? load : nodeUsagePercent(node.cpu_alloc, node.cpu_total);
   const gpus = Number(node.gpu_total || 0);
-  const full = fullestDisk(node);
-  const rows = [
-    { name: t("상태"), value: stateText(node), color: tone },
-    ...(node.storage ? [{ name: t("저장소에서 맡은 일"), value: rolesOf(node) }] : []),
-    ...(full >= 0 ? [{ name: t("가장 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
-    ...(Number.isFinite(load) ? [{ name: t("CPU 사용률"), value: Charts.format(load, "%"), color: TONE.cpu }] : []),
-    ...(node.kind ? [] : [{ name: t("CPU 할당"), value: `${node.cpu_alloc || 0} / ${node.cpu_total || 0}` }])
-  ];
-  if (Number.isFinite(measured(node.memory_usage_percent))) rows.push({ name: t("메모리"), value: Charts.format(Number(node.memory_usage_percent), "%"), color: TONE.memory });
-  if (gpus) rows.push({ name: t("GPU 할당"), value: `${node.gpu_alloc || 0} / ${gpus}`, color: TONE.gpu });
-  if (node.reason && isTroubled(node)) rows.push({ name: t("이유"), value: String(node.reason).slice(0, 60) });
+  const rows = () => {
+    const full = fullestDisk(node);
+    const used = measured(node.cpu_usage_percent);
+    const memory = measured(node.memory_usage_percent);
+    return [
+      { name: t("상태"), value: stateText(node), color: tone },
+      ...(node.storage ? [{ name: t("저장소에서 맡은 일"), value: rolesOf(node) }] : []),
+      ...(full >= 0 ? [{ name: t("가장 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
+      ...(Number.isFinite(used) ? [{ name: t("CPU 사용률"), value: Charts.format(used, "%"), color: TONE.cpu }] : []),
+      ...(node.kind ? [] : [{ name: t("CPU 할당"), value: `${node.cpu_alloc || 0} / ${node.cpu_total || 0}` }]),
+      ...(Number.isFinite(memory) ? [{ name: t("메모리"), value: Charts.format(memory, "%"), color: TONE.memory }] : []),
+      ...(gpus ? [{ name: t("GPU 할당"), value: `${node.gpu_alloc || 0} / ${gpus}`, color: TONE.gpu }] : []),
+      ...(node.reason && isTroubled(node) ? [{ name: t("이유"), value: String(node.reason).slice(0, 60) }] : [])
+    ];
+  };
   const name = String(node.name || "-");
   // Six letters fit into a cell.
   const short = name.length > 6 ? name.replace(/^(login|node|cpu|gpu)(?=.*\d)/, (word) => word[0]) : name;
@@ -250,7 +393,7 @@ function nodeCell(node, mode) {
 
 function sortedNodes(nodes) {
   const order = { login: 0, cpu: 1, gpu: 2, storage: 3, other: 4 };
-  return nodes.slice().sort((a, b) => order[nodeFarmType(a)] - order[nodeFarmType(b)] || String(a.name).localeCompare(String(b.name), "en", { numeric: true }));
+  return nodes.slice().sort((a, b) => order[nodeFarmType(a)] - order[nodeFarmType(b)] || Charts.byName.compare(a.name, b.name));
 }
 
 function showNode(name) {
@@ -272,7 +415,7 @@ function drawNodeMap(selector, nodes, mode, options) {
     renderEmptyInline(selector, t("노드 데이터 없음"), t("Slurm이 연결되면 노드마다 한 칸씩 표시됩니다."));
     return;
   }
-  Charts.honeycomb(host, sortedNodes(nodes).map((node) => nodeCell(node, mode)), { onSelect: (cell) => showNode(cell.name), ...options });
+  Charts.honeycomb(host, sortedNodes(nodes).map((node) => nodeCell(node, mode)), { onSelect: (cell) => showNode(cell.name), moving: onlyNew, ...options });
 }
 
 function drawNodeKey(selector, nodes, mode) {
@@ -408,12 +551,15 @@ function drawScene(now) {
   ] : [
     ["bar", TONE.plain, t("기둥 높이와 가운데 고리: 사용률")], ...(now.gpuTotal ? [["dot", TONE.gpu, t`기둥 위 불빛: ${slurm && many ? t("할당된") : t("사용 중인")} GPU`]] : []), ...(now.pending ? [waiting] : [])
   ];
-  document.querySelector("#heroKey").replaceChildren(...keys.map(([kind, color, text]) => {
+  const key = document.querySelector("#heroKey");
+  if (key.shown === String(keys)) return;
+  key.shown = String(keys);
+  key.replaceChildren(...keys.map(([kind, color, text]) => {
     const item = document.createElement("span");
-    const key = document.createElement("i");
-    key.className = kind;
-    key.style.setProperty("--tone", color);
-    item.append(key, text);
+    const mark = document.createElement("i");
+    mark.className = kind;
+    mark.style.setProperty("--tone", color);
+    item.append(mark, text);
     return item;
   }));
 }
@@ -440,7 +586,7 @@ function* drawOverview() {
   const upNodes = now.nodes - now.states.warn - now.states.down;
   Charts.stats(document.querySelector("#overviewStats"), [
     { key: "cpu", label: t("CPU 사용률"), value: now.cpu, unit: "%", color: TONE.cpu, points: track("cpu"), note: slurm ? t`${now.cpuAlloc.toLocaleString(LOCALE)} / ${now.cpuTotal.toLocaleString(LOCALE)} 코어 할당` : t`${now.cores} 코어` },
-    storage ? { key: "storage", label: t("저장소 사용률"), value: measured(storage.usage_percent), text: whyUnknown(storage), unit: "%", color: TONE.storage, points: graphData?.series?.[`storage:${storage.name}`] || [], note: [folderOf(storage), spaceLeft(storage)].filter(Boolean).join(", ") }
+    storage ? { key: "storage", label: t("저장소 사용률"), value: measured(storage.usage_percent), text: whyUnknown(storage), unit: "%", color: TONE.storage, points: storageData?.series[`storage:${storage.name}`] || [], note: [folderOf(storage), spaceLeft(storage)].filter(Boolean).join(", ") }
       : { key: "gpu", label: t("GPU 사용률"), value: now.gpu, text: now.gpuTotal ? "–" : t("없음"), unit: "%", color: TONE.gpu, points: track("gpu"), note: now.gpuTotal ? t`${now.gpuAlloc} / ${now.gpuTotal}장 할당` : t("GPU가 감지되지 않음") },
     { key: "memory", label: t("메모리 사용률"), value: now.memory, unit: "%", color: TONE.memory, points: track("memory"), note: now.memoryTotal ? `${formatBytes(now.memoryUsed)} / ${formatBytes(now.memoryTotal)}` : "" },
     ...(slurm || jobs.length ? [
@@ -451,11 +597,12 @@ function* drawOverview() {
       { key: "disk", label: t("디스크 사용률"), value: now.disk, unit: "%", color: TONE.disk, points: serverTrack("disk"), note: latestSystem?.disk ? t`${formatBytes(latestSystem.disk.free_bytes)} 남음` : "" },
       { key: "load", label: t("시스템 부하"), value: measured(latestSystem?.cpu?.load1), unit: "load", color: TONE.plain, points: serverTrack("load1"), note: t`${latestSystem?.cpu?.logical_count || "-"} 코어` }
     ])
-  ]);
+  ], onlyNew);
   yield;
   drawLines("#usageChart", { unit: "%", min: 0, max: 100, label: t("사용률 추이") }, [
     { key: "cpu", name: trackName("cpu", "CPU"), color: TONE.cpu }, ...(withoutGpus() ? [] : [{ key: "gpu", name: trackName("gpu", "GPU"), color: TONE.gpu }]), { key: "memory", name: trackName("memory", t("메모리")), color: TONE.memory }
   ], { cpu: track("cpu"), gpu: track("gpu"), memory: track("memory") });
+  if (onlyNew && briefly) return;
   yield;
   const gauges = document.querySelector("#overviewGauges");
   const shown = [
@@ -470,15 +617,16 @@ function* drawOverview() {
     Charts.gauge(host, item);
   });
   yield;
-  showGpuButtons();
   drawNodeMap("#overviewNodes", allServers(), nodeMapMode, { height: 280, maxSize: 34 });
-  drawNodeKey("#overviewNodeKey", allServers(), nodeMapMode);
-  yield;
-  drawStorage();
   yield;
   drawLines("#jobFlowChart", { unit: "count", min: 0, stacked: true, label: t("작업 수 추이"), empty: t("Slurm 작업 기록이 아직 없습니다.") }, [
     { key: "jobs_running", name: t("실행 중"), color: TONE.running }, { key: "jobs_pending", name: t("대기 중"), color: TONE.pending }
   ]);
+  if (onlyNew) return;
+  yield;
+  showGpuButtons();
+  drawNodeKey("#overviewNodeKey", allServers(), nodeMapMode);
+  drawStorage();
   yield;
   drawHealth(now);
   const site = latestSummary?.site || {};
@@ -569,7 +717,7 @@ function* drawResources() {
     { key: "network", label: t("네트워크"), value: network, unit: "B/s", color: TONE.receive, points: totalsNow("server_net_rx", "server_net_tx"), note: t("받기 + 보내기") },
     { key: "disk", label: t("디스크 사용률"), value: measured(system?.disk?.usage_percent), unit: "%", color: TONE.disk, points: serverTrack("disk"), note: system?.disk ? t`${formatBytes(system.disk.free_bytes)} 남음` : "" },
     { key: "temp", label: t("서버 온도"), value: temperature || null, text: t("센서 없음"), unit: "°C", color: TONE.heat, points: serverTrack("temp"), note: t("가장 뜨거운 센서") }
-  ]);
+  ], onlyNew);
   yield;
   drawLines("#serverCpuChart", { unit: "%", min: 0, max: 100, label: t("CPU 사용률") }, [{ key: "server_cpu", name: "CPU", color: TONE.cpu }]);
   yield;
@@ -586,6 +734,7 @@ function* drawResources() {
   drawLines("#serverDiskChart", { unit: "B/s", label: t("디스크 입출력") }, [
     { key: "server_disk_read", name: t("읽기"), color: TONE.receive }, { key: "server_disk_write", name: t("쓰기 (아래쪽)"), color: TONE.send, below: true }
   ]);
+  if (onlyNew) return;
   yield;
   Charts.bars(document.querySelector("#filesystemList"), (system?.filesystems || []).map((disk) => ({
     name: disk.label ? `${disk.label} (${disk.mountpoint || "-"})` : disk.mountpoint || "-",
@@ -614,11 +763,12 @@ function* drawGraphs() {
     button.setAttribute("aria-pressed", String(button.dataset.metric === nodeMetric));
     button.hidden = !!useless[button.dataset.metric];
   });
-  if (data) {
-    const host = document.querySelector("#nodeHeatMap");
+  const host = document.querySelector("#nodeHeatMap");
+  if (data && !(onlyNew && host.chart?.source === data)) {
     const chart = host.chart || new Charts.HeatMap(host, { label: t("노드별 추이") });
+    chart.source = data;
     chart.set(data, { unit: metric.unit, min: metric.min ?? 0, max: metric.max, ramp: metric.ramp, empty: data.error ? t("Prometheus에 연결하지 못했습니다. 관리/설정의 '연결'에서 이유를 볼 수 있습니다.") : t("이 구간에 기록이 없습니다.") });
-    drawAbsent(data);
+    if (!onlyNew) drawAbsent(data);
     yield;
     const rows = Object.entries(data.nodes);
     const at = (index, pick) => {
@@ -659,6 +809,7 @@ function* drawGraphs() {
   ]);
   yield;
   drawWatts("#wattsChart", t("전력 기록이 없습니다. 전력/온도 화면에 모으는 방법이 있습니다."));
+  if (onlyNew) return;
   yield;
   drawStorageHistory();
   Charts.donut(document.querySelector("#nodeStateDonut"), NODE_STATES.map(([type, name]) => ({ name, value: now.states[type], color: TONE[type] })), t("노드", "total"));
@@ -696,13 +847,14 @@ function drawWatts(selector, empty) {
 // How full the shared file systems were.
 function drawStorageHistory() {
   const colors = [TONE.storage, TONE.disk, TONE.cpu, TONE.send, TONE.receive, TONE.gpu];
-  const names = Object.keys(graphData?.series || {}).filter((name) => name.startsWith("storage:") && hasTrack(name)).sort().slice(0, colors.length);
+  const names = Object.entries(storageData?.series || {}).filter(([, line]) => line.some((value) => value !== null)).map(([name]) => name).sort().slice(0, colors.length);
   document.querySelector("#storageHistoryPanel").hidden = !names.length;
   document.querySelector("#wattsPanel").classList.toggle("wide-12", !names.length);
   document.querySelector("#wattsPanel").hidden = onWindows() && withoutGpus();
   if (!names.length) return;
   const nameOf = (key) => folderOf(latestStorage.filesystems?.find((item) => item.name === key.slice(8)) || { name: key.slice(8) });
-  drawLines("#storageHistory", { unit: "%", min: 0, max: 100, label: t("저장소 사용률 추이") }, names.map((key, index) => ({ key, name: nameOf(key), color: colors[index] })));
+  setText("#storageSpan", storageData.span);
+  drawLines("#storageHistory", { unit: "%", min: 0, max: 100, label: t("저장소 사용률 추이") }, names.map((key, index) => ({ key, name: nameOf(key), color: colors[index] })), null, storageData);
 }
 
 function drawNodeStates(selector) {
@@ -722,17 +874,18 @@ function* drawNodes() {
     { key: "cpu", label: t("CPU 할당률"), value: share(now.cpuAlloc, now.cpuTotal), unit: "%", color: TONE.cpu, points: series.cpu_alloc || [], note: t`${now.cpuAlloc} / ${now.cpuTotal} 코어` },
     withoutGpus() && storage.length ? { key: "storage", label: t("저장소 서버"), value: storage.length - troubled, unit: "count", of: storage.length, color: troubled ? TONE.down : TONE.storage, note: troubled ? t`확인할 서버 ${troubled}대` : t("모두 정상") }
       : { key: "gpu", label: t("GPU 할당률"), value: share(now.gpuAlloc, now.gpuTotal), text: t("없음"), unit: "%", color: TONE.gpu, points: series.gpu_alloc || [], note: now.gpuTotal ? t`${now.gpuAlloc} / ${now.gpuTotal}장` : "" }
-  ]);
+  ], onlyNew);
   yield;
-  showGpuButtons();
+  if (!onlyNew) showGpuButtons();
   const visible = allServers().filter((node) => nodeFilter === "all" || (nodeFilter === "gpu" ? Number(node.gpu_total || 0) > 0 : isTroubled(node)));
   document.querySelectorAll("#nodeFilter button").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.filter === nodeFilter)));
   drawNodeMap("#nodeMap", visible, nodeMapMode, { height: 420, maxSize: 44 });
-  drawNodeKey("#nodeMapKey", visible, nodeMapMode);
+  if (!onlyNew) drawNodeKey("#nodeMapKey", visible, nodeMapMode);
   yield;
   drawNodeStates("#nodeHistoryChart");
   yield;
-  renderNodeCards(visible);
+  if (!onlyNew) renderNodeCards(visible);
+  renderNodeUse(visible);
 }
 
 function* drawPower() {
@@ -758,7 +911,7 @@ function* drawPower() {
     ] : processors ? [{ key: "processors", label: t("이 서버의 CPU 전력"), value: Math.round(processors), unit: "W", color: TONE.cpu, points: series.server_cpu_power, note: t("프로세서가 스스로 잰 값") }] : []),
     { key: "server", label: t("이 서버 온도"), value: now.serverTemp || null, text: t("센서 없음"), unit: "°C", color: TONE.send, points: series.server_temp || [], note: sensors.length ? t`센서 ${sensors.length}개 중 최고` : "" },
     { key: "room", label: t("85°C까지 여유"), value: now.hottest ? Math.max(0, 85 - now.hottest) : null, unit: "°C", color: { ok: TONE.idle, warn: TONE.warn, bad: TONE.down, unknown: TONE.other }[level], note: t("가장 뜨거운 곳 기준") }
-  ]);
+  ], onlyNew);
   yield;
   Charts.gauge(document.querySelector("#thermalGauge"), { value: now.hottest || Number.NaN, max: 100, unit: "°C", label: { ok: t("정상"), warn: t("주의"), bad: t("위험"), unknown: t("센서 없음") }[level], note: t("75°C부터 주의, 85°C부터 위험"), color: TONE.idle, levels: HEAT_LEVELS });
   yield;
@@ -774,7 +927,10 @@ function* drawPower() {
   const heat = nodeGraphs.get("gpu_temp");
   const map = (selector, name, data, label, empty) => {
     const host = document.querySelector(selector);
-    (host.chart || new Charts.HeatMap(host, { label })).set(data, { ...NODE_METRICS[name], empty });
+    const chart = host.chart || new Charts.HeatMap(host, { label });
+    if (onlyNew && chart.source === data) return;
+    chart.source = data;
+    chart.set(data, { ...NODE_METRICS[name], empty });
   };
   const noWatts = !Object.values(watts?.nodes || {}).some((line) => line.some((value) => value !== null));
   document.querySelector("#serverWattsPanel").hidden = noWatts;
@@ -786,6 +942,7 @@ function* drawPower() {
   document.querySelector("#powerPanel").hidden = onWindows() && !gpus;
   if (watts) map("#serverWattsMap", "power", watts, t("서버별 전력 추이"), "");
   if (heat && gpus) map("#thermalMap", "gpu_temp", heat, t("노드별 GPU 온도"), heat.error ? t("Prometheus에 연결하지 못했습니다.") : t("GPU 온도 기록이 없습니다. 노드에 dcgm-exporter가 설치되어 있어야 합니다."));
+  if (onlyNew) return;
   yield;
   const source = (name, found) => `<div class="${found.up ? "on" : ""}"><i></i><span>${name}</span><strong>${found.total ? `${found.up} / ${found.total}` : t("없음")}</strong></div>`;
   // One way to ask the management ports is enough.
@@ -867,21 +1024,38 @@ const DASHBOARDS = { overview: drawOverview, resources: drawResources, graphs: d
 
 // Every screen is drawn in pieces (yield). After a click they all come at once.
 let drawing = 0;
+let everything = false; // A whole screen is on its way, not only what is new.
+let waiting = false;
 
 function drawDashboard() {
   drawing += 1;
+  everything = onlyNew = false;
   const pieces = DASHBOARDS[currentView]?.();
   while (pieces && !pieces.next().done);
 }
 
 // New numbers come by themselves, and nobody waits for them. The live picture and the mouse go first.
-async function drawInPieces() {
-  const turn = ++drawing;
-  const pieces = DASHBOARDS[currentView]?.();
-  while (pieces) {
-    await breath();
-    if (turn !== drawing || pieces.next().done) return;
+// The numbers of a second never stop the drawing of a whole screen: with one every second it would not come to its end.
+async function drawInPieces(numbersOnly = false) {
+  if (numbersOnly && everything) {
+    waiting = true;
+    return;
   }
+  const turn = ++drawing;
+  everything = !numbersOnly;
+  waiting = false;
+  try {
+    const pieces = DASHBOARDS[currentView]?.();
+    for (let done = !pieces; !done;) {
+      await breath();
+      if (turn !== drawing) return;
+      onlyNew = numbersOnly;
+      ({ done } = pieces.next());
+    }
+  } finally {
+    if (turn === drawing) everything = onlyNew = false;
+  }
+  if (waiting && turn === drawing) await drawInPieces(true);
 }
 
 // Lets the browser show a picture in between. A page that nobody sees has no pictures to wait for.
@@ -895,8 +1069,13 @@ function breath() {
   });
 }
 
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) follow();
+});
+
 function openDashboard(view) {
   currentView = view;
+  graphData = RANGE_VIEWS.has(view) && graphsAreLive() && liveIsFresh() ? liveData : pastData;
   drawRangePicker();
   drawDashboard();
   loadGraphs();
