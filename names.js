@@ -12,8 +12,8 @@ function learnNames(labels) {
 
 const shownName = (name) => givenNames.get(name) || givenNames.get(otherNames.get(name)) || name;
 
-// Letters of Hangul take more room than those of the names that computers get.
-const roomFor = (text) => [...text].reduce((sum, letter) => sum + (letter > "\u2e80" ? 1.7 : 1), 0);
+// Letters of Hangul take more room than those of the names that computers get, and some of these are narrow.
+const roomFor = (text) => [...text].reduce((sum, letter) => sum + (letter > "\u2e80" ? 1.7 : "fijlrt1.-".includes(letter) ? 0.6 : 1), 0);
 
 // Where there is little room, a name keeps its beginning and the number at its end: 스토리지 서버 12 becomes 스토…12.
 function squeeze(name, room) {
@@ -28,8 +28,8 @@ function squeeze(name, room) {
 // Six letters fit into a cell of the node map. The names of nodes differ at their end.
 function cellName(name) {
   if (shownName(name) !== name) return squeeze(shownName(name), 8);
-  const short = name.length > 6 ? name.replace(/^(login|node|cpu|gpu)(?=.*\d)/, (word) => word[0]) : name;
-  return short.length > 6 ? `…${short.slice(-5)}` : short;
+  const short = roomFor(name) > 6 ? name.replace(/^(login|node|cpu|gpu)(?=.*\d)/, (word) => word[0]) : name;
+  return roomFor(short) > 6 ? `…${short.slice(-5)}` : short;
 }
 
 // --- giving a name ----------------------------------------------------------------------------------------

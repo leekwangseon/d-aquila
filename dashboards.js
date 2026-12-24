@@ -303,6 +303,15 @@ const fullTone = (percent, tone = TONE.idle) => FULL_LEVELS.reduce((found, [from
 const allServers = () => [...latestNodes, ...latestOthers];
 const conditionOf = (server) => (server.kind === "storage" ? (STORAGE_STATES[server.state] || STORAGE_STATES.unknown)[0] : !server.kind ? nodeHealthType(server) : server.state === "DOWN" ? "down" : "watched");
 const stateText = (server) => (server.kind === "storage" ? (STORAGE_STATES[server.state] || STORAGE_STATES.unknown)[1] : server.kind ? SERVER_STATES[conditionOf(server)][0] : server.state || "-");
+// Slurm knows a node by its own program there. When only that one stops, it calls the node down, and the server runs on all the same.
+const downInSlurmOnly = (server) => !server.kind && server.on === true && conditionOf(server) === "down";
+// null: nobody can tell.
+function uptimeText(server) {
+  if (server.on === false) return conditionOf(server) === "down" || server.kind ? t("서버가 답하지 않음") : t("절전으로 꺼 둠");
+  if (!server.on) return null;
+  const seconds = server.uptime_seconds;
+  return seconds === null || seconds === undefined ? t("켜져 있음") : seconds < 60 ? t("방금 켜짐") : t`켜진 지 ${roughSpan(seconds)}`;
+}
 const isTroubled = (server) => ["warn", "down"].includes(conditionOf(server));
 const rolesOf = (server) => (server.storage?.roles || []).join(" · ");
 // How full the fullest disk of a storage server is.
@@ -367,7 +376,8 @@ function nodeCell(node, mode) {
     const used = measured(node.cpu_usage_percent);
     const memory = measured(node.memory_usage_percent);
     return [
-      { name: t("상태"), value: stateText(node), color: tone },
+      { name: node.kind ? t("상태") : t("Slurm 상태"), value: stateText(node), color: tone },
+      ...(uptimeText(node) ? [{ name: t("서버"), value: uptimeText(node) }] : []),
       ...(shownName(node.name) !== node.name ? [{ name: t("실제 이름"), value: node.name }] : []),
       ...(node.storage ? [{ name: t("저장소에서 맡은 일"), value: rolesOf(node) }] : []),
       ...(full >= 0 ? [{ name: t("가장 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
@@ -595,7 +605,7 @@ function* drawOverview() {
     ...(slurm || jobs.length ? [
       { key: "running", label: t("실행 중인 작업"), value: now.running, unit: "count", color: TONE.running, points: graphData?.series?.jobs_running || [], note: "Slurm" },
       { key: "pending", label: t("대기 중인 작업"), value: now.pending, unit: "count", color: TONE.pending, points: graphData?.series?.jobs_pending || [], note: now.pending ? t("자원을 기다리는 중") : t("기다리는 작업 없음") },
-      { key: "nodes", label: t("가동 중인 노드"), value: upNodes, unit: "count", of: now.nodes, color: now.states.down ? TONE.down : now.states.warn ? TONE.warn : TONE.idle, points: totalsNow("nodes_busy", "nodes_idle"), note: now.nodes - upNodes ? t`확인할 노드 ${now.nodes - upNodes}대` : t("모두 정상") }
+      { key: "nodes", label: t("가동 중인 노드"), value: upNodes, unit: "count", of: now.nodes, color: now.states.down ? TONE.down : now.states.warn ? TONE.warn : TONE.idle, points: totalsNow("nodes_busy", "nodes_idle"), lines: nodeAnswers(now) }
     ] : [
       { key: "disk", label: t("디스크 사용률"), value: now.disk, unit: "%", color: TONE.disk, points: serverTrack("disk"), note: latestSystem?.disk ? t`${formatBytes(latestSystem.disk.free_bytes)} 남음` : "" },
       { key: "load", label: t("시스템 부하"), value: measured(latestSystem?.cpu?.load1), unit: "load", color: TONE.plain, points: serverTrack("load1"), note: t`${latestSystem?.cpu?.logical_count || "-"} 코어` }
@@ -680,6 +690,22 @@ function storageTroubles() {
   ];
 }
 
+// Two questions about the nodes with two answers: what Slurm thinks of them, and whether the servers are on.
+function nodeAnswers(now) {
+  const troubled = now.states.warn + now.states.down;
+  const off = latestNodes.filter((node) => node.on === false && conditionOf(node) === "down").length;
+  const running = latestNodes.filter((node) => node.on && Number.isFinite(measured(node.uptime_seconds))).sort((a, b) => a.uptime_seconds - b.uptime_seconds);
+  const [newest] = running;
+  const since = !newest ? t("켜진 시간을 모름") : latestNodes.length === 1 || newest.uptime_seconds < 60 ? uptimeText(newest) : t`켜진 지 ${roughSpan(newest.uptime_seconds, 1)} 이상`;
+  return [
+    { name: "Slurm", text: troubled ? t`확인할 노드 ${troubled}대` : t("모두 정상"), color: now.states.down ? TONE.down : troubled ? TONE.warn : TONE.idle },
+    {
+      name: t("서버"), text: off ? t`${off}대가 답하지 않음` : since, color: off ? TONE.down : newest ? TONE.idle : TONE.other,
+      title: newest && !off && latestNodes.length > 1 ? t`가장 최근에 켜진 서버는 ${shownName(newest.name)}, ${roughSpan(newest.uptime_seconds) || t("방금")} 전` : ""
+    }
+  ];
+}
+
 function drawHealth(now) {
   const silent = silentTargets().length;
   const troubles = storageTroubles();
@@ -691,9 +717,10 @@ function drawHealth(now) {
   badge.textContent = { ok: t("정상"), warn: t("주의"), bad: t("확인 필요"), unknown: t("연결 안 됨") }[level];
   badge.className = `health-badge ${level}`;
   setText("#healthTitle", { ok: t("모두 정상입니다"), warn: t("살펴볼 것이 있습니다"), bad: t("지금 확인해야 할 것이 있습니다"), unknown: t("서버에 연결하지 못했습니다") }[level]);
+  const running = latestNodes.filter(downInSlurmOnly).length;
   const reasons = [
     ...troubles.map(({ title }) => title),
-    now.states.down ? t`꺼진 노드 ${now.states.down}대` : "", now.states.warn ? t`점검 중이거나 오류인 노드 ${now.states.warn}대` : "",
+    now.states.down - running ? t`꺼진 노드 ${now.states.down - running}대` : "", running ? t`Slurm에서만 꺼진 노드 ${running}대` : "", now.states.warn ? t`점검 중이거나 오류인 노드 ${now.states.warn}대` : "",
     silent ? t`응답하지 않는 수집 대상 ${silent}개` : "", ...full.map(([name, value]) => `${name} ${Math.round(value)}%`)
   ].filter(Boolean);
   setText("#healthDetail", reasons.length ? reasons.join(", ") : connected ? t("노드, 저장 공간, 수집 대상에 문제가 없습니다.") : t("D-aquila가 실행 중인지 확인하세요."));
@@ -707,8 +734,17 @@ function drawHealth(now) {
   document.querySelector("#healthSignals").innerHTML = signals.map(([name, on, instead, tone = ""]) => `<div class="${on ? "on" : tone}"><i></i><span>${name}</span><strong>${on ? t("연결됨") : instead || t("연결 안 됨")}</strong></div>`).join("");
 }
 
+// Everything on this screen is about one server, and there may be many others.
+function drawWhichServer(system) {
+  const name = system?.hostname ? shownName(shortName(system.hostname)) : "–";
+  setText("#resourceServer", name);
+  setText("#resourceServerNote", system ? [t("D-aquila가 설치된 서버"), formatOs(system.os), system.ip_address, uptimeText({ on: true, uptime_seconds: system.uptime_seconds })].filter(Boolean).join(" · ") : "");
+  document.querySelector("#resourceOthers").hidden = allServers().length < 2;
+}
+
 function* drawResources() {
   const system = latestSystem;
+  drawWhichServer(system);
   const network = Number(system?.network?.rx_bytes_per_sec || 0) + Number(system?.network?.tx_bytes_per_sec || 0);
   const load = measured(system?.cpu?.load1);
   const cores = Number(system?.cpu?.logical_count || 0);

@@ -137,6 +137,13 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual([item.key for item in found.bad], ["node.down:n2", "node.drain:n3", "node.down:n6"])
         self.assertEqual(found.good, {"node.down:n1", "node.drain:n1", "node.down:n3", "node.down:n4", "node.drain:n4"})
 
+    def test_a_node_that_is_down_in_slurm_only(self):
+        rows = [{"name": "n1", "state": "DOWN", "on": True}, {"name": "n2", "state": "DOWN", "on": False}, {"name": "n3", "state": "DOWN", "on": None}]
+        self.assertEqual([(item.key, item.title, item.detail) for item in alerts.judge_nodes(rows).bad], [
+            ("node.down:n1", "n1 Slurm에서만 꺼짐", "서버는 켜져 있습니다. Slurm 상태 DOWN"),
+            ("node.down:n2", "n2 꺼짐", "Slurm 상태 DOWN"), ("node.down:n3", "n3 꺼짐", "Slurm 상태 DOWN"),
+        ])
+
     def test_targets(self):
         up, down = {"health": "up"}, {"health": "down", "lastError": "Get \"http://n2:9100\": dial tcp 10.0.0.2:9100: connect: connection refused"}
         targets = [

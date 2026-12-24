@@ -2,7 +2,9 @@
 
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -360,6 +362,38 @@ class Finding(unittest.TestCase):
         self.assertEqual((found["store1"]["kind"], found["store1"]["condition"]), ("watched", "down"))
         self.assertEqual(found["store2"]["condition"], "watched")
         self.assertEqual(found["head"]["kind"], "self")
+
+    def test_whether_a_server_is_on_is_another_question_than_the_one_slurm_answers(self):
+        names, hour = {"10.0.0.1": "n1"}, {"n1": {"uptime_seconds": 3600}}
+        heard, silent = {"10.0.0.1": True}, {"10.0.0.1": False}
+
+        def look(state, names=None, usage=None, answers=None, **more):
+            row = {"name": "n1", "addr": "10.0.0.1", "state": state, **more}
+            with mock.patch.object(d_aquila.socket, "gethostname", return_value="head.example.org"):
+                d_aquila.add_uptime([row], names, usage or {}, answers or {})
+            return row["on"], row["uptime_seconds"]
+
+        self.assertEqual(look("IDLE", names, hour, heard), (True, 3600))
+        self.assertEqual(look("DOWN+NOT_RESPONDING", names, hour, heard), (True, 3600))  # Only the program of Slurm has stopped.
+        self.assertEqual(look("DOWN", names, {}, heard), (True, None))  # The exporter of the GPUs answers, and does not know since when.
+        self.assertEqual(look("DOWN", names, {}, silent), (False, None))
+        self.assertEqual(look("DOWN"), (None, None))  # There is nobody else to ask.
+        self.assertEqual(look("IDLE", names, {}, silent), (True, None))  # The exporter has stopped, and Slurm still hears the node.
+        for state in ("IDLE+POWERED_DOWN", "IDLE+POWERING_DOWN", "IDLE+POWER"):
+            self.assertEqual(look(state, names, {}, silent), (False, None), state)
+        self.assertEqual(look("ALLOCATED+POWERING_UP"), (None, None))
+        booted = datetime.fromtimestamp(time.time() - 7200, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S%z")
+        on, seconds = look("MIXED", boot_time=booted)
+        self.assertTrue(on)
+        self.assertAlmostEqual(seconds, 7200, delta=5)
+        self.assertEqual(look("MIXED", boot_time="None"), (True, None))
+        self.assertEqual([look(state, kind="storage")[0] for state in ("ok", "spare", "part", "away")], [True, True, True, None])
+        self.assertEqual([look(state, names, {}, {"10.0.0.1": state != "DOWN"}, kind="watched")[0] for state in ("MONITORED", "DOWN")], [True, False])
+        own = {"name": "head", "state": "DOWN"}
+        with mock.patch.object(d_aquila.socket, "gethostname", return_value="head.example.org"), mock.patch.object(d_aquila.psutil, "boot_time", return_value=time.time() - 60):
+            d_aquila.add_uptime([own], None, {}, {})
+        self.assertTrue(own["on"])
+        self.assertAlmostEqual(own["uptime_seconds"], 60, delta=5)
 
     def test_without_slurm_and_prometheus_the_own_server_is_left(self):
         failing = HTTPException(status_code=503, detail="away")

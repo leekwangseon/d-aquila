@@ -92,6 +92,13 @@ function formatSpan(seconds) {
   return [days && t`${days}일`, hours && t`${hours}시간`, minutes && t`${minutes}분`].filter(Boolean).join(" ");
 }
 
+// Without the small parts, which nobody needs in a long span: "12일 4시간", or only "12일".
+function roughSpan(seconds, parts = 2) {
+  const largest = seconds >= 86400 ? 86400 : seconds >= 3600 ? 3600 : 60;
+  const step = parts > 1 && largest > 60 ? largest / (largest === 86400 ? 24 : 60) : largest;
+  return formatSpan(Math.floor(seconds / step) * step);
+}
+
 function formatDuration(value) {
   const match = String(value).match(/^(?:(\d+)-)?(\d+):(\d+):(\d+)$/);
   if (!match) return value;

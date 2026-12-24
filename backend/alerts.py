@@ -113,7 +113,9 @@ def judge_nodes(rows: Iterable[dict[str, Any]]) -> Findings:
         condition = node_condition(state)
         reason = str(row.get("reason") or "").replace("_", " ")
         detail = f"Slurm 상태 {state}, 사유: {reason}" if reason and reason != "(null)" else f"Slurm 상태 {state}"
-        if condition == "down":
+        if condition == "down" and row.get("on"):
+            found.bad.append(Problem("node.down", name, f"{name} Slurm에서만 꺼짐", f"서버는 켜져 있습니다. {detail}"))
+        elif condition == "down":
             found.bad.append(Problem("node.down", name, f"{name} 꺼짐", detail))
         elif condition == "warn":
             found.bad.append(Problem("node.drain", name, f"{name} 점검 상태", detail))

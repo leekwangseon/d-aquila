@@ -960,6 +960,24 @@ const Charts = (() => {
 
   // Boxes with one big number each. They are kept, so numbers can count up instead of jumping. Those that change by the
   // second only glide on: counting and flashing all the time would be too much of it.
+  // Several answers below one number, each with a light of its own: [{ name, text, color, title }].
+  function noteLines(note, lines) {
+    if (note.firstChild?.nodeType === Node.TEXT_NODE) note.textContent = "";
+    while (note.children.length > lines.length) note.lastChild.remove();
+    lines.forEach((line, index) => {
+      let row = note.children[index];
+      if (!row) {
+        row = element("span", "stat-line");
+        row.append(element("i"), element("b"), element("em"));
+        note.append(row);
+      }
+      row.style.setProperty("--light", line.color);
+      write(row.children[1], line.name);
+      write(row.children[2], line.text);
+      change(row, "title", line.title || line.text);
+    });
+  }
+
   function stats(host, items, gliding = false) {
     host.classList.add("stat-row");
     const kept = new Map([...host.children].map((box) => [box.dataset.key, box]));
@@ -980,7 +998,8 @@ const Charts = (() => {
       const [label, value, note] = box.children;
       box.style.setProperty("--tone", item.color);
       write(label, item.label);
-      write(note, item.note || "");
+      if (item.lines) noteLines(note, item.lines);
+      else write(note, item.note || "");
       const number = typeof item.value === "number" && Number.isFinite(item.value) ? item.value : null;
       box.classList.toggle("text", number === null && !!item.text);
       const whole = Number.isInteger(number);

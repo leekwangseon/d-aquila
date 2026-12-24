@@ -1039,6 +1039,76 @@ body:has(.cluster-health .offline) .live {
   text-shadow: 0 1px 4px var(--bg);
 }
 
+/* Two answers below one number, each with a light of its own. */
+.stat-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stat-line i,
+.node-up::before {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--light);
+  box-shadow: 0 0 9px var(--light);
+}
+
+.stat-line b {
+  flex: none;
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.stat-line em {
+  overflow: hidden;
+  font-style: normal;
+  text-overflow: ellipsis;
+}
+
+/* Which server the numbers below belong to. */
+.server-banner {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+  background: radial-gradient(90% 160% at 0% 0%, rgba(59, 147, 247, 0.24), transparent 62%), var(--panel);
+}
+
+.server-banner > .icon {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  padding: 10px;
+  border-radius: 12px;
+  background: rgba(59, 147, 247, 0.2);
+  color: #9ccbff;
+  box-shadow: 0 0 26px rgba(59, 147, 247, 0.35);
+}
+
+.server-banner p {
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.server-banner h2 {
+  font-size: 28px;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.server-banner-others {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
 .metric {
   display: grid;
   align-content: start;
@@ -1881,6 +1951,22 @@ button.chart-legend-row:hover,
   font-size: 11px;
   font-weight: 400;
   text-overflow: ellipsis;
+}
+
+/* Whether the server itself is on. The word beside its name comes from Slurm. */
+.node-card .node-up {
+  --light: #7c89a3;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: -4px;
+}
+
+.node-card .node-up.on { --light: var(--good); }
+.node-card .node-up.off { --light: var(--bad); }
+
+.node-up::before {
+  content: "";
 }
 
 .node-card header b {

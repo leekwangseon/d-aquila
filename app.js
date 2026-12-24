@@ -299,7 +299,8 @@ function renderNodeCards(nodes) {
         <div class="node-cards">
           ${group.map((node) => `
               <article class="node-card ${conditionOf(node)}" data-node="${escapeHtml(node.name)}">
-                <header><strong title="${escapeHtml(node.name)}">${escapeHtml(shownName(node.name))}${shownName(node.name) === node.name ? "" : `<small>${escapeHtml(node.name)}</small>`}</strong><b>${escapeHtml(stateText(node))}</b></header>
+                <header><strong title="${escapeHtml(node.name)}">${escapeHtml(shownName(node.name))}${shownName(node.name) === node.name ? "" : `<small>${escapeHtml(node.name)}</small>`}</strong><b title="${node.kind ? "" : t("Slurm이 알려 준 상태입니다.")}">${escapeHtml(stateText(node))}</b></header>
+                ${uptimeText(node) ? `<small class="node-up ${node.on === false && conditionOf(node) === "down" ? "off" : node.on ? "on" : ""}" data-up></small>` : ""}
                 ${node.kind ? "" : bar(t("CPU 할당"), `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, nodeUsagePercent(node.cpu_alloc, node.cpu_total), TONE.cpu)}
                 ${usage(t("CPU 사용률"), node, "cpu_usage_percent", TONE.receive)}
                 ${usage(t("메모리"), node, "memory_usage_percent", TONE.memory)}
@@ -321,6 +322,7 @@ function renderNodeCards(nodes) {
 // How busy the servers on the cards are now.
 function renderNodeUse(nodes) {
   const cards = new Map([...document.querySelectorAll("#nodeCardList [data-node]")].map((card) => [card.dataset.node, card]));
+  nodes.forEach((node) => Charts.write(cards.get(node.name)?.querySelector("[data-up]") || document.createElement("i"), uptimeText(node) || ""));
   nodes.forEach((node) => cards.get(node.name)?.querySelectorAll("[data-use]").forEach((bar) => {
     const value = measured(node[bar.dataset.use]);
     if (!Number.isFinite(value)) return;
@@ -332,7 +334,9 @@ function renderNodeUse(nodes) {
 // What needs attention now, most important first.
 function renderAlerts() {
   const events = [
-    ...latestNodes.filter((node) => nodeHealthType(node) === "down").map((node) => ({ level: "bad", title: t`${shownName(node.name)} 꺼짐`, detail: node.reason || node.state })),
+    ...latestNodes.filter((node) => nodeHealthType(node) === "down").map((node) => (downInSlurmOnly(node)
+      ? { level: "bad", title: t`${shownName(node.name)} Slurm에서만 꺼짐`, detail: t`서버는 켜져 있습니다. ${node.reason || node.state}` }
+      : { level: "bad", title: t`${shownName(node.name)} 꺼짐`, detail: node.reason || node.state })),
     ...latestNodes.filter((node) => nodeHealthType(node) === "warn").map((node) => ({ level: "warn", title: `${shownName(node.name)} ${node.state}`, detail: node.reason || t("Slurm 상태를 확인하세요") })),
     ...storageTroubles(),
     ...silentTargets().map((target) => ({
@@ -725,6 +729,10 @@ function openView(view) {
 
 document.querySelectorAll(".nav-item").forEach((button) => {
   button.addEventListener("click", () => openView(button.dataset.view));
+});
+
+document.querySelectorAll("[data-to-view]").forEach((button) => {
+  button.addEventListener("click", () => openView(button.dataset.toView));
 });
 
 searchInput.addEventListener("input", () => {

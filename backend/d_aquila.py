@@ -1819,6 +1819,12 @@ def node_exporter_usage_by_name() -> dict[str, dict[str, float]]:
         value = row.get("value")
         if name and isinstance(value, (int, float)):
             usage.setdefault(name, {})["memory_usage_percent"] = round(value, 2)
+
+    # By the clock of the server itself, which may be wrong.
+    for row in prom_series_value("node_time_seconds - node_boot_time_seconds"):
+        name = instance_to_name.get(str(row["metric"].get("instance") or ""))
+        if name and row["value"] is not None:
+            usage.setdefault(name, {})["uptime_seconds"] = max(int(row["value"]), 0)
     return usage
 
 
@@ -2167,8 +2173,9 @@ def host_of_instance(labels: dict[str, Any]) -> str:
 
 def look_at_slurm(found: alerts.Findings) -> tuple[list[dict[str, Any]], set[str]]:
     """Add what Slurm says about its nodes. Returns them, and the names of those that are down, asleep or in maintenance."""
+    usage = node_exporter_usage_by_name()
     try:
-        rows = slurm_node_rows(node_exporter_usage_by_name())
+        rows = slurm_node_rows(usage)
     except HTTPException as exc:
         # A server that never had Slurm has no problem with it.
         if "slurm" in WATCHER.problems.seen:
@@ -2178,6 +2185,8 @@ def look_at_slurm(found: alerts.Findings) -> tuple[list[dict[str, Any]], set[str
         WATCHER.problems.seen.add("slurm")
         found.gone |= WATCHER.problems.of_others({"node.down", "node.drain"}, {row["name"] for row in rows})
     found.good.add("slurm.down:slurm")
+    names = hardware_names()
+    add_uptime(rows, names, usage, answers_of(names))
     found.add(alerts.judge_nodes(rows))
     quiet = [row for row in rows if alerts.node_condition(row["state"]) == "down" or re.search("MAINT|POWER", row["state"].upper())]
     return rows, {str(row[key]).split(".")[0] if key != "addr" else row[key] for row in quiet for key in ("name", "hostname", "addr")}
@@ -2832,6 +2841,8 @@ def nodes() -> dict[str, Any]:
                     "reason": "D-aquila Windows Edition local server",
                     "boot_time": datetime.fromtimestamp(psutil.boot_time()).isoformat(timespec="seconds"),
                     "slurmd_start_time": "",
+                    "on": True,
+                    "uptime_seconds": int(time.time() - psutil.boot_time()),
                 }
             ],
             "edition": "windows",
@@ -3481,14 +3492,59 @@ def names_of(row: dict[str, Any]) -> set[str]:
     return {str(row.get(key) or "").split(".")[0] for key in ("name", "hostname")} | {str(row.get("addr") or "")} - {""}
 
 
-def beside_slurm(rows: list[dict[str, Any]], names: dict[str, str] | None, usage: dict[str, dict[str, float]], storage: dict[str, Any]) -> list[dict[str, Any]]:
-    """The servers that are no nodes of Slurm: those of the storage, others that Prometheus asks, and this one."""
-    known = set().union(*map(names_of, rows))
-    own = socket.gethostname().split(".")[0]
+def answers_of(names: dict[str, str] | None) -> dict[str, bool]:
+    """Address of a server -> whether any of its exporters answers now."""
     answers: dict[str, bool] = {}
     for row in prom_series_value("max by (instance) (up)") if names else ():
         host = host_of_instance(row["metric"])
         answers[host] = answers.get(host, False) or bool(row["value"])
+    return answers
+
+
+def seconds_since(moment: Any) -> int | None:
+    """How long ago a time was that Slurm tells. It says "None" or "Unknown" when it does not know it."""
+    try:
+        return max(int(time.time() - datetime.strptime(str(moment), "%Y-%m-%dT%H:%M:%S%z").timestamp()), 0)
+    except ValueError:
+        return None
+
+
+# Slurm has switched this node off to save power. It wakes it up when a job needs it.
+ASLEEP = re.compile(r"POWER(ED|ING)_DOWN|\bPOWER\b", re.I)
+STARTING = re.compile(r"POWER(ING)?_UP|REBOOT_ISSUED", re.I)
+
+
+def add_uptime(rows: list[dict[str, Any]], names: dict[str, str] | None, usage: dict[str, dict[str, float]], answers: dict[str, bool]) -> None:
+    """Whether each server itself is on, and for how long. None: nobody can tell.
+
+    That is another question than the one that Slurm answers. When only its program on a node has stopped, it calls the node down, and the
+    server runs on all the same.
+    """
+    own = socket.gethostname().split(".")[0]
+    for row in rows:
+        here, state = names_of(row), str(row.get("state") or "")
+        measured_here = next((usage[name] for name in (row.get("measured_as"), *sorted(here)) if name in usage), {})
+        seconds = measured_here.get("uptime_seconds")
+        heard = {answers[host] for host, name in (names or {}).items() if host in answers and {host, name} & here}
+        kind = row.get("kind")
+        there = state in {"ok", "spare", "back", "part"} if kind == "storage" else state == "MONITORED" if kind else alerts.node_condition(state) != "down" and not STARTING.search(state)
+        if own in here:
+            on, seconds = True, int(time.time() - psutil.boot_time())
+        elif seconds is not None or True in heard:
+            on = True
+        elif ASLEEP.search(state):
+            on = False
+        elif there:
+            on, seconds = True, seconds_since(row.get("boot_time"))
+        else:
+            on = False if heard else None
+        row.update(on=on, uptime_seconds=seconds)
+
+
+def beside_slurm(rows: list[dict[str, Any]], names: dict[str, str] | None, usage: dict[str, dict[str, float]], storage: dict[str, Any], answers: dict[str, bool]) -> list[dict[str, Any]]:
+    """The servers that are no nodes of Slurm: those of the storage, others that Prometheus asks, and this one."""
+    known = set().union(*map(names_of, rows))
+    own = socket.gethostname().split(".")[0]
     found = []
     for server in storage_servers(storage):
         about = {key: server[key] for key in ("state", "roles", "version", "disks")}
@@ -3519,8 +3575,11 @@ def every_server() -> dict[str, Any]:
         rows = slurm_node_rows(usage)
     except HTTPException as exc:
         rows, error = [], str(exc.detail)
-    storage = storage_view()
-    return {"nodes": rows, "others": beside_slurm(rows, hardware_names(), usage, storage), "storage": storage, "error": error}
+    storage, names = storage_view(), hardware_names()
+    answers = answers_of(names)
+    others = beside_slurm(rows, names, usage, storage, answers)
+    add_uptime(rows + others, names, usage, answers)
+    return {"nodes": rows, "others": others, "storage": storage, "error": error}
 
 
 def hardware_servers() -> list[dict[str, Any]]:
@@ -3586,6 +3645,8 @@ def hardware_servers() -> list[dict[str, Any]]:
                 "watts": whole_power or round(gpu_power) or None,
                 "watts_from": "server" if whole_power else "gpu" if gpu_power else "",
                 "boot_time": row.get("boot_time") or "",
+                "on": row.get("on"),
+                "uptime_seconds": row.get("uptime_seconds"),
                 "serial": fact.get("serial") or "",
                 "versions": {**(fact.get("versions") or {}), **({"slurm": row["version"]} if row.get("version") else {})},
                 "group": {"name": by_name[0], "from": "name"} if by_name else {"name": switch, "from": "switch"} if switch else None,

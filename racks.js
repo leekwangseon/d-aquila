@@ -253,7 +253,8 @@ function rackDetail(server) {
     [t("저장소 디스크"), (server.storage?.disks || []).map((disk) => [disk.name, disk.usage_percent === undefined ? "" : Charts.format(disk.usage_percent, "%")].filter(Boolean).join(" ")).join(", ")],
     ["Lustre", server.storage?.version],
     [t("파티션"), server.partitions],
-    [t("마지막 부팅"), server.boot_time ? formatWhen(server.boot_time) : ""],
+    [t("서버"), uptimeText({ ...server, kind: server.kind === "slurm" ? "" : server.kind })],
+    [t("마지막 부팅"), server.boot_time && server.on !== false ? formatWhen(server.boot_time) : ""],
     [t("사유"), server.reason.replaceAll("_", " ")]
   ].filter(([, value]) => value);
   const bars = server.gpus.filter((gpu) => gpu.usage !== null).map((gpu) => `
