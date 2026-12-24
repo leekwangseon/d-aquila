@@ -1,0 +1,82 @@
+"""Why a disk is not well, in the words of the screens.
+
+Arrays, boards, enclosures, Linux and scripts/disk-states.py each say it in their own English, and join several reasons
+with ", ". Here they become Korean like every other text of the server, joined with " · ", so that the page and the mails
+can say each of them in the language of the reader. What nobody foresaw stays as it was said.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+
+
+MARKED, USELESS, OFF, LIGHT, GONE = "고장으로 표시됨", "쓸 수 없음", "사람이 사용을 멈춤", "고장 표시등이 켜짐", "디스크가 없음"
+
+WORDS = {
+    # Whoever used to know it says nothing.
+    "not listed": "목록에 없음", "not in the list of disks": "디스크 목록에 없음", "no news": "새 소식 없음", "the server is off": "서버가 꺼져 있음",
+    "no word about its health": "상태를 알려 주지 않음", "this server does not see the disk": "이 서버에서 보이지 않는 디스크",
+    "only the tool of the RAID controller can see this disk": "RAID 컨트롤러의 프로그램으로만 볼 수 있음", "and it did not answer or is not installed": "그 프로그램이 없거나 답하지 않음",
+    # It is broken, or somebody took it away.
+    "failed": MARKED, "faulty": MARKED, "faulted": MARKED, "bad": MARKED, "unconfigured bad": MARKED, "hardware failure": "하드웨어 고장", "external device fault": "외부 장치 고장",
+    "the enclosure found a fault": "디스크 상자가 고장을 알림", "its fault light is on": LIGHT, "fault light": LIGHT,
+    "missing": GONE, "missing device": GONE, "removed": GONE, "taken out": "디스크를 뺐음", "was missing before": "전에 사라진 적이 있음",
+    "taken offline": OFF, "switched off by somebody": OFF, "offline": "꺼진 상태", "blocked": "막혀 있음", "timed out": "제때 답하지 않음",
+    "unavailable": USELESS, "unusable": USELESS, "the array cannot use it": USELESS, "the array has given it up": "저장소 장비가 더 쓰지 않음",
+    "cannot open": "열 수 없음", "Linux cannot read its size": "리눅스가 크기를 읽지 못함", "invalid label": "디스크에 적힌 정보가 올바르지 않음",
+    "corrupted data": "데이터가 손상됨", "insufficient replicas": "남은 복사본이 부족함", "degraded": "온전하지 않음", "read-only": "읽기만 됨",
+    # It still works, but not for long.
+    "predicted failure": "곧 고장 날 것으로 보임", "wants to be replaced": "교체가 필요함", "too many errors": "오류가 너무 많음", "medium errors": "읽지 못하는 곳이 있음",
+    "write errors": "쓰기 오류가 있음", "recovered errors": "오류가 있었지만 복구됨", "experienced I/O failures": "읽기나 쓰기에 실패함",
+    "one of its SMART values is below its limit": "SMART 값 하나가 기준보다 낮음", "its reliability is degraded": "안정성이 떨어짐", "its spare blocks run out": "예비 공간이 거의 없음",
+    "too hot or too cold": "너무 뜨겁거나 차가움", "its backup for a power cut failed": "정전에 대비한 전원이 고장 남", "its persistent memory is read-only": "영구 메모리가 읽기만 됨",
+    "the SSD is worn out": "SSD 수명이 다함", "the SSD is nearly worn out": "SSD 수명이 거의 다함",
+    # It is not a part of anything, or not yet.
+    "waits to be filled": "복구를 기다림", "the rebuild failed": "복구하지 못함", "left over from a disk group": "예전 디스크 그룹에서 쓰던 디스크",
+    "foreign: it belongs to another RAID": "다른 RAID에서 쓰던 디스크", "unsupported": "지원하지 않는 디스크",
+    "shielded: the controller examines it": "컨트롤러가 검사하는 중", "is being erased": "내용을 지우는 중",
+}
+
+# With something in between. The first one that fits counts.
+SENTENCES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str]], str]], ...] = (
+    (re.compile(r"the whole box is gone since (.+)"), lambda said: f"상자 전체가 {said[1]}부터 보이지 않음"),
+    (re.compile(r"gone since (.+)"), lambda said: f"{said[1]}부터 보이지 않음"),
+    (re.compile(r"not listed since (.+)"), lambda said: f"{said[1]}부터 목록에 없음"),
+    (re.compile(r"no news since (.+)"), lambda said: f"{said[1]}부터 새 소식 없음"),
+    (re.compile(r"(.+) has not answered since (.+)"), lambda said: f"{said[2]}부터 {said[1]} 응답 없음"),
+    (re.compile(r"at the same time as (\d+) others?"), lambda said: f"다른 디스크 {said[1]}개와 같은 때"),
+    (re.compile(r"(\S+) read errors?"), lambda said: f"읽기 오류 {said[1]}번"),
+    (re.compile(r"(\S+) write errors?"), lambda said: f"쓰기 오류 {said[1]}번"),
+    (re.compile(r"(\S+) checksum errors?"), lambda said: f"체크섬 오류 {said[1]}번"),
+    (re.compile(r"(\S+) media errors?"), lambda said: f"미디어 오류 {said[1]}번"),
+    (re.compile(r"was thrown out of (.+?): (.+)"), lambda said: f"{said[1]}에서 빠짐: {one(said[2])}"),
+    (re.compile(r"(.+) misses the disk that had this name: (.*)"), lambda said: f"{said[1]}에서 이 이름의 디스크를 찾지 못함: {one(said[2])}"),
+    (re.compile(r"(.+) lost it for a moment and has to be mounted again"), lambda said: f"{said[1]} 연결이 잠시 끊겨 다시 마운트해야 함"),
+    (re.compile(r"the BMC cannot read it \(HTTP (.+)\)"), lambda said: f"원격 관리 보드가 읽지 못함 (HTTP {said[1]})"),
+    (re.compile(r"Linux says (.+)"), lambda said: f"리눅스가 알려 준 상태: {said[1]}"),
+    (re.compile(r"(?:the enclosure) says (.+)"), lambda said: f"디스크 상자가 알려 준 상태: {said[1]}"),
+    (re.compile(r"the controller says (.+)"), lambda said: f"컨트롤러가 알려 준 상태: {said[1]}"),
+    (re.compile(r"ZFS says (.+)"), lambda said: f"ZFS가 알려 준 상태: {said[1]}"),
+    (re.compile(r"md says (.+)"), lambda said: f"Linux RAID가 알려 준 상태: {said[1]}"),
+    (re.compile(r'says "(.*)"'), lambda said: f"알려 준 상태: {said[1]}"),
+    (re.compile(r"RAID status (.+)"), lambda said: f"RAID 상태: {said[1]}"),
+    (re.compile(r"health (.+)"), lambda said: f"건강 상태: {said[1]}"),
+    (re.compile(r"state (.+)"), lambda said: f"동작 상태: {said[1]}"),
+    (re.compile(r"status (.+)"), lambda said: f"상태: {said[1]}"),
+    (re.compile(r"light (.+)"), lambda said: f"표시등: {said[1]}"),
+)
+
+
+def one(reason: str) -> str:
+    if reason in WORDS:
+        return WORDS[reason]
+    for pattern, sentence in SENTENCES:
+        said = pattern.fullmatch(reason)
+        if said:
+            return sentence(said)
+    return reason
+
+
+def korean(reasons: str) -> str:
+    return " · ".join(one(reason) for reason in reasons.split(", ")) if reasons else ""

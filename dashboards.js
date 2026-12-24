@@ -686,9 +686,21 @@ function storageTroubles() {
         ...(disks.length && !(item.usage_percent >= 90) ? [[disks[0].usage_percent, t`${folderOf(item)} 일부 디스크(OST) ${Math.round(disks[0].usage_percent)}%`, t`${disks.slice(0, 5).map((disk) => disk.name).join(", ") + (disks.length > 5 ? t` 외 ${disks.length - 5}개` : "")}. 다른 디스크는 비어 있어도 여기에 있는 파일은 늘어나지 못합니다.`]] : []),
         ...(item.files_percent >= 80 ? [[item.files_percent, t`${folderOf(item)} 파일 수 ${Math.round(item.files_percent)}%`, t("만들 수 있는 파일 수가 얼마 남지 않았습니다.")]] : [])
       ];
-    }).map(([value, title, detail]) => ({ level: value >= 90 ? "bad" : "warn", title, detail }))
+    }).map(([value, title, detail]) => ({ level: value >= 90 ? "bad" : "warn", title, detail })),
+    ...diskTroubles()
   ];
 }
+
+// One line for every box, however many of its disks fail together.
+function diskTroubles() {
+  return (latestDisks.troubles || []).map(({ name, state, slots, why }) => ({
+    level: state === "failed" ? "bad" : "warn",
+    title: state === "failed" ? t`${name} 디스크 고장 (슬롯 ${someOf(slots)})` : t`${name} 디스크 이상 징후 (슬롯 ${someOf(slots)})`,
+    detail: [fromServer(why), t("하드웨어 화면의 랙에서 어느 디스크인지 볼 수 있습니다.")].filter(Boolean).join(". ")
+  }));
+}
+
+const someOf = (slots) => slots.slice(0, 5).join(", ") + (slots.length > 5 ? t` 외 ${slots.length - 5}개` : "");
 
 // Two questions about the nodes with two answers: what Slurm thinks of them, and whether the servers are on.
 function nodeAnswers(now) {
@@ -727,11 +739,13 @@ function drawHealth(now) {
   const slurm = now.nodes > 0 || jobs.length > 0;
   const { filesystems = [], servers = [] } = latestStorage;
   const away = servers.filter((server) => server.state === "away").length;
+  const broken = (latestDisks.troubles || []).filter((trouble) => trouble.state === "failed").reduce((sum, { slots }) => sum + slots.length, 0);
   const signals = [
     ["D-aquila", connected], ...(onWindows() ? [] : [["Slurm", slurm]]), ...(can("ops.view") ? [["Prometheus", latestTargets.length > 0]] : []),
-    ...(filesystems.length ? [[t("저장소 (Lustre)"), !cutOff().length && !away, away && !cutOff().length ? t`서버 ${away}대 응답 없음` : "", "bad"]] : [])
+    ...(filesystems.length ? [[t("저장소 (Lustre)"), !cutOff().length && !away, away && !cutOff().length ? t`서버 ${away}대 응답 없음` : "", "bad"]] : []),
+    ...(latestDisks.count ? [[t`디스크 ${latestDisks.count}개`, !broken, t`${broken}개 고장`, "bad", latestDisks.troubles.length ? t("고장 없음") : t("정상")]] : [])
   ];
-  document.querySelector("#healthSignals").innerHTML = signals.map(([name, on, instead, tone = ""]) => `<div class="${on ? "on" : tone}"><i></i><span>${name}</span><strong>${on ? t("연결됨") : instead || t("연결 안 됨")}</strong></div>`).join("");
+  document.querySelector("#healthSignals").innerHTML = signals.map(([name, on, instead, tone = "", fine = t("연결됨")]) => `<div class="${on ? "on" : tone}"><i></i><span>${name}</span><strong>${on ? fine : instead || t("연결 안 됨")}</strong></div>`).join("");
 }
 
 // Everything on this screen is about one server, and there may be many others.

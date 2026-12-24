@@ -781,6 +781,15 @@ setup_exporters() {
   scripts/setup-exporters.sh "$EXPORTER_MODE"
 }
 
+# Which disk of this server is broken, only its administrator can read. A timer writes it down once a minute, and D-aquila shows it.
+watch_own_disks() {
+  [ "${D_AQUILA_WATCH_DISKS:-true}" = "true" ] || return 0
+  [ -d /run/systemd/system ] || return 0
+  bash "$INSTALL_DIR/scripts/setup-exporters.sh" disks >/dev/null 2>&1 || note \
+    "The disks of this server are not watched. To see why: sudo bash $INSTALL_DIR/scripts/setup-exporters.sh disks" \
+    "이 서버의 디스크 상태는 볼 수 없습니다. 이유를 보려면: sudo bash $INSTALL_DIR/scripts/setup-exporters.sh disks"
+}
+
 start_app() {
   local compose name
   compose="$(compose_cmd)"
@@ -1006,6 +1015,7 @@ main() {
   keep_container_settings
   write_env
   [ "$COLLECT" != "true" ] || setup_exporters
+  watch_own_disks
   start_app
   check_answers
   check_user_permission

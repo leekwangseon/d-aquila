@@ -378,13 +378,54 @@ def line_up(servers: list[dict[str, Any]], racks: list[dict[str, Any]]) -> tuple
     return room, places
 
 
+# A box with disks that is no part of a server: a shelf at one or two servers, or an array with controllers of its own. See disks.py.
+BOX = "box"
+NO_SERVER = {
+    "kind": BOX, "state": "", "storage": None, "reason": "", "partitions": "", "virtual": False, "cpu_total": 0, "cpu_alloc": 0, "cpu_usage_percent": None,
+    "memory_usage_percent": None, "mem_total_mb": 0, "gpu_total": 0, "gpu_alloc": 0, "gpu_model": "", "gpus": [], "watts": None, "watts_from": "", "boot_time": "",
+    "serial": "", "versions": {}, "seat": None,
+}
+
+
+def name_boxes(boxes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The boxes with what each is called as long as nobody gave it a name: "gpu01" for the bays of that server, "oss01 ME484" for a shelf at it."""
+    called = []
+    for box in boxes:
+        host, model = box["host"], re.sub(r"^PowerVault\s+", "", box["model"], flags=re.I)
+        fronts = [other for other in boxes if other["inside"] and other["host"] == host]
+        if box["inside"] and box is max(fronts, key=lambda other: len(other["slots"])):
+            called.append(host)
+        else:
+            called.append(box["name"] if not host else f"{host} {model if not box['inside'] and model else box['name'] or model or 'JBOD'}")
+    rows = []
+    for place, box in enumerate(boxes):
+        name = called[place] or box["id"]
+        same = [other for other, its in enumerate(called) if its == called[place]]
+        rows.append({**box, "called": f"{name} ({same.index(place) + 1})" if len(same) > 1 else name})
+    return rows
+
+
+def shelf(box: dict[str, Any], group: dict[str, Any] | None) -> dict[str, Any]:
+    """A box in the form of a server, so that it gets a place in the racks like one: at first next to the server whose disks it holds."""
+    heard = any(bay["state"] not in {"unknown", "empty"} for bay in box["slots"])
+    return {
+        **NO_SERVER, **{key: box[key] for key in ("host", "called", "vendor", "model", "units", "units_from")},
+        "name": box["id"], "group": group, "condition": "linked" if heard else "unknown", "disks": sum(1 for bay in box["slots"] if bay["state"] != "empty"), "boxes": [box],
+    }
+
+
+def beside(server: dict[str, Any]) -> tuple[list[Any], list[Any]]:
+    """The order in which the racks are filled: by name, and every shelf right after its server."""
+    return (natural(server["host"]), natural(server["name"])) if server.get("host") else (natural(server["name"]), [])
+
+
 def arrange(servers: list[dict[str, Any]], saved_racks: Iterable[Any] = (), saved_devices: Iterable[Any] = ()) -> list[dict[str, Any]]:
     """Give every server its place and return the racks.
 
     A server that somebody moved leaves a gap behind. The others stay where they were, so that moving one
     of them does not shift the rest.
     """
-    servers.sort(key=lambda server: natural(server["name"]))
+    servers.sort(key=beside)
     racks = clean_racks(saved_racks)
     pins = clean_pins(saved_devices, racks)
     room, places = line_up(servers, racks)

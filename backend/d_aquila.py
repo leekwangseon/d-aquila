@@ -34,7 +34,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, language, live, login_guard, lustre, messages, metrics_history, network, power, request_origin, slurm_jobs, upkeep, watched
+from backend import accounts, alerts, disk_words, disks, file_transfer, hardware, host_mounts, jupyter, language, live, login_guard, lustre, messages, metrics_history, network, power, request_origin, slurm_jobs, upkeep, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 
@@ -1048,6 +1048,10 @@ class InTime:
             log.exception("Could not read something of this server")
         self._answered = time.monotonic()
 
+    def forget(self) -> None:
+        """The last answer is too old, whenever it came."""
+        self._answered = -math.inf
+
     def take(self, wait: float) -> Any:
         with self._lock:
             if self._thread is None or not self._thread.is_alive():
@@ -1911,6 +1915,7 @@ def discovery() -> dict[str, Any]:
         pam_service = ""
 
     return {
+        "disks": disk_sources(),
         "commands": commands,
         "slurm_config_paths": slurm_config_paths,
         "munge_sockets": munge_sockets,
@@ -2271,6 +2276,11 @@ def look_at_disks() -> alerts.Findings:
     return found
 
 
+def look_at_bays() -> alerts.Findings:
+    labels = rack_layout()[3]
+    return alerts.judge_bays({**box, "name": name_of_box(box, labels)} for box in disks_view() or [])
+
+
 def all_jobs() -> list[dict[str, Any]]:
     # Not asked for by user: one account that was deleted would make squeue refuse the whole question.
     return slurm_jobs.queue(None, ["-t", "all"])
@@ -2296,7 +2306,7 @@ def message_writer() -> alerts.Writer:
 
 WATCHER = alerts.Watcher(
     GENERATED_DIR,
-    [alerts.Look(look_at_cluster), alerts.Look(look_at_disks, alerts.DISKS_SILENT)],
+    [alerts.Look(look_at_cluster), alerts.Look(look_at_disks, alerts.DISKS_SILENT), alerts.Look(look_at_bays)],
     lambda: RUNTIME_CONFIG.get("alert_channels") or {},
     message_writer,
 )
@@ -2848,7 +2858,7 @@ def nodes() -> dict[str, Any]:
             "edition": "windows",
             "labels": rack_layout()[3],
         }
-    return {**every_server(), "labels": rack_layout()[3]}
+    return {**every_server(), "labels": rack_layout()[3], "disks": disks_in_short()}
 
 
 def slurm_node_rows(exporter_usage: dict[str, dict[str, float]] | None = None) -> list[dict[str, Any]]:
@@ -3413,26 +3423,34 @@ def secret_file(path: str) -> str:
     return file.read_text(encoding="utf-8", errors="replace")
 
 
-def read_boards() -> dict[str, Any]:
-    """Ask the board management of every server that an administrator wrote into the file."""
-    boards, wrong, file = [], [], power.BMC_FILE
+def boards_in(path: str, understand: Callable[..., tuple[list[power.Board], list[int]]]) -> tuple[list[power.Board], dict[str, Any]]:
+    """The boards in a file with passwords, and what the screen says about this file."""
+    boards, wrong, file = [], [], path
 
-    def read_accounts(path: str) -> str:
+    def read_accounts(other: str) -> str:
         nonlocal file
+        file = other
+        text = secret_file(other)
         file = path
-        text = secret_file(path)
-        file = power.BMC_FILE
         return text
 
     try:
-        boards, wrong = power.boards(secret_file(file), read_accounts)
-        state = "ok" if server_has("ipmitool") else "tool"
+        boards, wrong = understand(secret_file(path), read_accounts)
+        state = "ok"
     except PermissionError:
         state = "open"
     except OSError:
-        state = "none" if file == power.BMC_FILE else "lost"
-    READINGS.look(boards if state == "ok" else [])
-    return {"state": state, "count": len(boards), "wrong": wrong, "file": file}
+        state = "none" if file == path else "lost"
+    return boards, {"state": state, "count": len(boards), "wrong": wrong, "file": file}
+
+
+def read_boards() -> dict[str, Any]:
+    """Ask the board management of every server that an administrator wrote into the file."""
+    boards, about = boards_in(power.BMC_FILE, power.boards)
+    if about["state"] == "ok" and not server_has("ipmitool"):
+        about["state"] = "tool"
+    READINGS.look(boards if about["state"] == "ok" else [])
+    return about
 
 
 NO_BOARDS = {"state": "none", "count": 0, "wrong": [], "file": power.BMC_FILE}
@@ -3442,6 +3460,150 @@ BOARDS = InTime(read_boards, NO_BOARDS, good_for=20)
 def boards_view() -> dict[str, Any]:
     """What the screen says about them: how many there are, and what is wrong with some."""
     return NO_BOARDS if IS_WINDOWS else {**BOARDS.take(0), "answered": len(READINGS.watts()), **READINGS.trouble()}
+
+
+# --- the disks, bay by bay. See disks.py ------------------------------------------------------
+
+DISKS_PATH = GENERATED_DIR / "disks.json"
+DISKS_KNOWN: dict[str, Any] = {}
+DISKS_SAVED = {"at": -math.inf, "states": "[]"}
+DISKS_SAVED_SECONDS = 600
+DISKS_FORGOTTEN = 7 * 86400  # A server that said nothing for so long was taken away.
+SERVER_ZONE = None if IS_WINDOWS else alerts.server_zone(accounts.host_root())
+
+
+def asker(sources: disks.Sources, path: str, understand: Callable[..., tuple[list[power.Board], list[int]]], typed: Callable[[], list[power.Board]] = list) -> InTime:
+    """typed: those that an administrator wrote into the page and not into the file. They come first where a name is in both."""
+    def ask() -> dict[str, Any]:
+        written, about = boards_in(path, understand)
+        boards = {board.server: board for board in [*written, *typed()]}
+        sources.look(boards.values())
+        return {**about, "count": len(boards)}
+
+    return InTime(ask, {**NO_BOARDS, "file": path}, good_for=20)
+
+
+def typed_arrays() -> list[dict[str, str]]:
+    return [row for row in RUNTIME_CONFIG.get("storage_arrays") or [] if isinstance(row, dict)]
+
+
+def board_of(row: dict[str, str]) -> power.Board:
+    return power.Board(row["name"], row["address"], row["username"], row["password"], "")
+
+
+ARRAYS = disks.Arrays(disks.web(15), SERVER_ZONE)
+BOARD_DISKS = disks.Boards(disks.web(20), SERVER_ZONE)
+ASKED_ARRAYS = asker(ARRAYS, disks.STORAGE_FILE, disks.arrays_in, lambda: [board_of(row) for row in typed_arrays()])
+ASKED_BOARDS = asker(BOARD_DISKS, power.BMC_FILE, power.boards)
+
+
+# What the timer on this server writes (scripts/setup-exporters.sh). Reading it here needs no Prometheus.
+OWN_DISKS = "/var/lib/d-aquila/metrics/d-aquila-disks.prom"
+METRIC_LINE = re.compile(r'(\w+)(?:\{(.*)\})?\s+(\S+)')
+METRIC_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
+
+
+def own_disks() -> list[dict[str, Any]]:
+    try:
+        lines = Path(f"{accounts.host_root()}{OWN_DISKS}").read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return []
+    rows = []
+    for name, labels, value in (match.groups(default="") for match in map(METRIC_LINE.fullmatch, lines) if match):
+        text = {key: re.sub(r"\\(.)", lambda sign: "\n" if sign[1] == "n" else sign[1], word) for key, word in METRIC_LABEL.findall(labels)}
+        try:
+            rows.append({"metric": {"__name__": name, **text}, "value": float(value)})
+        except ValueError:
+            continue
+    return rows
+
+
+def disks_of_servers(last: dict[str, list[dict[str, Any]]]) -> list[disks.Box]:
+    """What the servers wrote down about their disks (scripts/disk-states.py). "last" keeps the newest word of each, for the time when it is silent."""
+    names, now = hardware_names() or {}, time.time()
+    fresh: dict[str, list[dict[str, Any]]] = {}
+    for row in prom_series_value('{__name__=~"d_aquila_disks?(_[a-z_]+)?"}'):
+        server = server_of(row["metric"], names)
+        labels = {key: value for key, value in row["metric"].items() if key not in {"instance", "job"}}
+        fresh.setdefault(server, []).append({"metric": {**labels, "server": server}, "value": row["value"]})
+    own = socket.gethostname().split(".")[0]
+    here = [{**row, "metric": {**row["metric"], "server": own}} for row in own_disks()]
+    if here:
+        fresh[own] = here
+    last.update(fresh)
+    for server, rows in list(last.items()):
+        read = max((row["value"] or 0 for row in rows if row["metric"].get("__name__") == "d_aquila_disks_read_seconds"), default=0)
+        if server not in fresh and now - read > DISKS_FORGOTTEN:
+            del last[server]
+    return disks.of_servers([row for rows in last.values() for row in rows], now, SERVER_ZONE)
+
+
+def read_disks() -> list[disks.Box]:
+    """Everything that anybody knows about the disks. Arrays and boards are asked in threads of their own, so a slow one does not hold up the others."""
+    if not DISKS_KNOWN:
+        try:
+            DISKS_KNOWN.update(json.loads(DISKS_PATH.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+    ASKED_ARRAYS.take(0)
+    ASKED_BOARDS.take(0)
+    found = [*ARRAYS.boxes(), *BOARD_DISKS.boxes(), *disks_of_servers(DISKS_KNOWN.setdefault("servers", {}))]
+    boxes = hardware.name_boxes(disks.together(found, DISKS_KNOWN.setdefault("boxes", {}), SERVER_ZONE))
+    for bay in (bay for box in boxes for bay in box["slots"]):
+        bay["why"] = disk_words.korean(bay["why"])
+    # Temperatures change all the time, and nobody needs them after a restart. So most of the time nothing is written.
+    states = json.dumps([[box["id"], *((bay["slot"], bay["state"], bay["serial"]) for bay in box["slots"])] for box in boxes])
+    if states != DISKS_SAVED["states"] or time.monotonic() - DISKS_SAVED["at"] > DISKS_SAVED_SECONDS:
+        if boxes or DISKS_PATH.exists():
+            write_whole(DISKS_PATH, json.dumps(DISKS_KNOWN, ensure_ascii=False), private=True)
+        DISKS_SAVED.update(states=states, at=time.monotonic())
+    return boxes
+
+
+DISKS = InTime(read_disks, None, good_for=20)
+
+
+def disks_view() -> list[disks.Box] | None:
+    """All boxes with disks. None: nobody looked yet since D-aquila was started."""
+    return [] if IS_WINDOWS else DISKS.take(0 if DISKS.last else 3)
+
+
+def disk_sources() -> dict[str, Any]:
+    """The ways in which the disks are read, and what is wrong with them, for the screen of an administrator."""
+    found: dict[str, set[str]] = {source: set() for source in ("array", "bmc", "server")}
+    for box in disks_view() or []:
+        found[box["source"]].add(box["host"] or box["name"])
+    return {
+        "arrays": {**ASKED_ARRAYS.take(0), **ARRAYS.trouble()}, "boards": {**ASKED_BOARDS.take(0), **BOARD_DISKS.trouble()},
+        "found": {source: sorted(names, key=hardware.natural) for source, names in found.items()},
+        "typed": [{key: row[key] for key in ("name", "address", "username")} for row in typed_arrays()],  # The password goes in, but never out again.
+    }
+
+
+def ask_for_disks_again() -> None:
+    """After somebody changed whom to ask. The new answer should be there before the page is drawn again."""
+    for question, wait in ((ASKED_ARRAYS, 20), (DISKS, 5)):
+        question.forget()
+        question.take(wait)
+    forget_shared_racks()
+
+
+def name_of_box(box: disks.Box, labels: dict[str, str]) -> str:
+    """What people know a box by: the name that somebody gave it here, and the one it has by itself."""
+    label = labels.get(box["host"] if box["inside"] else box["id"], "")
+    return f"{label} ({box['called']})" if label else box["called"]
+
+
+def disks_in_short() -> dict[str, Any]:
+    """For the overview: how many disks there are, and in which boxes somebody has to look at some of them."""
+    labels, count, troubles = rack_layout()[3], 0, []
+    for box in disks_view() or []:
+        count += sum(1 for bay in box["slots"] if bay["state"] != "empty")
+        for state in ("failed", "warn"):
+            bays = [bay for bay in box["slots"] if bay["state"] == state]
+            if bays:
+                troubles.append({"name": name_of_box(box, labels), "state": state, "slots": [bay["slot"] for bay in bays], "why": bays[0]["why"] if len(bays) == 1 else ""})
+    return {"count": count, "troubles": sorted(troubles, key=lambda trouble: trouble["state"] != "failed")}
 
 
 def server_watts(names: dict[str, str] | None) -> dict[str, float]:
@@ -3603,8 +3765,13 @@ def hardware_servers() -> list[dict[str, Any]]:
         return None
 
     result = []
+    boxes = disks_view() or []
+    at_host: dict[str, list[dict[str, Any]]] = {}
+    for box in boxes:
+        at_host.setdefault(box["host"], []).append(box)
+    placed: set[str] = set()
     for row in servers.values():
-        fact, cards = of(facts, row) or {}, of(gpus, row) or {}
+        fact, cards, its_boxes = of(facts, row) or {}, of(gpus, row) or {}, of(at_host, row) or []
         cards = [{"index": index, **cards[index]} for index in sorted(cards, key=hardware.natural)]
         total = max(int(row.get("gpu_total") or 0), len(cards))
         named = re.search(r"gpu:([^:,(\s]*[a-z][^:,(\s]*)", str(row.get("gres") or ""), re.I)
@@ -3651,9 +3818,13 @@ def hardware_servers() -> list[dict[str, Any]]:
                 "versions": {**(fact.get("versions") or {}), **({"slurm": row["version"]} if row.get("version") else {})},
                 "group": {"name": by_name[0], "from": "name"} if by_name else {"name": switch, "from": "switch"} if switch else None,
                 "seat": by_name[1] if by_name else None,
+                "boxes": [box for box in its_boxes if box["inside"]],
             }
         )
-    return result
+        result += [hardware.shelf({**box, "host": row["name"]}, result[-1]["group"]) for box in its_boxes if not box["inside"]]
+        placed.update(box["id"] for box in its_boxes)
+    # Arrays with controllers of their own, and shelves at a server that nobody knows here.
+    return [*result, *(hardware.shelf({**box, "host": ""}, None) for box in boxes if not box["inside"] and box["id"] not in placed)]
 
 
 def saved_racks(layout: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3678,14 +3849,28 @@ def hardware_view(servers: list[dict[str, Any]] | None = None) -> dict[str, Any]
         rack["watts"] = sum(server["watts"] for server in measured) or None
         rack["watts_from"] = "server" if measured and len(measured) == len(inside) and all(server["watts_from"] == "server" for server in inside) else "part" if measured else ""
     for server in servers:
-        server["label"] = labels.get(server["name"], server["name"])
+        server["label"] = labels.get(server["name"]) or server.get("called") or server["name"]
     # Everybody may see the racks. Serial numbers and versions are for those who look after the servers.
     hidden = {"group", "seat", "serial", "versions"}
     return {
-        "servers": [{key: value for key, value in server.items() if key not in hidden} for server in servers],
+        "servers": [{**{key: value for key, value in server.items() if key not in hidden}, "boxes": [short_box(box) for box in server.get("boxes") or []]} for server in servers],
         "racks": shown,
         "version": hardware.version_of(racks, devices, labels),
     }
+
+
+def short_box(box: disks.Box) -> dict[str, Any]:
+    """A box for the page. A thousand disks are many, so nothing is told that nobody knows."""
+    kept = {key: box[key] for key in ("id", "inside", "called", "vendor", "model", "shape", "looked")}
+    return {**kept, "slots": [{key: value for key, value in bay.items() if value not in (None, "")} for bay in box["slots"]]}
+
+
+def without_secrets(view: dict[str, Any]) -> dict[str, Any]:
+    """The same racks for everybody who only looks: without the serial numbers of the disks."""
+    def plain(box: dict[str, Any]) -> dict[str, Any]:
+        return {**box, "slots": [{key: value for key, value in bay.items() if key != "serial"} for bay in box["slots"]]}
+
+    return {**view, "servers": [{**server, "boxes": [plain(box) for box in server["boxes"]]} for server in view["servers"]]}
 
 
 class RackLayoutRequest(BaseModel):
@@ -3698,25 +3883,27 @@ class RackLayoutRequest(BaseModel):
 
 # Everybody can look at the racks, and every open page asks again after 15 seconds. They share one answer
 # for a moment, so that many readers do not mean many questions to Slurm and Prometheus.
-RACKS_SHARED: dict[str, Any] = {"at": 0.0, "answer": b""}
+RACKS_SHARED: dict[str, Any] = {"at": 0.0, "answer": {}}
 RACKS_SHARED_SECONDS = 5
 RACKS_LOCK = threading.Lock()
 
 
 @app.get("/api/hardware")
 def get_hardware(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> Response:
-    require_permission(session_user(username), "racks.view")
+    user = session_user(username)
+    require_permission(user, "racks.view")
     with RACKS_LOCK:
         if not RACKS_SHARED["answer"] or time.monotonic() - RACKS_SHARED["at"] > RACKS_SHARED_SECONDS:
-            RACKS_SHARED["answer"] = JSONResponse(hardware_view()).body
+            view = hardware_view()
+            RACKS_SHARED["answer"] = {True: JSONResponse(view).body, False: JSONResponse(without_secrets(view)).body}
             RACKS_SHARED["at"] = time.monotonic()
-        return Response(RACKS_SHARED["answer"], media_type="application/json")
+        return Response(RACKS_SHARED["answer"][has_permission(user, "ops.view")], media_type="application/json")
 
 
 def forget_shared_racks() -> None:
     """The next reader sees what was just changed."""
     with RACKS_LOCK:
-        RACKS_SHARED["answer"] = b""
+        RACKS_SHARED["answer"] = {}
 
 
 def rename_servers(names: dict[str, str]) -> None:
@@ -3785,7 +3972,7 @@ def set_server_name(request: ServerNameRequest, username: str = Cookie(default=N
     if not has_permission(user, "racks.arrange"):
         raise HTTPException(status_code=403, detail="랙 배치와 서버 이름은 관리자만 바꿀 수 있습니다.")
     everything = nodes()
-    names = {row["name"] for row in everything["nodes"] + (everything.get("others") or [])}
+    names = {row["name"] for row in everything["nodes"] + (everything.get("others") or [])} | {box["id"] for box in disks_view() or [] if not box["inside"]}
     if request.name not in names:
         raise HTTPException(status_code=404, detail="지금은 이 서버를 찾을 수 없습니다. 잠시 뒤에 다시 하세요.")
     layout, racks, devices, labels = rack_layout()
@@ -3863,6 +4050,62 @@ def set_alert_channels(request: AlertChannelsRequest, username: str = Cookie(def
     return alert_settings(user)
 
 
+class ArrayRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    address: str = Field(min_length=1, max_length=255)
+    second: str = Field(default="", max_length=255)
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class ArrayNameRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+
+
+def why_not_an_array(row: dict[str, str]) -> str:
+    """Ask a storage array once. "" when it tells about its disks."""
+    trial = disks.Arrays(disks.web(8), SERVER_ZONE)
+    trial.look([board_of(row)])
+    trouble = trial.trouble()
+    if trouble["refused"]:
+        return "저장소 장비가 로그인을 거절했습니다. 계정과 비밀번호를 확인하세요."
+    if trouble["without"]:
+        return "이 주소의 장비는 디스크 상태를 알려 주지 않습니다. Dell PowerVault ME4, ME5와 HPE MSA의 관리 주소를 적을 수 있습니다."
+    return "" if trial.boxes() else "이 주소에서 답이 없습니다. 관리 주소가 맞는지, 이 서버에서 그 주소로 연결되는지 확인하세요."
+
+
+@app.post("/api/storage/arrays")
+def add_array(request: ArrayRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """A storage array with controllers of its own. It is asked first, so a wrong address or password is told right away."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    name, addresses = " ".join(request.name.split()), [address.strip() for address in (request.address, request.second) if address.strip()]
+    if not name or not addresses or not all(power.ADDRESS.fullmatch(address) for address in addresses):
+        raise HTTPException(status_code=422, detail="관리 주소는 IP 주소나 서버 이름만 적으세요. 예: 192.0.2.21")
+    row = {"name": name, "address": ",".join(addresses), "username": request.username.strip(), "password": request.password}
+    problem = why_not_an_array(row)
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    RUNTIME_CONFIG["storage_arrays"] = [*(other for other in typed_arrays() if other["name"] != name), row]
+    save_runtime_config()
+    audit("storage.array.add", user, {"name": name, "address": row["address"]}, "ok")
+    ask_for_disks_again()
+    return disk_sources()
+
+
+@app.post("/api/storage/arrays/remove")
+def remove_array(request: ArrayNameRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    if request.name not in {row["name"] for row in typed_arrays()}:
+        raise HTTPException(status_code=404, detail="목록에 없는 저장소 장비입니다.")
+    RUNTIME_CONFIG["storage_arrays"] = [row for row in typed_arrays() if row["name"] != request.name]
+    save_runtime_config()
+    audit("storage.array.remove", user, {"name": request.name}, "ok")
+    ask_for_disks_again()
+    return disk_sources()
+
+
 @app.post("/api/alert-channels/test")
 def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     """Send a test with what is in the form, saved or not, and say for every channel how it went."""
@@ -3909,7 +4152,7 @@ def upkeep_settings() -> dict[str, Any]:
 
 def upkeep_servers() -> list[dict[str, Any]]:
     labels = rack_layout()[3]
-    return [{**server, "label": labels.get(server["name"], server["name"])} for server in hardware_servers()]
+    return [{**server, "label": labels.get(server["name"]) or server.get("called") or server["name"]} for server in hardware_servers()]
 
 
 def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]], warranty: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3957,6 +4200,10 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
             # One server alone has nothing to differ from.
             check("versions-match", compared if compared > 1 else 0, upkeep.different(versions), away="" if compared > 1 else no_values),
         ]
+        boxes = disks_view() or []
+        if boxes:
+            count, given = sum(1 for box in boxes for bay in box["slots"] if bay["state"] != "empty"), rack_layout()[3]
+            found.append(check("disks-fine", count, [f"{name_of_box(box, given)} #{bay['slot']}" for state in ("failed", "warn") for box in boxes for bay in box["slots"] if bay["state"] == state]))
         if storage:
             cut_off = [item["folder"] or item["name"] for item in storage_view()["filesystems"] if item["connected"] is False and not item.get("waiting")]
             found.append(check("storage-up", len(storage), cut_off + [server["label"] for server in storage if STORAGE_CONDITIONS.get(server["storage"]["state"]) in {"warn", "down"}]))
@@ -4003,11 +4250,12 @@ def set_warranties(request: WarrantyRequest, username: str = Cookie(default=None
     user = session_user(username)
     require_permission(user, "admin.manage")
     servers, others = ([{"name": " ".join(row.name.split()), "tag": row.tag.strip(), "until": str(row.until)} for row in rows] for rows in (request.servers, request.others))
-    inventory = upkeep.keep_warranties(upkeep_settings()["warranty_inventory"], servers, others)
+    boxes = [server for server in upkeep_servers() if server["kind"] == hardware.BOX]
+    inventory = upkeep.keep_warranties(upkeep_settings()["warranty_inventory"], servers, others, boxes)
     return save_upkeep(user, "admin.warranty", {"dates": sum(1 for row in inventory if row["expires"])}, warranty_inventory=inventory)
 
 
-PAGE_FILES = {"index.html", "app.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "names.js", "racks.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
+PAGE_FILES = {"index.html", "app.js", "bays.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "names.js", "racks.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -4050,7 +4298,7 @@ WATCHING = {
     "POST": {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
         "/api/alert-channels", "/api/alert-channels/test", "/api/hardware/layout", "/api/ondemand", "/api/prometheus/address", "/api/servers/name", "/api/site",
-        "/api/storage/forget",
+        "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/forget",
     },
 }
 COLLECTING = {

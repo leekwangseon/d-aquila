@@ -8,6 +8,7 @@ let rackData = null; // the last answer of the server
 let rackDraft = null; // what the edit mode changed: { version, racks, places, labels, past, racksChanged }
 let rackPicked = null; // name of the chosen server
 let rackChosen = null; // id of the chosen rack
+let rackBay = null; // the chosen disk of the chosen server: { box, slot }
 let rackSaving = false;
 
 const inRacks = () => document.querySelector('[data-view-panel="hardware"]').classList.contains("active");
@@ -36,7 +37,7 @@ function shownServers() {
   return rackData.servers.map((server) => {
     const place = rackDraft.places.get(server.name);
     const units_from = place.units === server.auto.units ? server.auto.units_from : "saved";
-    return { ...server, ...place, units_from, label: rackDraft.labels[server.name] || server.name };
+    return { ...server, ...place, units_from, label: rackDraft.labels[server.name] || plainName(server) };
   });
 }
 
@@ -61,6 +62,9 @@ const rackNamed = (id) => shownRacks().find((rack) => rack.id === id);
 // D-aquila names racks "랙 1" by itself, or "랙 A01" after its servers. Those follow the language.
 const rackTitle = (rack) => (rack?.name || "").replace(/^랙 (\S+(?: \(\d+\))?)$/, (_, name) => t`랙 ${name}`);
 const labelOf = (name) => rackDraft?.labels[name] || rackData?.servers.find((server) => server.name === name)?.label || name;
+// What something is called as long as nobody gave it a name. A box with disks is known by a long number, which says nothing.
+const plainName = (server) => server.called || server.name;
+const plainNameOf = (name) => plainName(rackData?.servers.find((server) => server.name === name) || { name });
 
 function whoIsAt(rack, start, units, except) {
   const here = new Set(rackData.servers.map((server) => server.name));
@@ -73,6 +77,33 @@ function freeUnit(rack, units, except = []) {
 }
 
 const unitsText = (start, units) => (units > 1 ? `${start}~${start + units - 1}U` : `${start}U`);
+
+// --- disks --------------------------------------------------------------------------
+// The bays in the front of a server belong to it. A shelf or an array stands in the racks like a server of its own.
+
+const isBox = (server) => server.kind === "box";
+const baysOf = (server) => (server.boxes || []).flatMap((box) => box.slots);
+
+// What somebody has to know about the disks, in a few words.
+function diskWord(server) {
+  const [failed, warn, rebuild] = ["failed", "warn", "rebuild"].map((state) => baysOf(server).filter((bay) => bay.state === state).length);
+  if (failed) return [t`고장 난 디스크 ${failed}개`, TONE.failed];
+  if (warn) return [t`확인할 디스크 ${warn}개`, TONE.warn];
+  return rebuild ? [t`복구 중인 디스크 ${rebuild}개`, TONE.busy] : null;
+}
+
+// All bays that are seen from the front. Where a server has several groups of them, these lie one below the other.
+function frontOf(server) {
+  const boxes = server.boxes || [];
+  if (!boxes.length) return null;
+  const part = 1 / boxes.length;
+  const tall = boxes.length > 1 ? part * 0.92 : 1;
+  return {
+    places: boxes.flatMap(({ shape, slots }, index) => bayPlaces(shape, slots.length).map(([left, top, wide, high]) => [left, index * part + top * tall, wide, high * tall])),
+    states: boxes.flatMap(({ slots }) => slots.map(({ state }) => state)),
+    upright: boxes[0].shape.upright, whole: isBox(server)
+  };
+}
 
 // --- picture ------------------------------------------------------------------------
 
@@ -103,6 +134,7 @@ const wattsText = (server) => (server.watts ? `${Charts.format(server.watts, "W"
 // The words for its state, and the colour of its lights. One state that nobody knows must not empty all the racks.
 function rackState(server) {
   const [state, color] = SERVER_STATES[server.condition] || SERVER_STATES.unknown;
+  if (isBox(server)) return diskWord(server) || (server.condition === "unknown" ? [state, color] : [t("디스크 모두 정상"), TONE.idle]);
   return [server.kind === "storage" ? stateText(server) : state, color];
 }
 
@@ -110,11 +142,16 @@ function rackTip(server) {
   const [state, color] = rackState(server);
   const cpu = cpuShare(server);
   const full = fullestDisk(server);
+  const disks = isBox(server) ? null : diskWord(server);
+  const broken = baysOf(server).filter((bay) => bay.state === "failed").map(({ slot }) => slot);
   return [
     { name: t("상태"), value: state, color },
+    ...(disks ? [{ name: t("디스크"), value: disks[0], color: disks[1] }] : []),
+    ...(broken.length ? [{ name: t("고장 난 슬롯"), value: broken.length > 8 ? `${broken.slice(0, 8).join(", ")} …` : broken.join(", ") }] : []),
+    ...(isBox(server) && server.host ? [{ name: t("연결된 서버"), value: labelOf(server.host) }] : []),
     ...(server.storage ? [{ name: t("저장소에서 맡은 일"), value: rolesOf(server) }] : []),
     ...(full >= 0 ? [{ name: t("가장 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
-    ...(server.label !== server.name ? [{ name: t("실제 이름"), value: server.name }] : []),
+    ...(server.label !== plainName(server) ? [{ name: t("실제 이름"), value: plainName(server) }] : []),
     ...(server.model ? [{ name: t("모델"), value: modelText(server) }] : []),
     ...(cpu === null ? [] : [{ name: knownShare(server.cpu_usage_percent) === null ? t("CPU 할당") : t("CPU 사용률"), value: Charts.format(cpu * 100, "%"), color: TONE.cpu }]),
     ...(knownShare(server.memory_usage_percent) === null ? [] : [{ name: t("메모리 사용률"), value: Charts.format(server.memory_usage_percent, "%"), color: TONE.memory }]),
@@ -134,12 +171,12 @@ function drawRacks() {
     const worst = ["down", "warn", "busy", "idle", "linked", "watched", "unknown"].find((state) => own.some((server) => server.condition === state));
     const watts = own.reduce((sum, server) => sum + (server.watts || 0), 0);
     return {
-      ...rack, watts, used: own.reduce((sum, server) => sum + server.units, 0), color: worst ? SERVER_STATES[worst][1] : EMPTY_RACK,
+      ...rack, watts, broken: own.flatMap(baysOf).filter((bay) => bay.state === "failed").length, used: own.reduce((sum, server) => sum + server.units, 0), color: worst ? SERVER_STATES[worst][1] : EMPTY_RACK,
       load: mean(own.map((server) => Math.max(cpuShare(server) ?? 0, mean(gpuShares(server).map((value) => Math.max(value, 0)))))),
       heat: Math.max(...own.map(serverHeat), 0), power: rack.watts_max && watts ? watts / rack.watts_max : null
     };
   });
-  if (rackPicked && !servers.some((server) => server.name === rackPicked)) rackPicked = null;
+  if (rackPicked && !servers.some((server) => server.name === rackPicked)) [rackPicked, rackBay] = [null, null];
   if (!racks.some((rack) => rack.id === rackChosen)) rackChosen = null;
   drawRackSigns(racks);
   drawRackPanel(servers, racks);
@@ -147,10 +184,11 @@ function drawRacks() {
     editing: !!rackDraft, picked: rackPicked, rack: rackChosen, racks,
     servers: servers.map((server) => ({
       name: server.name, label: server.label, rack: server.rack, start_u: server.start_u, units: server.units, pinned: server.pinned,
-      color: rackState(server)[1], off: server.condition === "down", alarm: ["warn", "down"].includes(server.condition),
-      cpu: cpuShare(server), memory: knownShare(server.memory_usage_percent), heat: serverHeat(server), gpus: gpuShares(server), disks: server.disks, rows: rackTip(server)
+      // Only the disk itself turns red, not the box around it.
+      color: (isBox(server) ? SERVER_STATES[server.condition] : rackState(server))[1], off: server.condition === "down", alarm: ["warn", "down"].includes(server.condition),
+      cpu: cpuShare(server), memory: knownShare(server.memory_usage_percent), heat: serverHeat(server), gpus: gpuShares(server), disks: server.disks, bays: frontOf(server), rows: rackTip(server)
     })),
-    plan: planMove, move: moveServer, pick: pickServer, twice: nameServer
+    plan: planMove, move: moveServer, pick: (name) => pickServer(name), twice: nameServer
   });
 }
 
@@ -163,7 +201,7 @@ function drawRackSigns(racks) {
       const sign = document.createElement("button");
       sign.type = "button";
       sign.dataset.rack = rack.id;
-      sign.append(document.createElement("strong"), document.createElement("span"));
+      sign.append(document.createElement("strong"), document.createElement("span"), document.createElement("em"));
       return sign;
     }));
   }
@@ -171,6 +209,7 @@ function drawRackSigns(racks) {
     const sign = host.children[index];
     sign.children[0].textContent = rackTitle(rack);
     sign.children[1].textContent = text(rack);
+    sign.children[2].textContent = rack.broken ? t`고장 난 디스크 ${rack.broken}개` : "";
     sign.style.setProperty("--tone", rack.color);
     sign.setAttribute("aria-pressed", String(rack.id === rackChosen));
   });
@@ -188,8 +227,9 @@ function chooseRack(id) {
   window.RackScene?.look(id);
 }
 
-function pickServer(name) {
+function pickServer(name, bay = null) {
   if (name !== rackPicked) closeName();
+  if (name !== rackPicked || bay) rackBay = bay;
   rackPicked = name;
   fillServerForm();
   drawRacks();
@@ -200,16 +240,18 @@ function pickServer(name) {
 function drawRackPanel(servers, racks) {
   document.querySelectorAll(".rack-legend [data-if]").forEach((key) => { key.hidden = !servers.some((server) => server.condition === key.dataset.if); });
   const guessed = servers.filter((server) => server.units_from === "guess").length;
-  setText("#rackSummary", t`서버 ${servers.length}대를 랙 ${racks.length}개에 그렸습니다.${guessed ? t` ${guessed}대는 모델을 몰라 높이를 추정했습니다.` : ""}`);
+  const boxes = servers.filter(isBox).length;
+  setText("#rackSummary", t`서버 ${servers.length - boxes}대를 랙 ${racks.length}개에 그렸습니다.${boxes ? t` 저장 장치 ${boxes}대도 함께 보입니다.` : ""}${guessed ? t` ${guessed}대는 모델을 몰라 높이를 추정했습니다.` : ""}`);
   setText("#rackCount", t`${racks.length}개`);
-  setText("#rackServerCount", t`${servers.length}대`);
+  setText("#rackServerCount", t`${servers.length - boxes}대`);
   setText("#rackGpuCount", t`${servers.reduce((sum, server) => sum + server.gpu_total, 0)}장`);
   const troubled = servers.filter((server) => ["warn", "down"].includes(server.condition)).length;
   setText("#rackTroubleCount", troubled ? t`${troubled}대` : t("없음"));
+  drawDiskList(servers);
 
   const picker = document.querySelector("#rackServerPick");
   if (document.activeElement !== picker) {
-    const option = (server) => new Option(server.label === server.name ? server.name : `${server.label} (${server.name})`, server.name);
+    const option = (server) => new Option(server.label === plainName(server) ? server.label : `${server.label} (${plainName(server)})`, server.name);
     picker.replaceChildren(new Option(t("서버를 고르세요"), ""), ...racks.map((rack) => {
       const group = document.createElement("optgroup");
       group.label = rackTitle(rack);
@@ -221,6 +263,7 @@ function drawRackPanel(servers, racks) {
 
   const server = servers.find((item) => item.name === rackPicked);
   document.querySelector("#rackDetail").innerHTML = server ? rackDetail(server) : `<p>${t("그림에서 서버를 누르거나 목록에서 고르면 사양과 상태가 나옵니다.")}</p>`;
+  drawFronts(server);
   document.querySelector("#rackServerForm").hidden = !rackDraft || !server;
   document.querySelector("#rackForm").hidden = !rackDraft;
   document.querySelector("#rackEditBar").hidden = !rackDraft;
@@ -232,6 +275,79 @@ function drawRackPanel(servers, racks) {
   if (server) document.querySelector("#rackServerAuto").disabled = !server.pinned;
 }
 
+// How many disks there are, and which of them somebody has to look at, the broken ones first.
+function drawDiskList(servers) {
+  const bays = servers.flatMap((server) => (server.boxes || []).flatMap((box) => box.slots.map((bay) => ({ server, box, bay }))));
+  const wrong = ["failed", "warn"].flatMap((state) => bays.filter(({ bay }) => bay.state === state));
+  const broken = wrong.filter(({ bay }) => bay.state === "failed").length;
+  document.querySelectorAll(".rack-numbers [data-disks]").forEach((cell) => { cell.hidden = !bays.length; });
+  setText("#rackDiskCount", t`${bays.filter(({ bay }) => bay.state !== "empty").length}개`);
+  setText("#rackBrokenCount", broken ? t`${broken}개` : t("없음"));
+  document.querySelector("#rackBrokenCount").classList.toggle("bad", broken > 0);
+  document.querySelector("#rackDisks").hidden = !wrong.length;
+  const list = document.querySelector("#rackDiskList");
+  const rows = wrong.slice(0, 8).map(({ server, box, bay }) => {
+    const where = server.name === rackPicked && box.id === rackBay?.box && bay.slot === rackBay.slot;
+    return `<button type="button" class="${bay.state}" aria-pressed="${where}" data-server="${escapeHtml(server.name)}" data-box="${escapeHtml(box.id)}" data-slot="${bay.slot}">
+      <i></i><strong>${escapeHtml(server.label)} · ${bayName(bay)}</strong><small>${escapeHtml([BAY_STATES[bay.state][0], fromServer(bay.why), diskSize(bay.size)].filter(Boolean).join(" · "))}</small></button>`;
+  }).join("") + (wrong.length > 8 ? `<p>${t`외 ${wrong.length - 8}건`}</p>` : "");
+  // The same rows again would take the focus away from the one that was just pressed.
+  if (list.dataset.rows === rows) return;
+  const pressed = list.contains(document.activeElement) ? [...list.children].indexOf(document.activeElement) : -1;
+  list.dataset.rows = rows;
+  list.innerHTML = rows;
+  if (pressed >= 0) list.children[pressed]?.focus({ preventScroll: true });
+}
+
+document.querySelector("#rackDiskList").addEventListener("click", (event) => {
+  const { server: name, box, slot } = event.target.closest("[data-slot]")?.dataset || {};
+  if (!name) return;
+  const { rack } = shownServers().find((server) => server.name === name);
+  if (rackChosen !== rack && shownRacks().length > 1) {
+    rackChosen = rack;
+    window.RackScene?.look(rack);
+  }
+  pickServer(name, { box, slot: Number(slot) });
+});
+
+// The disks of the chosen server or box, every one as a small button where it lies in the front.
+function drawFronts(server) {
+  const host = document.querySelector("#rackFronts");
+  const boxes = server?.boxes || [];
+  const wanted = boxes.map((box) => box.id).join(" ");
+  if (host.dataset.boxes !== wanted) {
+    host.dataset.boxes = wanted;
+    host.replaceChildren(...boxes.map(() => {
+      const part = document.createElement("section");
+      part.innerHTML = '<h3></h3><div></div><div class="rack-detail" aria-live="polite"></div>';
+      return part;
+    }));
+  }
+  boxes.forEach((box, index) => {
+    const [title, front, about] = host.children[index].children;
+    title.textContent = isBox(server) || boxes.length === 1 ? t("앞에서 본 디스크") : box.called;
+    const picked = rackBay?.box === box.id ? box.slots.find(({ slot }) => slot === rackBay.slot) : null;
+    // Without a choice the broken disk explains itself.
+    const shown = picked || box.slots.find(({ state }) => state === "failed") || box.slots.find(({ state }) => state === "warn");
+    drawBays(front, { ...box, name: box.called }, {
+      picked: picked?.slot ?? null,
+      onPick: (slot) => {
+        rackBay = picked?.slot === slot ? null : { box: box.id, slot };
+        drawRacks();
+      }
+    });
+    about.innerHTML = shown ? aboutDisk(shown) : `<p>${t("디스크를 누르면 자세히 나옵니다.")}</p>`;
+  });
+}
+
+function aboutDisk(bay) {
+  const [state, ...rows] = bayRows(bay);
+  return `
+    <div class="rack-detail-head"><strong>${bayName(bay)}</strong><span class="rack-state" style="--tone:${state.color}">${escapeHtml(state.value)}</span></div>
+    ${rows.filter(({ value }) => !value).map(({ name }) => `<p>${escapeHtml(name)}</p>`).join("")}
+    <dl>${rows.filter(({ value }) => value).map(({ name, value }) => `<dt>${name}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>`;
+}
+
 function rackDetail(server) {
   const [state, color] = rackState(server);
   const rack = rackNamed(server.rack);
@@ -239,7 +355,18 @@ function rackDetail(server) {
   const usage = (value) => (knownShare(value) === null ? "" : t`사용률 ${Charts.format(value, "%")}`);
   const both = (...texts) => texts.filter(Boolean).join(" · ");
   const height = { model: t("모델로 확인"), guess: t("추정"), saved: t("직접 정함") }[server.units_from];
-  const rows = [
+  const bays = baysOf(server);
+  const there = bays.filter((bay) => bay.state !== "empty");
+  const rows = isBox(server) ? [
+    [t("실제 이름"), server.label === plainName(server) ? "" : plainName(server)],
+    [t("모델"), modelText(server) || t("알 수 없음")],
+    [t("높이"), `${server.units}U (${height})`],
+    [t("위치"), `${rackTitle(rack) || "-"} · ${unitsText(server.start_u, server.units)} (${server.pinned ? t("직접 정함") : t("자동")})`],
+    [t("연결된 서버"), server.host ? labelOf(server.host) : ""],
+    [t("디스크"), t`${there.length}개 (전체 ${bays.length}칸)`],
+    [t("디스크 크기의 합"), diskSize(there.reduce((sum, bay) => sum + (bay.size || 0), 0))],
+    [t("확인한 시각"), server.boxes[0].looked ? formatWhen(server.boxes[0].looked * 1000) : ""]
+  ].filter(([, value]) => value) : [
     [t("실제 이름"), server.label === server.name ? "" : server.name],
     [t("모델"), server.virtual ? t`${modelText(server)} (가상 서버)` : modelText(server) || t("알 수 없음")],
     [t("높이"), `${server.units}U (${height})`],
@@ -247,7 +374,7 @@ function rackDetail(server) {
     ["CPU", both(server.kind === "slurm" && server.cpu_total ? t`${server.cpu_alloc} / ${server.cpu_total} 코어 할당` : server.cpu_total ? t`${server.cpu_total} 코어` : "", cpu === null ? "" : usage(server.cpu_usage_percent))],
     [t("메모리"), both(server.mem_total_mb ? formatBytes(server.mem_total_mb * 1048576) : "", usage(server.memory_usage_percent))],
     ["GPU", server.gpu_total ? both(`${server.gpu_model || "GPU"} × ${server.gpu_total}`, server.kind === "slurm" ? t`${server.gpu_alloc}장 할당` : "") : t("없음")],
-    [t("디스크"), server.disks === null || server.disks === undefined ? "" : t`${server.disks}개`],
+    [t("디스크"), there.length ? [t`${there.length}개`, diskWord(server)?.[0]].filter(Boolean).join(" · ") : server.disks === null || server.disks === undefined ? "" : t`${server.disks}개`],
     [t("전력"), wattsText(server)],
     [t("저장소에서 맡은 일"), rolesOf(server)],
     [t("저장소 디스크"), (server.storage?.disks || []).map((disk) => [disk.name, disk.usage_percent === undefined ? "" : Charts.format(disk.usage_percent, "%")].filter(Boolean).join(" ")).join(", ")],
@@ -259,7 +386,7 @@ function rackDetail(server) {
   ].filter(([, value]) => value);
   const bars = server.gpus.filter((gpu) => gpu.usage !== null).map((gpu) => `
     <li><span>GPU ${escapeHtml(gpu.index)}</span><i style="--part:${Math.min(Math.max(gpu.usage, 0), 100)}%"></i><b>${escapeHtml([Charts.format(gpu.usage, "%"), gpu.temp === null ? "" : `${Math.round(gpu.temp)}°C`, gpu.watts === null ? "" : Charts.format(Math.round(gpu.watts), "W")].filter(Boolean).join(" · "))}</b></li>`).join("");
-  const origin = { self: t("D-aquila가 설치된 서버"), watched: t("Slurm 밖의 서버"), storage: t("여러 서버가 함께 쓰는 저장소의 서버") }[server.kind];
+  const origin = { self: t("D-aquila가 설치된 서버"), watched: t("Slurm 밖의 서버"), storage: t("여러 서버가 함께 쓰는 저장소의 서버"), box: server.host ? t("서버에 연결된 디스크 상자") : t("저장소 장비") }[server.kind];
   return `
     <div class="rack-detail-head"><strong>${escapeHtml(server.label)}</strong>${can("racks.arrange") && !rackDraft ? `<button class="ghost-action" type="button" data-rename>${t("이름 바꾸기")}</button>` : ""}<span class="rack-state" style="--tone:${color}">${escapeHtml(state)}</span></div>
     ${origin ? `<p>${origin}</p>` : ""}
@@ -307,7 +434,7 @@ function afterChange(text) {
 function startRackEdit() {
   if (!rackData || rackDraft || !can("racks.arrange")) return;
   closeName();
-  const labels = Object.fromEntries(rackData.servers.filter((server) => server.label !== server.name).map((server) => [server.name, server.label]));
+  const labels = Object.fromEntries(rackData.servers.filter((server) => server.label !== plainName(server)).map((server) => [server.name, server.label]));
   rackDraft = { version: rackData.version, racks: rackData.racks, places: new Map(rackData.servers.map((server) => [server.name, spotOf(server)])), labels, past: [], racksChanged: false };
   rackNote(RACK_HELP);
   fillServerForm();
@@ -326,7 +453,7 @@ function stopRackEdit() {
 // Another person signs in: nothing of the one before stays.
 function resetRacks() {
   closeNameEditor();
-  [rackData, rackDraft, rackPicked, rackChosen] = [null, null, null, null];
+  [rackData, rackDraft, rackPicked, rackChosen, rackBay] = [null, null, null, null, null];
 }
 
 window.addEventListener("beforeunload", (event) => {
@@ -403,7 +530,7 @@ function fillServerForm() {
   const place = rackDraft?.places.get(rackPicked);
   if (!place) return;
   form.elements.label.value = rackDraft.labels[rackPicked] || "";
-  form.elements.label.placeholder = rackPicked;
+  form.elements.label.placeholder = plainNameOf(rackPicked);
   form.elements.rack.replaceChildren(...rackDraft.racks.map((rack) => new Option(rackTitle(rack), rack.id)));
   form.elements.rack.value = place.rack;
   form.elements.start.value = place.start_u;
@@ -514,14 +641,14 @@ document.querySelector("#rackRemove").addEventListener("click", () => {
 
 function cleanName(text, name) {
   const label = text.trim().replace(/\s+/g, " ");
-  return label === name ? "" : label;
+  return [name, plainNameOf(name)].includes(label) ? "" : label;
 }
 
 function nameProblem(name, text) {
   const label = cleanName(text, name).toLowerCase();
   if (!label) return "";
-  const other = rackData.servers.find((server) => server.name !== name && [server.name, rackDraft.labels[server.name] || ""].some((used) => used.toLowerCase() === label));
-  return other ? t`${text.trim()}: 이미 다른 서버(${other.name})가 쓰는 이름입니다.` : "";
+  const other = rackData.servers.find((server) => server.name !== name && [server.name, plainName(server), rackDraft.labels[server.name] || ""].some((used) => used.toLowerCase() === label));
+  return other ? t`${text.trim()}: 이미 다른 서버(${plainName(other)})가 쓰는 이름입니다.` : "";
 }
 
 function setLabel(name, text) {
@@ -547,8 +674,8 @@ function nameServer(name, box) {
   const input = nameForm.elements.label;
   nameForm.dataset.server = name;
   nameForm.hidden = false;
-  input.value = rackDraft.labels[name] || name;
-  input.placeholder = name;
+  input.value = rackDraft.labels[name] || plainNameOf(name);
+  input.placeholder = plainNameOf(name);
   const stage = document.querySelector("#rackStage");
   const half = nameForm.offsetWidth / 2 + 8;
   nameForm.style.left = `${Math.min(Math.max(box.x, half), stage.clientWidth - half)}px`;
@@ -573,7 +700,7 @@ function applyName() {
   remember();
   setLabel(name, text);
   rackPicked = name;
-  afterChange(rackDraft.labels[name] ? t`${name} 서버에 새 이름을 붙였습니다: ${rackDraft.labels[name]}.` : t`${name} 서버를 원래 이름으로 돌렸습니다.`);
+  afterChange(rackDraft.labels[name] ? t`${plainNameOf(name)} 서버에 새 이름을 붙였습니다: ${rackDraft.labels[name]}.` : t`${plainNameOf(name)} 서버를 원래 이름으로 돌렸습니다.`);
 }
 
 nameForm.addEventListener("submit", (event) => {
@@ -601,7 +728,7 @@ document.querySelector("#rackSave").addEventListener("click", async () => {
       version: draft.version,
       racks: draft.racksChanged ? draft.racks.map((rack) => ({ id: rack.id, name: rack.name, units: rack.units, pdu_watts: rack.watts_max || 0 })) : null,
       servers: servers.map(({ name, rack, start_u, units, pinned }) => ({ name, rack, start_u, units, pinned })),
-      labels: Object.fromEntries(servers.filter((server) => server.label !== server.name).map((server) => [server.name, server.label]))
+      labels: Object.fromEntries(servers.filter((server) => server.label !== plainName(server)).map((server) => [server.name, server.label]))
     });
     if (rackDraft !== draft) return;
     rackData = data;

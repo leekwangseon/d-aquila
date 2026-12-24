@@ -699,6 +699,22 @@ echo "ufw $*" >> "$(dirname "$0")/changed"
                 for unchanged in ({}, {"FIREWALLD": "1", "OPEN": "1"}, {"FIREWALLD": "1", "TARGET": "ACCEPT"}, {"FIREWALLD": "1", "D_AQUILA_OPEN_FIREWALL": ""}, {"FIREWALLD": "1", "connection": ""}):
                     self.assertEqual(self.open_port(script, **unchanged), [], unchanged)
 
+    def test_the_disks_are_watched_as_well(self):
+        self.run_mode("generate-scripts")
+        script = self.reports / "scripts" / "install-node-exporter-remote.sh"
+        text, program = script.read_text(encoding="utf-8"), (SCRIPTS / "disk-states.py").read_text(encoding="utf-8")
+        self.assertEqual(text.count(program), 1)
+        self.assertEqual(subprocess.run(["bash", "-n", str(script)], capture_output=True, timeout=30).returncode, 0)
+        self.assertIn("--collector.textfile.directory=$METRICS", text)
+        # A node_exporter of somebody else has a folder of its own for this, or none.
+        function = text[text.index("textfile_folder() {"):]
+        self.install("pgrep", "#!/bin/bash\necho self\n")
+        for words, folders in (("--web.listen-address=:9100 --collector.textfile.directory=/srv/numbers", {"/srv/numbers"}), ("--web.listen-address=:9100", {"", "/var/lib/prometheus/node-exporter"})):
+            self.install("tr", f"#!/bin/bash\ncat > /dev/null\nprintf '%s\\n' {words}\n")
+            done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + function[:function.index("\n}\n") + 3] + "textfile_folder"],
+                                  capture_output=True, encoding="utf-8", timeout=30, env={"PATH": f"{self.folder}:/usr/bin:/bin"})
+            self.assertIn(done.stdout.strip(), folders, done.stderr)
+
     def test_planning_logs_in_nowhere(self):
         self.assertNotIn("NOTE", self.run_mode("plan"))
         self.assertFalse((self.folder / "reached").exists())

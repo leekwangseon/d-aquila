@@ -148,6 +148,12 @@ const CHECKS = {
     ok: ({ count }) => t`저장소 서버 ${count}대에 문제가 없습니다.`,
     warn: ({ wrong }) => t`연결이 끊겼거나 제대로 답하지 않습니다: ${manyNames(wrong)}`
   },
+  "disks-fine": {
+    name: t("디스크"), go: ["view:hardware", t("랙에서 보기")],
+    ok: ({ count }) => t`디스크 ${count}개에 이상이 없습니다.`,
+    warn: ({ wrong }) => t`고장 났거나 곧 고장 날 수 있는 디스크가 ${wrong.length}개 있습니다: ${someOf(wrong)}`,
+    todo: () => t("연결된 저장소 장비와 서버에 디스크가 없습니다.")
+  },
   "prometheus-targets-up": {
     name: t("모니터링 프로그램"), go: ["care:links", t("연결 보기")],
     ok: ({ count }) => t`서버의 값을 보내 주는 프로그램 ${count}개가 모두 답합니다.`,
@@ -302,23 +308,36 @@ const assetRow = (row, name, placeholder, last = "") => `
 const otherAsset = (row) => assetRow(row, `><input data-name maxlength="120" value="${escapeHtml(row.name)}" aria-label="${t("장비 이름")}" />`, t("관리 번호"),
   `<button class="icon-button" type="button" data-remove aria-label="${escapeHtml(t`${row.label} 빼기`)}">×</button>`);
 
-function fillWarranty({ servers, others }) {
+// What was bought together usually ends together, so there is one date for all of a model.
+function warrantyGroups(rows, open) {
   const models = new Map();
-  servers.forEach((row) => models.set(row.model, [...(models.get(row.model) || []), row]));
-  const open = new Set([...document.querySelectorAll("#warrantyServers details[open]")].map((box) => box.dataset.model));
-  element("warrantyServers").innerHTML = [...models].map(([model, rows]) => `
+  rows.forEach((row) => {
+    const key = `${row.box ? "box" : row.storage ? "storage" : "server"} ${row.model}`;
+    models.set(key, [...(models.get(key) || []), row]);
+  });
+  return [...models].map(([key, same]) => {
+    const [{ model, label, box, storage }] = same;
+    const count = box ? t`저장소 장비 ${same.length}대` : storage ? t`저장소 서버 ${same.length}대` : t`서버 ${same.length}대`;
+    return `
     <section class="asset-group">
       <div class="asset-head">
-        <div><strong>${escapeHtml(model || t("모델을 모르는 서버"))}</strong><small>${escapeHtml(rows.length > 1 ? t`서버 ${rows.length}대` : rows[0].label)}</small></div>
+        <div><strong>${escapeHtml(model || (box ? t("모델을 모르는 장비") : t("모델을 모르는 서버")))}</strong><small>${escapeHtml(same.length > 1 ? count : label)}</small></div>
         <label>${t("보증이 끝나는 날")}<input data-all type="date" /></label>
         <span class="time-left"></span>
       </div>
-      <details data-model="${escapeHtml(model)}" ${open.has(model) ? "open" : ""}>
-        <summary>${t("서버마다 따로 적기")}</summary>
-        <p class="asset-row asset-names" aria-hidden="true"><span>${t("서버")}</span><span>${t("서비스 태그")}</span><span>${t("보증이 끝나는 날")}</span></p>
-        ${rows.map((row) => assetRow(row, `data-asset="${escapeHtml(row.name)}"><strong>${escapeHtml(row.label)}</strong>`, row.serial || t("서비스 태그"))).join("")}
+      <details data-model="${escapeHtml(key)}" ${open.has(key) ? "open" : ""}>
+        <summary>${t("한 대씩 따로 적기")}</summary>
+        <p class="asset-row asset-names" aria-hidden="true"><span>${t("장비")}</span><span>${t("서비스 태그")}</span><span>${t("보증이 끝나는 날")}</span></p>
+        ${same.map((row) => assetRow(row, `data-asset="${escapeHtml(row.name)}"><strong>${escapeHtml(row.label)}</strong>`, row.serial || t("서비스 태그"))).join("")}
       </details>
-    </section>`).join("");
+    </section>`;
+  }).join("");
+}
+
+function fillWarranty({ servers, others }) {
+  const open = new Set([...document.querySelectorAll("#warrantyServers details[open]")].map((box) => box.dataset.model));
+  const [storage, rest] = [servers.filter((row) => row.storage), servers.filter((row) => !row.storage)];
+  element("warrantyServers").innerHTML = warrantyGroups(rest, open) + (storage.length ? `<h3>${t("저장소")}</h3>${warrantyGroups(storage, open)}` : "");
   element("warrantyOthers").innerHTML = others.map(otherAsset).join("");
   element("warrantyNew").value = "";
   showTimeLeft();
@@ -334,7 +353,7 @@ function showTimeLeft() {
     const dates = new Set([...group.querySelectorAll("[data-until]")].map((input) => input.value));
     const all = group.querySelector("[data-all]");
     if (all !== document.activeElement) all.value = dates.size === 1 ? [...dates][0] : "";
-    show(group.querySelector(".asset-head .time-left"), dates.size === 1 ? timeLeft([...dates][0]) : ["todo", t("서버마다 다름")]);
+    show(group.querySelector(".asset-head .time-left"), dates.size === 1 ? timeLeft([...dates][0]) : ["todo", t("장비마다 다름")]);
   });
 }
 
@@ -423,7 +442,40 @@ function loginLink() {
   return { ...state, tone: "bad", detail: t("서버의 PAM을 쓸 수 없습니다. 서버에 python3가 있는지, 컨테이너에 /host가 연결됐는지 확인하세요.") };
 }
 
-const allLinks = () => [slurmLink(), storageLink(), prometheusLink(), loginLink()].filter(Boolean);
+// The disks: how many somebody tells about, and which of the storage arrays do not.
+function diskLink() {
+  const { arrays, found } = careData.links.disks;
+  const state = { title: t("디스크") };
+  const wrong = arraysInTrouble();
+  if (wrong.length) return { ...state, tone: "warn", detail: t`상태를 알려 주지 않는 저장소 장비가 있습니다: ${manyNames(wrong)}` };
+  if (!latestDisks.count) return { ...state, tone: "todo", detail: t("디스크가 고장 나면 랙 그림에서 그 디스크만 붉게 보여 줄 수 있습니다. 저장소 장비는 아래에서 더하고, 서버의 디스크는 서버에 측정 프로그램을 설치하면 나옵니다.") };
+  const servers = new Set([...found.bmc, ...found.server]).size;
+  const parts = [found.array.length && t`저장소 장비 ${found.array.length}대`, servers && t`서버 ${servers}대`].filter(Boolean);
+  return { ...state, tone: "ok", detail: t`디스크 ${latestDisks.count}개의 상태를 받고 있습니다. (${parts.join(", ")})` };
+}
+
+const arraysInTrouble = () => ["refused", "silent", "without"].flatMap((state) => careData.links.disks.arrays[state]);
+
+function drawDiskLink() {
+  const { arrays, boards, typed } = careData.links.disks;
+  const words = (name) => (arrays.refused.includes(name) ? ["bad", t("로그인을 거절합니다. 계정과 비밀번호를 확인하세요.")]
+    : arrays.silent.includes(name) ? ["bad", t("답하지 않습니다. 장비가 켜져 있는지, 관리 주소가 맞는지 확인하세요.")]
+    : arrays.without.includes(name) ? ["warn", t("이 장비는 디스크 상태를 알려 주지 않습니다.")] : ["ok", ""]);
+  const names = [...typed.map((row) => row.name), ...arraysInTrouble().filter((name) => !typed.some((row) => row.name === name))];
+  const rows = names.map((name) => {
+    const [[tone, problem], row] = [words(name), typed.find((item) => item.name === name)];
+    return careRow({
+      tone, title: name, detail: problem || row.address,
+      after: row && can("admin.manage") ? `<button class="ghost-action" type="button" data-array="${escapeHtml(name)}">${t("빼기")}</button>` : ""
+    });
+  });
+  // The same accounts read the power. Some of them may do that and nothing else.
+  if (boards.refused.length) rows.push(careRow({ tone: "off", title: t("서버의 원격 관리 보드 (iDRAC, iLO 등)"), detail: t`디스크를 읽으려면 계정에 웹 로그인 권한이 더 필요합니다: ${manyNames(boards.refused)}` }));
+  if (arrays.state === "open") rows.push(careRow({ tone: "bad", title: arrays.file, detail: t("다른 사람도 읽을 수 있는 파일이라 비밀번호를 읽지 않았습니다. 파일 권한을 600으로 바꾸세요.") }));
+  put("diskLink", careRow(diskLink()) + rows.join(""));
+}
+
+const allLinks = () => [slurmLink(), storageLink(), diskLink(), prometheusLink(), loginLink()].filter(Boolean);
 
 const TARGET_KINDS = [[/dcgm|gpu|nvidia/i, "GPU"], [/ipmi|bmc|redfish/i, t("전원과 온도")], [/node/i, t("서버 상태")], [/^prometheus$/i, "Prometheus"]];
 
@@ -467,6 +519,7 @@ function drawLinks() {
     tone: "off", title: folderOf(item), detail: t("이제 쓰지 않는 저장소라면 목록에서 지우세요. 저장소에 있는 파일은 그대로입니다."),
     after: can("admin.manage") ? `<button class="ghost-action" type="button" data-forget="${escapeHtml(item.name)}">${t("목록에서 지우기")}</button>` : ""
   })).join("") : "");
+  drawDiskLink();
   put("prometheusLink", careRow(prometheusLink()) + targetTiles());
   put("loginLink", careRow(loginLink()));
   put("ondemandLink", careRow({ title: "Open OnDemand", ...(installed.ondemand_url
@@ -526,6 +579,42 @@ element("storageLink").addEventListener("click", async ({ target }) => {
     alert(t`지우지 못했습니다: ${error.message}`);
   }
   target.disabled = false;
+});
+
+element("diskLink").addEventListener("click", async ({ target }) => {
+  const name = target.dataset.array;
+  if (!name || !window.confirm(t`저장소 장비를 목록에서 뺄까요? ${name}`)) return;
+  target.disabled = true;
+  try {
+    careData.links.disks = await apiPost("/api/storage/arrays/remove", { name });
+    await refreshData();
+    drawCare();
+  } catch (error) {
+    alert(t`빼지 못했습니다: ${error.message}`);
+  }
+  target.disabled = false;
+});
+
+element("arrayForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const say = (text, tone = "") => Object.assign(element("arrayResult"), { textContent: text, className: `care-hint ${tone}` });
+  const [name, address, second, username] = ["arrayName", "arrayAddress", "arraySecond", "arrayUser"].map((id) => element(id).value.trim());
+  const password = element("arrayPassword").value;
+  if (![name, address, username, password].every(Boolean)) return say(t("이름, 관리 주소, 계정, 비밀번호를 모두 적으세요."), "bad");
+  form.querySelector("[type=submit]").disabled = true;
+  say(t("장비에 연결하고 있습니다. 10초쯤 걸릴 수 있습니다."));
+  try {
+    careData.links.disks = await apiPost("/api/storage/arrays", { name, address, second, username, password });
+    form.reset();
+    say(t`연결했습니다: ${name}. 하드웨어 화면의 랙에서 디스크를 볼 수 있습니다.`, "ok");
+    await refreshData();
+    drawCare();
+  } catch (error) {
+    say(error.message, "bad");
+  }
+  form.querySelector("[type=submit]").disabled = false;
+  return undefined;
 });
 
 // Nobody has to type the http:// in front.
@@ -626,6 +715,7 @@ const PROBLEM_NOTES = {
   "gpu.hot": t("냉각이나 먼지를 의심할 만큼 뜨거울 때"),
   "disk.full": t("D-aquila가 설치된 서버의 디스크나 함께 쓰는 저장소가 거의 찼을 때"),
   "storage.down": t("작업이 쓰는 저장소(Lustre)의 연결이 끊기거나 서버가 답하지 않을 때"),
+  "disk.failed": t("디스크가 고장 났거나 곧 고장 날 것 같을 때"),
   "target.down": t("서버나 GPU의 값이 더 들어오지 않을 때"),
   "approval.request": t("승인할 작업이 들어왔을 때"),
   "approval.decision": t("승인하거나 반려했을 때"),
@@ -1218,7 +1308,8 @@ function resetCare() {
     Object.assign(entry, { source: "", saved: null });
     showChange(entry);
   });
-  ["warrantyServers", "warrantyOthers", "watchedLists", "alarmPeople", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions"].forEach((id) => { element(id).innerHTML = ""; });
+  element("arrayForm").reset();
+  ["warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions"].forEach((id) => { element(id).innerHTML = ""; });
   carePage = "checks";
 }
 

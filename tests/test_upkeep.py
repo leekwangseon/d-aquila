@@ -87,6 +87,31 @@ class Warranties(unittest.TestCase):
         self.assertEqual(rows, [{"vendor": "Dell", "contract": "7x24", "node": "n1", "service_tag": "", "expires": ""}, {"node": "n2", "service_tag": "", "expires": "2028-01-01"}])
 
 
+class StorageAndItsWarranty(unittest.TestCase):
+    """Storage that D-aquila finds gets a line of its own, so that somebody only has to fill in the date."""
+
+    TODAY = date(2026, 12, 23)
+    BOX = server("box:500c0ff0", "PowerVault ME5084", label="me5-1", kind="box")
+
+    def rows(self, servers, saved):
+        view = upkeep.warranties(servers, saved, self.TODAY)
+        return [(row["label"], row["model"], bool(row.get("storage")), bool(row.get("box")), row["until"]) for row in view["servers"]], [row["name"] for row in view["others"]]
+
+    def test_it_stands_beside_the_servers(self):
+        rows, others = self.rows([server("n1"), server("oss1", kind="storage"), self.BOX], [])
+        self.assertEqual(rows, [("n1", "Dell Inc. R760", False, False, ""), ("oss1", "Dell Inc. R760", True, False, ""), ("me5-1", "Dell Inc. PowerVault ME5084", True, True, "")])
+        self.assertEqual(others, [])
+
+    def test_a_box_that_is_silent_keeps_its_line_and_its_name(self):
+        line = {"name": self.BOX["name"], "tag": "ABC1234", "until": "2027-05-01"}
+        saved = upkeep.keep_warranties([], [line], [], [self.BOX])
+        self.assertEqual(saved, [{"box": "me5-1", "model": "Dell Inc. PowerVault ME5084", "node": "box:500c0ff0", "service_tag": "ABC1234", "expires": "2027-05-01"}])
+        self.assertEqual(self.rows([], saved), ([("me5-1", "Dell Inc. PowerVault ME5084", True, True, "2027-05-01")], []))
+        # Saving the list while it is away loses nothing, and an empty line goes.
+        self.assertEqual(upkeep.keep_warranties(saved, [line], [], []), saved)
+        self.assertEqual(upkeep.keep_warranties(saved, [{**line, "tag": "", "until": ""}], [], []), [])
+
+
 class Checks(unittest.TestCase):
     def test_states(self):
         self.assertEqual([upkeep.check("x", *values)["state"] for values in ((True, 0, []), (True, 2, []), (True, 2, ["a"]), (False, 2, ["a"]))], ["todo", "ok", "warn", "off"])
@@ -139,7 +164,7 @@ class Screen(unittest.TestCase):
 
     def test_what_needs_attention(self):
         view = self.ask()
-        self.assertEqual([row["id"] for row in view["checks"]], [name for name in upkeep.CHECKS if name != "storage-up"])
+        self.assertEqual([row["id"] for row in view["checks"]], [name for name in upkeep.CHECKS if name not in {"storage-up", "disks-fine"}])
         self.assertEqual(self.checks(view), {
             "nodes-up": ("warn", ["gpu03"]), "prometheus-targets-up": ("warn", ["gpu03"]), "ipmi-visible": ("warn", ["gpu01"]), "versions-match": ("warn", ["gpu03"]),
             "warranty-valid": ("todo", []), "alerts-ready": ("todo", []), "audit-enabled": ("ok", []),

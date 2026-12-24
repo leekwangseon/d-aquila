@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261224-mark" />
-    <script src="./english.js?v=20261224-mark"></script>
-    <script src="./lang.js?v=20261224-mark"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261224-disks" />
+    <script src="./english.js?v=20261224-disks"></script>
+    <script src="./lang.js?v=20261224-disks"></script>
   </head>
   <body>
     <div class="update-notice" id="updateNotice" role="status" hidden>
@@ -487,7 +487,13 @@
                 <div><span data-hint="count">서버</span><strong id="rackServerCount">–</strong></div>
                 <div><span>GPU</span><strong id="rackGpuCount">–</strong></div>
                 <div><span>확인할 서버</span><strong id="rackTroubleCount">–</strong></div>
+                <div data-disks hidden><span>디스크</span><strong id="rackDiskCount">–</strong></div>
+                <div data-disks hidden><span>고장 난 디스크</span><strong id="rackBrokenCount">–</strong></div>
               </div>
+              <section class="rack-card rack-disks" id="rackDisks" hidden>
+                <h3>확인할 디스크</h3>
+                <div id="rackDiskList"></div>
+              </section>
               <section class="rack-card">
                 <label>서버 고르기
                   <select id="rackServerPick"></select>
@@ -511,6 +517,7 @@
                 </form>
                 <div id="rackRename"></div>
                 <div class="rack-detail" id="rackDetail" aria-live="polite"></div>
+                <div class="rack-fronts" id="rackFronts"></div>
               </section>
               <form class="rack-card rack-form" id="rackForm" hidden>
                 <h3>랙 설정</h3>
@@ -1016,14 +1023,14 @@
                 <div class="panel-header">
                   <div>
                     <h2>장비 보증</h2>
-                    <p>보증이 끝나는 날을 적어 두면 90일 전부터 점검 결과에 나옵니다. 서버 목록은 저절로 채워집니다.</p>
+                    <p>보증이 끝나는 날을 적어 두면 90일 전부터 점검 결과에 나옵니다. 서버와 저장소는 찾는 대로 저절로 들어옵니다.</p>
                   </div>
                 </div>
                 <form id="warrantyForm" novalidate>
                   <fieldset data-manage="admin.manage">
                     <div class="asset-groups" id="warrantyServers"></div>
-                    <h3>서버가 아닌 장비</h3>
-                    <p class="care-hint">스위치나 스토리지처럼 목록에 없는 장비를 적습니다.</p>
+                    <h3>그 밖의 장비</h3>
+                    <p class="care-hint">스위치처럼 저절로 들어오지 않는 장비를 적습니다.</p>
                     <div class="asset-others" id="warrantyOthers"></div>
                     <div class="add-row">
                       <input id="warrantyNew" maxlength="120" placeholder="예: 스위치 1" aria-label="장비 이름" />
@@ -1043,6 +1050,26 @@
                 <div id="linkVerdict"></div>
                 <section class="care-card" id="slurmLink"></section>
                 <section class="care-card" id="storageLink" hidden></section>
+                <section class="care-card">
+                  <div id="diskLink"></div>
+                  <details class="advanced-fields">
+                    <summary>저장소 장비 더하기</summary>
+                    <form id="arrayForm" novalidate>
+                      <fieldset data-manage="admin.manage">
+                        <p class="care-hint">컨트롤러가 따로 있는 저장소 장비입니다. Dell PowerVault ME4, ME5와 HPE MSA를 더할 수 있습니다. 장비의 관리 화면에서 보기만 하는 계정을 만들어 적으세요. D-aquila는 읽기만 합니다.</p>
+                        <div class="form-grid">
+                          <label class="care-field">이름<input id="arrayName" maxlength="40" placeholder="me5-1" /></label>
+                          <label class="care-field">관리 주소<input id="arrayAddress" maxlength="120" spellcheck="false" placeholder="192.0.2.21" /></label>
+                          <label class="care-field">두 번째 컨트롤러의 주소 (있으면)<input id="arraySecond" maxlength="120" spellcheck="false" placeholder="192.0.2.22" /></label>
+                          <label class="care-field">계정<input id="arrayUser" maxlength="64" autocomplete="off" spellcheck="false" placeholder="monitor" /></label>
+                          <label class="care-field">비밀번호<input id="arrayPassword" type="password" maxlength="256" autocomplete="new-password" /></label>
+                        </div>
+                        <p class="care-hint" id="arrayResult" role="status"></p>
+                        <button class="primary-action" type="submit">연결해서 더하기</button>
+                      </fieldset>
+                    </form>
+                  </details>
+                </section>
                 <section class="care-card">
                   <div id="prometheusLink"></div>
                   <details class="advanced-fields">
@@ -1443,15 +1470,16 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261224-mark"></script>
-    <script type="module" src="./cluster3d.js?v=20261224-mark"></script>
-    <script src="./charts.js?v=20261224-mark"></script>
-    <script src="./dashboards.js?v=20261224-mark"></script>
-    <script src="./names.js?v=20261224-mark"></script>
-    <script src="./racks.js?v=20261224-mark"></script>
-    <script src="./settings.js?v=20261224-mark"></script>
-    <script src="./jobs.js?v=20261224-mark"></script>
-    <script src="./files.js?v=20261224-mark"></script>
-    <script src="./app.js?v=20261224-mark"></script>
+    <script type="module" src="./hardware3d.js?v=20261224-disks"></script>
+    <script type="module" src="./cluster3d.js?v=20261224-disks"></script>
+    <script src="./charts.js?v=20261224-disks"></script>
+    <script src="./dashboards.js?v=20261224-disks"></script>
+    <script src="./names.js?v=20261224-disks"></script>
+    <script src="./bays.js?v=20261224-disks"></script>
+    <script src="./racks.js?v=20261224-disks"></script>
+    <script src="./settings.js?v=20261224-disks"></script>
+    <script src="./jobs.js?v=20261224-disks"></script>
+    <script src="./files.js?v=20261224-disks"></script>
+    <script src="./app.js?v=20261224-disks"></script>
   </body>
 </html>

@@ -9,12 +9,12 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from backend.hardware import natural
+from backend.hardware import BOX, natural
 
 
 # In the order of the screen.
-# "storage-up" is only there where the server uses Lustre.
-CHECKS = ("nodes-up", "storage-up", "prometheus-targets-up", "ipmi-visible", "versions-match", "warranty-valid", "alerts-ready", "audit-enabled")
+# "storage-up" is only there where the server uses Lustre, "disks-fine" where somebody tells how the disks are.
+CHECKS = ("nodes-up", "storage-up", "disks-fine", "prometheus-targets-up", "ipmi-visible", "versions-match", "warranty-valid", "alerts-ready", "audit-enabled")
 # A Windows server is watched on its own, without Slurm and Prometheus.
 WINDOWS_CHECKS = ("warranty-valid", "alerts-ready", "audit-enabled")
 
@@ -136,8 +136,12 @@ def name_of(item: dict[str, Any]) -> str:
     return str(item.get("node") or item.get("asset") or item.get("service_tag") or "").strip()
 
 
+# What is kept about a box with disks, so that it still has a name while it does not answer.
+OF_A_BOX = ("box", "model")
+
+
 def warranties(servers: list[dict[str, Any]], saved: list[Any], today: date) -> dict[str, list[dict[str, Any]]]:
-    """Every server that D-aquila found, and whatever else somebody wrote down, such as a switch or a storage."""
+    """Every server and every box with disks that D-aquila found, and whatever else somebody wrote down, such as a switch."""
     left = {name_of(item): item for item in saved if isinstance(item, dict) and name_of(item)}
 
     def dates(item: dict[str, Any]) -> dict[str, Any]:
@@ -146,21 +150,28 @@ def warranties(servers: list[dict[str, Any]], saved: list[Any], today: date) -> 
 
     rows = [
         {"name": server["name"], "label": server["label"], "model": " ".join(part for part in (server["vendor"], server["model"]) if part),
-         "serial": server["serial"], **dates(left.pop(server["name"], {}))}
+         "serial": server["serial"], **{part: True for part in (STORAGE, BOX) if server.get("kind") in (part, BOX)}, **dates(left.pop(server["name"], {}))}
         for server in servers if not server["virtual"]
+    ]
+    rows += [
+        {"name": name, "label": str(left[name][BOX]), "model": str(left[name].get("model") or ""), "serial": "", STORAGE: True, BOX: True, **dates(left.pop(name))}
+        for name in [name for name, item in left.items() if item.get(BOX)]
     ]
     return {"servers": rows, "others": [{"name": name, "label": name, **dates(item)} for name, item in left.items()]}
 
 
-def keep_warranties(saved: list[Any], servers: list[dict[str, str]], others: list[dict[str, str]]) -> list[dict[str, Any]]:
+def keep_warranties(saved: list[Any], servers: list[dict[str, str]], others: list[dict[str, str]], boxes: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """The list as the screen has it now. Other fields that somebody wrote into the settings file stay."""
+    known = {box["name"]: {BOX: box["label"], "model": " ".join(filter(None, (box["vendor"], box["model"])))} for box in boxes or ()}
     before = {name_of(item): item for item in saved if isinstance(item, dict)}
     rows = []
     for key, items in (("node", servers), ("asset", others)):
         for item in items:
             more = {field: value for field, value in before.get(item["name"], {}).items() if field not in {"node", "asset", "service_tag", "expires"}}
+            about = known.get(item["name"]) or ({field: more[field] for field in OF_A_BOX if field in more} if more.get(BOX) else {})
+            more = {field: value for field, value in more.items() if field not in about}
             if key == "asset" or item["tag"] or item["until"] or more:
-                rows.append({**more, key: item["name"], "service_tag": item["tag"], "expires": item["until"]})
+                rows.append({**more, **about, key: item["name"], "service_tag": item["tag"], "expires": item["until"]})
     return rows
 
 

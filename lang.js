@@ -34,6 +34,7 @@ function patternOf(key) {
 
 function fromServer(text) {
   if (LANGUAGE !== "en" || !KOREAN.test(text ?? "")) return text;
+  if (text.includes(" · ")) return text.split(" · ").map(fromServer).join(" · "); // Several texts in one line.
   if (ENGLISH.server[text]) return ENGLISH.server[text];
   for (const [pattern, sentence] of SERVER_SENTENCES) {
     const match = pattern.exec(text);

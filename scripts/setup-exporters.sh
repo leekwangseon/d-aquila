@@ -16,6 +16,7 @@ NODE_EXPORTER_PORT="${D_AQUILA_NODE_EXPORTER_PORT:-9100}"
 DCGM_EXPORTER_PORT="${D_AQUILA_DCGM_EXPORTER_PORT:-9400}"
 DCGM_EXPORTER_IMAGE="${D_AQUILA_DCGM_EXPORTER_IMAGE:-nvcr.io/nvidia/k8s/dcgm-exporter:3.3.8-3.6.0-ubuntu22.04}"
 OPEN_FIREWALL="${D_AQUILA_OPEN_FIREWALL:-true}"
+WATCH_DISKS="${D_AQUILA_WATCH_DISKS:-true}"
 
 # sudo looks in fewer places. Slurm built from source is usually in one of these.
 export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
@@ -42,7 +43,7 @@ die() {
 
 usage() {
   cat <<EOF
-Usage: scripts/setup-exporters.sh [plan|generate-scripts|deploy]
+Usage: scripts/setup-exporters.sh [plan|generate-scripts|deploy|disks]
        scripts/setup-exporters.sh deploy SERVER...
 
 Modes:
@@ -51,6 +52,11 @@ Modes:
   deploy            Generate everything and SSH deploy exporters to detected nodes.
   deploy SERVER...  Install them on these servers only, for example on those of the storage: deploy mds01 oss01 oss02
                     이름을 적은 서버에만 설치합니다. 다른 서버와 수집 목록은 바꾸지 않습니다.
+  disks             Only watch the disks of the server on which this runs. The installer does that by itself.
+
+With node_exporter comes a small program that looks at the disks once a minute (scripts/disk-states.py), so that D-aquila
+can show which one is broken. It only reads. To leave it away, set D_AQUILA_WATCH_DISKS=false.
+node_exporter와 함께, 1분마다 디스크 상태를 읽는 작은 프로그램이 들어갑니다. 읽기만 합니다.
 
 A server with a firewall (firewalld or ufw) lets this one in, and nobody else. To leave the firewalls alone, set
 D_AQUILA_OPEN_FIREWALL=false.
@@ -67,6 +73,7 @@ normalize_mode() {
     --plan|plan) MODE="plan" ;;
     --generate-scripts|generate-scripts|scripts) MODE="generate-scripts" ;;
     --deploy|deploy) MODE="deploy" ;;
+    --disks|disks) MODE="disks" ;;
     -h|--help|help) usage; exit 0 ;;
     *) die "Unknown exporter setup mode: $MODE" ;;
   esac
@@ -265,9 +272,80 @@ open_port() {
 EOF
 )"
 
+# What a script does about the disks of the server where it runs. The program comes along in the script, because
+# nodes often reach nothing but this server.
+disks_part() {
+  cat <<'EOF'
+
+# Where a node_exporter that somebody else installed looks for the numbers of other programs. Empty: nowhere.
+textfile_folder() {
+  local process folder=""
+  for process in $(pgrep 'node_exporter|prometheus-node' 2>/dev/null || true); do
+    folder="$(tr '\0' '\n' < "/proc/$process/cmdline" 2>/dev/null | sed -n 's/^--*collector\.textfile\.directory=//p' | tail -n 1)"
+    [ -z "$folder" ] || break
+  done
+  # The packages of Debian and Ubuntu look there without being told.
+  if [ -z "$folder" ] && [ -d /var/lib/prometheus/node-exporter ]; then folder=/var/lib/prometheus/node-exporter; fi
+  echo "$folder"
+}
+
+# Once a minute a timer writes down how the disks are, and node_exporter passes it on. It only reads.
+watch_disks() {
+  local folder="$1" python programs=/opt/d-aquila-exporters
+  [ "${D_AQUILA_WATCH_DISKS:-true}" = "true" ] || return 0
+  # Rocky 8 keeps its Python in a place of its own.
+  python="$(command -v python3 || ls /usr/libexec/platform-python 2>/dev/null || true)"
+  if [ -z "$python" ]; then
+    echo "The disks of this server are not watched, because it has no Python 3."
+    return 0
+  fi
+  if [ -z "$folder" ]; then
+    echo "The disks of this server are not watched. Start its node_exporter with --collector.textfile.directory=/var/lib/d-aquila/metrics and run this again."
+    return 0
+  fi
+  mkdir -p "$programs" "$folder" /var/lib/d-aquila
+  cat > "$programs/disk-states.py" <<'D_AQUILA_DISK_STATES'
+EOF
+  cat "$SCRIPT_DIR/disk-states.py"
+  cat <<'EOF'
+D_AQUILA_DISK_STATES
+  cat > /etc/systemd/system/d-aquila-disks.service <<SERVICE
+[Unit]
+Description=D-aquila: how the disks of this server are
+
+[Service]
+Type=oneshot
+ExecStart=$python -I $programs/disk-states.py --out $folder/d-aquila-disks.prom --memory /var/lib/d-aquila/disks.json
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=120
+SERVICE
+  cat > /etc/systemd/system/d-aquila-disks.timer <<TIMER
+[Unit]
+Description=D-aquila: look at the disks once a minute
+
+[Timer]
+OnActiveSec=1
+OnUnitActiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target
+TIMER
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable d-aquila-disks.timer
+    systemctl restart d-aquila-disks.timer
+  else
+    systemctl enable d-aquila-disks.timer
+  fi
+}
+EOF
+}
+
 write_generated_scripts() {
   mkdir -p "$REPORT_DIR/scripts"
-  cat - <(printf '%s\n' "$OPEN_PORT") > "$REPORT_DIR/scripts/install-node-exporter-remote.sh" <<'EOF'
+  cat - <(printf '%s\n' "$OPEN_PORT") <(disks_part) > "$REPORT_DIR/scripts/install-node-exporter-remote.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 VERSION="${NODE_EXPORTER_VERSION:-1.8.2}"
@@ -288,6 +366,7 @@ EOF
 if [ -d /run/systemd/system ] && [ ! -e /etc/systemd/system/node-exporter.service ] && curl -fsS --noproxy '*' --max-time 3 "http://127.0.0.1:$PORT/metrics" 2>/dev/null | grep '^node_exporter_build_info' >/dev/null; then
   echo "A node_exporter answers on port $PORT already. It stays as it is."
   open_port
+  watch_disks "$(textfile_folder)"
   exit 0
 fi
 
@@ -302,6 +381,8 @@ if ! ./node_exporter --version 2>&1 | grep -F "version $VERSION " >/dev/null; th
   tar -xzf "node_exporter-$VERSION.tgz" --strip-components=1 --no-same-owner
   rm -f node_exporter*.tgz
 fi
+METRICS=/var/lib/d-aquila/metrics
+mkdir -p "$METRICS"
 cat > /etc/systemd/system/node-exporter.service <<SERVICE
 [Unit]
 Description=D-aquila node-exporter
@@ -309,7 +390,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=$BASE/node_exporter --web.listen-address=:$PORT
+ExecStart=$BASE/node_exporter --web.listen-address=:$PORT --collector.textfile.directory=$METRICS
 Restart=always
 RestartSec=3
 
@@ -325,6 +406,7 @@ else
   # Inside an image nothing is running. The node starts it when it boots.
   systemctl enable node-exporter
 fi
+watch_disks "$METRICS"
 EOF
 
   cat - <(printf '%s\n' "$OPEN_PORT") > "$REPORT_DIR/scripts/install-dcgm-exporter-remote.sh" <<'EOF'
@@ -378,7 +460,7 @@ bring_node_exporter() {
 deploy_node_exporter() {
   log "Deploying node-exporter to $1"
   bring_node_exporter "$1"
-  feed "$1" "NODE_EXPORTER_VERSION='$NODE_EXPORTER_VERSION' NODE_EXPORTER_PORT='$NODE_EXPORTER_PORT' D_AQUILA_OPEN_FIREWALL='$OPEN_FIREWALL' bash -s" < "$REPORT_DIR/scripts/install-node-exporter-remote.sh"
+  feed "$1" "NODE_EXPORTER_VERSION='$NODE_EXPORTER_VERSION' NODE_EXPORTER_PORT='$NODE_EXPORTER_PORT' D_AQUILA_OPEN_FIREWALL='$OPEN_FIREWALL' D_AQUILA_WATCH_DISKS='$WATCH_DISKS' bash -s" < "$REPORT_DIR/scripts/install-node-exporter-remote.sh"
 }
 
 deploy_dcgm_exporter() {
@@ -478,6 +560,10 @@ deploy() {
 
 main() {
   normalize_mode
+  if [ "$MODE" = "disks" ]; then
+    D_AQUILA_WATCH_DISKS="$WATCH_DISKS" bash <(disks_part; echo "set -e; watch_disks /var/lib/d-aquila/metrics")
+    return
+  fi
   detect_nodes
   # D-aquila keeps the lists by itself. Only the installer writes them anew.
   [ "${#SERVERS[@]}" -gt 0 ] || write_plan

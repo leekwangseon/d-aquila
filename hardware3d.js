@@ -25,7 +25,7 @@ const { motion } = Charts;
 const host = document.querySelector("#rackStage");
 const signs = document.querySelector("#rackSigns");
 const head = [document.querySelector("#rackTitle"), document.querySelector("#rackTools")];
-const shared = { time: { value: 0 }, pixels: { value: 800 }, screen: { value: new THREE.Vector2(1, 1) }, load: { value: 0.3 }, away: { value: 9 }, editing: { value: 0 }, globe: { value: new THREE.Vector4(0, 0, 0, 0) }, deep: { value: 0 }, rise: { value: Array(MOST_ROWS).fill(1) } };
+const shared = { time: { value: 0 }, pixels: { value: 800 }, sharp: { value: 1 }, screen: { value: new THREE.Vector2(1, 1) }, load: { value: 0.3 }, away: { value: 9 }, editing: { value: 0 }, globe: { value: new THREE.Vector4(0, 0, 0, 0) }, deep: { value: 0 }, rise: { value: Array(MOST_ROWS).fill(1) } };
 
 let renderer = null;
 let scene = null;
@@ -67,13 +67,38 @@ const RISE = `
   float riseAt(float z) { return rise[int(clamp(0.5 - z / ${AISLE.toFixed(1)}, 0.0, ${(MOST_ROWS - 1).toFixed(1)}))]; }
 `;
 
+// What the fronts of servers and their bays are made of.
+const PIECES = `
+  const vec3 GREEN = vec3(0.08, 0.95, 0.30);
+  const vec3 AMBER = vec3(1.0, 0.42, 0.04);
+  const vec3 BLUE = vec3(0.03, 0.30, 0.95);
+
+  float hash(float n) { return fract(sin(n * 91.3458) * 47453.5453); }
+  float box(vec2 p, vec2 low, vec2 high, float soft) {
+    vec2 inside = smoothstep(low - soft, low + soft, p) * (1.0 - smoothstep(high - soft, high + soft, p));
+    return inside.x * inside.y;
+  }
+  // Lights of real servers flicker in short bursts, and more often the more there is to do.
+  float flicker(float seed, float work) {
+    float burst = step(hash(floor(time * 1.9 + seed * 5.0) + seed * 31.0), 0.30 + 0.70 * work);
+    return burst * step(0.42, hash(floor(time * (8.0 + 7.0 * hash(seed))) + seed * 17.0));
+  }
+  // One small light and its shine. From afar it keeps about the size of a pixel, so it does not get lost.
+  vec3 led(vec2 p, vec2 at, float size, vec3 color, float power, float soft) {
+    float d = length(p - at);
+    size = max(size, soft * 0.75);
+    return color * power * (1.9 * (1.0 - smoothstep(size, size + soft, d)) + 0.30 * exp(-max(d - size, 0.0) * 9.0));
+  }
+`;
+
 const SERVER_VERTEX = `
   ${RISE}
   attribute vec3 spot;
-  attribute vec4 info;   // units, GPUs, disks (below zero: unknown), number
+  attribute vec4 info;   // units, GPUs, disks (-1: unknown, -2: nothing but disks), number
   attribute vec4 busy;   // CPU, memory, heat (below zero: unknown), name
   attribute vec3 tint;
   attribute vec4 mark;   // lit up, off, alarm, moved by hand
+  attribute vec4 field;  // where its bays lie: left, bottom, right, top (all zero without bays)
   attribute vec4 gpuA;
   attribute vec4 gpuB;
   attribute vec4 gpuC;
@@ -86,6 +111,7 @@ const SERVER_VERTEX = `
   flat varying vec4 vBusy;
   flat varying vec3 vTint;
   flat varying vec4 vMark;
+  flat varying vec4 vField;
   flat varying vec4 vGpuA;
   flat varying vec4 vGpuB;
   flat varying vec4 vGpuC;
@@ -103,6 +129,7 @@ const SERVER_VERTEX = `
     vBusy = busy;
     vTint = tint;
     vMark = mark;
+    vField = field;
     vGpuA = gpuA;
     vGpuB = gpuB;
     vGpuC = gpuC;
@@ -126,6 +153,7 @@ const SERVER_FRAGMENT = `
   flat varying vec4 vBusy;
   flat varying vec3 vTint;
   flat varying vec4 vMark;
+  flat varying vec4 vField;
   flat varying vec4 vGpuA;
   flat varying vec4 vGpuB;
   flat varying vec4 vGpuC;
@@ -135,15 +163,7 @@ const SERVER_FRAGMENT = `
   const vec3 CPU = vec3(0.0060, 0.4621, 0.3763);
   const vec3 MEMORY = vec3(0.3231, 0.2384, 0.9131);
   const vec3 GPU = vec3(0.8714, 0.1651, 0.0423);
-  const vec3 GREEN = vec3(0.08, 0.95, 0.30);
-  const vec3 AMBER = vec3(1.0, 0.42, 0.04);
-  const vec3 BLUE = vec3(0.03, 0.30, 0.95);
-
-  float hash(float n) { return fract(sin(n * 91.3458) * 47453.5453); }
-  float box(vec2 p, vec2 low, vec2 high, float soft) {
-    vec2 inside = smoothstep(low - soft, low + soft, p) * (1.0 - smoothstep(high - soft, high + soft, p));
-    return inside.x * inside.y;
-  }
+  ${PIECES}
   float gpuUse(float index) {
     vec4 four = index < 4.0 ? vGpuA : index < 8.0 ? vGpuB : index < 12.0 ? vGpuC : vGpuD;
     float n = mod(index, 4.0);
@@ -167,20 +187,9 @@ const SERVER_FRAGMENT = `
     float lit = part < 0.0 ? 0.0 : 1.0 - step(max(ceil(part * 12.0) / 12.0, 0.04), along);
     return color * box(p, low, high, soft) * steps * (0.07 + 1.25 * lit);
   }
-  // Lights of real servers flicker in short bursts, and more often the more there is to do.
-  float flicker(float seed, float work) {
-    float burst = step(hash(floor(time * 1.9 + seed * 5.0) + seed * 31.0), 0.30 + 0.70 * work);
-    return burst * step(0.42, hash(floor(time * (8.0 + 7.0 * hash(seed))) + seed * 17.0));
-  }
-  // One small light and its shine. From afar it keeps about the size of a pixel, so it does not get lost.
-  vec3 led(vec2 p, vec2 at, float size, vec3 color, float power, float soft) {
-    float d = length(p - at);
-    size = max(size, soft * 0.75);
-    return color * power * (1.9 * (1.0 - smoothstep(size, size + soft, d)) + 0.30 * exp(-max(d - size, 0.0) * 9.0));
-  }
   vec3 disks(vec2 p, vec2 low, vec2 high, float count, float number, float work, float soft, float fine) {
     if (p.x < low.x || p.x > high.x || p.y < low.y || p.y > high.y) return vec3(0.0);
-    float wide = clamp((high.x - low.x) / count, 0.25, 0.62);
+    float wide = clamp((high.x - low.x) / max(count, 1.0), 0.25, 0.62);
     float index = floor((p.x - low.x) / wide);
     if ((index + 1.0) * wide > high.x - low.x + 0.01) return vec3(0.0);
     vec2 q = vec2(fract((p.x - low.x) / wide), (p.y - low.y) / (high.y - low.y));
@@ -221,10 +230,12 @@ const SERVER_FRAGMENT = `
     float gpus = vInfo.y;
     float drives = vInfo.z;
     bool flat_ = tall < 1.5;
+    bool own = vField.z > 0.0; // its bays are drawn one by one, before this front
+    bool only = drives < -1.5; // a box with nothing but disks
     bool split = flat_ && (drives > 0.0 || gpus > 0.0);
     float middle = split ? line + 0.20 : line;
     float thick = split ? 0.10 : 0.14;
-    if (off < 0.5) {
+    if (off < 0.5 && !only) {
       color += meter(p, vec2(right - 5.1, middle - thick), vec2(right - 2.7, middle + thick), vBusy.x, CPU, soft);
       color += meter(p, vec2(right - 2.4, middle - thick), vec2(right, middle + thick), vBusy.y, MEMORY, soft);
     }
@@ -238,7 +249,7 @@ const SERVER_FRAGMENT = `
     if (gpus > 0.0) {
       float shelf = both ? 1.02 : ground;
       float count = min(gpus, ${MOST_GPUS.toFixed(1)});
-      float wide = min((right - start) / count, 2.52);
+      float wide = min(((own && !both ? vField.x - 0.12 : right) - start) / count, 2.52);
       float index = floor((p.x - start) / wide);
       if (within && p.y > shelf && index < count) {
         vec2 r = vec2(fract((p.x - start) / wide), (p.y - shelf) / (roof - shelf));
@@ -258,10 +269,11 @@ const SERVER_FRAGMENT = `
       }
     }
     if (drives > 0.0 && (gpus <= 0.0 || both)) {
-      float top = tall > 2.5 ? 0.94 : roof;
-      color += disks(p, vec2(start, ground), vec2(right, top), drives, number, off > 0.5 ? -1.0 : work, soft, fine) * (1.0 - 0.75 * off);
-      if (!both && tall > 2.5 && within && p.y > 1.06) color += CPU * grille(p, 0.2, fine) * (0.03 + 0.25 * max(vBusy.x, 0.0)) * (1.0 - off);
-    } else if (gpus <= 0.0 && within && p.y > ground) {
+      float top = own ? vField.w : tall > 2.5 ? 0.94 : roof;
+      // Beside bays of its own are covers without disks, as many as fit.
+      color += disks(p, own ? vField.zy : vec2(start, ground), vec2(right, top), own ? 0.0 : drives, number, off > 0.5 ? -1.0 : work, soft, fine) * (1.0 - 0.75 * off);
+      if (!both && tall > 2.5 && within && p.y > max(vField.w + 0.12, 1.06)) color += CPU * grille(p, 0.2, fine) * (0.03 + 0.25 * max(vBusy.x, 0.0)) * (1.0 - off);
+    } else if (gpus <= 0.0 && !only && within && p.y > ground) {
       // Disks unknown: a closed grille, lit from behind by the work of the processors.
       float flow = 0.7 + 0.3 * sin(p.x * 1.1 - time * (0.6 + 3.0 * max(vBusy.x, 0.0)) + number);
       color += vec3(0.016, 0.020, 0.030) + CPU * grille(p, 0.17, fine) * (0.03 + 0.42 * max(vBusy.x, 0.0) * flow) * (1.0 - off);
@@ -335,6 +347,109 @@ const SERVER_FRAGMENT = `
       color += vec3(0.030, 0.042, 0.066) * (1.0 - smoothstep(0.02, 0.02 + soft, abs(border - 0.07)));
     }
     color += vec3(0.30, 0.62, 1.0) * vMark.x * (face ? 1.0 - smoothstep(0.05, 0.13 + soft, border) : 0.2) * (1.0 + 0.25 * sin(time * 4.0));
+    if (side < 0.0) color *= 0.20 * exp(vPlace.x * 1.5);
+    gl_FragColor = vec4(color * exp(-max(vPlace.y / away - 1.0, 0.0) * 0.55), 1.0);
+  }
+`;
+
+// The bays for disks, where somebody tells how each disk is. Every bay is a small thing of its own in the front of its server.
+const BAY_LOOKS = ["ok", "warn", "failed", "rebuild", "spare", "empty", "unknown"];
+
+const BAY_VERTEX = `
+  ${RISE}
+  uniform float side;
+  uniform float pixels;
+  uniform float sharp;   // dots of the picture in one pixel of the page
+  attribute vec3 spot;   // of the server
+  attribute vec4 place;  // left, bottom, width and height, seen from that spot
+  attribute vec3 look;   // state, number, work (below zero: without power)
+  varying vec2 vAt;
+  flat varying vec2 vSize;
+  flat varying vec3 vLook;
+  flat varying float vDots;
+  flat varying float vGlow;
+  varying vec2 vPlace;
+  void main() {
+    float up = riseAt(spot.z);
+    vec2 middle = spot.xy + place.xy + place.zw * 0.5;
+    // The size of a dot of the picture at this place, and of a pixel of the page. Eyes see pixels, but a halo is as wide as
+    // its dots are, so the sizes below are counted in something between the two.
+    float dot_ = -(viewMatrix * vec4(bend(vec3(middle.x, middle.y * up * side, spot.z)), 1.0)).z / pixels;
+    float pixel = dot_ * sharp;
+    float unit = sqrt(dot_ * pixel);
+    // From afar a disk that needs somebody is drawn larger and a broken one brighter, so it does not get lost. Not where
+    // one bay can be told from the next: there a healthy disk beside a broken one would look just as red.
+    float lost = 1.0 - smoothstep(5.0, 18.0, place.z * place.w / (pixel * pixel));
+    float least = look.x == 2.0 ? mix(1.7, 5.0, lost) : look.x == 1.0 || look.x == 3.0 ? mix(1.7, 3.0, lost) : 0.0;
+    vec2 size = max(place.zw, vec2(least * unit));
+    // A halo is as strong as all light of its bay together, and a long bay has much of that by itself.
+    vGlow = 1.0 + mix(18.0, 40.0, lost) * unit / max(size.x, size.y);
+    vec2 at = middle + (position.xy - 0.5) * size;
+    vec4 seen = viewMatrix * vec4(bend(vec3(at.x, at.y * up * side, spot.z)), 1.0);
+    vAt = position.xy;
+    vSize = size / ${UNIT.toFixed(4)};
+    vLook = look;
+    vDots = min(size.x, size.y) / dot_;
+    vPlace = vec2(at.y * up * side, -seen.z);
+    // A little closer to the camera than the front, which would shine through otherwise.
+    gl_Position = up < 0.02 ? vec4(2.0) : projectionMatrix * vec4(seen.xyz * (least > 0.0 ? 0.9985 : 0.999), 1.0);
+  }
+`;
+
+const BAY_FRAGMENT = `
+  ${HEAD}
+  uniform float side;
+  uniform float away;
+  varying vec2 vAt;
+  flat varying vec2 vSize;
+  flat varying vec3 vLook;
+  flat varying float vDots;
+  flat varying float vGlow;
+  varying vec2 vPlace;
+
+  const vec3 RED = vec3(1.0, 0.004, 0.003);
+  ${PIECES}
+  void main() {
+    float state = vLook.x;
+    float on = step(0.0, vLook.z);
+    // Carriers of 3.5 inch lie, those of 2.5 inch stand. Lying ones have their lights on the right, the others on top.
+    bool lies = vSize.x > vSize.y * 1.7;
+    vec2 q = lies ? vAt.yx : vAt;
+    vec2 size = lies ? vSize.yx : vSize;
+    vec2 p = q * size;
+    float soft = clamp(max(fwidth(p.x), fwidth(p.y)) * 0.8, 0.012, 0.4);
+    float fine = clamp(1.4 - fwidth(vAt.x * vSize.x) * 9.0, 0.0, 1.0);
+    vec2 edge = min(p, size - p);
+    float body = smoothstep(0.0, 0.03 + soft * 0.5, min(edge.x, edge.y));
+    float ribs = mix(0.7, 0.4 + 0.6 * step(0.5, fract(q.y * (lies ? 14.0 : 9.0))), fine);
+    float panel = box(q, vec2(0.20, 0.10), vec2(0.80, lies ? 0.78 : 0.66), soft / size.x);
+    vec3 metal = (vec3(0.030, 0.037, 0.055) * (0.7 + 0.6 * vAt.y) + vec3(0.05, 0.06, 0.09) * panel * ribs) * body;
+    vec2 up = lies ? vec2(0.5 * size.x, size.y - 0.18) : vec2(0.33 * size.x, 0.83 * size.y);
+    vec2 low = lies ? up - vec2(0.0, 0.26) : vec2(0.67 * size.x, 0.83 * size.y);
+    float lamp = min(0.055, size.x * 0.13);
+    vec3 color;
+    if (state < 0.5) {
+      // One light says that the disk is there, the other one that it works. From afar the lights of many disks would melt
+      // into a glow that hides the broken one, so they get darker.
+      color = metal * mix(0.25, 1.0, on);
+      color += (led(p, low, lamp, BLUE, 0.55, soft) + led(p, up, lamp, GREEN, 0.10 + 1.15 * flicker(vLook.y, vLook.z), soft)) * body * on * mix(0.3, 1.0, smoothstep(2.0, 10.0, vDots));
+    } else if (state < 1.5) {
+      color = (metal * 0.6 + AMBER * (0.10 + 0.22 * panel * ribs) * body + led(p, up, lamp * 1.3, AMBER, 1.3, soft) * body) * mix(0.3, 1.0, on);
+    } else if (state < 2.5) {
+      // Broken: all of it glows, and the smaller it is on the screen the brighter.
+      color = RED * (0.45 + 0.9 * panel * ribs) * vGlow + led(p, up, lamp * 1.3, vec3(1.0, 0.16, 0.10), 1.6 * max(2.0 - vGlow, 0.0), soft);
+      color *= body * mix(0.4, 0.80 + 0.20 * sin(time * 3.4), on);
+    } else if (state < 3.5) {
+      float blink = 0.35 + 0.65 * smoothstep(-0.3, 0.3, sin(time * 5.0));
+      color = (metal * 0.6 + BLUE * (0.14 + 0.45 * panel * ribs * blink) * body + led(p, up, lamp * 1.3, BLUE, 1.6 * blink, soft) * body) * mix(0.3, 1.0, on);
+    } else if (state < 4.5) {
+      color = metal * mix(0.25, 0.65, on) + led(p, low, lamp, BLUE, 0.16, soft) * body * on;
+    } else if (state < 5.5) {
+      // A hole: dark, with a little light on its lower edge.
+      color = vec3(0.0010, 0.0014, 0.0026) + vec3(0.010, 0.014, 0.024) * (1.0 - smoothstep(0.0, 0.04 + soft, min(edge.x, edge.y))) * (1.0 - 0.7 * vAt.y);
+    } else {
+      color = vec3(0.045, 0.047, 0.052) * (0.7 + 0.5 * vAt.y + 0.5 * panel * ribs) * body * mix(0.25, 1.0, on);
+    }
     if (side < 0.0) color *= 0.20 * exp(vPlace.x * 1.5);
     gl_FragColor = vec4(color * exp(-max(vPlace.y / away - 1.0, 0.0) * 0.55), 1.0);
   }
@@ -784,6 +899,11 @@ function build() {
   parts.mirrored = [add(parts.servers, material(SERVER_VERTEX, SERVER_FRAGMENT, { ...parts.names, side: { value: -1 } }, { side: THREE.BackSide }), 0)];
   add(parts.servers, material(SERVER_VERTEX, SERVER_FRAGMENT, { ...parts.names, side: { value: 1 } }), 3);
 
+  // The bays are drawn before the servers, so what they cover does not have to be drawn.
+  parts.bays = copies(new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5, 0), ["position"]);
+  parts.mirrored.push(add(parts.bays, material(BAY_VERTEX, BAY_FRAGMENT, { side: { value: -1 } }, { side: THREE.BackSide }), -1));
+  parts.disks = add(parts.bays, material(BAY_VERTEX, BAY_FRAGMENT, { side: { value: 1 } }), 2);
+
   parts.frames = copies(rackShape(), ["position", "normal", "part"]);
   parts.mirrored.push(add(parts.frames, material(FRAME_VERTEX, FRAME_FRAGMENT, { side: { value: -1 } }, { side: THREE.BackSide }), 0));
   add(parts.frames, material(FRAME_VERTEX, FRAME_FRAGMENT, { side: { value: 1 } }), 3);
@@ -849,10 +969,58 @@ function seatOf(server) {
   return spot ? [spot.x, bottom(server.start_u), spot.z] : [0, -50, 0];
 }
 
+// Where the bays of a server lie in its front: left, bottom, right and top in rack units, and where the last one ends. A box
+// that is nothing but disks has them everywhere below its name. In a server they take the place of the disks that are
+// drawn otherwise.
+function fieldOf({ units, gpus, bays }) {
+  if (!bays?.places.length) return [0, 0, 0, 0, 0];
+  const low = units < 1.5;
+  const [left, ground, right] = [low ? WIDE - 5.82 : 0.72, 0.14, WIDE - 0.72];
+  if (bays.whole) return [left, ground, right, low ? 0.86 : units - 0.96, right];
+  // Beside the GPUs of a low server, below those of a high one.
+  const start = gpus.length && units < 2.5 ? left + (right - left) * 0.6 : left;
+  const roof = low ? 0.5 : gpus.length && units > 2.5 ? 0.94 : units - 1;
+  // Carriers do not get larger than they are, and not smaller where the shape has more places than there are bays.
+  const [, , wide, tall] = bays.places[0];
+  const [widest, tallest] = bays.upright ? [0.58, units > 2.5 ? 0.8 : 0.86] : [2.47, 0.46];
+  const edge = Math.min(right, start + widest / wide);
+  const end = start + (edge - start) * Math.max(...bays.places.map(([x]) => x + wide));
+  return [start, ground, edge, Math.min(roof, ground + tallest / tall), end];
+}
+
+// How many disks the front of a server draws by itself: -1 when nobody knows, -2 when it is nothing but bays.
+function drivesOf({ bays, disks }) {
+  if (!bays?.places.length) return disks ?? -1;
+  return bays.whole ? -2 : bays.places.length;
+}
+
+function paintBays(fields) {
+  const { servers } = shown;
+  const [places, looks] = [[], []];
+  parts.owners = [];
+  servers.forEach(({ units, off, cpu, gpus, bays }, index) => {
+    const [left, ground, right, top] = fields[index];
+    if (!right) return;
+    const [across, up] = [UNIT, UNIT - 0.006 / units]; // as the front of the server is stretched
+    const work = off ? -1 : Math.max(share(cpu), ...gpus, 0);
+    bays.places.forEach(([x, y, wide, tall], bay) => {
+      const look = BAY_LOOKS.indexOf(bays.states[bay]);
+      places.push((left + x * (right - left)) * across - FACE / 2, (top - (y + tall) * (top - ground)) * up, wide * (right - left) * across, tall * (top - ground) * up);
+      looks.push(look < 0 ? BAY_LOOKS.length - 1 : look, bay + index * 101, work);
+      parts.owners.push(index);
+    });
+  });
+  parts.disks.visible = parts.owners.length > 0;
+  parts.bays.instanceCount = parts.owners.length;
+  parts.bays.setAttribute("spot", instanced(parts.owners.flatMap((index) => [now[index].x, now[index].y, now[index].z]), 3));
+  parts.bays.setAttribute("place", instanced(places, 4));
+  parts.bays.setAttribute("look", instanced(looks, 3));
+}
+
 function paint(fresh) {
   const { servers, racks } = shown;
   // Three.js remembers how many copies the first drawing had. Without dispose() a new server would stay invisible.
-  [parts.servers, parts.frames, parts.panels, parts.slots, parts.pads, parts.air.geometry].forEach((geometry) => geometry.dispose());
+  [parts.servers, parts.bays, parts.frames, parts.panels, parts.slots, parts.pads, parts.air.geometry].forEach((geometry) => geometry.dispose());
   const all = servers.map((server) => server.label).join("\n");
   if (all !== labelled) {
     labelled = all;
@@ -872,12 +1040,15 @@ function paint(fresh) {
   });
   const set = (name, size, values) => parts.servers.setAttribute(name, instanced(values, size));
   set("spot", 3, now.flatMap(({ x, y, z }) => [x, y, z]));
-  set("info", 4, servers.flatMap((server, index) => [server.units, server.gpus.length, server.disks ?? -1, index]));
+  const fields = servers.map(fieldOf);
+  set("info", 4, servers.flatMap((server, index) => [server.units, server.gpus.length, drivesOf(server), index]));
+  set("field", 4, fields.flatMap(([left, ground, , top, end]) => [left, ground, end, top]));
   set("busy", 4, servers.flatMap((server, index) => [share(server.cpu), share(server.memory), share(server.heat), index]));
   set("tint", 3, servers.flatMap((server) => shade(server.color)));
   set("mark", 4, servers.flatMap((server) => [0, Number(server.off), Number(server.alarm), Number(shown.editing && server.pinned)]));
   ["gpuA", "gpuB", "gpuC", "gpuD"].forEach((name, four) => set(name, 4, servers.flatMap((server) => [0, 1, 2, 3].map((index) => server.gpus[four * 4 + index] ?? -1))));
   parts.servers.instanceCount = servers.length;
+  paintBays(fields);
 
   const places = racks.map((rack) => spots.get(rack.id));
   const place = instanced(places.flatMap(({ x, z, tall }) => [x, z, tall]), 3);
@@ -937,6 +1108,9 @@ function slide(part) {
   const { spot } = parts.servers.attributes;
   now.forEach((at, index) => spot.setXYZ(index, at.x, at.y, at.z));
   spot.needsUpdate = true;
+  const bays = parts.bays.attributes.spot;
+  parts.owners.forEach((index, bay) => bays.setXYZ(bay, now[index].x, now[index].y, now[index].z));
+  bays.needsUpdate = true;
 }
 
 // --- camera ---------------------------------------------------------------------
@@ -1008,7 +1182,7 @@ function aim(part) {
   camera.lookAt(x, y, z);
   camera.updateMatrixWorld();
   space.show(stage, camera);
-  parts.mirrored.forEach((thing) => { thing.visible = bent < 0.25; });
+  parts.mirrored.forEach((thing) => { thing.visible = bent < 0.25 && thing.geometry.instanceCount > 0; });
   glow.final.uniforms.split.value = 0.010 - 0.009 * bent;
   parts.sky.material.uniforms.yaw.value = yaw * 0.6;
 }
@@ -1064,6 +1238,7 @@ function resize() {
   camera.updateProjectionMatrix();
   shared.screen.value.set(width, height);
   shared.pixels.value = height / Math.tan((camera.fov * Math.PI) / 360) / 2;
+  shared.sharp.value = ratio;
   if (shown.racks.length && step !== stepFor(shown.racks)) {
     arrange(shown.racks);
     paint(true);
@@ -1391,7 +1566,8 @@ function start() {
   return true;
 }
 
-// next: { servers: [{ name, label, rack, start_u, units, color, off, alarm, cpu, memory, heat, gpus: [0..1 | -1 | -2], disks, pinned, rows }],
+// next: { servers: [{ name, label, rack, start_u, units, color, off, alarm, cpu, memory, heat, gpus: [0..1 | -1 | -2], disks, pinned, rows,
+//                     bays: { places: [[left, top, width, height] in shares of the field], states: [one of BAY_LOOKS], upright, whole } }],
 //         racks: [{ id, units, color, load, power, heat }], editing, picked, rack,
 //         plan(name, rack, start), move(name, plan), pick(name), twice(name, spot on the stage) }
 function update(next) {

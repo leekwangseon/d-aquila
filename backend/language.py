@@ -64,6 +64,8 @@ def say(text: str, language: str) -> str:
     """Return the text in this language. One that has no English stays Korean."""
     if language != "en" or not KOREAN.search(text):
         return text
+    if " · " in text:  # Several texts in one line.
+        return " · ".join(say(part, language) for part in text.split(" · "))
     texts, patterns = _english()
     if text in texts:
         return texts[text]

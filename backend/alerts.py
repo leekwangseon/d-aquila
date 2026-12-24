@@ -48,6 +48,7 @@ PROBLEMS = {
     "slurm.down": "Slurm 응답 없음",
     "gpu.hot": f"GPU {HOT}°C 이상",
     "disk.full": f"저장 공간 {FULL}% 이상",
+    "disk.failed": "디스크 고장과 이상 징후",
     "storage.down": "저장소 서버 응답 없음",
     "target.down": "수집 프로그램 중단",
 }
@@ -235,6 +236,24 @@ def judge_file_systems(filesystems: Iterable[dict[str, Any]]) -> Findings:
             found.bad.append(Problem("disk.full", f"{place} files", f"{place} 파일 수 {files:.0f}% 사용", "만들 수 있는 파일 수가 얼마 남지 않았습니다."))
         elif files < ROOMY:
             found.good.add(f"disk.full:{place} files")
+    return found
+
+
+def judge_bays(boxes: Iterable[dict[str, Any]]) -> Findings:
+    """Look at every disk. One that gets worse is told once more: a sign of trouble is not yet the end."""
+    found = Findings()
+    for box in boxes:
+        for bay in box["slots"]:
+            place, state = f"{box['id']}:{bay['slot']}", bay["state"]
+            weak = f"{place} weak"
+            if state in {"failed", "warn"}:
+                what = [bay["why"], bay["model"], f"일련번호 {bay['serial']}" if bay["serial"] else "", bay["group"]]
+                title = f"{box['name']} {bay['slot']}번 디스크 고장" if state == "failed" else f"{box['name']} {bay['slot']}번 디스크 이상 징후"
+                found.bad.append(Problem("disk.failed", place if state == "failed" else weak, title, " · ".join(filter(None, what)) or "디스크를 확인하세요."))
+            if state not in {"failed", "unknown"}:
+                found.good.add(f"disk.failed:{place}")
+                if state != "warn":
+                    found.good.add(f"disk.failed:{weak}")
     return found
 
 

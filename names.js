@@ -44,14 +44,14 @@ function nameHint(text, wrong = false) {
 }
 
 // place: where it was pressed on the live picture. Without it the form takes its place in the text around it.
-function askServerName(name, place, stage = document.querySelector("#clusterHero")) {
+function askServerName(name, place, stage = document.querySelector("#clusterHero"), own = name) {
   if (place) stage.append(nameBox);
   else stage.prepend(nameBox);
   nameBox.dataset.server = name;
   nameBox.hidden = false;
-  nameInput.value = shownName(name);
-  nameInput.placeholder = name;
-  nameHint(t`서버의 실제 이름은 ${name} 그대로입니다. 비우면 다시 이 이름으로 보입니다.`);
+  nameInput.value = shownName(name) === name ? own : shownName(name);
+  nameInput.placeholder = own;
+  nameHint(own === name ? t`서버의 실제 이름은 ${name} 그대로입니다. 비우면 다시 이 이름으로 보입니다.` : t`비우면 다시 ${own}(으)로 보입니다.`);
   if (place) {
     const half = nameBox.offsetWidth / 2 + 8;
     nameBox.style.left = `${Math.min(Math.max(place.x, half), stage.clientWidth - half)}px`;
@@ -75,7 +75,7 @@ function setNaming(on) {
 nameBox.addEventListener("submit", async (event) => {
   event.preventDefault();
   const { server } = nameBox.dataset;
-  const label = nameInput.value;
+  const label = nameInput.value.trim() === nameInput.placeholder ? "" : nameInput.value;
   const save = nameBox.querySelector("[type=submit]");
   save.disabled = true;
   try {
@@ -105,5 +105,5 @@ document.querySelector("#sceneNames").addEventListener("click", () => {
   drawDashboard();
 });
 document.querySelector("#rackDetail").addEventListener("click", ({ target }) => {
-  if (target.closest("[data-rename]")) askServerName(rackPicked, null, document.querySelector("#rackRename"));
+  if (target.closest("[data-rename]")) askServerName(rackPicked, null, document.querySelector("#rackRename"), plainNameOf(rackPicked));
 });
