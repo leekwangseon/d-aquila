@@ -118,7 +118,8 @@ async def lifespan(_app: FastAPI):
         TURNS.leave(disks.web(3), 4)
 
 
-app = FastAPI(title="D-aquila API", version="0.1.0", lifespan=lifespan)
+# Without the pages that list every address to whoever asks. Nobody here needs them.
+app = FastAPI(title="D-aquila API", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 if MODE.monitor and AUTH_MODE == "disabled":
     # Nobody has to log in, so the way here is all that keeps others out. A page on the internet can give its own
     # name the address 127.0.0.1 and would then be let in by the browser of whoever reads it.

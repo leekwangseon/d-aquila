@@ -126,6 +126,11 @@ class Watching(unittest.TestCase):
             self.assertEqual((answer.pop("me"), answer.pop("changes")), ([], [401, 401]), mode)
             self.assertEqual(list(answer.values()), [[401, 401, 401, 401, 200, 200]] * 5, mode)
 
+    def test_nobody_is_told_which_addresses_there_are(self):
+        program = 'answer["lists"] = [client.get(path).status_code for path in ("/docs", "/redoc", "/openapi.json")]'
+        for mode in ("monitor", "full"):
+            self.assertEqual(self.ask(program, D_AQUILA_MODE=mode), {"lists": [404] * 3}, mode)
+
     def test_what_nobody_may_do_without_an_account(self):
         answer = self.ask("""
             answer["long"] = client.post("/api/auth/login", content=b'{"username": "' + b"x" * 70000 + b'"}').status_code

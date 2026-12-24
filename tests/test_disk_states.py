@@ -1403,8 +1403,8 @@ class Perc:
             "Basics": {"Controller": self.number, "Model": "PERC H755 Front", "Serial Number": "2AB0001", "PCI Address": self.pci},
             "Status": {"Controller Status": "Optimal"}, "Drive Groups": len(self.groups), "TOPOLOGY": topology, "Virtual Drives": len(self.groups),
             "VD LIST": [
-                {"DG/VD": "{}/{}".format(number, self.volume(number)), "TYPE": kind, "State": state, "Access": "RW", "Consist": "Yes", "Size": "145.519 TB", "Name": "data"}
-                for number, (kind, state) in enumerate(self.groups)] + self.volumes,
+                {"DG/VD": "{}/{}".format(group, self.volume(group)), "TYPE": kind, "State": state, "Access": "RW", "Consist": "Yes", "Size": "145.519 TB"}
+                for group, (kind, state) in enumerate(self.groups)] + self.volumes,
             "Physical Drives": len(self.drives), "PD LIST": [self.row(slot) for slot in self.drives], "Enclosures": 2,
             "Enclosure LIST": [  # The second one has no bays that anybody could find.
                 {"EID": self.eid, "State": "OK", "Slots": self.room, "PD": len(self.drives), "PS": 0, "Fans": 0, "SIM": 1, "ProdID": self.product.ljust(16)},
@@ -1486,7 +1486,7 @@ class RaidControllers(Compared):
                 self.assertSame(tree.look(NOW + MINUTE), self.expected(NOW + MINUTE, enclosure=enclosure), "from memory")
 
     def test_an_enclosure_with_another_number(self):
-        """The controller calls its enclosure 32, and Linux calls it 64 and sees none of the disks. That are not two enclosures."""
+        """The controller calls its enclosure 32, and Linux calls it 64 and sees none of the disks. It is only one enclosure all the same."""
         tree, perc = self.server()
         perc.eid = 32
         perc.installed(tree)
@@ -1614,7 +1614,8 @@ class RaidControllers(Compared):
         memory, tree = tree.memory, Tree(self)
         tree.server("Dell Inc.", "PowerEdge R750xs")
         tree.disk("sda", tree.card(2, "ahci", "0000:65:00.0"), "2:0:0:0", "DELLBOSS VD", "", "", 937571968, "ATA", ("sda1", "sda2"))
-        tree.answer("perccli64 /call show all J nolog", json.dumps({"Controllers": [{"Command Status": {"Status": "Failure", "Description": "No Controller found"}}]}))
+        nobody = {"Command Status": {"Status": "Failure", "Description": "No Controller found"}}
+        tree.answer("perccli64 /call show all J nolog", json.dumps({"Controllers": [nobody]}))
         tree.memory, blind = memory, dict(state="unknown", why=states.NO_TOOL)
         wanted = self.expected(enclosure=False, hot=(), **{"b{}".format(slot): blind for slot in range(11)})
         self.assertSame(tree.look(), "".join(one for one in wanted.splitlines(True) if 'state="empty"' not in one))
@@ -1694,9 +1695,11 @@ class RaidControllers(Compared):
 
         def expected(now, slots, hot, **last):
             """`slots`: where the disks 1 to 4 are, `hot`: how many of them live, `last`: how the last one is."""
-            return document([
-                line("raid0-64", slot, "/c0/e64/s{}".format(slot), "", "ST16000NM002G", "ZL2P{:04}".format(disk), self.SIZE, "DG0 / RAID6", **(last if disk == 4 else {}))
-                for disk, slot in enumerate(slots, 1)], [("raid0-64", "", "BP15G+EXP", 4, 1, 1)], now, heats=[("raid0-64", slots[disk], 31 + disk) for disk in range(hot)])
+            box, bays = "raid0-64", []
+            for disk, slot in enumerate(slots, 1):
+                about = ("", "ST16000NM002G", "ZL2P{:04}".format(disk), self.SIZE, "DG0 / RAID6")
+                bays.append(line(box, slot, "/c0/e64/s{}".format(slot), *about, **(last if disk == 4 else {})))
+            return document(bays, [(box, "", "BP15G+EXP", 4, 1, 1)], now, heats=[(box, slots[disk], 31 + disk) for disk in range(hot)])
 
         for slot in range(1, 5):
             perc.drive(slot)
@@ -1742,13 +1745,17 @@ class RaidControllers(Compared):
         self.assertIs(states.raid(states.Server(str(tree.root), str(tree.answers)), *states.TOOLS["raid"]), False)
 
     def test_a_silent_zpool_does_not_matter_to_the_controller(self):
-        """Its disks cannot be part of a ZFS pool, because Linux does not see them. That goes for a spare that belongs to no array as well."""
+        """Its disks cannot be part of a ZFS pool, because Linux does not see them. That goes for those that belong to no array as well: a spare, and
+        one that waits for work."""
         tree, perc = self.server()
         perc.drive(10, State="GHS", DG="-")
+        perc.drive(11, State="UGood", DG="-")
+        tree.file(self.shelf + "/Slot 11/status", "OK")
         perc.installed(tree)
         tree.file("/sys/module/zfs/version", "2.1.15-1")
         tree.answer("zpool list", "")
-        self.assertSame(tree.look(), self.expected(b10=dict(group="")))
+        new = dict(state="ok", model="ST16000NM002G", serial="ZL2P0011", size=self.SIZE)
+        self.assertSame(tree.look(), self.expected(hot=range(12), b10=dict(group=""), b11=new))
 
     def test_volumes_of_a_single_disk(self):
         """Some controllers cannot pass on a disk as it is. So people let them make a volume of every disk, and put ZFS on top of them. What ZFS
@@ -2076,8 +2083,8 @@ class OtherRaidTools(Compared):
             if array != "F":
                 name = letters(number)
                 tree.disk(name, host, "0:1:0:{}".format(number), "LOGICAL VOLUME", "PABCD0ARH00001", wwn(number), 2344160432, "HPE", (name + "1",))
-            text += "   Array: {}\n      Status: OK\n\n      Logical Drive: {}\n         Fault Tolerance: {}\n         Status: {}\n         Unique Identifier: {}\n\n".format(
-                array, number + 1, level, status, wwn(number).upper())
+            text += "   Array: {}\n      Status: OK\n\n      Logical Drive: {}\n".format(array, number + 1)
+            text += "         Fault Tolerance: {}\n         Status: {}\n         Unique Identifier: {}\n\n".format(level, status, wwn(number).upper())
             text += "".join(ssacli_drive("1I:1:{}".format(slot), "W0A0000{}".format(slot)) for slot in slots) + "\n"
         tree.answer("ssacli ctrl all show config detail", text)
         pool = Pool("tank", {"mirror-0": ["/dev/sda1", "/dev/sdb1"]}, cache=["/dev/sdc1", "/dev/sdd1", "/dev/sde1"])
@@ -2270,7 +2277,8 @@ class OtherRaidTools(Compared):
         # Out of reach, from one moment to the other.
         tree = server((0,))
         self.assertSame(tree.look(), expected(NOW))
-        for later, about in ((10 * MINUTE, {}), (16 * MINUTE, dict(state="unknown", why="the tool of the RAID controller has not answered since 2026-12-24 00:00"))):
+        silent = dict(state="unknown", why="the tool of the RAID controller has not answered since 2026-12-24 00:00")
+        for later, about in ((10 * MINUTE, {}), (16 * MINUTE, silent)):
             memory, tree = tree.memory, server(None)
             tree.memory = memory
             self.assertSame(tree.look(NOW + later), expected(NOW + later, **about))
@@ -2485,6 +2493,35 @@ class PlainServers(Compared):
                          "md0 / raid1, md1 / raid1", "rebuild" if slot or first == "spare" else "ok") for slot in range(2)],
                     [("inside", "", "", 2, 1, 0)], percents=[("inside", 1, 12.8)]), "{} {} {}".format(busy, first, second))
 
+    def test_a_disk_of_two_arrays_dies(self):
+        """Both miss it. Then a spare takes over in the first one, and somebody makes a third one of what is left. The dead disk is still in its bay."""
+        def look(now, **arrays):
+            """`arrays`: name -> the letters of its disks."""
+            for name, there in arrays.items():
+                part = "1234"[int(name[-1])]
+                tree.array(name, "raid1", {"sd{}{}".format(letter, part): ("in_sync", slot) for slot, letter in enumerate(there)}, int(len(there) < 2))
+            return tree.look(now)
+
+        def expected(now, *groups, state="ok", why=""):
+            bays = [line("inside", slot, "0000:00:17.0 port {}".format(slot + 1), letters(slot), "Made Up SSD 1.9T", "S5SATA{:04}".format(slot), 1920383410176, group,
+                         *((state, why) if slot == 1 else ())) for slot, group in enumerate(groups) if group is not None]
+            return document(bays, [("inside", "", "", len(bays), 1, 0)], now)
+
+        tree, both = Tree(self), "md0 / raid1, md1 / raid1"
+        for number in range(3):
+            self.sata(tree, number, letters(number), parts=[letters(number) + part for part in "1234"])
+        self.assertSame(look(NOW - HOUR, md0="ab", md1="ab"), expected(NOW - HOUR, both, both, ""))
+        tree.pull("sdb")
+        for name, part in (("md0", "1"), ("md1", "2")):
+            tree.remove("/sys/devices/virtual/block/{}/md/dev-sdb{}".format(name, part))
+        gone = dict(state="failed", why="gone since 2026-12-24 00:00")
+        self.assertSame(look(NOW, md0="a", md1="a"), expected(NOW, both, both, "", **gone))
+        self.assertSame(look(NOW + HOUR, md0="ac", md1="a"), expected(NOW + HOUR, both, both, "md0 / raid1", **gone))
+        every = "md0 / raid1, md1 / raid1, md2 / raid1"
+        for now in (NOW + 2 * HOUR, NOW + 6 * DAY):
+            self.assertSame(look(now, md0="ac", md1="ac", md2="ac"), expected(now, every, both, every, **gone))
+        self.assertSame(tree.look(NOW + 8 * DAY), expected(NOW + 8 * DAY, every, None, every), "after a week that is how it is")
+
     def test_md_and_a_disk_that_is_gone(self):
         """Later it does not say any more which one it misses. The disk was part of it the last time, so it is this one."""
         tree = self.with_md()
@@ -2543,7 +2580,8 @@ class PlainServers(Compared):
                     self.sata(tree, number, "sd" + letter, parts=("sd{}1".format(letter),))
             if name in around:
                 about["metadata_version"] = "external:{}{}/0".format("-" if "array_state" in about else "/", around[name])
-                tree.array(around[name], "", {"sd{}1".format(letter): ("spare", "none") for letter in members}, metadata_version="external:imsm", array_state="inactive")
+                spares = {"sd{}1".format(letter): ("spare", "none") for letter in members}
+                tree.array(around[name], "", spares, metadata_version="external:imsm", array_state="inactive")
             tree.array(name, level, {"sd{}1".format(letter): (word, "abcde".index(letter)) for letter, word in members.items() if word}, **about)
             tree.memory = memory
             return tree.look(now), tree.memory
@@ -2779,15 +2817,18 @@ class PlainServers(Compared):
         self.assertSame(tree.look(now), document([bay(0, "/"), lost, nothing], [("inside", "", "", 3, 1, 0)], now))
 
     def test_a_new_folder_for_every_job(self):
-        """The batch system mounts the disk somewhere else each time. What the script remembers must not grow with every job."""
+        """The batch system mounts the disk somewhere else each time, sometimes with a pause in between. What the script remembers must not grow
+        with every job."""
         tree = Tree(self)
         self.sata(tree, 0, "sda", parts=("sda1",))
-        for job in range(5):
-            folder, now = "/scratch/job_{}".format(job), NOW + job * MINUTE
-            tree.file("/proc/mounts", "/dev/sda1 {} xfs rw 0 0".format(folder))
-            self.assertSame(tree.look(now), document(
-                [line("inside", 0, "0000:00:17.0 port 1", "sda", "Made Up SSD 1.9T", "S5SATA0000", 1920383410176, folder)], [("inside", "", "", 1, 1, 0)], now))
-            self.assertEqual(tree.memory["owners"], {"mount {} /dev/sda1".format(folder): "S5SATA0000"})
+        for job in range(6):
+            folder, now = "/scratch/job_{}".format(job), NOW + job * HOUR
+            for later, group in ((0, folder), (MINUTE, "")) if job % 2 else ((0, folder),):
+                tree.file("/proc/mounts", "/dev/sda1 {} xfs rw 0 0".format(group) if group else "")
+                disk = line("inside", 0, "0000:00:17.0 port 1", "sda", "Made Up SSD 1.9T", "S5SATA0000", 1920383410176, group)
+                self.assertSame(tree.look(now + later), document([disk], [("inside", "", "", 1, 1, 0)], now + later))
+                self.assertEqual(tree.memory["owners"], {"mount {} /dev/sda1".format(folder): "S5SATA0000"})
+                self.assertEqual(tree.memory["bays"]["inside"]["0"]["pools"], ["mount " + folder])
 
     def test_what_everybody_may_mount(self):
         """With FUSE no one has to be root, and what stands in place of the device is chosen freely. It must not say anything about a disk. The
@@ -2976,51 +3017,44 @@ class OddThings(Compared):
         tree.memory = memory
         return tree.look(now), tree.memory, tree.notes
 
-    def twin(self, name, number, **changes):
-        """What has to be written about such a shelf. `changes`: d3 for the disk 3."""
-        if number is None:
-            return [line(name, slot, "Slot{}".format(slot), state="empty") for slot in range(4)]
-        return [line(
-            name, disk % 4, "Slot{}".format(disk % 4), letters(disk), "ST16000NM002G", "ZL2T{:04}".format(disk), 16000900661248,
-            "tank / raidz2-0" if disk < 8 else "", **changes.get("d{}".format(disk), {})) for disk in range(number * 4, number * 4 + 4)]
+    def expected(self, now, *shelves, **changes):
+        """What has to be written about them. `shelves`: the name of each one, and which one it is. `changes`: d3 for the disk 3."""
+        lines = [line(
+            name, slot, "Slot{}".format(slot), letters(disk), "ST16000NM002G", "ZL2T{:04}".format(disk), 16000900661248,
+            "tank / raidz2-0" if disk < 8 else "", **changes.get("d{}".format(disk), {}))
+            for name, number in shelves for slot, disk in enumerate(range(number * 4, number * 4 + 4))]
+        return document(lines, [(name, "ACME", "JBOD", 4, 0, 1) for name, _ in shelves], now)
 
     def test_twins_that_linux_finds_in_another_order(self):
         """After a restart the second of two shelves with the same number may be the first one. Each of them keeps its name and its disks, also
         the one that is gone, and also when the other shelf is not there at all."""
-        def expected(now, **changes):
-            return document(self.twin(self.TWIN, 0, **changes) + self.twin(self.SECOND, 1), [(name, "ACME", "JBOD", 4, 0, 1) for name in (self.TWIN, self.SECOND)], now)
-
+        both = (self.TWIN, 0), (self.SECOND, 1)
         text, memory, notes = self.twins(NOW - HOUR, {}, (0, 1))
-        self.assertSame(text, expected(NOW - HOUR))
+        self.assertSame(text, self.expected(NOW - HOUR, *both))
         gone = dict(state="failed", why="gone since 2026-12-24 00:00")
         for later, order in ((0, (0, 1)), (HOUR, (1, 0)), (2 * HOUR, (1, 0)), (3 * HOUR, (0, 1))):
             text, memory, notes = self.twins(NOW + later, memory, order, gone=(3,))
-            self.assertSame(text, expected(NOW + later, d3=gone), "Linux finds them in the order {}".format(order))
+            self.assertSame(text, self.expected(NOW + later, *both, d3=gone), "Linux finds them in the order {}".format(order))
             self.assertEqual(notes, [])
         text, memory, notes = self.twins(NOW + 4 * HOUR, memory, (1,), gone=(3,))
         away = dict(state="unknown", why="the whole box is gone since 2026-12-24 04:00")
-        self.assertSame(text, expected(NOW + 4 * HOUR, d0=away, d1=away, d2=away, d3=gone))
+        self.assertSame(text, self.expected(NOW + 4 * HOUR, *both, d0=away, d1=away, d2=away, d3=gone))
         self.assertEqual(notes, [])
 
     def test_another_shelf_with_the_same_number(self):
         """It has other disks, so it does not get the name of the one that is gone. And an enclosure without any disk is no new shelf."""
-        def expected(now, *shelves, **changes):
-            """`shelves`: name -> which one it is."""
-            return document(
-                [one for name, number in shelves for one in self.twin(name, number, **changes)], [(name, "ACME", "JBOD", 4, 0, 1) for name, _ in shelves], now)
-
-        third = self.TWIN + "@0:0:40:0"
+        both, all_three = ((self.TWIN, 0), (self.SECOND, 1)), ((self.TWIN, 0), (self.TWIN + "@0:0:40:0", 2), (self.SECOND, 1))
         text, memory, _ = self.twins(NOW - DAY, {}, (0, 1))
-        self.assertSame(text, expected(NOW - DAY, (self.TWIN, 0), (self.SECOND, 1)))
+        self.assertSame(text, self.expected(NOW - DAY, *both))
         away = {"d{}".format(disk): dict(state="unknown", why="the whole box is gone since 2026-12-23 23:00") for disk in range(4)}
         text, memory, _ = self.twins(NOW - HOUR, memory, (2, 1))
-        self.assertSame(text, expected(NOW - HOUR, (self.TWIN, 0), (third, 2), (self.SECOND, 1), **away))
+        self.assertSame(text, self.expected(NOW - HOUR, *all_three, **away))
         text, memory, _ = self.twins(NOW - MINUTE, memory, (1, 2, 0))
-        self.assertSame(text, expected(NOW - MINUTE, (self.TWIN, 0), (third, 2), (self.SECOND, 1)))
+        self.assertSame(text, self.expected(NOW - MINUTE, *all_three))
         away = {"d{}".format(disk): dict(state="unknown", why="the whole box is gone since 2026-12-24 00:00") for disk in range(4, 12)}
         away.update({"d{}".format(disk): dict(state="unknown", why="gone since 2026-12-24 00:00, at the same time as 3 others") for disk in range(4)})
         text, memory, _ = self.twins(NOW, memory, (None,))
-        self.assertSame(text, expected(NOW, (self.TWIN, 0), (third, 2), (self.SECOND, 1), **away))
+        self.assertSame(text, self.expected(NOW, *all_three, **away))
 
     def test_disks_without_a_bay_that_linux_counts_anew(self):
         """Nobody knows their bays, and Linux gives them numbers in the order in which it finds them. So after a restart, those behind a dead
@@ -3139,13 +3173,13 @@ class OddThings(Compared):
         bay must have the same number at every look, because people pull out what is red."""
         box, every, wwn = "0x500093d012345678", range(1, 13), "5000c500a1b2{:04x}".format
 
-        def look(now, full, hidden, memory, feels=(), **trouble):
+        def look(now, full, hidden, memory, feels=(), first=1, **trouble):
             """`full`: the bays with a disk that Linux knows. `hidden`: those without a number. `feels`: only the shelf knows of a disk there.
-            `trouble`: what the pool says about a disk, b5=dict(state="FAULTED")."""
+            `first`: how it calls its first bay. `trouble`: what the pool says about a disk, b5=dict(state="FAULTED")."""
             tree, members = Tree(self), sorted(set(full) | {int(name[1:]) for name in trouble})
             pool = Pool("tank", {"raidz2-0": ["/dev/disk/by-id/wwn-0x{}-part1".format(wwn(bay)) for bay in members]})
             host = tree.card(0, "mpt3sas", "0000:3b:00.0")
-            shelf = tree.shelf(host, "0:0:30:0", box, "ACME", "JBOD 12", {bay: "Bay {:2}".format(bay) for bay in every})
+            shelf = tree.shelf(host, "0:0:30:0", box, "ACME", "JBOD 12", {bay - 1 + first: "Bay {:2}".format(bay) for bay in every})
             for bay in hidden:
                 tree.file("{}/Bay {:2}/slot".format(shelf, bay), bay - 1)
             for bay in feels:
@@ -3179,6 +3213,9 @@ class OddThings(Compared):
         for now, hidden in ((NOW, (11, 12)), (NOW + HOUR, (5, 11, 12))):
             text, memory = look(now, full, hidden, memory, b5=dict(state="CANT_OPEN", aux="OPEN_FAILED"))
             self.assertSame(text, expected(now, bays), "without a number: {}".format(hidden))
+        # Then the shelf gets a new firmware, and that one counts from 0. The names of the bays are the same as before.
+        now += HOUR
+        self.assertSame(look(now, full, (), memory, first=0, b5=dict(state="CANT_OPEN", aux="OPEN_FAILED"))[0], expected(now, bays, first=0))
         # Here no number is there twice, but one is missing.
         bays = {bay: disk(bay) for bay in range(4, 13)}
         self.assertSame(look(NOW, bays, (1, 2, 3), {})[0], expected(NOW, bays))
@@ -3430,7 +3467,8 @@ class ASmallServer(Compared):
         for slot in range(3):
             name, place = letters(slot), "{}/port-0:0/end_device-0:0:{}".format(host, slot)
             tree.into(self.shelf, "Slot {}".format(slot), tree.disk(
-                name, place, "0:0:{}:0".format(slot), "ST16000NM002G", "ZL2T{:04}".format(slot), "5000c500a1b2{:04x}".format(slot * 4), parts=(name + "1",)))
+                name, place, "0:0:{}:0".format(slot), "ST16000NM002G", "ZL2T{:04}".format(slot), "5000c500a1b2{:04x}".format(slot * 4),
+                parts=(name + "1", name + "2")))
         tree.nvme(0, "0000:41:00.0", "Made Up NVMe 3.84TB", "S6NVME0000", heat=34850)
         zpool(tree, pool)
         return tree, pool
@@ -3564,18 +3602,47 @@ class AFewDisks(ASmallServer):
         self.assertEqual(tree.notes, [])
 
     def test_a_disk_dies_while_its_pool_is_away(self):
-        """The pool was here, and it was made with names that change. When it comes back, everybody still knows whom it means."""
+        """The pool was here, and it was made with names that change. When it comes back, everybody still knows whom it means, also when the bay
+        is called empty by then, and when the disk had a second partition for something else."""
+        for work in ("", "/scratch"):
+            for comes in (MINUTE, 2 * DAY):
+                tree, pool = self.server()
+                tree.file("/proc/mounts", "/dev/sdb2 {} xfs rw 0 0".format(work) if work else "")
+                about, alone = ", ".join(["tank / raidz1-0"] + [work] * bool(work)), dict(group="")
+                self.assertSame(tree.look(NOW - DAY), self.expected(NOW - DAY, b1=dict(group=about)))
+                zpool(tree)
+                tree.look(NOW - HOUR)
+                tree.pull("sdb")
+                tree.file("/proc/mounts", "")
+                tree.file(self.shelf + "/Slot 1/status", "not installed")
+                self.assertSame(tree.look(), self.expected(b0=alone, b1=dict(state="warn", why="taken out", group=work), b2=alone))
+                if comes > DAY:
+                    now, nothing = NOW + comes - MINUTE, dict(state="empty", device="", model="", serial="", size="", group="")
+                    self.assertSame(tree.look(now), self.expected(now, b0=alone, b1=nothing, b2=alone))
+                pool.leaves["/dev/sdb1"].update(state="CANT_OPEN", aux="OPEN_FAILED")
+                zpool(tree, pool)
+                now = NOW + comes
+                self.assertSame(tree.look(now), self.expected(now, b1=dict(state="failed", why="gone since 2026-12-24 00:00")), "{} {}".format(work, comes))
+
+    def test_the_other_disks_get_other_work(self):
+        """The pool went away after a disk had died. As long as most of the others do nothing else, it may come back. Then somebody makes something
+        new of them, and nobody misses the dead one any more."""
         tree, pool = self.server()
-        tree.look(NOW - DAY)
-        zpool(tree)
         tree.look(NOW - HOUR)
         tree.pull("sdb")
         tree.file(self.shelf + "/Slot 1/status", "not installed")
-        alone = dict(group="")
-        self.assertSame(tree.look(), self.expected(b0=alone, b1=dict(state="warn", why="taken out", group=""), b2=alone))
         pool.leaves["/dev/sdb1"].update(state="CANT_OPEN", aux="OPEN_FAILED")
         zpool(tree, pool)
-        self.assertSame(tree.look(NOW + MINUTE), self.expected(NOW + MINUTE, b1=dict(state="failed", why="gone since 2026-12-24 00:00")))
+        gone = dict(state="failed", why="gone since 2026-12-24 00:00")
+        self.assertSame(tree.look(), self.expected(b1=gone))
+        zpool(tree)
+        tree.file("/proc/mounts", "/dev/sda1 /scratch xfs rw 0 0")
+        now = NOW + HOUR
+        self.assertSame(tree.look(now), self.expected(now, b0=dict(group="/scratch"), b1=gone, b2=dict(group="")))
+        tree.file("/proc/mounts", "")
+        tree.array("md5", "raid1", {"sda1": ("in_sync", 0), "sdc1": ("in_sync", 1)})
+        now, new = now + HOUR, dict(group="md5 / raid1")
+        self.assertSame(tree.look(now), self.expected(now, b0=new, b1=dict(state="warn", why="taken out"), b2=new))
 
     def test_a_new_disk_gets_the_old_name_in_another_bay(self):
         """The new one is being filled in the last bay. The old one is broken where it was, until its pool gives it up."""
@@ -4040,7 +4107,9 @@ class TheScript(ASmallServer):
         return tree
 
     def test_a_machine_without_any_of_this(self):
-        """It writes a file all the same: that is how everybody knows that somebody looked. In the first try not even /sys and /proc are there."""
+        """It writes a file all the same: that is how everybody knows that somebody looked. In the first try not even /sys and /proc are there.
+        On a strict server new files are only for their owner, but node_exporter has to read this one."""
+        self.addCleanup(os.umask, os.umask(0o077))
         for missing in (("sys", "proc"), ()):
             tree = Tree(self)
             for name in missing:
@@ -4164,6 +4233,19 @@ finally:
         os.close(pipe)
         self.assertEqual(first.communicate(timeout=30) + (first.returncode,), ("", "", 0))
         self.assertIn('serial="ZL2T0000",bytes="16000900661248",group="tank / raidz1-0",state="ok"', readable(metrics.read_text()))
+
+    def test_the_table_while_a_run_is_busy(self):
+        """People do not have to wait for the timer. And for them nothing is written, not even an empty memory. That file is only for root from the
+        beginning, because whoever can open it can hold on to it."""
+        tree = self.storage()
+        out, metrics, memory = self.places(tree)
+        code, table, trouble = self.run_it(tree, "--show", "--memory", memory)
+        self.assertEqual((code, trouble, memory.exists()), (0, "", False))
+        self.assertIn("ZL2T0001", table)
+        place = states.alone(str(memory))
+        self.addCleanup(os.close, place)
+        self.assertEqual(oct(memory.stat().st_mode), "0o100600")
+        self.assertEqual(self.run_it(tree, "--show", "--memory", memory), (0, table, ""))
 
     def test_a_run_that_ends_while_the_next_one_begins(self):
         """The next one has just opened the memory, and then the first one puts a new file in its place. Whoever holds on to the old file does

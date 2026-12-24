@@ -1559,8 +1559,7 @@ def suspect(server: Server, members: list, who: str, silent: str, maybe: dict, b
 def again(box: Box, olds: dict) -> dict:
     """What is remembered of the bays of a box, under the numbers that they have today. An enclosure may count in another way by now, but it
     calls its bays the same."""
-    names = collections.Counter(bay.name for bay in box.bays.values())
-    numbers = {bay.name: number for number, bay in box.bays.items() if box.whole and bay.name and names[bay.name] == 1}
+    numbers = {bay.name: number for number, bay in box.bays.items() if box.whole and bay.name}
     return {numbers.get(old["bay"], int(slot)): old for slot, old in olds.items()}
 
 
@@ -1579,7 +1578,7 @@ def note(bay: Bay, old, pools: dict, now: float) -> dict:
     """What to remember of a disk that is there: which one it is, where it belongs, and when its trouble began."""
     # As long as nothing else uses the disk, it still belongs to a pool that is somewhere else, or that did not start.
     waits = bool(old) and set(bay.pools) <= set(old["pools"])
-    away = [pool for pool in old["pools"] if pools.get(pool, STUCK) == STUCK and not pool.startswith("mount ")] if waits else []
+    away = [pool for pool in old["pools"] if pools.get(pool, STUCK) == STUCK] if waits else []
     broke = bay.broke or (old["broke"] if waits and old["broke"] and old["broke"][0] not in bay.pools else None)
     if broke and not bay.broke:
         pool, why = broke[0].partition(" ")[2], broke[1]
@@ -1607,7 +1606,7 @@ def farewell(old: dict, feels: bool, wanted: dict, pools: dict, now: float):
     `wanted`: what a pool says that misses it."""
     record = dict(old, gone=min(old["gone"] or now, now), since=now if old["since"] is None else min(old["since"], now))
     age, why = now - record["gone"], "gone since " + moment(record["gone"])
-    if wanted and (wanted["pool"] not in old["pools"] or not old["group"]):  # The pool was somewhere else when this disk died.
+    if wanted and wanted["group"] not in old["group"]:  # The pool was somewhere else when this disk died.
         record.update(pools=[wanted["pool"]], group=wanted["group"])
     listed = [pool for pool in record["pools"] if pool in pools]
     # Some pools miss a disk and cannot say which one. This one was part of such a pool. And what a pool said still counts when it did not
@@ -1795,7 +1794,7 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
     for key, bay in bays.items():
         about, disk = asked["health"].get(key, {}), bay.disk
         # A disk that is a volume of its own may have other work, like one that Linux sees itself.
-        idle = not [pool for pool in bay.pools if not (disk.volumes and pool.startswith("raid "))]
+        idle = all(pool.startswith("raid ") for pool in bay.pools)
         bay.said += about.get("said", []) + [("doubt", why) for why in mute if idle and (disk.names or disk.volumes)]
         heats = [found.get("heats", {}).get(name) for name in disk.names + disk.devices] + [bay.heat, about.get("heat")]
         bay.heat = next((heat for heat in heats if heat is not None), None)
@@ -1808,8 +1807,8 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
     name_the_server(server, boxes)
     kept = {record["key"]: record for olds in records.values() for record in olds.values()}
     for name, key in memory.get("owners", {}).items():
-        # A pool that is somewhere else may come back, as long as nothing else uses its disks. What was mounted is found by its path.
-        if key in kept and not name.startswith("mount ") and not any(name.startswith(pool + " ") for pool in pools):
+        # A pool that is somewhere else may come back, as long as nothing else uses its disks.
+        if key in kept and not any(name.startswith(pool + " ") for pool in pools):
             if kept[key]["gone"] or any(name.startswith(pool + " ") for pool in kept[key]["pools"]):
                 owners.setdefault(name, key)
     for what, one in missed.items():
