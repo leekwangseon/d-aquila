@@ -144,6 +144,9 @@ class Pictures(unittest.TestCase):
         self.assertEqual((gone["filesystems"][0]["connected"], gone["filesystems"][0]["waiting"], set(states(gone).values())), (False, False, {"unknown"}))
         self.assertEqual(lustre.to_remember(gone), before)
         self.assertTrue(look("", sizes="", mounts=MOUNTS.splitlines()[0], before=before)["filesystems"][0]["waiting"])  # autofs connects it when it is needed.
+        below = {**before, "filesystems": [{**before["filesystems"][0], "folder": "/lustre/scratch"}]}
+        for mounts, waiting in (("/etc/auto.lustre /lustre autofs rw,indirect 0 0\n", True), ("/etc/auto.home /home autofs rw,indirect 0 0\n", False)):
+            self.assertEqual(look("", sizes="", mounts=mounts, before=below)["filesystems"][0]["waiting"], waiting)
         self.assertEqual(lustre.to_remember(look(who(), before=gone)), before)
 
     def test_one_of_two_file_systems_is_gone(self):

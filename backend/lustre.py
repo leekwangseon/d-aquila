@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping
+from pathlib import PurePosixPath
 from typing import Any
 
 
@@ -140,7 +141,8 @@ def picture(rows: list[dict[str, Any]], size: Mapping[str, dict[str, Any]], moun
     there = {item["name"] for item in filesystems}
     for name in known.keys() - there:
         folder = where.get(name) or known[name]["folder"]
-        rests = name not in where and folder in waiting
+        # autofs has either the folder itself, or the one above it.
+        rests = name not in where and any(str(place) in waiting for place in (PurePosixPath(folder), *PurePosixPath(folder).parents))
         disks = [{**disk, "state": "rest" if rests else "unknown"} for disk in known[name]["disks"]]
         filesystems.append({"name": name, "folder": folder, "connected": name in where, "waiting": rests, "disks": disks})
     resting = {item["name"] for item in filesystems if item.get("waiting")}
