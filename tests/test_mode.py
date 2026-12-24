@@ -36,6 +36,9 @@ class Settings(unittest.TestCase):
         self.assertFalse(chosen.local_only or chosen.admins_only)
         self.assertEqual(chosen.off, mode.WORK)
 
+    def test_the_words_of_the_installer_are_understood(self):
+        self.assertEqual([mode.read({"D_AQUILA_MODE": "monitor", "D_AQUILA_BIND": word}).bind for word in ("all", "tunnel", "ALL")], ["0.0.0.0", "127.0.0.1", "0.0.0.0"])
+
     def test_administrators_are_named_with_commas(self):
         chosen = mode.read({"D_AQUILA_MODE": "monitor", "D_AQUILA_ADMIN_USERS": "hana, bora,", "D_AQUILA_ADMIN_GROUPS": "hpc-admins"})
         self.assertEqual((chosen.admin_users, chosen.admin_groups), ({"hana", "bora"}, {"hpc-admins"}))

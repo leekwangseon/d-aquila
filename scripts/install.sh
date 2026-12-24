@@ -773,15 +773,21 @@ setup_exporters() {
 }
 
 start_app() {
-  local compose
+  local compose name
   compose="$(compose_cmd)"
   log "Building and starting d-aquila."
   cd "$INSTALL_DIR"
-  if [ "$BUNDLED_PROMETHEUS" = "true" ]; then
-    COMPOSE_PROFILES=bundled-prometheus $compose up -d --build
-  else
-    $compose up -d --build d-aquila
-  fi
+  (
+    # Docker Compose prefers what this run was started with to what .env says, and only there D_AQUILA_BIND=all has become an address.
+    while IFS='=' read -r name _; do
+      [[ ! "$name" =~ ^(COMPOSE_FILE|D_AQUILA_[A-Z_]+)$ ]] || unset "$name"
+    done < .env
+    if [ "$BUNDLED_PROMETHEUS" = "true" ]; then
+      COMPOSE_PROFILES=bundled-prometheus $compose up -d --build
+    else
+      $compose up -d --build d-aquila
+    fi
+  )
 }
 
 # Where D-aquila listens. An IPv6 address needs brackets when a port follows.
@@ -806,8 +812,8 @@ check_answers() {
   until answer="$(curl -fsS --noproxy '*' -m 5 "$(own_address)/api/health" 2>/dev/null)"; do
     tries=$((tries - 1))
     if [ "$tries" -eq 0 ]; then
-      note "D-aquila does not answer. Its log says why:" "D-aquila가 응답하지 않습니다. 이유는 로그에 있습니다." "docker logs --tail 50 d-aquila"
-      return
+      note "D-aquila was started, but it does not answer. Its log says why:" "D-aquila를 시작했지만 응답하지 않습니다. 이유는 로그에 있습니다." "docker logs --tail 50 d-aquila"
+      die "D-aquila does not answer at $(own_address)."
     fi
     sleep 2
   done

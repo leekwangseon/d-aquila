@@ -404,6 +404,23 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
         self.assertEqual(self.written(before=text(monitor)), monitor)
         self.assertEqual(self.written(before=text(monitor), D_AQUILA_MODE="full"), full)
 
+    def test_docker_gets_what_was_written_down(self):
+        """Docker Compose looks at the environment first, and there may be a word where .env has an address."""
+        def started(bundled: str, **settings: str) -> list[str]:
+            return self.run_part(
+                'compose_cmd() { echo compose; }; compose() { echo "${COMPOSE_PROFILES:-no} $*: ${D_AQUILA_BIND-.env} ${COMPOSE_FILE-.env} ${D_AQUILA_SITE_NAME-.env}"; }\n'
+                f'BUNDLED_PROMETHEUS={bundled}; start_app; echo "$D_AQUILA_BIND"', before="# by hand\nUID=7\nCOMPOSE_FILE=a.yml\nD_AQUILA_BIND=0.0.0.0\n", **settings,
+            ).splitlines()[1:]
+
+        self.assertEqual(started("true", D_AQUILA_BIND="all", COMPOSE_FILE="b.yml"), ["bundled-prometheus up -d --build: .env .env .env", "all"])
+        self.assertEqual(started("false", D_AQUILA_BIND="tunnel", D_AQUILA_SITE_NAME="Lab"), ["no up -d --build d-aquila: .env .env Lab", "tunnel"])
+
+    def test_it_is_not_complete_before_it_answers(self):
+        said = self.run_part("sleep() { :; }; check_answers; echo complete", fails=True)
+        self.assertIn("docker logs --tail 50 d-aquila", said)
+        self.assertIn("ERROR: D-aquila does not answer at http://localhost:8000.", said)
+        self.assertNotIn("complete", said)
+
     def test_a_missing_prometheus_is_told_and_not_replaced(self):
         said = self.run_part('MODE=monitor COLLECT=false; detect_prometheus; tell_notes; echo "$BUNDLED_PROMETHEUS $PROMETHEUS_URL"')
         self.assertEqual(said.splitlines()[-1], "false http://localhost:9090")

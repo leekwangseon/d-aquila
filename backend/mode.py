@@ -75,6 +75,8 @@ def read(settings: Mapping[str, str]) -> Mode:
 
     monitor = choice("D_AQUILA_MODE", "full", ("monitor", "full")) == "monitor"
     bind = value("D_AQUILA_BIND", "127.0.0.1" if monitor else "0.0.0.0")
+    # The words that the installer takes, for somebody who writes one of them into .env.
+    bind = {"all": "0.0.0.0", "tunnel": "127.0.0.1"}.get(bind.lower(), bind)
     try:
         ipaddress.ip_address(bind)
     except ValueError:
