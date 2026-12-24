@@ -55,6 +55,20 @@ class HistoryTests(unittest.TestCase):
         coarse = self.history._db.execute("SELECT COUNT(*) FROM coarse").fetchone()[0]
         self.assertEqual((fine, coarse), (1, 2))
 
+    def test_hours_are_kept_for_the_report(self):
+        start = NOW // 3600 * 3600 - 7200
+        for t in range(start, start + 7300, 60):
+            self.history.add({"cpu": 10.0 if t < start + 3600 else 30.0, "watts:n1": 5.0}, now=t)
+        self.assertEqual([(t - start, row) for t, row in self.history.hours(start, start + 9999)], [(0, {"cpu": 10.0}), (3600, {"cpu": 30.0})])
+        self.assertEqual(self.history.of_servers(start, start + 300), [(start, {"cpu": 10.0, "watts:n1": 5.0})])
+        # An installation from before has only the five minutes.
+        self.history._db.execute("DROP TABLE hours")
+        self.history._db.commit()
+        self.history.close()
+        again = mh.History(self.path)
+        self.addCleanup(again.close)
+        self.assertEqual([row["cpu"] for _, row in again.hours(start, start + 7200)], [10.0, 30.0])
+
     def test_survives_a_restart(self):
         self.fill(NOW - 60, 60)
         self.history.close()

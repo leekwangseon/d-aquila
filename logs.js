@@ -991,7 +991,8 @@ const AUDIT_NAMES = {
   "prometheus.update": t("지켜볼 서버 바꾸기"), "prometheus.follow": t("지켜볼 서버가 저절로 바뀜"), "storage.forget": t("저장소 지우기"), "storage.array.add": t("저장소 장비 더하기"), "storage.array.remove": t("저장소 장비 빼기"), "prometheus.address": t("Prometheus 주소 바꾸기"), "prometheus.test": t("Prometheus 연결 시험"), "prometheus.apply": t("Prometheus에 설정 반영"),
   "ondemand.update": t("Open OnDemand 주소 바꾸기"), "site.update": t("클러스터 이름과 위치 바꾸기"), "facility.update": t("전산실 배치 바꾸기"), "racks.arrange": t("랙 배치와 서버 이름 바꾸기"), "servers.name": t("서버 이름 바꾸기"),
   "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.test": t("시험 알림 보내기"),
-  "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기")
+  "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기"),
+  "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.test": t("리포트를 시험으로 보내기")
 };
 const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility)/, "server"], [/^access/, "key"], [/^alerts/, "alarm"]];
 

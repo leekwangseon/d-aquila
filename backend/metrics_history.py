@@ -1,8 +1,8 @@
 """Keep the numbers of the server and the cluster over time, so the screens can draw graphs.
 
 A sample is taken every 15 seconds and kept for two days. Averages over five minutes are kept
-for a quarter of a year. Everything is in one small SQLite file, so graphs survive a restart
-and do not need Prometheus.
+for a quarter of a year, and those over an hour for three years, for the report. Everything is
+in one small SQLite file, so graphs survive a restart and do not need Prometheus.
 """
 
 from __future__ import annotations
@@ -27,6 +27,9 @@ INTERVAL = 15
 FINE_SECONDS = 2 * 86400
 COARSE_STEP = 300
 COARSE_SECONDS = 92 * 86400
+HOUR = 3600
+HOUR_SECONDS = 3 * 366 * 86400
+OF_ONE_SERVER = "watts:"  # The ledger keeps the single servers. Here they would make every hour large.
 RANGES = {"15m": 900, "1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
 
 log = logging.getLogger("uvicorn.error")
@@ -62,6 +65,9 @@ class History:
             db.execute("PRAGMA synchronous=NORMAL")
             db.execute("CREATE TABLE IF NOT EXISTS fine (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS coarse (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS hours (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+            if db.execute("SELECT 1 FROM hours LIMIT 1").fetchone() is None:
+                self._first_hours(db)
             db.commit()
             self._db = db
         return self._db
@@ -76,9 +82,12 @@ class History:
             bucket = int(now) // COARSE_STEP
             if last is not None and last // COARSE_STEP < bucket:
                 self._summarise(db, last // COARSE_STEP * COARSE_STEP)
+            if last is not None and last // HOUR < int(now) // HOUR:
+                self._summarise_hour(db, last // HOUR * HOUR)
             if now - self._cleaned > 3600:
                 db.execute("DELETE FROM fine WHERE t < ?", (int(now) - FINE_SECONDS - COARSE_STEP,))
                 db.execute("DELETE FROM coarse WHERE t < ?", (int(now) - COARSE_SECONDS,))
+                db.execute("DELETE FROM hours WHERE t < ?", (int(now) - HOUR_SECONDS,))
                 self._cleaned = now
             db.commit()
 
@@ -88,6 +97,18 @@ class History:
         averages = _buckets(rows, start, COARSE_STEP, 1)
         if averages:
             db.execute("INSERT OR REPLACE INTO coarse VALUES (?, ?)", (start, json.dumps({key: row[0] for key, row in averages.items()})))
+
+    @staticmethod
+    def _summarise_hour(db: sqlite3.Connection, start: int) -> None:
+        rows = db.execute("SELECT t, data FROM coarse WHERE t >= ? AND t < ?", (start, start + HOUR)).fetchall()
+        averages = {key: row[0] for key, row in _buckets(rows, start, HOUR, 1).items() if not key.startswith(OF_ONE_SERVER)}
+        if averages:
+            db.execute("INSERT OR REPLACE INTO hours VALUES (?, ?)", (start, json.dumps(averages)))
+
+    def _first_hours(self, db: sqlite3.Connection) -> None:
+        """An installation from before the hours were kept has them in its five minutes."""
+        for (hour,) in db.execute("SELECT DISTINCT t / ? FROM coarse", (HOUR,)).fetchall():
+            self._summarise_hour(db, hour * HOUR)
 
     def read(self, begin: float, end: float, points: int = 360, now: float | None = None) -> dict[str, Any]:
         """Return averages at even distances. A gap, such as while the server was off, is None."""
@@ -120,6 +141,18 @@ class History:
         """Every single look at the numbers since then, oldest first."""
         with self._lock:
             rows = self._open().execute("SELECT t, data FROM fine WHERE t > ? ORDER BY t", (since,)).fetchall()
+        return [(when, json.loads(text)) for when, text in rows]
+
+    def hours(self, begin: float, end: float) -> list[tuple[int, dict[str, float]]]:
+        """The averages of every hour that began in this time, oldest first."""
+        with self._lock:
+            rows = self._open().execute("SELECT t, data FROM hours WHERE t >= ? AND t < ? ORDER BY t", (begin, end)).fetchall()
+        return [(when, json.loads(text)) for when, text in rows]
+
+    def of_servers(self, begin: float, end: float) -> list[tuple[int, dict[str, float]]]:
+        """The averages of five minutes, as far back as they are kept."""
+        with self._lock:
+            rows = self._open().execute("SELECT t, data FROM coarse WHERE t >= ? AND t < ? ORDER BY t", (begin, end)).fetchall()
         return [(when, json.loads(text)) for when, text in rows]
 
     def close(self) -> None:

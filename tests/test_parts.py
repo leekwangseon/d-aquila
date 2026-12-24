@@ -849,6 +849,22 @@ class Together(Asking):
         self.assertEqual(inventory[0]["firmware"][0], {"name": "BIOS", "version": "1.12.1"})
 
 
+class ForTheReport(unittest.TestCase):
+    def test_what_the_report_is_told(self):
+        from backend import d_aquila
+
+        power = [{"name": "PSU 2", "level": "bad", "why": parts.BROKEN}, {"name": "전원 예비", "level": "warn", "why": "", "spare": True, "quiet": True}]
+        empty = {**dict.fromkeys(("vendor", "model", "tag", "bios", "bmc"), ""), "parts": {}, "firmware": []}
+        book = parts.Book()
+        with mock.patch.object(parts, "BOOK", book):
+            book.servers = [{**empty, "name": "login01"}]
+            self.assertEqual(d_aquila.hardware_for_report(0, NOW), {}, "nobody can say anything, which is not the same as all fine")
+            book.servers = [*book.servers, {**empty, "name": "gpu01", "parts": {"power": power}}]
+            told = d_aquila.hardware_for_report(0, NOW)
+        self.assertEqual((told["looked"], told["unknown"], told["events"]), (1, 1, []))
+        self.assertEqual([row["name"] for row in told["health"]], ["PSU 2"], "the lost spare only follows from it")
+
+
 class Alarms(unittest.TestCase):
     @staticmethod
     def judge(**part):
@@ -885,7 +901,7 @@ class Addresses(unittest.TestCase):
         self.server = looking.one(report=report, state="ok", entries=self.book.entries())
         self.may = {"ops.view", "admin.manage"}
         for thing, name, value in (
-            (parts, "BOOK", self.book), (self.api, "parts_view", lambda: [self.server]), (self.api, "BOARD_PARTS", looking.sources), (self.api, "part_boards", lambda: self.api.NO_BOARDS), (self.api, "has_permission", lambda user, what: what in self.may),
+            (parts, "BOOK", self.book), (self.api, "PARTS", mock.Mock(last=1, take=lambda wait: [self.server])), (self.api, "BOARD_PARTS", looking.sources), (self.api, "part_boards", lambda: self.api.NO_BOARDS), (self.api, "has_permission", lambda user, what: what in self.may),
         ):
             patch = mock.patch.object(thing, name, value)
             patch.start()
@@ -916,6 +932,14 @@ class Addresses(unittest.TestCase):
         self.assertEqual(answer["count"], sum(cell["count"] for kind, cell in self.server["kinds"].items() if kind != "disk"))
         with mock.patch.object(self.api, "PARTS", mock.Mock(take=lambda wait: None)):
             self.assertEqual(self.api.get_parts(short=True), {"count": 0, "troubles": []})
+
+    def test_a_new_name_counts_at_once(self):
+        layout = ({}, [], [], {"node01": "Big one"})
+        with mock.patch.object(self.api, "rack_layout", lambda: layout):
+            self.assertEqual([one["label"] for one in self.api.parts_view()], ["Big one"])
+            self.assertEqual(self.api.get_parts(short=True)["troubles"][0]["label"], "Big one")
+            layout[3].clear()
+            self.assertEqual([one["label"] for one in self.api.parts_view()], ["node01"])
 
     def test_one_server(self):
         answer = self.api.get_parts_of("node01")

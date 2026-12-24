@@ -23,7 +23,7 @@ import urllib.error
 from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import asynccontextmanager, suppress
-from datetime import date, datetime, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any, Literal
 
@@ -35,7 +35,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, alerts, disk_words, disks, file_transfer, happened, hardware, host_mounts, jupyter, language, live, login_guard, lustre, messages, metrics_history, network, parts, power, request_origin, slurm_jobs, upkeep, watched
+from backend import accounts, alerts, disk_words, disks, file_transfer, happened, hardware, host_mounts, jupyter, language, ledger, live, login_guard, lustre, messages, metrics_history, network, parts, power, report, request_origin, slurm_jobs, upkeep, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 
@@ -85,6 +85,9 @@ OPS_PATHS = {
     "/api/parts",
     "/api/parts-log",
     "/api/prometheus/config",
+    "/api/report",
+    "/api/report.xlsx",
+    "/api/report/settings",
     "/api/targets",
 }
 
@@ -98,6 +101,8 @@ async def lifespan(_app: FastAPI):
     metrics_history.start(HISTORY, collect_metrics)
     live.start(LIVE)
     WATCHER.start()
+    KEEPER.start()
+    MONTHLY.start()
     threading.Thread(target=send_events, name="event-messages", daemon=True).start()
     yield
     if not IS_WINDOWS:
@@ -325,6 +330,25 @@ class WarrantyRequest(BaseModel):
     others: list[WarrantyRow] = Field(default_factory=list, max_length=2000)
 
 
+class ReportNoteRequest(BaseModel):
+    begin: date
+    end: date
+    text: str = Field(default="", max_length=8000)
+
+
+class ReportSettingsRequest(BaseModel):
+    """What stands on the cover, what a kWh costs, and who gets the report every month."""
+
+    customer: str = Field(default="", max_length=120)
+    company: str = Field(default="", max_length=120)
+    person: str = Field(default="", max_length=120)
+    phone: str = Field(default="", max_length=60)
+    price: float | None = Field(default=None, ge=0, le=100000, allow_inf_nan=False)
+    monthly: bool = False
+    recipients: list[str] = Field(default_factory=list, max_length=50)
+    language: Language = "ko"
+
+
 def default_policy() -> dict[str, Any]:
     return {
         "enabled": ENABLE_SUBMIT,
@@ -450,6 +474,10 @@ def default_upkeep() -> dict[str, Any]:
     return {"firmware_baseline": {}, "warranty_inventory": [], "compliance_rules": []}
 
 
+def default_report() -> dict[str, Any]:
+    return {"customer": "", "company": "", "person": "", "phone": "", "price": None, "monthly": False, "recipients": [], "language": "ko"}
+
+
 def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
     """Bring saved alert settings up to date. Kinds of problems that did not exist yet when they were saved are switched on."""
     if "urgent_only" not in stored:
@@ -495,6 +523,7 @@ def load_runtime_config() -> dict[str, Any]:
             "prometheus_read_url": "",
             "site": {},
             "storage_arrays": [],
+            "report": default_report(),
         }
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -515,6 +544,7 @@ def load_runtime_config() -> dict[str, Any]:
         "prometheus_read_url": data.get("prometheus_read_url") or "",
         "site": data.get("site") or {},
         "storage_arrays": data.get("storage_arrays") or [],
+        "report": {**default_report(), **(data.get("report") or {})},
     }
 
 
@@ -3879,9 +3909,10 @@ def read_parts() -> list[dict[str, Any]]:
 PARTS = InTime(read_parts, None, good_for=20)
 
 
-def parts_view() -> list[dict[str, Any]] | None:
-    """All servers with their parts. None: nobody looked yet since D-aquila was started."""
-    return [] if IS_WINDOWS else PARTS.take(0 if PARTS.last else 3)
+def parts_view(wait: float | None = None) -> list[dict[str, Any]] | None:
+    """All servers with their parts. None: nobody looked yet since D-aquila was started. A new name of a server counts at once."""
+    servers, labels = [] if IS_WINDOWS else PARTS.take((0 if PARTS.last else 3) if wait is None else wait), rack_layout()[3]
+    return servers and [{**server, "label": labels.get(server["name"]) or server["name"]} for server in servers]
 
 
 def part_boards() -> dict[str, Any]:
@@ -3891,7 +3922,7 @@ def part_boards() -> dict[str, Any]:
 
 def parts_in_short() -> dict[str, Any]:
     """For the overview, which asks every 15 seconds: how many parts there are, and the servers where somebody has to look at some. It has the disks from elsewhere."""
-    servers = [] if IS_WINDOWS else PARTS.take(0) or []
+    servers = parts_view(0) or []
     count = sum(cell["count"] for server in servers for kind, cell in server["kinds"].items() if kind != "disk")
     found = [{"name": server["name"], "label": server["label"], "parts": [one for one in server["troubles"] if not one["quiet"]]} for server in servers]
     return {"count": count, "troubles": [server for server in found if server["parts"]]}
@@ -4631,7 +4662,349 @@ def set_warranties(request: WarrantyRequest, username: str = Cookie(default=None
     return save_upkeep(user, "admin.warranty", {"dates": sum(1 for row in inventory if row["expires"])}, warranty_inventory=inventory)
 
 
-PAGE_FILES = {"index.html", "app.js", "bays.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "logs.js", "names.js", "parts.js", "racks.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
+# ---------------------------------------------------------------------------
+# The report and the long memory behind it. See ledger.py and report.py.
+# ---------------------------------------------------------------------------
+
+
+# The mean or the highest of an hour, for the time before D-aquila was there. In the end each value speaks of the hour before it.
+# A rate over the whole hour would be wrong in an hour of which only some minutes are known, so it is the mean of short ones.
+CPU_NOW, NETWORK_NOW = '100 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100', NODE_QUERIES["network"][1].replace("{rate}", "5m")
+PAST_QUERIES = {
+    "cpu": f"avg_over_time(({CPU_NOW})[1h:5m])",
+    "cpu_max": f"max_over_time(({CPU_NOW})[1h:5m])",
+    "memory": "100 * (1 - avg_over_time(node_memory_MemAvailable_bytes[1h]) / node_memory_MemTotal_bytes)",
+    "memory_max": "100 * (1 - min_over_time(node_memory_MemAvailable_bytes[1h]) / node_memory_MemTotal_bytes)",
+    "gpu": "avg by (instance, Hostname) (avg_over_time(DCGM_FI_DEV_GPU_UTIL[1h]))",
+    "gpu_max": "max_over_time(avg by (instance, Hostname) (DCGM_FI_DEV_GPU_UTIL)[1h:1m])",
+    "gpu_heat": "max by (instance, Hostname) (max_over_time(DCGM_FI_DEV_GPU_TEMP[1h]))",
+    "cpu_heat": 'max by (instance) (max_over_time(node_hwmon_temp_celsius[1h]) * on (instance, chip) group_left () max by (instance, chip) (last_over_time(node_hwmon_chip_names{chip_name=~"coretemp|k10temp|zenpower"}[1h])))',
+    "air": 'max by (instance) (max_over_time(ipmi_temperature_celsius{name=~"(?i).*(inlet|ambient|intake).*"}[1h]))',
+    "network": f"avg_over_time(({NETWORK_NOW})[1h:5m])",
+    "watts": NODE_QUERIES["power"][1].replace("{window}", "1h"),
+    "watts_max": NODE_QUERIES["power"][1].replace("avg_over_time", "max_over_time").replace("{window}", "1h"),
+}
+# What no other part of D-aquila asks every minute.
+NOW_QUERIES = {"network": NETWORK_NOW, **{key: PAST_QUERIES[key].replace("[1h]", "[5m]") for key in ("cpu_heat", "air")}}
+OF_SHARE = {"cpu", "cpu_max", "memory", "memory_max", "gpu", "gpu_max"}
+LEDGER = ledger.Ledger(GENERATED_DIR / "ledger.sqlite3", SERVER_ZONE)
+
+
+def in_ledger(key: str, value: float) -> float:
+    return percent(value) if key in OF_SHARE else value / 1024 if key == "network" else value
+
+
+def ledger_servers() -> list[dict[str, Any]]:
+    """Every server as the ledger wants to know it, once a minute."""
+    names = hardware_names() or {}
+    more: dict[str, dict[str, float]] = {}
+    for key, query in NOW_QUERIES.items() if names else ():
+        for row in prom_series_value(query):
+            if row["value"] is not None:
+                more.setdefault(server_of(row["metric"], names), {})[key] = in_ledger(key, row["value"])
+    rows = []
+    for server in hardware_servers():
+        if server["kind"] == hardware.BOX:
+            continue
+        state, cards = server["state"], server["gpus"]
+        temperatures, usage = ([card[key] for card in cards if card[key] is not None] for key in ("temp", "usage"))
+        asleep = bool(ASLEEP.search(state))
+        if server["kind"] != "slurm":
+            slurm = None
+        elif re.search("MAINT|REBOOT_ISSUED", state.upper()):
+            slurm = "planned"
+        else:
+            slurm = {"down": "down", "warn": "drained"}.get(server["condition"], "usable")
+        rows.append({
+            "name": server["name"], "kind": server["kind"], "on": None if asleep else server["on"], "slurm": slurm,
+            "cpu": server["cpu_usage_percent"], "memory": server["memory_usage_percent"], "gpu": sum(usage) / len(usage) if usage else None,
+            "gpu_given": min(100.0, 100 * server["gpu_alloc"] / server["gpu_total"]) if slurm in {"usable", "drained"} and server["gpu_total"] else None,
+            "watts": server["watts"] if server["watts_from"] == "server" else None, "gpu_heat": max(temperatures, default=None),
+            **more.get(server["name"].split(".")[0], {}),
+            "about": {**{key: server[key] for key in ("vendor", "model", "serial", "gpu_model", "versions")}, "cores": server["cpu_total"], "memory_mb": server["mem_total_mb"], "gpus": server["gpu_total"]},
+        })
+    return rows
+
+
+def name_in_ledger() -> Callable[[str], str]:
+    """A server that is known by its host name in Prometheus can have another name in Slurm."""
+    known = {name: row["name"] for row in every_server()["nodes"] for name in names_of(row)}
+    return lambda name: known.get(name, name)
+
+
+def past_of_graphs(day: date) -> dict[str, ledger.Cells]:
+    """What the graphs know about single servers: the watts of all, and everything about this one."""
+    hours = ledger.hours_of(day, LEDGER.zone)
+    rows = HISTORY.of_servers(hours[0][0], hours[-1][1])
+    own, renamed = socket.gethostname().split(".")[0], name_in_ledger() if rows else str
+    sums: dict[str, dict[str, list[list[float]]]] = {}
+    for moment, row in rows:
+        hour = datetime.fromtimestamp(moment, LEDGER.zone).hour
+        here = {(own, "cpu"): row.get("server_cpu"), (own, "memory"): row.get("server_memory"), (own, "up"): 1.0}
+        if "server_net_rx" in row and "server_net_tx" in row:
+            here[own, "network"] = (row["server_net_rx"] + row["server_net_tx"]) / 1024
+        here |= {(key.removeprefix("watts:"), "watts"): value for key, value in row.items() if key.startswith("watts:")}
+        for (name, field), value in here.items():
+            if value is not None:
+                sums.setdefault(renamed(name), {}).setdefault(field, [[] for _ in range(24)])[hour].append(value)
+    found: dict[str, ledger.Cells] = {}
+    for name, fields in sums.items():
+        cells = {field: [sum(values) / len(values) if values else None for values in table] for field, table in fields.items()}
+        if "up" in fields:  # D-aquila ran, so the server did.
+            cells["seen"] = cells["up"] = [min(60.0, 5.0 * len(values)) if values else None for values in fields["up"]]
+        for mean, most in (("cpu", "cpu_max"), ("memory", "memory_max"), ("watts", "watts_max")):
+            if mean in fields:
+                cells[most] = [max(values, default=None) for values in fields[mean]]
+        found[name] = cells
+    return found
+
+
+def past_of_prometheus(day: date) -> dict[str, ledger.Cells]:
+    """The hours of one day as Prometheus remembers them. Raises when it does not answer."""
+    hours = ledger.hours_of(day, LEDGER.zone)
+    span = {"start": str(hours[0][1]), "end": str(hours[-1][1]), "step": "3600"}
+    # Asked for a week, so that a server that was off the whole day has its name.
+    asked = prometheus("/api/v1/query", {"query": "last_over_time(node_uname_info[7d])", "time": str(hours[-1][1])}).get("result", [])
+    names = {host_of_instance(row["metric"]): str(row["metric"].get("nodename") or "").split(".")[0] for row in asked if row.get("metric", {}).get("nodename")}
+    if not names:
+        return {}
+    renamed = name_in_ledger()
+    found: dict[str, ledger.Cells] = {}
+
+    def cells_of(query: str, known_only: bool = False) -> dict[str, list[float | None]]:
+        lines: dict[str, list[float | None]] = {}
+        for row in prometheus("/api/v1/query_range", {"query": query, **span}).get("result", []):
+            labels = row.get("metric", {})
+            if known_only and host_of_instance(labels) not in names:
+                continue  # The board management answers also while its server is off.
+            line = lines.setdefault(renamed(server_of(labels, names)), [None] * 24)
+            for moment, text in row.get("values", []):
+                # By the clock, because a day with a change of the clock has 23 or 25 hours.
+                place, value = datetime.fromtimestamp(float(moment) - 1800, LEDGER.zone).hour, float(text)
+                if math.isfinite(value):
+                    line[place] = value if line[place] is None else max(line[place], value)
+        return lines
+
+    answered, looks = (cells_of(f"max by (instance) ({how}(up[1h]))", known_only=True) for how in ("avg_over_time", "count_over_time"))
+    counts = {name: sorted(count for count in line if count) for name, line in looks.items()}
+    most_of_all = max((line[-1] for line in counts.values() if line), default=0)
+    for name, line in answered.items():
+        # Two hours with the same number of looks were whole hours. One that was seen for a moment is measured by the others.
+        known = counts.get(name) or [0]
+        most = known[-1] if len(known) > 1 and known[-2] >= 0.9 * known[-1] else most_of_all
+        # How much of the hour Prometheus itself was there. Without this its own rest would look like that of the servers.
+        there = [60 * min(1.0, count / most) if count and most else None for count in looks.get(name, [None] * 24)]
+        found[name] = {
+            "seen": there, "up": [None if value is None or minutes is None else minutes * value for value, minutes in zip(line, there)],
+            "off": [None if value is None or minutes is None else minutes * (1 - value) for value, minutes in zip(line, there)],
+        }
+    for key, query in PAST_QUERIES.items():
+        try:
+            lines = cells_of(query)
+        except HTTPException:
+            continue  # Too much to ask at once on a large cluster. The others are still worth it.
+        for name, line in lines.items():
+            found.setdefault(name, {})[key] = [None if value is None else in_ledger(key, value) for value in line]
+    return found
+
+
+def storage_now() -> list[dict[str, Any]]:
+    return [{"place": disk["mountpoint"], "label": disk["label"], "kind": disk["fstype"], "total": disk["total_bytes"], "used": disk["used_bytes"]} for disk in every_disk()]
+
+
+def past_of_storage(begin: date, end: date) -> dict[date, list[dict[str, Any]]]:
+    """How full the storage was, day by day: what node_exporter of this server saw, and for Lustre what the graphs have."""
+    now = {row["place"]: row for row in storage_now()}
+    found: dict[date, dict[str, dict[str, Any]]] = {}
+    folders = {item["name"]: item["folder"] or item["name"] for item in storage_view()["filesystems"]}
+    for moment, row in HISTORY.hours(ledger.start_of(begin, LEDGER.zone), ledger.start_of(end + timedelta(days=1), LEDGER.zone)):
+        for key, value in row.items():
+            place = now.get(folders.get(key.removeprefix("storage:"), "")) if key.startswith("storage:") else None
+            if place:
+                found.setdefault(ledger.day_of(moment, LEDGER.zone), {})[place["place"]] = {**place, "used": place["total"] * value / 100}
+    if IS_WINDOWS:
+        return {day: list(rows.values()) for day, rows in found.items()}
+    own = {host for host, name in (hardware_names() or {}).items() if name == socket.gethostname().split(".")[0]}
+    first = ledger.start_of(begin + timedelta(days=1), LEDGER.zone) - 60
+    span = {"start": str(first), "end": str(first + 86400 * (end - begin).days), "step": "86400"}
+    sizes: dict[str, dict[tuple[date, str], float]] = {"size": {}, "avail": {}}
+    for key, table in sizes.items() if own else ():
+        for row in prometheus("/api/v1/query_range", {"query": f"last_over_time(node_filesystem_{key}_bytes[1d])", **span}).get("result", []):
+            place = str(row["metric"].get("mountpoint") or "")
+            if host_of_instance(row["metric"]) in own and place in now:
+                for moment, text in row.get("values", []):
+                    table[ledger.day_of(float(moment), LEDGER.zone), place] = float(text)
+    for (day, place), total in sizes["size"].items():
+        free = sizes["avail"].get((day, place))
+        if total > 0 and free is not None and math.isfinite(free):
+            found.setdefault(day, {})[place] = {**now[place], "total": total, "used": total - free}
+    return {day: list(rows.values()) for day, rows in found.items()}
+
+
+def ledger_disks() -> list[dict[str, Any]]:
+    labels = rack_layout()[3]
+    return [{**box, "name": name_of_box(box, labels)} for box in disks_view() or []]
+
+
+def ask_accounting(command: list[str], timeout: int) -> str:
+    if IS_WINDOWS:
+        raise HTTPException(status_code=503, detail=NO_SLURM_HERE)
+    return slurm_jobs.run_slurm(command, timeout=timeout)
+
+
+NO_SLURM_HERE = "D-aquila Windows Edition에서는 Slurm을 쓰지 않습니다."
+KEEPER = ledger.Keeper(LEDGER, ledger.Sources(
+    servers=lambda: ledger_servers(), troubles=lambda: WATCHER.problems.history(), storage=lambda: storage_now(), disks=lambda: ledger_disks(), graphs=lambda day: past_of_graphs(day),
+    prometheus=lambda day: {} if IS_WINDOWS else past_of_prometheus(day), old_storage=lambda begin, end: past_of_storage(begin, end), slurm=lambda command, timeout: ask_accounting(command, timeout),
+))
+
+
+def report_settings() -> dict[str, Any]:
+    return {**default_report(), **(RUNTIME_CONFIG.get("report") or {})}
+
+
+def hardware_for_report(begin: float, end: float) -> dict[str, Any]:
+    """What the board management of the servers says: {"events", "health", "inventory"}. Nothing where none of them ever answered."""
+    looked = sum(bool(server["parts"]) for server in parts.BOOK.servers)
+    if not looked:
+        return {}
+    return {"events": parts.events(begin, end), "health": parts.health(), "inventory": parts.inventory(), "looked": looked, "unknown": len(parts.BOOK.servers) - looked}
+
+
+def report_facts(begin: float, end: float) -> dict[str, Any]:
+    """What is there now, beside the numbers of the ledger."""
+    servers, view = upkeep_servers(), upkeep_view()
+    return {
+        "cluster": message_writer().place, "servers": servers, "warranty": view["warranty"], "different": upkeep.different(view["versions"]),
+        "disks": ledger_disks(), "alarms": bool(alarms_in_use()), "audit": AUDIT_LOG_PATH, "price": report_settings()["price"], "hardware": hardware_for_report(begin, end),
+    }
+
+
+def make_report(begin: date, end: date, tell: Callable[[float, str], None]) -> dict[str, Any]:
+    span = (ledger.start_of(begin, LEDGER.zone), ledger.start_of(end + timedelta(days=1), LEDGER.zone))
+    return report.make(LEDGER, HISTORY.hours, lambda: report_facts(*span), begin, end, tell)
+
+
+def server_day() -> date:
+    return ledger.day_of(time.time(), LEDGER.zone)
+
+
+REPORTS = report.Maker(make_report, server_day)
+
+
+def report_time(begin: date, end: date) -> tuple[date, date]:
+    """The days as they can be asked for. A report never goes beyond today."""
+    end = min(end, server_day())
+    if begin > end:
+        raise HTTPException(status_code=422, detail="시작 날짜가 끝 날짜보다 늦습니다.")
+    if (end - begin).days >= report.MOST_DAYS:
+        raise HTTPException(status_code=422, detail=f"리포트 하나에는 {report.MOST_DAYS}일까지 담을 수 있습니다.")
+    return begin, end
+
+
+def shown_report_settings() -> dict[str, Any]:
+    channels = RUNTIME_CONFIG.get("alert_channels") or {}
+    return {**report_settings(), "mail_ready": messages.mail_ready(channels), "last": LEDGER.fact("report_mail"), "months": {"last": [day.isoformat() for day in report.last_month(server_day())], "today": server_day().isoformat()}}
+
+
+@app.get("/api/report")
+def get_report(begin: date, end: date, fresh: bool = False, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The first question starts the work, the next ones say how far it is. The last one has the report."""
+    begin, end = report_time(begin, end)
+    answer = REPORTS.ask(begin, end, fresh)
+    if answer["state"] != "ready":
+        return answer
+    settings = report_settings()
+    cover = {key: settings[key] for key in ("customer", "company", "person", "phone")}
+    return {"state": "ready", "report": {**answer["report"], "made": {**answer["report"]["made"], "by": session_user(username)}, "cover": cover, "note": LEDGER.note(begin, end)}}
+
+
+@app.get("/api/report.xlsx")
+def get_report_file(request: Request, begin: date, end: date) -> Response:
+    begin, end = report_time(begin, end)
+    made = REPORTS.wait(begin, end)
+    if made is None:
+        raise HTTPException(status_code=503, detail="리포트를 만들지 못했습니다. 잠시 뒤 다시 시도하세요.")
+    content = report.excel(made, language.of_reader(request.cookies), LEDGER.zone)
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="{report.file_name(begin, end)}.xlsx"'})
+
+
+@app.get("/api/report/settings")
+def get_report_settings() -> dict[str, Any]:
+    return shown_report_settings()
+
+
+@app.post("/api/report/note")
+def set_report_note(request: ReportNoteRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The opinion of the engineer about this time. An empty one takes it away."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    begin, end = report_time(request.begin, request.end)
+    if not LEDGER.keep_note(begin, end, request.text.strip(), user or "", time.time()):
+        raise HTTPException(status_code=503, detail="의견을 저장하지 못했습니다. 서버의 디스크가 가득 찼거나 읽기 전용인지 확인하세요.")
+    audit("report.note", user, {"begin": begin.isoformat(), "end": end.isoformat()})
+    return {"note": LEDGER.note(begin, end)}
+
+
+@app.post("/api/report/settings")
+def set_report_settings(request: ReportSettingsRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    before = report_settings()
+    values = read_report_form(request)
+    RUNTIME_CONFIG["report"] = values
+    save_runtime_config()
+    if values["monthly"] and not before["monthly"]:
+        MONTHLY.switched_on(time.time())
+    REPORTS.forget()
+    audit("report.settings", user, {"monthly": values["monthly"], "recipients": len(values["recipients"])})
+    return shown_report_settings()
+
+
+def read_report_form(request: ReportSettingsRequest) -> dict[str, Any]:
+    values = {key: " ".join(value.split()) if isinstance(value, str) else value for key, value in request.model_dump().items()}
+    values["recipients"] = sorted({item.strip() for item in values["recipients"] if item.strip()})
+    wrong = next((item for item in values["recipients"] if not messages.valid_address(item)), None)
+    if wrong:
+        raise HTTPException(status_code=400, detail=f"메일 주소가 올바르지 않습니다: {wrong}")
+    if values["monthly"] and not values["recipients"]:
+        raise HTTPException(status_code=400, detail="리포트를 받을 메일 주소를 적으세요.")
+    return values
+
+
+def send_report(begin: date, end: date, to: list[str], reader: str) -> None:
+    """Raises messages.SendError with a reason that people understand."""
+    channels = RUNTIME_CONFIG.get("alert_channels") or {}
+    if not messages.mail_ready(channels):
+        raise messages.SendError("메일 서버가 설정되지 않았습니다.")
+    made = REPORTS.wait(begin, end)
+    if made is None:
+        raise messages.SendError("리포트를 만들지 못했습니다. 잠시 뒤 다시 시도하세요.")
+    subject, text = report.short_form(made, LEDGER.note(begin, end), message_writer().place, reader)
+    messages.send_mail(channels, to, f"[D-aquila] {subject}", text, {f"{report.file_name(begin, end)}.xlsx": report.excel(made, reader, LEDGER.zone)})
+
+
+@app.post("/api/report/test")
+def test_report_mail(request: ReportSettingsRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Send last month's report right now to the addresses in the form, saved or not."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    values = read_report_form(request)
+    if not values["recipients"]:
+        raise HTTPException(status_code=400, detail="리포트를 받을 메일 주소를 적으세요.")
+    try:
+        send_report(*report.last_month(server_day()), values["recipients"], values["language"])
+    except messages.SendError as exc:
+        audit("report.test", user, {"recipients": len(values["recipients"])}, "error")
+        return {"sent": False, "detail": str(exc)}
+    audit("report.test", user, {"recipients": len(values["recipients"])})
+    return {"sent": True, "detail": ", ".join(values["recipients"])}
+
+
+MONTHLY = report.Monthly(LEDGER, lambda: bool(report_settings()["monthly"] and report_settings()["recipients"]), lambda begin, end: send_report(begin, end, report_settings()["recipients"], report_settings()["language"]))
+
+
+PAGE_FILES = {"index.html", "app.js", "bays.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "english.js", "files.js", "hardware3d.js", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "racks.js", "report.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -4668,12 +5041,14 @@ WATCHING = {
     "GET": {
         "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/accounts", "/api/accounts/check", "/api/admin",
         "/api/alert-channels", "/api/audit", "/api/discovery", "/api/hardware", "/api/history", "/api/history/nodes", "/api/ipmi",
-        "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs", "/api/nodes", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/summary", "/api/system", "/api/targets",
+        "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs", "/api/nodes", "/api/partitions", "/api/parts", "/api/parts-log",
+        "/api/parts/{server}", "/api/report", "/api/report.xlsx", "/api/report/settings", "/api/summary", "/api/system", "/api/targets",
     },
     # These change D-aquila's own settings, and nothing else.
     "POST": {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
-        "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/hardware/layout", "/api/ondemand", "/api/prometheus/address", "/api/servers/name", "/api/site",
+        "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/hardware/layout", "/api/ondemand", "/api/prometheus/address",
+        "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/site",
         "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/forget",
     },
 }

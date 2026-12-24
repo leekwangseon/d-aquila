@@ -14,6 +14,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from email.header import Header
+from email.mime.application import MIMEApplication
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formataddr, formatdate, make_msgid, parseaddr
 from typing import Any
@@ -132,7 +134,8 @@ def _connect(settings: dict[str, Any], host: str, port: int) -> smtplib.SMTP:
     return smtp
 
 
-def send_mail(settings: dict[str, Any], to: list[str], subject: str, text: str) -> None:
+def send_mail(settings: dict[str, Any], to: list[str], subject: str, text: str, files: dict[str, bytes] | None = None) -> None:
+    """files: what goes with the mail, by the name that the reader sees."""
     host, port = str(settings.get("smtp_host") or "").strip(), int(settings.get("smtp_port") or 587)
     if not host:
         raise SendError("메일 서버가 설정되지 않았습니다.")
@@ -145,7 +148,15 @@ def send_mail(settings: dict[str, Any], to: list[str], subject: str, text: str) 
     if not valid_address(address):
         raise SendError(f"보내는 주소가 올바르지 않습니다: {sender}")
     # EmailMessage loses spaces when it wraps a long Korean subject. This older way does not.
-    mail = MIMEText(text, "plain", "utf-8")
+    mail: MIMEText | MIMEMultipart = MIMEText(text, "plain", "utf-8")
+    if files:
+        whole = MIMEMultipart()
+        whole.attach(mail)
+        for title, content in files.items():
+            part = MIMEApplication(content)
+            part.add_header("Content-Disposition", "attachment", filename=title)
+            whole.attach(part)
+        mail = whole
     mail["Subject"] = Header(" ".join(subject.split()), "utf-8")
     mail["From"] = formataddr((name, address))
     mail["To"] = ", ".join(to)

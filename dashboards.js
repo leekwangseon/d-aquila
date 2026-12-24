@@ -726,7 +726,7 @@ function nodeAnswers(now) {
     { name: "Slurm", text: troubled ? t`확인할 노드 ${troubled}대` : t("모두 정상"), color: now.states.down ? TONE.down : troubled ? TONE.warn : TONE.idle },
     {
       name: t("서버"), text: off ? t`${off}대가 답하지 않음` : since, color: off ? TONE.down : newest ? TONE.idle : TONE.other,
-      title: newest && !off && latestNodes.length > 1 ? t`가장 최근에 켜진 서버는 ${shownName(newest.name)}, ${roughSpan(newest.uptime_seconds) || t("방금")} 전` : ""
+      title: newest && !off && latestNodes.length > 1 ? t`가장 최근에 켜진 서버는 ${shownName(newest.name)}, ${roughSpan(newest.uptime_seconds) || t("방금", "ago")} 전` : ""
     }
   ];
 }

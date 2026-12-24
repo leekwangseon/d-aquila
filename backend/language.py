@@ -29,10 +29,14 @@ def of_reader(cookies: Mapping[str, str]) -> Language:
     return "ko" if cookies.get(COOKIE) == "ko" else "en"
 
 
+def _parts() -> dict[str, dict[str, str]]:
+    source = ENGLISH.read_text(encoding="utf-8")
+    return json.loads(source[source.index("{"):source.rindex("}") + 1])
+
+
 @lru_cache(maxsize=1)
 def _english() -> tuple[dict[str, str], list[tuple[re.Pattern[str], str]]]:
-    source = ENGLISH.read_text(encoding="utf-8")
-    texts = json.loads(source[source.index("{"):source.rindex("}") + 1])["server"]
+    texts = _parts()["server"]
     # A text can fit two keys, such as "{} 응답 없음" and "{} 응답 없음 ({})". The one with more of its own letters is right.
     keys = sorted((key for key in texts if "{}" in key), key=lambda key: -len(key.replace("{}", "")))
     return texts, [(_pattern(key), texts[key]) for key in keys]
@@ -53,6 +57,16 @@ def fill(sentence: str, values: Sequence[str]) -> str:
         return match[2] if value == "1" else match[3]
 
     return re.sub(r"\{(\d)(?::([^|}]*)\|([^}]*))?\}", put, sentence)
+
+
+def of_page(text: str, language: str) -> str:
+    """The same for a word of the page itself."""
+    return _of_page().get(text, text) if language == "en" else text.partition("|")[0]
+
+
+@lru_cache(maxsize=1)
+def _of_page() -> dict[str, str]:
+    return _parts()["page"]
 
 
 def own_name(name: str, language: str) -> str:

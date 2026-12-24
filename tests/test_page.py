@@ -10,7 +10,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from backend import d_aquila
+from backend import alerts, d_aquila, report
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,6 +68,31 @@ class Scripts(unittest.TestCase):
         self.assertEqual(files - d_aquila.PAGE_FILES, set())
         windows = [(ROOT / "scripts" / name).read_text(encoding="utf-8") for name in ("package-windows.ps1", "package-windows-setup.ps1")]
         self.assertEqual({file for file in d_aquila.PAGE_FILES for script in windows if f'"{file};.' not in script}, set())
+
+
+class CodesOfTheReport(unittest.TestCase):
+    """The server sends codes and report.js has the words. A code without words would leave a gap on paper."""
+
+    def words(self, name: str) -> set[str]:
+        page = (ROOT / "report.js").read_text(encoding="utf-8")
+        table = re.search(rf"^const {name} = \{{\n(.*?)^\}};", page, re.M | re.S).group(1)
+        return set(re.findall(r'(?:^|[,{] ?|^  )"?([\w.-]+)"?: (?:t[(`]|\(\{|\(\) =>)', table, re.M))
+
+    def test_every_code_has_its_words(self):
+        source = (ROOT / "backend/report.py").read_text(encoding="utf-8")
+        gaps = re.search(r"^def missing\(.*?^    return rows$", source, re.M | re.S).group(0)
+        codes = {code for call in re.findall(r'tell\("\w+", (.*)\)', gaps) for code in re.findall(r'"((?:[a-z]+-)+[a-z]+)"', call)}
+        self.assertGreater(len(codes), 15)
+        self.assertEqual(codes - self.words("REPORT_MISSING"), set())
+        self.assertEqual({rule.code for rule in report.RULES if rule.urgent != "plan"} - self.words("REPORT_REASONS"), set())
+        self.assertEqual(set(alerts.PROBLEMS) - self.words("REPORT_TROUBLES"), set())
+
+    def test_every_change_has_a_name(self):
+        """The change log and the report show them. A new one needs its words in AUDIT_NAMES of logs.js."""
+        source = (ROOT / "backend/d_aquila.py").read_text(encoding="utf-8")
+        actions = set(re.findall(r'\baudit\(\s*"([\w.]+)"', source)) | set(re.findall(r'save_upkeep\(user, "([\w.]+)"', source))
+        self.assertGreater(len(actions), 20)
+        self.assertEqual(actions - set(report.names_of_actions()), set())
 
 
 if __name__ == "__main__":

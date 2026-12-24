@@ -81,6 +81,7 @@ nameBox.addEventListener("submit", async (event) => {
   try {
     const { labels, before, version } = await apiPost("/api/servers/name", { name: server, label });
     learnNames(labels);
+    storeAsked = 0; // The list of the equipment has the old name.
     // Whoever has the racks open for editing as well can still save them.
     if (rackDraft?.version === before) {
       rackDraft.version = version;

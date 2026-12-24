@@ -19,8 +19,8 @@ SCRIPTS = sorted(name for name in d_aquila.PAGE_FILES if name.endswith(".js") an
 STORED = {"랙 {}"}
 # These have no Korean of their own, but join a Korean text to something else.
 JOINED = {"{} (Slurm: {})"}
-# Google and Microsoft call them that on their own pages.
-NAMES_ELSEWHERE = {"앱 비밀번호", "워크플로", "채널에 웹후크 경고 보내기", "채팅에 웹후크 경고 보내기"}
+# Google and Microsoft call them that on their own pages, and a browser the last one in its print window.
+NAMES_ELSEWHERE = {"앱 비밀번호", "워크플로", "채널에 웹후크 경고 보내기", "채팅에 웹후크 경고 보내기", "PDF로 저장"}
 NAME_IN_SENTENCE = re.compile(r"'([^'{}]*[가-힣][^'{}]*)'")
 
 

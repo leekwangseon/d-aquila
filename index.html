@@ -8,9 +8,9 @@
     <link rel="icon" type="image/png" sizes="180x180" href="./assets/d-aquila-180.png" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="./assets/d-aquila.svg" />
     <link rel="apple-touch-icon" href="./assets/d-aquila-180.png" />
-    <link rel="stylesheet" href="./styles.css?v=20261224-parts" />
-    <script src="./english.js?v=20261224-parts"></script>
-    <script src="./lang.js?v=20261224-parts"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261224-report" />
+    <script src="./english.js?v=20261224-report"></script>
+    <script src="./lang.js?v=20261224-report"></script>
   </head>
   <body>
     <div class="update-notice" id="updateNotice" role="status" hidden>
@@ -106,6 +106,10 @@
           <button class="nav-item" type="button" data-view="logs" data-permission="ops.view">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path d="M8 12h8M8 16h5"/></svg>
             <span>로그</span>
+          </button>
+          <button class="nav-item" type="button" data-view="report" data-permission="ops.view">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5z"/><path d="M9 16v-3M12 16V8M15 16v-5"/></svg>
+            <span>리포트</span>
           </button>
           <button class="nav-item" type="button" data-view="settings" data-permission="ops.view">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M18 6h2M4 12h2M10 12h10M4 18h8M16 18h4"/><circle cx="16" cy="6" r="2"/><circle cx="8" cy="12" r="2"/><circle cx="14" cy="18" r="2"/></svg>
@@ -986,6 +990,30 @@
           </div>
         </section>
 
+        <section class="view" data-view-panel="report">
+          <div class="report-bar">
+            <div class="segmented" id="reportSpans" role="group" aria-label="리포트의 기간"></div>
+            <form class="report-own" id="reportOwn" hidden>
+              <input type="date" id="reportFrom" required aria-label="첫날" /><span>~</span><input type="date" id="reportTo" required aria-label="마지막 날" />
+              <button class="primary-action" type="submit">보기</button>
+            </form>
+            <div class="report-doings">
+              <button class="ghost-action" type="button" id="reportFresh" title="지금까지의 기록으로 리포트를 다시 만듭니다.">다시 만들기</button>
+              <button class="ghost-action" type="button" id="reportCoverButton" data-permission="admin.manage">표지와 메일</button>
+              <a class="ghost-action" id="reportFile" download title="모든 표가 들어 있습니다.">Excel</a>
+              <button class="primary-action" type="button" id="reportPrint" title="인쇄 창에서 'PDF로 저장'을 고르면 파일이 됩니다.">인쇄 · PDF</button>
+            </div>
+          </div>
+          <div class="report-desk">
+            <aside class="report-side">
+              <h2>차례</h2>
+              <p>표시를 지운 장은 인쇄에서 빠집니다.</p>
+              <div id="reportChapters"></div>
+            </aside>
+            <article class="report-paper" id="reportPaper" aria-live="off"></article>
+          </div>
+        </section>
+
         <section class="view" data-view-panel="settings">
           <div class="care" id="care">
             <nav class="care-list" aria-label="관리/설정 목록">
@@ -1569,18 +1597,53 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261224-parts"></script>
-    <script type="module" src="./cluster3d.js?v=20261224-parts"></script>
-    <script src="./charts.js?v=20261224-parts"></script>
-    <script src="./dashboards.js?v=20261224-parts"></script>
-    <script src="./names.js?v=20261224-parts"></script>
-    <script src="./bays.js?v=20261224-parts"></script>
-    <script src="./racks.js?v=20261224-parts"></script>
-    <script src="./settings.js?v=20261224-parts"></script>
-    <script src="./logs.js?v=20261224-parts"></script>
-    <script src="./parts.js?v=20261224-parts"></script>
-    <script src="./jobs.js?v=20261224-parts"></script>
-    <script src="./files.js?v=20261224-parts"></script>
-    <script src="./app.js?v=20261224-parts"></script>
+    <dialog class="submit-dialog report-dialog" id="reportDialog" aria-labelledby="reportDialogTitle">
+      <form class="submit-form" id="reportForm">
+        <div class="dialog-header">
+          <h2 id="reportDialogTitle">표지와 메일</h2>
+          <button class="icon-button" type="button" data-close-dialog aria-label="닫기">×</button>
+        </div>
+        <h3>표지에 적을 것</h3>
+        <div class="form-grid">
+          <label>받는 고객<input name="customer" maxlength="120" autocomplete="off" /></label>
+          <label>우리 회사<input name="company" maxlength="120" autocomplete="off" /></label>
+          <label>담당자<input name="person" maxlength="120" autocomplete="off" /></label>
+          <label>연락처<input name="phone" maxlength="60" autocomplete="off" /></label>
+        </div>
+        <h3>전기 요금</h3>
+        <div class="with-unit report-price"><span>1kWh에</span><input name="price" type="number" min="0" max="100000" step="any" inputmode="decimal" aria-label="1kWh의 요금" /><i>원</i></div>
+        <p class="care-hint">적어 두면 쓴 전기를 돈으로도 보여 줍니다. 비워 두면 전력량만 나옵니다.</p>
+        <h3>매달 메일로 보내기</h3>
+        <label class="switch-row"><input class="switch" type="checkbox" role="switch" name="monthly" /><span><strong>매달 1일 오전 8시에 지난달 리포트 보내기</strong><small>짧은 요약과 Excel 파일을 보냅니다. 사용자 이름이 들어 있으니 받는 사람을 확인하세요.</small></span></label>
+        <div class="report-no-mail" id="reportNoMail" hidden><p>메일 서버가 아직 없습니다. '장애 알림'에서 먼저 정하세요.</p><button class="ghost-action" type="button" id="reportToAlarms">장애 알림 열기</button></div>
+        <div class="chips" id="reportPeople"></div>
+        <div class="add-row">
+          <input id="reportAddress" name="address" type="email" multiple maxlength="2000" autocomplete="off" placeholder="name@example.com" aria-label="받는 사람의 메일 주소" />
+          <button class="ghost-action" type="button" id="reportAddressAdd">추가</button>
+        </div>
+        <label class="care-field">메일을 쓰는 언어<select name="language"><option value="ko" lang="ko">한국어</option><option value="en" lang="en">English</option></select></label>
+        <div id="reportResult"></div>
+        <p class="form-error" id="reportFormError" role="alert"></p>
+        <div class="dialog-actions">
+          <button class="ghost-action" type="button" id="reportTry">지금 시험으로 보내기</button>
+          <button class="ghost-action" type="button" data-close-dialog>닫기</button>
+          <button class="primary-action" type="submit">저장</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="./hardware3d.js?v=20261224-report"></script>
+    <script type="module" src="./cluster3d.js?v=20261224-report"></script>
+    <script src="./charts.js?v=20261224-report"></script>
+    <script src="./dashboards.js?v=20261224-report"></script>
+    <script src="./names.js?v=20261224-report"></script>
+    <script src="./bays.js?v=20261224-report"></script>
+    <script src="./racks.js?v=20261224-report"></script>
+    <script src="./settings.js?v=20261224-report"></script>
+    <script src="./logs.js?v=20261224-report"></script>
+    <script src="./parts.js?v=20261224-report"></script>
+    <script src="./report.js?v=20261224-report"></script>
+    <script src="./jobs.js?v=20261224-report"></script>
+    <script src="./files.js?v=20261224-report"></script>
+    <script src="./app.js?v=20261224-report"></script>
   </body>
 </html>

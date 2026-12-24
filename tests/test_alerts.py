@@ -126,6 +126,12 @@ class MailTests(WithMailServer):
         self.assertEqual(mail.get_content().replace("\r\n", "\n"), "본문입니다.\n둘째 줄")
         self.assertEqual(mail["Auto-Submitted"], "auto-generated")
 
+    def test_a_file_goes_with_it(self):
+        messages.send_mail(self.server.settings(), ["a@example.com"], "리포트", "본문", {"report-2026-11.xlsx": b"PK\x03\x04"})
+        mail = self.server.mails[0][1]
+        text, file = mail.iter_parts()
+        self.assertEqual((text.get_content().strip(), file.get_filename(), file.get_content()), ("본문", "report-2026-11.xlsx", b"PK\x03\x04"))
+
     def test_a_long_subject_keeps_its_spaces(self):
         for length in range(1, 60):
             subject = " ".join(["[D-aquila]", "가" * length, "제한 시간 초과 외 2건 gpu11 꺼짐 저장 공간 91% 사용"])

@@ -36,6 +36,7 @@ const viewTitles = {
   nodes: t("클러스터 노드"),
   power: t("전력/온도"),
   logs: t("로그 관제"),
+  report: t("리포트"),
   settings: t("관리/설정")
 };
 
@@ -94,6 +95,7 @@ function showApp(auth) {
   if (isNewUser) resetParts();
   if (isNewUser) resetCare();
   if (isNewUser) resetLogs();
+  if (isNewUser) resetReport();
   if (isNewUser) selectJobTab(onlyWatches() ? "queue" : "mine");
   if (isNewUser) openView(startView());
 }
@@ -561,6 +563,8 @@ function switchView(view) {
   openDashboard(view);
   if (view === "settings") showCareList();
   if (view === "logs") openLogs();
+  if (view === "report") openReport();
+  showReportPages(view === "report");
   // There is nothing to list before the first answers.
   if (arrived) BIG_LISTS[view]?.();
 }

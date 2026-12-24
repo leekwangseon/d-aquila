@@ -14,3 +14,4 @@ generated/d-aquila-config.json
 generated/audit.log
 generated/submissions/
 generated/metrics.sqlite3*
+generated/ledger.*

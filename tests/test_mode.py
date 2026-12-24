@@ -122,18 +122,18 @@ class Watching(unittest.TestCase):
     def test_slurm_is_only_asked(self):
         answer = self.ask("""
             run = mock.patch.object(slurm_jobs.subprocess, "run").start()
-            for command in (["sbatch"], ["scancel", "1"], ["scontrol", "hold", "1"], ["scontrol", "update", "job=1"], ["scontrol", "write", "batch_script", "1"], ["sacctmgr", "show", "user"], ["scontrol"]):
+            for command in (["sbatch"], ["scancel", "1"], ["scontrol", "hold", "1"], ["scontrol", "update", "job=1"], ["scontrol", "write", "batch_script", "1"], ["sacctmgr", "show", "user"], ["scontrol"], ["sacctmgr", "-n", "-i", "add", "user"], ["sacctmgr", "delete", "event"], ["sreport", "-P", "user", "top"], ["sreport"]):
                 try:
                     slurm_jobs._execute("local", command, None)
                 except d_aquila.HTTPException as exc:
                     answer[" ".join(command)] = exc.status_code
             answer["ran"] = run.call_count
-            for command in (["sinfo", "--version"], ["squeue"], ["sacct"], ["scontrol", "show", "node", "-o"]):
+            for command in (["sinfo", "--version"], ["squeue"], ["sacct"], ["scontrol", "show", "node", "-o"], ["sacctmgr", "-n", "-P", "show", "event", "start=now-1days"], ["sreport", "-P", "cluster", "utilization"]):
                 slurm_jobs._execute("local", command, None)
             answer["asked"] = run.call_count
         """)
-        self.assertEqual((answer.pop("ran"), answer.pop("asked")), (0, 4))
-        self.assertEqual((len(answer), set(answer.values())), (7, {403}))
+        self.assertEqual((answer.pop("ran"), answer.pop("asked")), (0, 6))
+        self.assertEqual((len(answer), set(answer.values())), (11, {403}))
 
     def test_administrators_come_in_and_others_do_not(self):
         answer = self.ask("""

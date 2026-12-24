@@ -122,7 +122,8 @@ def _clean_environment(account: Account | None, command: str) -> dict[str, str]:
 
 def only_asks(args: list[str]) -> bool:
     """Tell the commands that read something from those that change something."""
-    return args[0] in {"sinfo", "squeue", "sacct"} or args[:2] == ["scontrol", "show"]
+    words = [args[0], *(word for word in args[1:] if not word.startswith("-"))]
+    return args[0] in {"sinfo", "squeue", "sacct"} or args[:2] == ["scontrol", "show"] or words[:3] in (["sacctmgr", "show", "event"], ["sreport", "cluster", "utilization"])
 
 
 def _execute(
