@@ -442,20 +442,14 @@ button.brand small {
   font-size: 14px;
 }
 
-/* A bird with open wings: aquila is Latin for eagle. */
+/* The head of an eagle: aquila is Latin for eagle. The tab of the browser shows the same file. */
 .brand-mark {
   flex: none;
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 30px;
-}
-
-.brand-mark span {
-  width: 100%;
-  height: 100%;
-  background: #ffffff;
-  clip-path: polygon(0 18%, 38% 34%, 50% 6%, 62% 34%, 100% 18%, 68% 66%, 57% 60%, 50% 100%, 43% 60%, 32% 66%);
+  width: 36px;
+  height: 36px;
+  background: currentColor;
+  -webkit-mask: url("./assets/d-aquila.svg") center / contain no-repeat;
+  mask: url("./assets/d-aquila.svg") center / contain no-repeat;
 }
 
 /* The menu stays in sight while the page moves under it. */
@@ -4680,21 +4674,19 @@ button.log-head:hover {
   display: none;
 }
 
-/* The bird of the mark, large and faint behind the form. */
+/* The mark, large and faint behind the form. */
 .login-screen::before {
   content: "";
   position: fixed;
-  left: 50%;
-  top: 50%;
-  width: min(150vh, 120vw);
-  height: min(120vh, 96vw);
-  transform: translate(-50%, -50%);
-  background: rgba(255, 255, 255, 0.05);
-  clip-path: polygon(0 18%, 38% 34%, 50% 6%, 62% 34%, 100% 18%, 68% 66%, 57% 60%, 50% 100%, 43% 60%, 32% 66%);
+  inset: -4vmin;
+  background: rgba(255, 255, 255, 0.06);
+  -webkit-mask: url("./assets/d-aquila.svg") center / contain no-repeat;
+  mask: url("./assets/d-aquila.svg") center / contain no-repeat;
 }
 
 .login-card {
   position: relative;
+  word-break: keep-all;
   display: grid;
   gap: 18px;
   width: min(410px, 100%);
@@ -4704,7 +4696,9 @@ button.log-head:hover {
   box-shadow: 0 10px 40px rgba(4, 26, 46, 0.4);
 }
 
-.login-card .brand-mark span {
+.login-card .brand-mark {
+  width: 46px;
+  height: 46px;
   background: var(--accent);
 }
 
