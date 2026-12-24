@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import html
 import http.client
 import json
@@ -19,10 +20,10 @@ import shutil
 import socket
 import threading
 import urllib.error
-from collections import Counter
-from collections.abc import Callable, Iterable
-from contextlib import asynccontextmanager
-from datetime import date, datetime
+from collections import Counter, OrderedDict, deque
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import asynccontextmanager, suppress
+from datetime import date, datetime, tzinfo
 from pathlib import Path
 from typing import Any, Literal
 
@@ -34,7 +35,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, alerts, disk_words, disks, file_transfer, hardware, host_mounts, jupyter, language, live, login_guard, lustre, messages, metrics_history, network, power, request_origin, slurm_jobs, upkeep, watched
+from backend import accounts, alerts, disk_words, disks, file_transfer, happened, hardware, host_mounts, jupyter, language, live, login_guard, lustre, messages, metrics_history, network, power, request_origin, slurm_jobs, upkeep, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 
@@ -1409,200 +1410,373 @@ def parse_gres_total(gres: str) -> int:
     return int(match.group(1)) if match else 0
 
 
-def classify_log(message: str, unit: str = "", source: str = "", priority: int | None = None) -> tuple[str, str]:
-    text = f"{unit} {source} {message}".lower()
-    if priority is not None and priority <= 3:
-        level = "error"
-    elif priority is not None and priority == 4:
-        level = "warn"
-    elif any(word in text for word in ["failed", "failure", "error", "critical", "panic", "segfault", "denied"]):
-        level = "error"
-    elif any(word in text for word in ["warning", "warn", "degraded", "timeout", "retry"]):
-        level = "warn"
-    else:
-        level = "info"
+# --- what the logs of the servers say -------------------------------------------------------
 
-    if any(word in text for word in ["sshd", "sudo", "pam", "authentication", "session", "password", "invalid user", "failed password", "firewalld", "audit"]):
-        category = "security"
-    elif any(word in text for word in ["kernel", "mce", "edac", "thermal", "temperature", "nvidia", "gpu", "ipmi", "hardware", "pcie", "nvme", "disk", "smart"]):
-        category = "hardware"
-    elif any(word in text for word in ["slurm", "slurmd", "slurmctld", "munge", "prometheus", "docker", "containerd", "d-aquila"]):
-        category = "service"
-    else:
-        category = "system"
-    return category, level
-
-
-def log_time_from_journal(item: dict[str, Any]) -> str:
-    raw = item.get("__REALTIME_TIMESTAMP")
-    try:
-        if raw:
-            return datetime.fromtimestamp(int(raw) / 1_000_000).isoformat(timespec="seconds")
-    except (TypeError, ValueError, OSError):
-        pass
-    return datetime.now().isoformat(timespec="seconds")
-
-
-def read_journal_logs(limit: int) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    logs: list[dict[str, Any]] = []
-    sources: list[dict[str, str]] = []
-    commands = [
-        ("system", ["journalctl", "-n", str(limit), "--no-pager", "-o", "json"]),
-        ("kernel", ["journalctl", "-k", "-n", str(max(20, limit // 3)), "--no-pager", "-o", "json"]),
-        ("security", ["journalctl", "-n", str(max(20, limit // 3)), "--no-pager", "-o", "json", "-u", "sshd", "-u", "sudo", "-u", "firewalld"]),
-        ("service", ["journalctl", "-n", str(max(20, limit // 3)), "--no-pager", "-o", "json", "-u", "slurmctld", "-u", "slurmd", "-u", "munge", "-u", "docker", "-u", "d-aquila"]),
-    ]
-    seen: set[tuple[str, str, str]] = set()
-
-    for source_name, command in commands:
-        # The server's own journalctl knows where this server keeps its journal, and how it is written.
-        output, error = run_command_optional(accounts.server_command(command), timeout=4)
-        sources.append({"name": source_name, "type": "journalctl", "status": "limited" if error else "ok", "detail": error or "journalctl"})
-        if error:
-            continue
-        for line in output.splitlines():
-            try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            message = str(item.get("MESSAGE", "")).strip()
-            if not message:
-                continue
-            unit = str(item.get("_SYSTEMD_UNIT") or item.get("SYSLOG_IDENTIFIER") or "")
-            source = str(item.get("SYSLOG_IDENTIFIER") or source_name)
-            try:
-                priority = int(item.get("PRIORITY")) if item.get("PRIORITY") is not None else None
-            except ValueError:
-                priority = None
-            key = (log_time_from_journal(item), source, message)
-            if key in seen:
-                continue
-            seen.add(key)
-            category, level = classify_log(message, unit, source, priority)
-            logs.append(
-                {
-                    "time": key[0],
-                    "source": source,
-                    "unit": unit,
-                    "category": category,
-                    "level": level,
-                    "priority": priority,
-                    "message": message[:2000],
-                }
-            )
-    return logs, sources
-
-
-def read_windows_event_logs(limit: int) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    logs: list[dict[str, Any]] = []
-    sources: list[dict[str, str]] = []
-    commands = [
-        ("system", "System"),
-        ("security", "Security"),
-        ("application", "Application"),
-    ]
-    per_log = max(20, limit // len(commands))
-    for source_name, log_name in commands:
-        script = (
-            f"Get-WinEvent -LogName {log_name} -MaxEvents {per_log} -ErrorAction Stop | "
-            "Select-Object TimeCreated, ProviderName, Id, LevelDisplayName, Message | "
-            "ConvertTo-Json -Depth 3"
-        )
-        output, error = run_command_optional(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], timeout=8)
-        sources.append({"name": source_name, "type": "windows-event-log", "status": "limited" if error else "ok", "detail": error or log_name})
-        if error or not output.strip():
-            continue
-        try:
-            payload = json.loads(output)
-        except json.JSONDecodeError:
-            continue
-        rows = payload if isinstance(payload, list) else [payload]
-        for item in rows:
-            message = str(item.get("Message") or "").strip()
-            provider = str(item.get("ProviderName") or source_name)
-            level_name = str(item.get("LevelDisplayName") or "")
-            priority = 3 if level_name.lower() in {"critical", "error"} else 4 if level_name.lower() == "warning" else 6
-            category, level = classify_log(message, provider, source_name, priority)
-            logs.append(
-                {
-                    "time": str(item.get("TimeCreated") or datetime.now().isoformat(timespec="seconds")),
-                    "source": provider,
-                    "unit": log_name,
-                    "category": "security" if source_name == "security" else category,
-                    "level": level,
-                    "priority": priority,
-                    "message": message[:2000] or f"Windows Event {item.get('Id', '')} {level_name}".strip(),
-                }
-            )
-    logs.sort(key=lambda item: item["time"], reverse=True)
-    return logs[:limit], sources
-
-
-def read_file_tail(path: Path, max_lines: int = 80) -> tuple[list[str], str | None]:
-    try:
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
-            return handle.readlines()[-max_lines:], None
-    except OSError as exc:
-        return [], str(exc)
-
-
-def read_file_logs(limit: int) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    candidates = [
-        ("messages", Path("/host/var/log/messages")),
-        ("syslog", Path("/host/var/log/syslog")),
-        ("secure", Path("/host/var/log/secure")),
-        ("auth", Path("/host/var/log/auth.log")),
-        ("kern", Path("/host/var/log/kern.log")),
-        ("dmesg", Path("/host/var/log/dmesg")),
-    ]
-    logs: list[dict[str, Any]] = []
-    sources: list[dict[str, str]] = []
-    per_file = max(20, limit // max(len(candidates), 1))
-    now = datetime.now().isoformat(timespec="seconds")
-
-    for name, path in candidates:
-        if not path.exists():
-            sources.append({"name": name, "type": "file", "status": "missing", "detail": str(path)})
-            continue
-        lines, error = read_file_tail(path, per_file)
-        sources.append({"name": name, "type": "file", "status": "limited" if error else "ok", "detail": error or str(path)})
-        for line in lines:
-            message = line.strip()
-            if not message:
-                continue
-            category, level = classify_log(message, source=name)
-            logs.append(
-                {
-                    "time": now,
-                    "source": name,
-                    "unit": "",
-                    "category": category,
-                    "level": level,
-                    "priority": None,
-                    "message": message[:2000],
-                }
-            )
-    return logs, sources
-
-
-def log_summary(logs: list[dict[str, Any]], sources: list[dict[str, str]]) -> dict[str, Any]:
-    by_category: dict[str, int] = {}
-    by_level: dict[str, int] = {}
-    for item in logs:
-        by_category[item["category"]] = by_category.get(item["category"], 0) + 1
-        by_level[item["level"]] = by_level.get(item["level"], 0) + 1
-    return {
-        "total": len(logs),
-        "error": by_level.get("error", 0),
-        "warn": by_level.get("warn", 0),
-        "info": by_level.get("info", 0),
-        "security": by_category.get("security", 0),
-        "hardware": by_category.get("hardware", 0),
-        "system": by_category.get("system", 0),
-        "service": by_category.get("service", 0),
-        "sources_ok": sum(1 for source in sources if source["status"] == "ok"),
-        "sources_limited": sum(1 for source in sources if source["status"] != "ok"),
+# The journal knows more about every line, which would make its answers up to twice as long.
+JOURNAL_FIELDS = "MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,SYSLOG_PID,UNIT,CONTAINER_NAME,_BOOT_ID,_COMM,_EXE,_HOSTNAME,_PID,_SYSTEMD_UNIT,_TRANSPORT,_UID"
+# systemd gives its sentences numbers: a service is started again, a service had no memory left, a service was started.
+AGAIN, NO_MEMORY, RUNS = "5eb03494b6584870a536b337290809b3", "fe6faa94e7774663a0da52717891d8ef", "39f53479d3a045ac8e11786248231fbf"
+# So much is read for one question at most. A week of a big cluster can be gigabytes.
+NEWEST_LINES, IMPORTANT_LINES, JOURNAL_SECONDS, JOURNAL_BYTES = 2000, 20_000, 20, 32 << 20
+LOG_FILES, FILE_BYTES = ("messages", "syslog", "secure", "auth.log", "kern.log"), 8 << 20
+# What was written in the last seconds is asked for a second time, because a line can need a moment until it is in the journal.
+OVERLAP = 5
+WINDOWS_LOGS, WINDOWS_EVENTS = ("System", "Security", "Application"), 1000
+# Warnings and worse, then by their numbers: Windows was started, a login was refused, an account was made or removed. Last the newest of everything.
+WINDOWS_QUESTIONS = """
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$rows = @{}; $said = @{}; $cut = @{}; $oldest = 0
+function Get-Milliseconds($time) { ([DateTimeOffset]$time).ToUnixTimeMilliseconds() }
+foreach ($question in @(
+  @{LogName='System'; Level=1,2,3}, @{LogName='System'; ProviderName='Microsoft-Windows-Kernel-General'; Id=12}, @{LogName='Security'; Id=4625,4720,4726},
+  @{LogName='Application'; Level=1,2,3}, @{LogName='System'}, @{LogName='Application'}
+)) {
+  $log = $question.LogName
+  $most = if ($question.Count -gt 1) { MOST } else { 200 }
+  $question.StartTime = [DateTimeOffset]::FromUnixTimeMilliseconds(BEGIN).LocalDateTime
+  try {
+    $found = @(Get-WinEvent -FilterHashtable $question -MaxEvents $most -ErrorAction Stop)
+    if ($found.Count -eq MOST) { $cut[$log] = Get-Milliseconds $found[-1].TimeCreated }
+    foreach ($item in $found) {
+      $rows[$log + $item.RecordId] = @{ Time = Get-Milliseconds $item.TimeCreated; Id = $item.Id; Level = $item.Level; ProviderName = $item.ProviderName; Message = $item.Message
+        Values = @($item.Properties | ForEach-Object { [string]$_.Value }) }
     }
+  } catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { $said[$log] = $_.Exception.Message } }
+}
+try { $oldest = Get-Milliseconds (Get-WinEvent -LogName System -Oldest -MaxEvents 1 -ErrorAction Stop).TimeCreated } catch { }
+ConvertTo-Json -Compress -Depth 4 @{ rows = $rows; said = $said; cut = $cut; oldest = $oldest }
+"""
+
+
+def ask_journal(question: list[str], most: int) -> tuple[list[dict[str, Any]], str, bool]:
+    """(the lines, what journalctl said besides them, whether these are all lines). It is stopped when it finds too many or takes too long.
+
+    It could go on after a line that was read before. But when that line was thrown away meanwhile, it begins again with the very first one.
+    """
+    command = accounts.server_command(["journalctl", "--no-pager", "-a", "-o", "json", f"--output-fields={JOURNAL_FIELDS}", *question])
+    environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8"}
+    try:
+        process = subprocess.Popen(command, cwd="/", env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as exc:
+        return [], str(exc), False
+    rows: list[dict[str, Any]] = []
+    words: deque[bytes] = deque(maxlen=50)
+    line, size, torn, code = b"\n", 0, False, None
+    stop = threading.Timer(JOURNAL_SECONDS, process.kill)
+    stop.start()
+    with process:
+        try:
+            while line and len(rows) < most and size < JOURNAL_BYTES:
+                line = process.stdout.readline(1 << 20)
+                size += len(line)
+                if torn or not line.endswith(b"\n"):
+                    torn = not line.endswith(b"\n")  # Nobody reads a line of more than a megabyte, and one that broke off is no answer.
+                elif not line.startswith(b"{"):
+                    words.append(line)
+                else:
+                    with suppress(ValueError):
+                        rows.append(json.loads(line))
+            if not line:
+                code = process.wait()
+        finally:
+            stop.cancel()
+            process.kill()
+    if code is None or code < 0:
+        return rows, f"stopped after {len(rows)} lines" if code is None else f"stopped after {JOURNAL_SECONDS} seconds", False
+    said = b" ".join(words).decode("utf-8", errors="replace").strip()
+    return rows, said, code == 0 or not said  # Some versions call it an error when they find nothing, but say no word about it.
+
+
+def journal_time(row: dict[str, Any]) -> float:
+    return int(row["__REALTIME_TIMESTAMP"]) / 1e6
+
+
+class LogSource:
+    """A place where lines come from, and what of it could not be read."""
+
+    def __init__(self, name: str, nothing: str = "limited") -> None:
+        self.name = name
+        self.nothing = nothing  # What it is called when not a single line can be read.
+        self.asked = False
+        self.first = math.inf  # When its lines begin.
+        self.trouble = ""
+        self.limits: dict[str, tuple[float, str]] = {}  # What was too much to read it all, since when it is complete, and the reason.
+
+    def limit(self, what: str, since: float, why: str) -> None:
+        self.limits[what] = max((since, why), self.limits.get(what, (0.0, "")))
+
+    def tell(self, begin: float, zone: tzinfo | None) -> dict[str, str]:
+        """What is missing matters only to somebody who looks at the time in which it is missing."""
+        def clock(moment: float) -> str:
+            return datetime.fromtimestamp(moment, zone).strftime("%Y-%m-%d %H:%M")
+
+        if self.trouble:
+            return {"name": self.name, "status": self.nothing if math.isinf(self.first) else "limited", "detail": self.trouble}
+        missing = [f"{what} only since {clock(since)} ({why})" for what, (since, why) in list(self.limits.items()) if since > begin]
+        return {"name": self.name, "status": "limited" if missing else "ok", "detail": "; ".join(missing) or ("" if math.isinf(self.first) else f"since {clock(self.first)}")}
+
+
+class LogFile(LogSource):
+    """A file in /var/log. It is read on from the place where it was left the last time."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name)
+        self._inode, self._place, self._torn = 0, 0, False
+
+    def _parts(self) -> list[tuple[str, int, int, int]]:
+        """(file, inode, from, to), the oldest first. logrotate puts a full file aside, with a date or a number behind its name, and a new one is begun."""
+        path = f"{accounts.host_root()}/var/log/{self.name}"
+        aside = [entry.path for entry in os.scandir(os.path.dirname(path)) if re.fullmatch(rf"{re.escape(self.name)}[-.][\d-]+", entry.name)]
+        files = sorted(((name, os.stat(name)) for name in aside), key=lambda file: file[1].st_mtime) + [(path, os.stat(path))]
+        known = next((number for number, (_, state) in enumerate(files) if state.st_ino == self._inode and state.st_size >= self._place), None)
+        if known is not None:
+            files = files[known:]
+        elif self._inode:
+            files = files[-1:]  # It was cut short, or what was put aside is gone. The new one begins with new lines.
+        parts: list[tuple[str, int, int, int]] = []
+        left, self._torn = FILE_BYTES, False
+        for number, (name, state) in reversed(list(enumerate(files))):
+            begin = self._place if known is not None and number == 0 else 0
+            if self._torn or state.st_mtime < time.time() - happened.KEPT:
+                break
+            start = max(begin, state.st_size - left)
+            parts.insert(0, (name, state.st_ino, start, state.st_size))
+            left -= state.st_size - start
+            self._torn = start > begin
+        return parts
+
+    def _news(self) -> Iterator[bytes]:
+        parts = self._parts()
+        torn = self._torn
+        for name, inode, place, end in parts:
+            with open(name, "rb") as stream:
+                stream.seek(place)
+                rest = b""
+                while place < end and (piece := stream.read(min(1 << 20, end - place))):
+                    place += len(piece)
+                    *lines, rest = (rest + piece).split(b"\n")
+                    if torn and lines:
+                        lines, torn = lines[1:], False
+                    self._inode, self._place = inode, place - len(rest)
+                    yield from lines
+
+    def lines(self, zone: tzinfo | None, now: float) -> Iterator[tuple[float, str, str, int, str]]:
+        """(time, server, the rest, a number that the same line has in another file as well, the name of this file)"""
+        held: tuple[float, str, str, int, str] | None = None
+        self.trouble = ""
+        limited = False
+        try:
+            for raw in self._news():
+                text = raw.replace(b"\0", b"").decode("utf-8", errors="replace")
+                found = happened.file_time(text, zone, now)
+                if found:
+                    if held:
+                        yield held
+                    held = (*found, hash(raw), self.name)
+                    self.first = min(self.first, found[0])
+                    if self._torn and not limited:
+                        self.limit("lines", found[0], f"the newest {FILE_BYTES >> 20} MB")
+                        limited = True
+                elif held and len(held[2]) < happened.LONGEST_LINE:
+                    held = (*held[:2], f"{held[2]}\n{text}", *held[3:])  # A line without a time goes on with the one before.
+            self.asked = True
+        except FileNotFoundError:
+            self.asked = False
+        except OSError as exc:
+            self.asked, self.trouble = True, str(exc)
+        if held:
+            yield held
+
+
+class ServerLogs:
+    """What the logs of this server say, see happened.Book. The first time a week is read, the newest lines before the others. After that only what is new.
+
+    The journal knows this server. The files in /var/log are read for the lines that other servers send to this one, and for what this server said
+    before its journal begins: many keep the journal in memory only, and then it is empty after a crash.
+    """
+
+    def __init__(self) -> None:
+        self._start_again()
+
+    def _start_again(self) -> None:
+        self.book = happened.Book(socket.gethostname().split(".")[0])
+        self.journal = LogSource("journal", "missing")
+        self.files = [LogFile(name) for name in LOG_FILES]
+        self.sources = [LogSource(name) for name in WINDOWS_LOGS] if IS_WINDOWS else [self.journal, *self.files]
+        self.ready = False
+        self.oldest = math.inf  # When the lines of this server begin, wherever they stand.
+        self.unread = 0.0  # Somebody wrote so much that nothing at all is known of the time before this.
+        self._until = 0.0  # Up to here the journal was read.
+        self._rest = 0.0  # The end of the days that are still to be read, because the last one came first.
+        self._seen: set[str] = set()
+        self._in_files: OrderedDict[int, dict[str, int]] = OrderedDict()
+        self._names = {self.book.host.lower(), "localhost"}
+        self._clock = time.time() - time.monotonic()
+
+    def read(self) -> None:
+        now = time.time()
+        if abs(now - time.monotonic() - self._clock) > 2:
+            self._start_again()  # Somebody set the clock, and the times that were read do not fit to it any more.
+        if IS_WINDOWS:
+            self._read_windows(now)
+            return
+        if self._find_journal(now):
+            self._read_new(now)
+        self._read_files(now)
+        if self._until and self._rest:
+            self._read_between(math.floor(now) - happened.KEPT, self._rest, now)
+            self._rest = 0.0
+        self.ready = True
+
+    def tell(self, hours: int, problems: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
+        now, book = time.time(), self.book
+        begin, zone = now - hours * happened.HOUR, None if IS_WINDOWS else alerts.server_zone(accounts.host_root())
+        return {
+            "host": book.host,
+            "now": round(now, 3),
+            "since": round(min(now, max(begin, self.unread, self.oldest)), 3),
+            "hours": hours,
+            "ready": self.ready,
+            **book.tell(now, hours, problems),
+            "sources": [source.tell(begin, zone) for source in self.sources if source.asked],
+        }
+
+    def _add(self, lines: Iterable[happened.Line], now: float) -> None:
+        """In pieces, because whoever wants an answer has to wait while the book is written."""
+        ordered = sorted(lines, key=lambda line: line.time)
+        for place in range(0, len(ordered), 2000):
+            self.book.add(ordered[place:place + 2000], now)
+
+    def _keep(self, lines: dict[str, happened.Line], now: float) -> None:
+        self._add([line for place, line in lines.items() if place not in self._seen], now)
+        self._until = max(self._until, now)
+        self._seen = {place for place, line in lines.items() if line.time >= self._until - OVERLAP}
+
+    # --- the journal ---------------------------------------------------------
+
+    def _find_journal(self, now: float) -> bool:
+        if not math.isinf(self.journal.first):
+            return True
+        rows, said, _ = ask_journal(["--system"], 1)
+        if not rows:
+            self.journal.asked, self.journal.trouble = True, happened.clean(said, 200) or "no lines"
+            return False
+        if self.ready:
+            self._start_again()  # Until now the files had to do without it, and told the same things.
+        self.journal.asked = True
+        self.journal.first = self.oldest = math.floor(journal_time(rows[0]))
+        return True
+
+    def _ask(self, what: str, begin: float, end: float, *question: str, most: int = 0) -> tuple[dict[str, happened.Line], float]:
+        """The newest lines between two times, each with its place in the journal, and since when these are all."""
+        rows, said, whole = ask_journal(["-r", f"--since=@{begin:.6f}", f"--until=@{end:.6f}", *question], most or IMPORTANT_LINES)
+        said = happened.clean(said, 200)
+        since = begin if whole else journal_time(rows[-1]) if rows else end
+        if whole:
+            self.journal.trouble = said
+        if since > begin:
+            self.journal.limit(what, since, said)
+        self._names |= {happened.short_name(str(row["_HOSTNAME"])).lower() for row in rows if row.get("_HOSTNAME")}
+        found = ((row["__CURSOR"], happened.from_journal(row, self.book.host)) for row in reversed(rows))
+        return {place: line for place, line in found if line}, since
+
+    def _read_new(self, now: float) -> None:
+        first, before = not self._until, self._seen
+        begin = math.floor(now) - happened.DAY if first else max(self._until - OVERLAP, math.floor(now) - happened.KEPT)
+        lines, since = self._ask("new lines", begin, now, most=NEWEST_LINES)
+        if since > begin and not lines:
+            return  # No answer in time. The next time it is asked the same again.
+        self.journal.limits.pop("new lines", None)
+        self._keep(lines, now)
+        if first:
+            self._rest = begin - 1e-6
+            self._read_ends(now)
+        if since > begin:
+            self.ready = False  # There were too many to read them all.
+            self._read_between(begin, since, now, before | lines.keys())
+
+    def _read_ends(self, now: float) -> None:
+        """How the server ended before each of its starts."""
+        _, boots, _ = ask_journal(["--list-boots"], 1)
+        for boot in re.findall(r"\b[0-9a-f]{32}\b", boots)[-2::-1][:30]:
+            rows, _, _ = ask_journal(["-r", f"_BOOT_ID={boot}"], 40)
+            lines = [line for row in reversed(rows) if (line := happened.from_journal(row, self.book.host))]
+            if not lines or lines[-1].time < now - happened.KEPT:
+                break
+            self.book.ended(lines)
+
+    def _read_between(self, begin: float, end: float, now: float, known: Iterable[str] = ()) -> None:
+        """Of a time with too many lines only those that can tell of something. `known` are the places of those that were read already."""
+        seen = set(known)
+
+        def read(what: str, until: float, *question: str) -> float:
+            lines, since = self._ask(what, begin, until, *question)
+            self._add([line for place, line in lines.items() if place not in seen], now)
+            seen.update(lines)
+            return since
+
+        since = read("warnings", end, "-p", "warning")
+        if since > begin:
+            # Something fills the journal with warnings. Before that only those are read that happened.py can explain.
+            programs = [f"SYSLOG_IDENTIFIER={name}" for name in sorted(happened.KNOWN)]
+            since = read("known warnings", since, "-p", "warning", "_TRANSPORT=kernel", "+", "SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10", "+", *programs)
+            self.unread = max(self.unread, since if since > begin else 0.0)
+        quiet, talkers = ("-p", "notice..debug", "-g"), [f"SYSLOG_IDENTIFIER={name}" for name in happened.TALKERS]
+        read("restarts", end, f"MESSAGE_ID={AGAIN}", f"MESSAGE_ID={NO_MEMORY}")
+        read("logins", end, *quiet, happened.WORTH, "SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10")
+        read("messages of the kernel", end, *quiet, happened.WORTH, "_TRANSPORT=kernel", "+", *talkers)
+        read("messages of Slurm", end, *quiet, happened.WORTH_OF_SLURM, "SYSLOG_IDENTIFIER=slurmctld")
+        # A service that failed may work again. Of all the others nobody has to know when they were started.
+        units = [f"UNIT={unit}" for unit in self.book.failing()[:200]]
+        if units:
+            starts, _ = self._ask("starts", begin, now, f"MESSAGE_ID={RUNS}", *units)
+            self._add(starts.values(), now)
+
+    # --- files, and Windows --------------------------------------------------
+
+    def _read_files(self, now: float) -> None:
+        zone, lines = alerts.server_zone(accounts.host_root()), []
+        for moment, host, rest, mark, name in heapq.merge(*(file.lines(zone, now) for file in self.files), key=lambda line: line[0]):
+            own = happened.short_name(host).lower() in self._names
+            if moment < now - happened.KEPT or (own and moment >= self.journal.first) or self._in_another_file(mark, name):
+                continue
+            if own or math.isinf(self.journal.first):
+                self.oldest = min(self.oldest, moment)
+            lines.append(happened.from_file(moment, self.book.host if own else host, rest))
+            if len(lines) == 2000:
+                self.book.add(lines, now)
+                lines = []
+        self.book.add(lines, now)
+
+    def _in_another_file(self, mark: int, name: str) -> bool:
+        """Many a line is written into two files. A line that stands twice in one of them was said twice."""
+        counts = self._in_files.setdefault(mark, {})
+        counts[name] = counts.get(name, 0) + 1
+        if len(self._in_files) > 20_000:
+            self._in_files.popitem(last=False)
+        return counts[name] <= max((count for other, count in counts.items() if other != name), default=0)
+
+    def _read_windows(self, now: float) -> None:
+        begin = self._until - OVERLAP if self._until else now - happened.KEPT
+        script = WINDOWS_QUESTIONS.replace("BEGIN", str(int(begin * 1000))).replace("MOST", str(WINDOWS_EVENTS))
+        command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]
+        try:
+            answer = json.loads(subprocess.run(command, check=False, capture_output=True, timeout=60, **hidden_subprocess_kwargs()).stdout.decode("utf-8", errors="replace"))
+        except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+            answer = {"said": dict.fromkeys(WINDOWS_LOGS, str(exc))}
+        for source in self.sources:
+            source.asked, source.trouble = True, happened.clean(answer["said"].get(source.name, ""), 200)
+        if "rows" in answer:
+            for source in self.sources:
+                if source.name in answer["cut"]:
+                    source.limit("events", answer["cut"][source.name] / 1000, f"the newest {WINDOWS_EVENTS}")
+            self.sources[0].first = self.oldest = answer["oldest"] / 1000 or self.oldest
+            self._keep({record: line for record, row in answer["rows"].items() if (line := happened.from_windows(row, self.book.host))}, now)
+        self.ready = True
+
+
+SERVER_LOGS = ServerLogs()
+LOGS = InTime(lambda: SERVER_LOGS.read(), None, good_for=10)
 
 
 def enforce_submit_policy(request: SubmitRequest, total: dict[str, float]) -> None:
@@ -2565,25 +2739,11 @@ def ipmi_details() -> dict[str, Any]:
 
 
 @app.get("/api/logs")
-def logs(limit: int = 180) -> dict[str, Any]:
-    safe_limit = max(20, min(limit, 500))
-    if IS_WINDOWS:
-        journal_logs, journal_sources = read_windows_event_logs(safe_limit)
-        file_logs, file_sources = [], []
-    else:
-        journal_logs, journal_sources = read_journal_logs(safe_limit)
-        file_logs, file_sources = read_file_logs(safe_limit)
-    combined = journal_logs + file_logs
-    combined.sort(key=lambda item: item.get("time", ""), reverse=True)
-    combined = combined[:safe_limit]
-    sources = journal_sources + file_sources
-    return {
-        "logs": combined,
-        "summary": log_summary(combined, sources),
-        "sources": sources,
-        "host": socket.gethostname(),
-        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-    }
+def logs(hours: int = 24) -> dict[str, Any]:
+    if hours not in {1, 6, 24, 168}:
+        raise HTTPException(status_code=400, detail="지원하지 않는 항목입니다.")
+    LOGS.take(4)
+    return SERVER_LOGS.tell(hours, WATCHER.problems.history())
 
 
 @app.get("/api/audit")
@@ -4255,7 +4415,7 @@ def set_warranties(request: WarrantyRequest, username: str = Cookie(default=None
     return save_upkeep(user, "admin.warranty", {"dates": sum(1 for row in inventory if row["expires"])}, warranty_inventory=inventory)
 
 
-PAGE_FILES = {"index.html", "app.js", "bays.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "names.js", "racks.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
+PAGE_FILES = {"index.html", "app.js", "bays.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "logs.js", "names.js", "racks.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
 
 
 def mark_of_page(folder: Path) -> str:

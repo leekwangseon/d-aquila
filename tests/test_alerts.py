@@ -230,6 +230,48 @@ class WatchTests(WithMailServer):
         self.run_for(7600, 7700, gone={"node.down:n1"})
         self.assertEqual((self.watcher.status()["problems"], len(self.subjects)), ([], 4))
 
+    def test_what_is_over_is_remembered_for_a_week(self):
+        self.run_for(0, 600, [NODE("n1")])
+        going_on = {"kind": "node.down", "place": "n1", "title": "n1 꺼짐", "detail": "Slurm 상태 DOWN", "since": 1_000_000, "ended": None}
+        self.assertEqual(self.watcher.problems.history(), [going_on])
+        self.run_for(600, 1200, good={"node.down:n1"})
+        self.watcher = self.make()
+        self.assertEqual((self.watcher.problems.items, self.watcher.problems.history()), ({}, [{**going_on, "ended": 1_000_600}]))
+        self.run_for(1200, 1230)
+        self.assertEqual(len(self.subjects), 2)
+        self.watcher.step(1_000_600 + 7 * 86400)
+        self.assertEqual(self.watcher.problems.history(), [])
+
+    def test_a_problem_that_goes_on_before_its_end_was_told_is_one(self):
+        self.run_for(0, 300, [NODE("n1")])
+        self.server.refuse = {"ops@example.com"}
+        self.run_for(300, 600, good={"node.down:n1"})
+        self.assertEqual([row["ended"] for row in self.watcher.problems.history()], [1_000_300])
+        self.run_for(600, 900, [NODE("n1")])
+        self.assertEqual([(row["since"], row["ended"]) for row in self.watcher.problems.history()], [(1_000_000, None)])
+
+    def test_a_short_break_is_not_remembered(self):
+        self.run_for(0, 90, [NODE("n1")])
+        self.assertEqual(self.watcher.problems.history(), [])
+        self.run_for(90, 600, good={"node.down:n1"})
+        self.assertEqual(self.watcher.problems.history(), [])
+
+    def test_only_so_many_are_remembered(self):
+        nodes = [f"n{number}" for number in range(alerts.MOST_REMEMBERED + 10)]
+        self.run_for(0, 150, map(NODE, nodes))
+        self.run_for(150, 300, good={f"node.down:{name}" for name in nodes})
+        self.assertEqual([row["place"] for row in self.watcher.problems.history()], nodes[10:])
+
+    def test_a_file_from_before_they_were_remembered(self):
+        self.run_for(0, 300, [NODE("n1")])
+        path = self.folder / "alerts.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        del data["past"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.watcher = self.make()
+        self.run_for(300, 600, good={"node.down:n1"})
+        self.assertEqual((len(self.subjects), [row["ended"] for row in self.watcher.problems.history()]), (2, [1_000_300]))
+
     def test_a_failed_mail_is_sent_later(self):
         self.server.refuse = {"ops@example.com"}
         self.run_for(0, 300, [NODE("n1")])

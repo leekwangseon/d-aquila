@@ -1,13 +1,25 @@
 // What the monitoring screens show: numbers, gauges, graphs and the node map.
 // Loaded after charts.js and before app.js, which fetches the current state of the cluster.
 
+// The colours of lines, bars and signs on the white cards. Neighbours in one graph can be told apart by everybody.
 const TONE = {
-  cpu: "#12b5a5", gpu: "#f0713a", memory: "#9a86f5", disk: "#cb8f08", storage: "#9a86f5",
-  receive: "#3b93f7", send: "#e2559a",
-  heat: "#f0713a", power: "#cb8f08", plain: "#3b93f7",
-  idle: "#2fb95d", busy: "#3b93f7", warn: "#f5b01b", down: "#f0504f",
-  running: "#3b93f7", pending: "#f5b01b", failed: "#f0504f", completed: "#2fb95d", other: "#7c89a3"
+  cpu: "#0a9e8c", gpu: "#e8641b", memory: "#7a55d6", disk: "#cf8a00", storage: "#7a55d6",
+  receive: "#0672cb", send: "#cf3f80",
+  heat: "#e8641b", power: "#0672cb", plain: "#0672cb",
+  idle: "#2e9e44", busy: "#0672cb", warn: "#f0a30a", down: "#d6293a",
+  running: "#0672cb", pending: "#f0a30a", failed: "#d6293a", completed: "#2e9e44", other: "#8a96a3"
 };
+// The same colours as light, for the two pictures of the night: the live one and the racks.
+const LIGHTS = {
+  [TONE.cpu]: "#12b5a5", [TONE.gpu]: "#f0713a", [TONE.memory]: "#9a86f5", [TONE.disk]: "#cb8f08", [TONE.plain]: "#3b93f7",
+  [TONE.send]: "#e2559a", [TONE.idle]: "#2fb95d", [TONE.warn]: "#f5b01b", [TONE.down]: "#f0504f", [TONE.other]: "#7c89a3"
+};
+const atNight = (tone) => LIGHTS[tone] || tone;
+// Something that one of these pictures shows, with the rows of its small box.
+const nightly = (thing) => ({
+  ...thing, color: atNight(thing.color),
+  ...(thing.rows ? { rows: () => (typeof thing.rows === "function" ? thing.rows() : thing.rows).map(nightly) } : {})
+});
 // How a server is doing: a node of Slurm, a server of the storage, or another one that is watched.
 const SERVER_STATES = {
   busy: [t("사용 중"), TONE.busy], idle: [t("비어 있음"), TONE.idle], linked: [t("연결됨"), TONE.storage], watched: [t("감시 중"), TONE.cpu],
@@ -389,15 +401,15 @@ function nodeCell(node, mode) {
     ];
   };
   const name = String(node.name || "-");
-  const cell = { name, title: shownName(name), short: cellName(name), rows, pulse: type === "down", node };
+  const cell = { name, title: shownName(name), short: cellName(name), rows, node };
   const values = { cpu, memory: measured(node.memory_usage_percent), gpu: gpus ? nodeUsagePercent(node.gpu_alloc, gpus) : Number.NaN };
   if (mode === "state") {
     const label = node.kind === "storage" ? (node.storage?.roles || []).filter((role) => role !== "MGS").join("·") || "MGS" : Number.isFinite(cpu) && type !== "down" ? Charts.share(cpu) : "";
     return { ...cell, label, color: Charts.fade(tone, type === "idle" ? 0.2 : node.kind ? 0.26 : 0.36), edge: tone };
   }
   const value = values[mode];
-  if (!Number.isFinite(value) || type === "down") return { ...cell, label: "", color: "rgba(124, 137, 163, 0.12)", edge: "rgba(124, 137, 163, 0.4)", ink: "#8b97ad" };
-  return { ...cell, label: Charts.share(value), color: Charts.ramp("cool", value / 100), edge: Charts.ramp("cool", Math.min(value / 100 + 0.18, 1)), ink: value > 55 ? "#04201d" : "#ffffff" };
+  if (!Number.isFinite(value) || type === "down") return { ...cell, label: "", color: "rgba(96, 116, 140, 0.1)", edge: "rgba(96, 116, 140, 0.4)", ink: "#5d6b7a" };
+  return { ...cell, label: Charts.share(value), color: Charts.ramp("cool", value / 100), edge: Charts.ramp("cool", Math.min(value / 100 + 0.18, 1)), ink: value > 65 ? "#ffffff" : undefined };
 }
 
 function sortedNodes(nodes) {
@@ -543,7 +555,7 @@ function drawScene(now) {
     items.forEach((item, to) => streams.push({ to, color: item.color, seed: 0.2 + to * 0.23, out: item.out, back: item.back }));
     rings = items.map(({ value, color }) => ({ value, color }));
   }
-  window.ClusterScene.update({ items, streams, rings, waiting: now.pending, load: ((cluster && slurm ? share(now.cpuAlloc, now.cpuTotal) : now.cpu) || 0) / 100 });
+  window.ClusterScene.update({ items: items.map(nightly), streams: streams.map(nightly), rings: rings.map(nightly), waiting: now.pending, load: ((cluster && slurm ? share(now.cpuAlloc, now.cpuTotal) : now.cpu) || 0) / 100 });
   // Without exporters on the other servers only this one is measured.
   const whole = Number(latestSummary?.cluster_core_total || 0) > 0 ? allServers().filter((server) => Number.isFinite(measured(server.cpu_usage_percent))).length : 0;
   setText("#heroTitle", cluster || (many && whole > 1) ? t("라이브 클러스터") : t("라이브 서버"));
@@ -571,7 +583,7 @@ function drawScene(now) {
     const item = document.createElement("span");
     const mark = document.createElement("i");
     mark.className = kind;
-    mark.style.setProperty("--tone", color);
+    mark.style.setProperty("--tone", atNight(color));
     item.append(mark, text);
     return item;
   }));
@@ -774,8 +786,8 @@ function* drawResources() {
   yield;
   drawLines("#serverCpuChart", { unit: "%", min: 0, max: 100, label: t("CPU 사용률") }, [{ key: "server_cpu", name: "CPU", color: TONE.cpu }]);
   yield;
-  drawLines("#serverLoadChart", { unit: "load", min: 0, label: t("시스템 부하"), limits: cores ? [{ value: cores, name: t("코어 수"), color: "#8b97ad" }] : [] }, [
-    { key: "server_load1", name: t("1분"), color: "#9ccbff" }, { key: "server_load5", name: t("5분"), color: "#5aa5f7" }, { key: "server_load15", name: t("15분"), color: "#2f6fcb" }
+  drawLines("#serverLoadChart", { unit: "load", min: 0, label: t("시스템 부하"), limits: cores ? [{ value: cores, name: t("코어 수"), color: TONE.other }] : [] }, [
+    { key: "server_load1", name: t("1분"), color: "#6aabf1" }, { key: "server_load5", name: t("5분"), color: "#2a7fd0" }, { key: "server_load15", name: t("15분"), color: "#0c437f" }
   ]);
   yield;
   drawLines("#serverMemoryChart", { unit: "%", min: 0, max: 100, label: t("메모리 사용률") }, [{ key: "server_memory", name: t("메모리"), color: TONE.memory }]);
@@ -838,7 +850,7 @@ function* drawGraphs() {
     };
     const lines = document.querySelector("#nodeSpreadChart");
     const options = { unit: metric.unit, min: metric.min === undefined ? 0 : undefined, max: metric.unit === "%" ? 100 : undefined, label: t("노드 사이의 차이") };
-    const series = [{ key: "high", name: t("가장 높은 노드"), color: "#d5dceb" }, { key: "mean", name: t("평균"), color: metric.tone }, { key: "low", name: t("가장 낮은 노드"), color: "#7c89a3" }];
+    const series = [{ key: "high", name: t("가장 높은 노드"), color: "#3f4d5c" }, { key: "mean", name: t("평균"), color: metric.tone }, { key: "low", name: t("가장 낮은 노드"), color: "#9aa6b2" }];
     (lines.chart || new Charts.LineChart(lines, { series })).set(spread, series, options);
     yield;
     const latest = rows.map(([name, line]) => ({ name, value: line[line.length - 1] ?? line[line.length - 2] })).filter((row) => Number.isFinite(row.value)).sort((a, b) => b.value - a.value).slice(0, 10);
@@ -900,7 +912,7 @@ function drawWatts(selector, empty) {
 
 // How full the shared file systems were.
 function drawStorageHistory() {
-  const colors = [TONE.storage, TONE.disk, TONE.cpu, TONE.send, TONE.receive, TONE.gpu];
+  const colors = [TONE.receive, TONE.gpu, TONE.cpu, TONE.disk, TONE.send, TONE.storage];
   const names = Object.entries(storageData?.series || {}).filter(([, line]) => line.some((value) => value !== null)).map(([name]) => name).sort().slice(0, colors.length);
   document.querySelector("#storageHistoryPanel").hidden = !names.length;
   document.querySelector("#wattsPanel").classList.toggle("wide-12", !names.length);

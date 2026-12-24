@@ -9,13 +9,10 @@ let latestTargets = [];
 let latestSummary = null;
 let latestSystem = null;
 let latestNodeError = "";
-let latestLogs = null;
 let latestIpmi = null;
-let latestAudit = null;
 let latestJobError = "";
 let latestApprovals = [];
 let refreshTimer = null;
-let stopSky = null;
 let currentUser = { username: "", role: "", permissions: [] };
 // What this installation is: "monitor" only watches, "full" has jobs, files and Jupyter as well.
 let installed = { mode: "full", collects: true, admins_only: false, ondemand_url: "" };
@@ -44,7 +41,6 @@ const viewTitles = {
 
 function showLogin(message = "") {
   loginScreen?.classList.remove("hidden");
-  stopSky ||= Charts.sky(document.querySelector("#loginSky"));
   appShell?.classList.add("locked");
   if (loginMessage && message) loginMessage.textContent = message;
   if (refreshTimer) clearInterval(refreshTimer);
@@ -84,9 +80,6 @@ function showApp(auth) {
   learnInstallation(auth);
   currentUser = { username: auth.username || "", role: auth.role || "", permissions: auth.permissions || [] };
   loginScreen?.classList.add("hidden");
-  stopSky?.();
-  stopSky = null;
-  Charts.spread();
   appShell?.classList.remove("locked");
   setText("#userBadge", currentUser.username);
   document.querySelectorAll("[data-permission]").forEach((element) => {
@@ -99,6 +92,7 @@ function showApp(auth) {
   if (isNewUser) filesData = null;
   if (isNewUser) resetRacks();
   if (isNewUser) resetCare();
+  if (isNewUser) resetLogs();
   if (isNewUser) selectJobTab(onlyWatches() ? "queue" : "mine");
   if (isNewUser) openView(startView());
 }
@@ -438,113 +432,6 @@ function formatOs(osInfo) {
   return distro || [osInfo.system, osInfo.kernel_release].filter(Boolean).join(" ") || "-";
 }
 
-function logLevelLabel(level) {
-  if (level === "error") return t("오류");
-  if (level === "warn") return t("경고");
-  return t("정보");
-}
-
-function logCategoryLabel(category) {
-  const labels = {
-    system: t("시스템"),
-    security: t("보안"),
-    hardware: t("하드웨어"),
-    service: t("서비스")
-  };
-  return labels[category] || category || t("기타");
-}
-
-function formatLogTime(value) {
-  if (!value) return "-";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(LOCALE, {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit"
-  });
-}
-
-function renderLogItem(log, compact = false) {
-  const level = log.level || "info";
-  const category = log.category || "system";
-  const source = [log.source, log.unit].filter(Boolean).join(" / ") || "-";
-  return `
-    <div class="log-item ${level} ${category}">
-      <span class="log-dot"></span>
-      <div class="log-body">
-        <div class="log-meta">
-          <strong>${escapeHtml(logCategoryLabel(category))}</strong>
-          <span>${escapeHtml(logLevelLabel(level))}</span>
-          <time>${escapeHtml(formatLogTime(log.time))}</time>
-        </div>
-        <p>${escapeHtml(log.message || "-")}</p>
-        ${compact ? "" : `<small>${escapeHtml(source)}</small>`}
-      </div>
-    </div>
-  `;
-}
-
-function renderLogFocus(selector, logs, emptyText) {
-  const target = document.querySelector(selector);
-  if (!target) return;
-  const visible = logs.slice(0, 5);
-  target.innerHTML = visible.length
-    ? visible.map((log) => renderLogItem(log, true)).join("")
-    : `<div class="empty-inline"><strong>${t("표시할 로그 없음")}</strong><span>${escapeHtml(emptyText)}</span></div>`;
-}
-
-function renderLogSources(sources = []) {
-  const target = document.querySelector("#logSourceList");
-  if (!target) return;
-  target.innerHTML = sources.length
-    ? sources.map((source) => `
-        <div class="log-source ${source.status}">
-          <span></span>
-          <div>
-            <strong>${escapeHtml(source.name || "-")}</strong>
-            <small>${escapeHtml(source.type || "-")} · ${escapeHtml(fromServer(source.detail) || source.status || "-")}</small>
-          </div>
-        </div>
-      `).join("")
-    : `<div class="empty-inline"><strong>${t("로그 소스 없음")}</strong><span>${t("journalctl 또는 /var/log 접근 권한을 확인하세요.")}</span></div>`;
-}
-
-function renderLogs() {
-  const data = latestLogs || {};
-  const summary = data.summary || {};
-  const logs = data.logs || [];
-  const categoryFilter = document.querySelector("#logCategoryFilter")?.value || "all";
-  const levelFilter = document.querySelector("#logLevelFilter")?.value || "all";
-  const visible = logs.filter((log) => {
-    const categoryOk = categoryFilter === "all" || log.category === categoryFilter;
-    const levelOk = levelFilter === "all" || log.level === levelFilter;
-    return categoryOk && levelOk;
-  });
-
-  setText("#logTotalMetric", String(summary.total ?? logs.length ?? 0));
-  setText("#logErrorMetric", String(summary.error ?? 0));
-  setText("#logWarnMetric", String(summary.warn ?? 0));
-  setText("#logSecurityMetric", String(summary.security ?? logs.filter((log) => log.category === "security").length));
-  setText("#logHardwareMetric", String(summary.hardware ?? logs.filter((log) => log.category === "hardware").length));
-  setText("#logSourceMetric", `${summary.sources_ok ?? 0}/${(summary.sources_ok ?? 0) + (summary.sources_limited ?? 0)}`);
-  setText("#logSourceDetail", t`제한됨 ${summary.sources_limited ?? 0}개 · ${formatDateShort(data.generated_at)}`);
-  setText("#logHostMetric", data.host || t("마스터 서버"));
-
-  const timeline = document.querySelector("#logTimeline");
-  if (timeline) {
-    timeline.innerHTML = visible.length
-      ? visible.slice(0, 160).map((log) => renderLogItem(log)).join("")
-      : `<div class="empty-state"><strong>${t("조건에 맞는 로그 없음")}</strong><span>${t("필터를 바꾸거나 새로고침을 눌러 다시 확인하세요.")}</span></div>`;
-  }
-
-  renderLogFocus("#securityLogList", logs.filter((log) => log.category === "security"), t("SSH, sudo, PAM 이벤트가 감지되면 표시됩니다."));
-  renderLogFocus("#hardwareLogList", logs.filter((log) => log.category === "hardware"), t("커널, 디스크, GPU, 센서 이벤트가 감지되면 표시됩니다."));
-  renderLogSources(data.sources || []);
-}
-
 function sensorRow(item, unit = "") {
   const value = Number(item?.value);
   const display = Number.isFinite(value) ? `${Math.round(value * 10) / 10}${unit}` : "N/A";
@@ -586,50 +473,18 @@ function renderIpmiDetails(data = {}) {
   }
 }
 
-// The names in the record are short codes, also those of earlier versions.
-const AUDIT_NAMES = {
-  "auth.login": t("로그인", "name"), "auth.logout": t("로그아웃", "name"),
-  "job.submit": t("작업 제출", "feature"), "job.cancel": t("작업 취소"), "job.hold": t("작업 보류"), "job.release": t("작업 보류 해제"), "job.requeue": t("작업을 처음부터 다시 실행"),
-  "jupyter.start": t("Jupyter 실행"), "file.move": t("파일 옮기기"), "file.delete": t("파일 지우기"),
-  "approval.request": t("승인 요청"), "approval.decision": t("승인 또는 반려"), "approval.submit": t("승인된 작업 제출"), "approval.auto_submit": t("승인된 작업 제출"),
-  "policy.update": t("작업 규칙 바꾸기"), "template.save": t("작업 템플릿 저장"), "template.delete": t("작업 템플릿 지우기"),
-  "prometheus.update": t("지켜볼 서버 바꾸기"), "prometheus.follow": t("지켜볼 서버가 저절로 바뀜"), "storage.forget": t("저장소 지우기"), "storage.array.add": t("저장소 장비 더하기"), "storage.array.remove": t("저장소 장비 빼기"), "prometheus.address": t("Prometheus 주소 바꾸기"), "prometheus.test": t("Prometheus 연결 시험"), "prometheus.apply": t("Prometheus에 설정 반영"),
-  "ondemand.update": t("Open OnDemand 주소 바꾸기"), "site.update": t("클러스터 이름과 위치 바꾸기"), "facility.update": t("전산실 배치 바꾸기"), "racks.arrange": t("랙 배치와 서버 이름 바꾸기"), "servers.name": t("서버 이름 바꾸기"),
-  "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.test": t("시험 알림 보내기"),
-  "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기")
-};
-
-function renderAuditLogs(data = {}) {
-  const target = document.querySelector("#auditLogList");
-  if (!target) return;
-  const rows = data.audit || [];
-  target.innerHTML = rows.length
-    ? rows.slice(0, 12).map((item) => `
-        <div class="audit-row ${item.status === "ok" ? "ok" : "warn"}">
-          <span></span>
-          <div>
-            <strong>${escapeHtml(AUDIT_NAMES[item.action] || item.action || "-")}${item.status === "ok" ? "" : `: ${item.status === "denied" ? t("거절됨") : t("실패")}`}</strong>
-            <small>${escapeHtml(item.user || "system")} · ${escapeHtml(formatDateShort(item.time))}</small>
-          </div>
-        </div>
-      `).join("")
-    : `<div class="empty-inline"><strong>${t("아직 기록이 없습니다")}</strong><span>${t("로그인하거나 설정을 바꾸면 여기에 적힙니다.")}</span></div>`;
-}
-
 let arrived = 0;
 
 async function refreshData() {
   let drawn = false;
   const history = fetchGraphs().then((fresh) => (fresh && drawn ? drawInPieces() : null));
-  const [summary, system, nodeData, jobData, targetData, logData, ipmiData, auditData, policyData, approvalData] = await Promise.all([
+  const [summary, system, nodeData, jobData, targetData, ipmiData, policyData, approvalData] = await Promise.all([
     loadOptional("/api/summary", {}),
     loadOptional("/api/system", {}),
     loadOptional("/api/nodes", { nodes: [] }),
     loadOptional("/api/jobs", { jobs: [] }),
     loadOps("/api/targets", { targets: [] }),
-    loadOps("/api/logs?limit=220", { logs: [], summary: {}, sources: [] }),
     loadOps("/api/ipmi", { targets: [], sensors: [], inlet_temperatures: [], power_readings: [], servers: [], boards: {}, summary: {} }),
-    loadOps("/api/audit?limit=120", { audit: [], summary: {} }),
     loadWhere(!onlyWatches(), "/api/job-policy", { policy: {} }),
     loadWhere(!onlyWatches(), "/api/approvals", { approvals: [] })
   ]);
@@ -644,9 +499,7 @@ async function refreshData() {
   document.querySelectorAll(".brand small").forEach((item) => {
     item.textContent = isWindowsEdition ? "DASAN DATA Windows Server" : "DASAN DATA HPC";
   });
-  latestLogs = logData.unavailable ? { logs: [], summary: {}, sources: [], error: logData.error } : logData;
   latestIpmi = ipmiData;
-  latestAudit = auditData.unavailable ? { audit: [], summary: {} } : auditData;
   latestNodes = nodeData.nodes || [];
   latestOthers = nodeData.others || [];
   latestStorage = nodeData.storage || {};
@@ -661,7 +514,7 @@ async function refreshData() {
   fetchStorageHistory();
   const turn = ++arrived;
 
-  const connected = !summary.unavailable || !system.unavailable || !nodeData.unavailable || !jobData.unavailable || !targetData.unavailable || !logData.unavailable || !ipmiData.unavailable;
+  const connected = !summary.unavailable || !system.unavailable || !nodeData.unavailable || !jobData.unavailable || !targetData.unavailable || !ipmiData.unavailable;
   setApiState(connected ? t("실시간 연결") : t("연결 끊김"), connected);
   // What answers right now. Whether Prometheus does is only known to people who may see its page.
   const answering = isWindowsEdition ? { Windows: connected } : { System: !system.unavailable, Slurm: !nodeData.unavailable && !nodeData.error, Prometheus: can("ops.view") && !targetData.unavailable };
@@ -674,6 +527,7 @@ async function refreshData() {
   await drawInPieces();
   if (inRacks()) loadRacks();
   if (currentView === "settings") loadCare();
+  if (inLogs()) loadLogs();
   const pieces = [
     () => BIG_LISTS[currentView]?.(),
     renderAlerts,
@@ -689,11 +543,7 @@ async function refreshData() {
 
 // Long lists are only written for the screen that shows them.
 const BIG_LISTS = {
-  jobs: () => renderJobs(searchInput.value),
-  logs: () => {
-    renderLogs();
-    renderAuditLogs(latestAudit || {});
-  }
+  jobs: () => renderJobs(searchInput.value)
 };
 
 function switchView(view) {
@@ -706,16 +556,10 @@ function switchView(view) {
   if (view === "files") openFilesView();
   openDashboard(view);
   if (view === "settings") showCareList();
+  if (view === "logs") openLogs();
   // There is nothing to list before the first answers.
-  if (latestLogs) BIG_LISTS[view]?.();
+  if (arrived) BIG_LISTS[view]?.();
 }
-
-document.querySelector("#refreshLogs")?.addEventListener("click", async () => {
-  await refreshData();
-});
-
-document.querySelector("#logCategoryFilter")?.addEventListener("change", renderLogs);
-document.querySelector("#logLevelFilter")?.addEventListener("change", renderLogs);
 
 function openView(view) {
   document.querySelectorAll(".nav-item").forEach((item) => {

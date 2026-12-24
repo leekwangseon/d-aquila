@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261224-disks" />
-    <script src="./english.js?v=20261224-disks"></script>
-    <script src="./lang.js?v=20261224-disks"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261224-day" />
+    <script src="./english.js?v=20261224-day"></script>
+    <script src="./lang.js?v=20261224-day"></script>
   </head>
   <body>
     <div class="update-notice" id="updateNotice" role="status" hidden>
@@ -14,7 +14,6 @@
       <button class="primary-action" type="button">지금 새로 열기</button>
     </div>
     <section class="login-screen" id="loginScreen">
-      <canvas id="loginSky" aria-hidden="true"></canvas>
       <form class="login-card" id="loginForm">
         <div class="brand login-brand">
           <div class="brand-mark" aria-hidden="true"><span></span></div>
@@ -38,7 +37,7 @@
     </section>
 
     <div class="app-shell locked" id="appShell">
-      <aside class="sidebar" aria-label="D-aquila 메뉴">
+      <header class="masthead">
         <button class="brand" type="button" data-to-view="overview" title="처음 화면으로">
           <span class="brand-mark" aria-hidden="true"><span></span></span>
           <span>
@@ -46,8 +45,28 @@
             <small>DASAN DATA HPC</small>
           </span>
         </button>
+        <div class="masthead-actions">
+          <label class="search">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg>
+            <input id="searchInput" type="search" placeholder="검색" title="노드, 작업, 사용자 검색" />
+          </label>
+          <button class="primary-action" id="openSubmit" type="button">
+            <span>+</span>
+            작업 제출
+          </button>
+          <a class="primary-action" id="openOndemand" target="_blank" rel="noopener" title="Open OnDemand에서 작업을 제출합니다. 새 탭에서 열립니다." hidden>
+            작업 제출
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+          </a>
+          <button class="ghost-action language" type="button" data-language="en" lang="en" title="Switch to English"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>EN</button>
+          <button class="ghost-action language" type="button" data-language="ko" lang="ko" title="한국어로 보기"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>한국어</button>
+          <span class="user-badge" id="userBadge"></span>
+          <button class="ghost-action" id="logoutButton" type="button">로그아웃</button>
+        </div>
+      </header>
 
-        <nav class="nav-list">
+      <div class="menu">
+        <nav class="nav-list" aria-label="D-aquila 메뉴">
           <button class="nav-item active" type="button" data-view="overview">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13a9 9 0 0 1 18 0"/><path d="M12 13l4-5"/><path d="M5 18h14"/></svg>
             <span>개요</span>
@@ -97,39 +116,19 @@
             <small id="apiSources"></small>
           </div>
         </div>
-      </aside>
+      </div>
 
       <main class="main">
-        <header class="topbar">
-          <div>
-            <h1 id="viewTitle">운영 개요</h1>
-          </div>
+        <div class="topbar">
+          <h1 id="viewTitle">운영 개요</h1>
           <div class="range" id="range">
             <div class="segmented range-picker" id="rangePicker" role="group" aria-label="새 값이 들어오는 간격"></div>
             <small id="rangeSpan"></small>
           </div>
-          <div class="topbar-actions">
-            <label class="search">
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg>
-              <input id="searchInput" type="search" placeholder="검색" title="노드, 작업, 사용자 검색" />
-            </label>
-            <button class="primary-action" id="openSubmit" type="button">
-              <span>+</span>
-              작업 제출
-            </button>
-            <a class="primary-action" id="openOndemand" target="_blank" rel="noopener" title="Open OnDemand에서 작업을 제출합니다. 새 탭에서 열립니다." hidden>
-              작업 제출
-              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
-            </a>
-            <button class="ghost-action language" type="button" data-language="en" lang="en" title="Switch to English"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>EN</button>
-            <button class="ghost-action language" type="button" data-language="ko" lang="ko" title="한국어로 보기"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>한국어</button>
-            <span class="user-badge" id="userBadge"></span>
-            <button class="ghost-action" id="logoutButton" type="button">로그아웃</button>
-          </div>
-        </header>
+        </div>
 
         <section class="view active" data-view-panel="overview">
-          <section class="hero" id="clusterHero" aria-labelledby="heroTitle" hidden>
+          <section class="hero night" id="clusterHero" aria-labelledby="heroTitle" hidden>
             <div class="hero-stage" id="clusterScene">
               <div class="hero-names" id="clusterSceneNames" aria-hidden="true"></div>
             </div>
@@ -337,7 +336,7 @@
               <div class="panel-header">
                 <div>
                   <h2>노드별 추이</h2>
-                  <p>한 줄이 서버 한 대이고, 밝을수록 높습니다.</p>
+                  <p>한 줄이 서버 한 대이고, 짙을수록 높습니다.</p>
                 </div>
                 <div class="segmented" id="nodeMetricPicker" role="group" aria-label="노드별 추이에 표시할 값">
                   <button type="button" data-metric="cpu" aria-pressed="true">CPU</button>
@@ -438,7 +437,7 @@
 
         <section class="view" data-view-panel="hardware">
           <section class="rack-layout">
-            <div class="rack-stage" id="rackStage">
+            <div class="rack-stage night" id="rackStage">
               <p class="rack-no3d" id="rackNo3d">입체 그림을 준비하는 중입니다. 이 브라우저가 3D를 지원하지 않으면 옆의 목록에서 서버를 고르세요.</p>
               <div class="rack-signs" id="rackSigns"></div>
               <div class="rack-title" id="rackTitle">
@@ -794,7 +793,7 @@
               <div class="panel-header">
                 <div>
                   <h2>서버별 전력 추이</h2>
-                  <p>한 줄이 서버 한 대이고, 밝을수록 많이 씁니다.</p>
+                  <p>한 줄이 서버 한 대이고, 짙을수록 많이 씁니다.</p>
                 </div>
               </div>
               <div id="serverWattsMap"></div>
@@ -803,7 +802,7 @@
               <div class="panel-header">
                 <div>
                   <h2>노드별 GPU 온도</h2>
-                  <p>노드마다 가장 뜨거운 GPU입니다. 밝을수록 뜨겁습니다.</p>
+                  <p>노드마다 가장 뜨거운 GPU입니다. 짙을수록 뜨겁습니다.</p>
                 </div>
               </div>
               <div id="thermalMap"></div>
@@ -850,109 +849,55 @@
         </section>
 
         <section class="view" data-view-panel="logs">
-          <section class="status-grid log-status-grid">
-            <article class="metric">
-              <span class="metric-label">전체 로그</span>
-              <strong id="logTotalMetric">-</strong>
-              <small id="logHostMetric">마스터 서버</small>
-            </article>
-            <article class="metric warn">
-              <span class="metric-label" data-hint="count">오류</span>
-              <strong id="logErrorMetric">-</strong>
-              <small>오류와 심각한 문제</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label" data-hint="count">경고</span>
-              <strong id="logWarnMetric">-</strong>
-              <small>경고와 성능 저하</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">보안 이벤트</span>
-              <strong id="logSecurityMetric">-</strong>
-              <small>로그인, sudo, ssh</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">하드웨어 이벤트</span>
-              <strong id="logHardwareMetric">-</strong>
-              <small>커널, 센서, 장치</small>
-            </article>
-            <article class="metric">
-              <span class="metric-label">로그 소스</span>
-              <strong id="logSourceMetric">-</strong>
-              <small id="logSourceDetail">저널과 파일</small>
-            </article>
-          </section>
+          <div class="log-bar">
+            <div class="tab-row" role="tablist" aria-label="로그 종류">
+              <button type="button" role="tab" class="active" aria-selected="true" data-log-tab="happened">있었던 일</button>
+              <button type="button" role="tab" aria-selected="false" data-log-tab="changes">변경 기록</button>
+            </div>
+            <div class="segmented" id="logHours" role="group" aria-label="보여 줄 기간" data-log-panel="happened"></div>
+          </div>
 
-          <section class="log-layout">
-            <article class="panel log-main-panel">
-              <div class="panel-header">
-                <div>
-                  <h2>마스터 서버 이벤트</h2>
-                  <p>journalctl, 시스템 로그, 보안 로그, 커널/하드웨어 로그를 통합해서 보여줍니다.</p>
-                </div>
-                <div class="log-toolbar">
-                  <select id="logCategoryFilter" aria-label="로그 종류">
-                    <option value="all">전체</option>
-                    <option value="system">시스템</option>
-                    <option value="security">보안</option>
-                    <option value="hardware">하드웨어</option>
-                    <option value="service">서비스</option>
-                  </select>
-                  <select id="logLevelFilter" aria-label="로그 수준">
-                    <option value="all">모든 수준</option>
-                    <option value="error">오류</option>
-                    <option value="warn">경고</option>
-                    <option value="info">정보</option>
-                  </select>
-                  <button class="ghost-action" id="refreshLogs" type="button">새로고침</button>
-                </div>
+          <div class="log-page" id="logHappened" data-log-panel="happened">
+            <section class="panel log-top" id="logTop" data-tone="todo">
+              <div class="log-verdict" id="logVerdict" aria-live="polite"></div>
+              <div class="log-boxes" id="logBoxes" role="group" aria-label="중요한 정도"></div>
+              <div class="log-when">
+                <h3>언제 있었나요</h3>
+                <small>막대를 누르거나 끌면 그때 일만 보입니다.</small>
+                <div class="log-strip" id="logStrip" role="slider" tabindex="0" aria-label="언제 있었나요" aria-valuemin="0" aria-valuemax="48" aria-valuenow="48"></div>
+                <div class="log-ticks" id="logTicks" aria-hidden="true"></div>
+                <p class="log-since" id="logSince"></p>
               </div>
-              <div class="log-timeline" id="logTimeline"></div>
-            </article>
+            </section>
 
-            <aside class="log-side">
-              <article class="panel log-panel security-log-panel">
-                <div class="panel-header">
-                  <div>
-                    <h2>보안 관찰</h2>
-                    <p>SSH, sudo, PAM, 방화벽 신호를 요약합니다.</p>
-                  </div>
-                </div>
-                <div class="log-focus-list" id="securityLogList"></div>
-              </article>
+            <div class="log-choices" id="logChoices" hidden>
+              <label class="log-search">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg>
+                <input id="logSearch" type="search" placeholder="서버, 계정, 주소" aria-label="검색" autocomplete="off" spellcheck="false" />
+              </label>
+              <select id="logHost" aria-label="서버"></select>
+              <div class="log-chips" id="logTopics" role="group" aria-label="분야"></div>
+            </div>
+            <div class="log-result" id="logResult" role="status"></div>
 
-              <article class="panel log-panel hardware-log-panel">
-                <div class="panel-header">
-                  <div>
-                    <h2>하드웨어 관찰</h2>
-                    <p>커널, 디스크, GPU, 온도, PCIe 관련 신호입니다.</p>
-                  </div>
-                </div>
-                <div class="log-focus-list" id="hardwareLogList"></div>
-              </article>
+            <div class="log-list" id="logList" hidden></div>
 
-              <article class="panel log-panel">
-                <div class="panel-header">
-                  <div>
-                    <h2>수집 소스</h2>
-                    <p>읽을 수 있는 로그와 제한된 로그를 함께 표시합니다.</p>
-                  </div>
-                </div>
-                <div class="log-source-list" id="logSourceList"></div>
-              </article>
+            <div class="log-end" id="logEnd" hidden>
+              <div class="care-rows" id="logSources"></div>
+              <div class="log-notes" id="logNotes"></div>
+              <details class="log-ordinary" id="logOrdinary">
+                <summary>평소 기록 보기 <small id="logOrdinaryCount"></small></summary>
+                <p>서버와 프로그램이 방금까지 남긴 문장을 그대로 보여 줍니다. 뜻이 있는 일은 위에 모두 모았습니다.</p>
+                <div class="log-lines" id="logOrdinaryLines"></div>
+              </details>
+            </div>
+          </div>
 
-              <article class="panel log-panel audit-log-panel">
-                <div class="panel-header">
-                  <div>
-                    <h2>변경 기록</h2>
-                    <p class="full-only">누가 언제 로그인하고, 작업을 제출하고, 설정을 바꿨는지 적어 둡니다.</p>
-                    <p class="monitor-only">누가 언제 로그인하고 설정을 바꿨는지 적어 둡니다.</p>
-                  </div>
-                </div>
-                <div class="audit-list" id="auditLogList"></div>
-              </article>
-            </aside>
-          </section>
+          <div class="log-page" data-log-panel="changes" hidden>
+            <p class="log-about full-only">누가 언제 로그인하고, 작업을 제출하고, 설정을 바꿨는지 적어 둡니다.</p>
+            <p class="log-about monitor-only">누가 언제 로그인하고 설정을 바꿨는지 적어 둡니다.</p>
+            <div class="log-list" id="logChanges"></div>
+          </div>
         </section>
 
         <section class="view" data-view-panel="settings">
@@ -1470,16 +1415,17 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261224-disks"></script>
-    <script type="module" src="./cluster3d.js?v=20261224-disks"></script>
-    <script src="./charts.js?v=20261224-disks"></script>
-    <script src="./dashboards.js?v=20261224-disks"></script>
-    <script src="./names.js?v=20261224-disks"></script>
-    <script src="./bays.js?v=20261224-disks"></script>
-    <script src="./racks.js?v=20261224-disks"></script>
-    <script src="./settings.js?v=20261224-disks"></script>
-    <script src="./jobs.js?v=20261224-disks"></script>
-    <script src="./files.js?v=20261224-disks"></script>
-    <script src="./app.js?v=20261224-disks"></script>
+    <script type="module" src="./hardware3d.js?v=20261224-day"></script>
+    <script type="module" src="./cluster3d.js?v=20261224-day"></script>
+    <script src="./charts.js?v=20261224-day"></script>
+    <script src="./dashboards.js?v=20261224-day"></script>
+    <script src="./names.js?v=20261224-day"></script>
+    <script src="./bays.js?v=20261224-day"></script>
+    <script src="./racks.js?v=20261224-day"></script>
+    <script src="./settings.js?v=20261224-day"></script>
+    <script src="./logs.js?v=20261224-day"></script>
+    <script src="./jobs.js?v=20261224-day"></script>
+    <script src="./files.js?v=20261224-day"></script>
+    <script src="./app.js?v=20261224-day"></script>
   </body>
 </html>

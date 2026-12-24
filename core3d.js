@@ -33,10 +33,10 @@ const CORE_HEAD = `
   float cloud(vec3 p) {
     return 0.56 * noise(p) + 0.29 * noise(p * 2.1 + 7.3) + 0.15 * noise(p * 4.4 + 1.7);
   }
-  // Calm, busy, full.
+  // Calm, busy, full: always blue, and the brighter the more there is to do. Red is kept for what is broken.
   vec3 mood() {
-    vec3 busy = vec3(0.03, 0.24, 1.0);
-    return load < 0.6 ? mix(vec3(0.02, 0.66, 0.56), busy, load / 0.6) : mix(busy, vec3(1.0, 0.12, 0.10), (load - 0.6) / 0.4);
+    vec3 busy = vec3(0.03, 0.34, 1.0);
+    return load < 0.6 ? mix(vec3(0.01, 0.17, 0.72), busy, load / 0.6) : mix(busy, vec3(0.20, 0.66, 1.0), (load - 0.6) / 0.4);
   }
 `;
 
@@ -66,7 +66,7 @@ const PLASMA_FRAGMENT = `
     float drift = cloud(q + cloud(q * 1.6 + surge * 0.13) * 1.6);
     float veins = pow(max(1.0 - abs(2.0 * cloud(q * 1.8 + drift * 1.5) - 1.0), 0.0), 11.0);
     vec3 tone = mood();
-    vec3 deep = mix(tone, vec3(0.40, 0.06, 1.0), 0.55);
+    vec3 deep = mix(tone, vec3(0.01, 0.08, 0.80), 0.55);
     vec3 color = mix(deep, tone, smoothstep(0.3, 0.7, drift)) * (0.05 + 0.95 * drift * drift) + tone * rim * 1.5;
     color += mix(tone, vec3(0.8, 0.95, 1.0), 0.34) * veins * 0.9;
     color += mix(tone, vec3(0.62, 0.86, 1.0), 0.45) * pow(facing, 7.0) * (0.22 + 0.10 * sin(surge * 2.6));
@@ -478,7 +478,7 @@ export class Core {
     this.shell = add(shell(), material(SHELL_VERTEX, SHELL_FRAGMENT, { ...own, ports: this.ports, tints: this.tints }, both), 5);
     this.dial = add(new THREE.PlaneGeometry(5, 5), material(DIAL_VERTEX, DIAL_FRAGMENT, { ...own, rings: this.rings, count: this.count }, both), 4);
     this.dial.rotation.order = "YXZ";
-    this.orbits = [["#2fe0c8", 0.13, 1.15, 0.1], ["#5aa5ff", -0.11, 1.2, 2.2], ["#b06bff", 0.09, 1.1, 4.3]].map(([color, way, lean, turn]) => {
+    this.orbits = [["#5cc8ff", 0.13, 1.15, 0.1], ["#5aa5ff", -0.11, 1.2, 2.2], ["#3f86f0", 0.09, 1.1, 4.3]].map(([color, way, lean, turn]) => {
       const orbit = add(new THREE.TorusGeometry(SHELL + 0.11, 0.009, 6, 160), material(ORBIT_VERTEX, ORBIT_FRAGMENT, { ...own, tint: { value: new THREE.Color(color) }, way: { value: way } }, LIGHT), 4);
       orbit.rotation.order = "YXZ";
       return Object.assign(orbit, { lean, turn });

@@ -171,7 +171,7 @@ function drawRacks() {
     const worst = ["down", "warn", "busy", "idle", "linked", "watched", "unknown"].find((state) => own.some((server) => server.condition === state));
     const watts = own.reduce((sum, server) => sum + (server.watts || 0), 0);
     return {
-      ...rack, watts, broken: own.flatMap(baysOf).filter((bay) => bay.state === "failed").length, used: own.reduce((sum, server) => sum + server.units, 0), color: worst ? SERVER_STATES[worst][1] : EMPTY_RACK,
+      ...rack, watts, broken: own.flatMap(baysOf).filter((bay) => bay.state === "failed").length, used: own.reduce((sum, server) => sum + server.units, 0), color: worst ? atNight(SERVER_STATES[worst][1]) : EMPTY_RACK,
       load: mean(own.map((server) => Math.max(cpuShare(server) ?? 0, mean(gpuShares(server).map((value) => Math.max(value, 0)))))),
       heat: Math.max(...own.map(serverHeat), 0), power: rack.watts_max && watts ? watts / rack.watts_max : null
     };
@@ -182,7 +182,7 @@ function drawRacks() {
   drawRackPanel(servers, racks);
   window.RackScene?.update({
     editing: !!rackDraft, picked: rackPicked, rack: rackChosen, racks,
-    servers: servers.map((server) => ({
+    servers: servers.map((server) => nightly({
       name: server.name, label: server.label, rack: server.rack, start_u: server.start_u, units: server.units, pinned: server.pinned,
       // Only the disk itself turns red, not the box around it.
       color: (isBox(server) ? SERVER_STATES[server.condition] : rackState(server))[1], off: server.condition === "down", alarm: ["warn", "down"].includes(server.condition),
@@ -494,7 +494,7 @@ function planMove(name, rackId, wantedUnit) {
   const rack = rackNamed(rackId);
   const own = rackDraft.places.get(name);
   const highest = rack.units - own.units + 1;
-  const answer = (plan, text, color) => ({ rack: rackId, swaps: [], text, ...plan, rows: [{ name: rackTitle(rack), value: unitsText(plan.start_u, own.units), color }, { name: "", value: text }] });
+  const answer = (plan, text, color) => ({ rack: rackId, swaps: [], text, ...plan, rows: [{ name: rackTitle(rack), value: unitsText(plan.start_u, own.units), color: atNight(color) }, { name: "", value: text }] });
   if (highest < 1) return answer({ ok: false, start_u: 1 }, t("이 랙보다 높은 서버입니다."), TONE.down);
   const wanted = Math.min(Math.max(wantedUnit, 1), highest);
   const half = Math.floor(own.units / 2);

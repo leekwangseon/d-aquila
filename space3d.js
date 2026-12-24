@@ -10,6 +10,12 @@ const [BENDS, ROUND] = [1.9, 7]; // the floor bends between these distances, in 
 const [LAST, SMALL, POINT] = [0.011, 0.02, 0.085]; // size of the planet on the screen, in halves of the height: at the end, as a star, before that
 const RING = [1.42, 2.2];
 
+// The constellation: where its stars are and how bright each of them is, and the lines between them. The first is Altair.
+const AQUILA = {
+  stars: [[0.5, 0.36, 3.4], [0.44, 0.27, 2.2], [0.55, 0.45, 1.9], [0.66, 0.3, 1.8], [0.71, 0.26, 1.6], [0.5, 0.56, 2], [0.38, 0.72, 1.9], [0.64, 0.79, 1.9], [0.3, 0.52, 1.7]],
+  lines: [[1, 0], [0, 2], [1, 4], [4, 3], [0, 5], [2, 5], [5, 7], [5, 8], [8, 6]]
+};
+
 const ease = (low, high, value) => {
   const part = Math.min(Math.max((value - low) / (high - low), 0), 1);
   return part * part * (3 - 2 * part);
@@ -96,9 +102,9 @@ const BODY_FRAGMENT = `
     // The sun rises when the floor has become a planet. Near the racks it stays as dark as it was.
     float grown = smoothstep(0.40, 1.0, globe.w);
     float day = smoothstep(-0.30, 0.95, dot(n, sun)) * grown;
-    vec3 color = mix(vec3(0.0012, 0.0036, 0.0120), vec3(0.0040, 0.0125, 0.0170), land);
-    color += mix(vec3(0.003, 0.034, 0.120), mix(vec3(0.006, 0.075, 0.085), vec3(0.040, 0.120, 0.090), smoothstep(0.52, 0.72, height)), land) * day * 1.5;
-    color += vec3(0.01, 0.34, 0.36) * shore * (0.02 + 0.10 * grown + 0.22 * day);
+    vec3 color = mix(vec3(0.0014, 0.0060, 0.0180), vec3(0.0040, 0.0125, 0.0230), land);
+    color += mix(vec3(0.003, 0.040, 0.140), mix(vec3(0.006, 0.075, 0.130), vec3(0.030, 0.120, 0.170), smoothstep(0.52, 0.72, height)), land) * day * 1.5;
+    color += vec3(0.02, 0.28, 0.56) * shore * (0.02 + 0.10 * grown + 0.22 * day);
     color += vec3(0.10, 0.15, 0.20) * cloud * day * day;
     // Towns that light up at night, and more of them the more there is to do.
     vec3 cell = n * 30.0;
@@ -106,7 +112,7 @@ const BODY_FRAGMENT = `
     float lamp = smoothstep(0.42, 0.05, length(fract(cell) - 0.5));
     color += vec3(1.0, 0.48, 0.14) * town * lamp * (1.0 - day * 0.8) * 0.55 * grown * clamp(1.4 - fwidth(cell.x + cell.z) * 1.1, 0.0, 1.0);
     float air = pow(1.0 - facing, 3.2);
-    color += mix(vec3(0.010, 0.10, 0.42), vec3(0.03, 0.60, 0.62), day) * air * (0.12 + 0.23 * grown + 1.1 * day);
+    color += mix(vec3(0.010, 0.10, 0.42), vec3(0.05, 0.48, 0.88), day) * air * (0.12 + 0.23 * grown + 1.1 * day);
     float edge = mix(smoothstep(2.9, 1.2, vDown / max(globe.w, 0.05)), 1.0, globe.w);
     gl_FragColor = vec4(color, smoothstep(0.0, 0.22, globe.w) * edge);
   }
@@ -134,7 +140,7 @@ const NET_FRAGMENT = `
     float pulse = exp(-abs(far - wave) * 2.4) * exp(-wave * 0.22) + exp(-abs(far - later) * 2.4) * exp(-later * 0.22);
     pulse *= smoothstep(0.0, 0.4, far);
     float fall = exp(-far * far * 0.035);
-    vec3 color = mix(vec3(0.02, 0.50, 0.46), vec3(0.05, 0.16, 0.75), smoothstep(0.0, 6.0, far));
+    vec3 color = mix(vec3(0.03, 0.42, 0.90), vec3(0.02, 0.18, 0.70), smoothstep(0.0, 6.0, far));
     float light = fine.x * (0.13 + 1.2 * pulse) * fall + fine.y * 0.55 * fall + pulse * 0.05 * fall;
     if (globe.w > 0.0) {
       // Rings of light run from the racks down to the other end of the planet.
@@ -142,7 +148,7 @@ const NET_FRAGMENT = `
       vec2 middle = net(vSpot / ${(TILE * 4).toFixed(1)});
       vec2 broad = net(vSpot / ${(TILE * 16).toFixed(1)});
       light += globe.w * (middle.x * (0.05 + 0.50 * ring) + broad.x * (0.16 + 0.9 * ring) + broad.y * 0.7 + ring * 0.07);
-      color = mix(color, vec3(0.03, 0.52, 0.62), globe.w * 0.7);
+      color = mix(color, vec3(0.05, 0.46, 0.88), globe.w * 0.7);
     }
     gl_FragColor = vec4(color * light, 1.0);
   }
@@ -174,7 +180,7 @@ const HALO_FRAGMENT = `
     float out_ = max(d - 1.0, 0.0);
     float side = 0.5 + 0.5 * dot(vAt / max(d, 0.001), shine);
     float light = (exp(-out_ * 26.0) * 0.55 + exp(-out_ * 6.0) * 0.16) * smoothstep(1.8, 1.2, d);
-    vec3 color = mix(vec3(0.02, 0.16, 0.70), vec3(0.05, 0.85, 0.80), side);
+    vec3 color = mix(vec3(0.02, 0.16, 0.70), vec3(0.10, 0.65, 1.0), side);
     gl_FragColor = vec4(color * light * (0.25 + 1.35 * side * side) * smoothstep(0.35, 1.0, globe.w), 1.0);
   }
 `;
@@ -206,7 +212,7 @@ const RING_FRAGMENT = `
     float way = atan(vAt.y, vAt.x) / 6.28318;
     float dash = fract(way * floor(2.0 + hash(lane + 5.0) * 5.0) - time * (0.05 + 0.05 * hash(lane + 9.0)) + hash(lane));
     float spark = smoothstep(0.72, 1.0, dash) * step(0.35, hash(lane + 2.0));
-    vec3 color = mix(vec3(0.03, 0.62, 0.62), vec3(0.34, 0.17, 0.95), smoothstep(0.1, 0.9, part));
+    vec3 color = mix(vec3(0.05, 0.52, 0.92), vec3(0.10, 0.26, 0.95), smoothstep(0.1, 0.9, part));
     float light = body * dense * (0.13 + 1.1 * spark) * smoothstep(0.0, 0.06, part) * smoothstep(1.0, 0.80, part);
     gl_FragColor = vec4(color * light * smoothstep(0.5, 1.0, globe.w), 1.0);
   }
@@ -326,8 +332,8 @@ export class Space {
     this.ring = add(new THREE.RingGeometry(...RING, 160, 1), material(RING_VERTEX, RING_FRAGMENT, own, { ...LIGHT, side: THREE.DoubleSide }), 5);
     this.sun = add(new THREE.PlaneGeometry(2, 2), material(STAR_VERTEX, STAR_FRAGMENT, own, { ...LIGHT, ...flat }), 8);
     this.servers = add(points({}, 1), material(SERVERS_VERTEX, POINT_FRAGMENT, own, { ...LIGHT, ...flat }), 8, THREE.Points);
-    // The cluster is Altair, the first star of the list. The others are placed around it.
-    const { stars, lines } = Charts.AQUILA;
+    // The cluster is Altair. The others are placed around it.
+    const { stars, lines } = AQUILA;
     const place = ([x, y]) => [(x - stars[0][0]) * 1.75, (stars[0][1] - y) * 1.75, 0];
     const eagle = new THREE.BufferGeometry();
     eagle.setAttribute("position", new THREE.Float32BufferAttribute(stars.slice(1).flatMap(place), 3));

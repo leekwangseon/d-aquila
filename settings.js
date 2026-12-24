@@ -185,7 +185,7 @@ const CHECKS = {
     todo: () => t("장애가 나도 아직 아무에게도 알리지 않습니다.")
   },
   "audit-enabled": {
-    name: t("변경 기록"), go: ["view:logs", t("로그 보기")],
+    name: t("변경 기록"), go: ["view:logs:changes", t("로그 보기")],
     ok: ({ last }) => (last ? t`누가 언제 무엇을 바꿨는지 적고 있습니다. 마지막 기록은 ${formatWhen(last)}입니다.` : t("아직 기록이 없습니다. 로그인하거나 설정을 바꾸면 적힙니다.")),
     warn: () => t("기록을 적을 수 없습니다. D-aquila가 설치된 디스크가 읽기 전용으로 바뀌었는지 확인하세요.")
   }
@@ -1337,11 +1337,12 @@ element("care").addEventListener("click", ({ target }) => {
 });
 // A line that says what to do can lead there from any screen.
 document.querySelector(".main").addEventListener("click", ({ target }) => {
-  const [kind, place] = target.closest("[data-go]")?.dataset.go.split(":") || [];
+  const [kind, place, part] = target.closest("[data-go]")?.dataset.go.split(":") || [];
   if (kind === "care") {
     if (currentView !== "settings") openView("settings");
     openCare(place);
   }
+  if (part) logTab = part; // Only the logs have a second tab that something leads to.
   if (kind === "view") openView(place);
 });
 element("careBack").addEventListener("click", () => {

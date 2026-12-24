@@ -1,5 +1,6 @@
 // What the 3D pictures share: the sky, points of light, the haze around bright things and small helpers.
 // Used by cluster3d.js (overview) and hardware3d.js (racks).
+// The night in both of them has the blue of the page. Only what tells something, like a state, has another colour.
 import * as THREE from "./vendor/three/three.module.min.js";
 
 // pow of a number below zero has no result in a shader, so everything is kept at zero or more.
@@ -58,8 +59,8 @@ const AURORA_FRAGMENT = `
       float up = vUv.y - foot;
       float rays = 0.5 + 0.5 * noise(vec2(p.x * 16.0 + n * 9.0, time * 0.22));
       float veil = smoothstep(-0.02, 0.20, up) * exp(-max(up, 0.0) * (8.5 - n * 1.2)) * rays * rays;
-      vec3 shade = i == 0 ? vec3(0.01, 0.34, 0.27) : i == 1 ? vec3(0.03, 0.12, 0.50) : vec3(0.24, 0.05, 0.44);
-      color += shade * veil * 0.62;
+      vec3 shade = i == 0 ? vec3(0.02, 0.27, 0.52) : i == 1 ? vec3(0.01, 0.13, 0.55) : vec3(0.05, 0.22, 0.60);
+      color += shade * veil * 0.50;
     }
     gl_FragColor = vec4(color, 1.0);
   }
@@ -90,7 +91,10 @@ export const SKY_FRAGMENT = `
   }
   void main() {
     vec2 p = vec2((vUv.x - 0.5) * screen.x / screen.y + yaw * 0.9, vUv.y);
-    vec3 color = mix(vec3(0.0016, 0.0030, 0.0090), vec3(0.0018, 0.0036, 0.0150), vUv.y);
+    // Navy, and brighter where the ground meets the sky. Out in space it is darker.
+    vec3 color = mix(vec3(0.0024, 0.0150, 0.0440), vec3(0.0026, 0.0190, 0.0620), vUv.y);
+    color += vec3(0.0060, 0.0440, 0.1150) * exp(-pow((vUv.y - 0.58) * 3.0, 2.0));
+    color = mix(color, vec3(0.0018, 0.0070, 0.0230), deep);
     if (deep < 1.0) color += texture2D(aurora, vUv).rgb * (1.0 - deep);
     color += stars(p * 34.0, 0.80, 900.0) * mix(smoothstep(0.25, 0.6, vUv.y), 1.0, deep);
     if (deep > 0.0) {
@@ -101,7 +105,7 @@ export const SKY_FRAGMENT = `
       float across = (q.y - 0.36 + 0.16 * (bend - 0.5)) * 3.2;
       float band = exp(-across * across);
       float lane = 1.0 - 0.55 * exp(-across * across * 14.0) * smoothstep(0.35, 0.65, noise(q * vec2(5.0, 12.0) + 5.0));
-      color += deep * band * lane * mix(0.30, 1.0, smoothstep(0.28, 0.72, cloud)) * mix(vec3(0.009, 0.019, 0.050), vec3(0.040, 0.018, 0.050), smoothstep(0.3, 0.7, noise(q * 2.2 + 8.0)));
+      color += deep * band * lane * mix(0.30, 1.0, smoothstep(0.28, 0.72, cloud)) * mix(vec3(0.007, 0.022, 0.056), vec3(0.016, 0.034, 0.066), smoothstep(0.3, 0.7, noise(q * 2.2 + 8.0)));
       color += deep * (faint(p * 58.0, 420.0) + faint(p * 97.0 + 31.0, 190.0) * 0.55) * (0.35 + 0.65 * band);
     }
     gl_FragColor = vec4(color, 1.0);
@@ -151,7 +155,7 @@ const FINAL_FRAGMENT = `
     float inside = edge.z - length(max(corner, 0.0)) - min(max(corner.x, corner.y), 0.0);
     if (inside > 22.0 * edge.w) return vec3(0.0);
     float along = fract(atan(p.x, p.y) / 6.2832 - time / 7.0);
-    vec3 tone = mix(vec3(0.18, 0.83, 0.75), vec3(1.0), smoothstep(0.88, 0.98, along));
+    vec3 tone = mix(vec3(0.30, 0.68, 1.0), vec3(1.0), smoothstep(0.88, 0.98, along));
     float light = smoothstep(0.62, 0.88, along) * (1.0 - smoothstep(0.985, 1.0, along));
     return tone * light * (1.0 - smoothstep(1.0, 2.0, inside / edge.w) + 0.22 * exp(-inside / (6.0 * edge.w)));
   }

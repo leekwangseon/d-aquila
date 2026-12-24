@@ -37,6 +37,9 @@ END_AFTER_UNSTEADY = 1800
 SHARE_WAIT = 60
 # After this time without any answer about it, a problem is dropped. The node was probably removed.
 FORGET_AFTER = 86400
+# The page with the logs shows what is over for this long, and so many at most.
+REMEMBER = 7 * 86400
+MOST_REMEMBERED = 200
 RETRY_AFTER = (60, 120, 300, 900, 1800)
 
 HOT, COOL = 85, 80
@@ -352,11 +355,12 @@ class ProblemBook:
         # Signs from before a restart are too old to count on. Real problems show again.
         self.items: dict[str, dict[str, Any]] = {key: item for key, item in (data.get("problems") or {}).items() if item.get("opened")}
         self.seen: set[str] = set(data.get("seen") or [])
+        self.past: list[dict[str, Any]] = data.get("past") or []  # What is over, the newest at the end. Nobody is told about these any more.
         self._ended: dict[str, float] = {}
         self._saved = ""
 
     def save(self) -> None:
-        data = {"problems": self.items, "seen": sorted(self.seen)}
+        data = {"problems": self.items, "seen": sorted(self.seen), "past": self.past}
         text = json.dumps(data)
         if text != self._saved:
             _save(self.path, data)
@@ -365,6 +369,8 @@ class ProblemBook:
     def update(self, found: Findings, now: float) -> None:
         for problem in found.bad:
             item = self.items.setdefault(problem.key, {"kind": problem.kind, "since": now, "opened": None, "told": []})
+            if item.get("closed"):  # Its end was not told yet, and now it goes on.
+                self.past = [row for row in self.past if (row["kind"], row["place"], row["since"]) != (problem.kind, problem.place, item["since"])]
             item.update(title=problem.title, detail=problem.detail, seen=now, ended=None, closed=None)
             if not item["opened"] and now - item["since"] >= START_AFTER_KIND.get(problem.kind, START_AFTER):
                 item["opened"] = now
@@ -385,6 +391,16 @@ class ProblemBook:
                 if not item.get("closed") and now - item["ended"] >= (END_AFTER_UNSTEADY if item.get("unsteady") and key not in found.gone else END_AFTER):
                     item["closed"] = now
                     self._ended[key] = now
+                    self.past = [*self.past, self._row(key, item, item["ended"])]
+        self.past = [row for row in self.past if now - row["ended"] < REMEMBER][-MOST_REMEMBERED:]
+
+    @staticmethod
+    def _row(key: str, item: dict[str, Any], ended: float | None = None) -> dict[str, Any]:
+        return {"kind": item["kind"], "place": key.split(":", 1)[1], "title": item["title"], "detail": item["detail"], "since": item["since"], "ended": ended}
+
+    def history(self) -> list[dict[str, Any]]:
+        """Every problem of the last days, those that go on as well. What goes on has not ended."""
+        return [*self.past, *(self._row(key, item) for key, item in list(self.items.items()) if item["opened"] and not item.get("closed"))]
 
     def of_others(self, kinds: set[str], there: set[str]) -> set[str]:
         """The problems of these kinds whose server is not among those that are there. It left, so nobody has to look after it."""

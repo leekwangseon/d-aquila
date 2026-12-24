@@ -716,7 +716,7 @@ const DUST_VERTEX = `
   void main() {
     float up = fract(seed.y + time * (0.008 + seed.w * 0.014));
     vec4 seen = viewMatrix * vec4((seed.x - 0.5) * 26.0, up * 6.0, (seed.z - 0.5) * 18.0, 1.0);
-    vTint = mix(vec3(0.08, 0.75, 0.65), vec3(0.25, 0.4, 1.0), seed.w);
+    vTint = mix(vec3(0.10, 0.55, 0.95), vec3(0.20, 0.40, 1.0), seed.w);
     vLight = 0.4 * sin(up * 3.1416) * (1.0 - deep);
     gl_Position = projectionMatrix * seen;
     gl_PointSize = pixels * (0.018 + seed.w * 0.03) / -seen.z;

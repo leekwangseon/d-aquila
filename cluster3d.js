@@ -235,7 +235,7 @@ const DUST_VERTEX = `
     float up = fract(seed.y + time * (0.012 + seed.w * 0.02));
     vec3 spot = vec3((seed.x - 0.5) * 34.0 + sin(time * 0.2 + seed.w * 20.0) * 0.6, up * 8.0, (seed.z - 0.5) * 22.0);
     vec4 seen = viewMatrix * vec4(spot, 1.0);
-    vTint = mix(vec3(0.08, 0.75, 0.65), vec3(0.25, 0.4, 1.0), seed.w);
+    vTint = mix(vec3(0.10, 0.55, 0.95), vec3(0.20, 0.40, 1.0), seed.w);
     vLight = 0.5 * sin(up * 3.1416);
     gl_Position = projectionMatrix * seen;
     gl_PointSize = pixels * (0.03 + seed.w * 0.05) / -seen.z;
@@ -268,9 +268,7 @@ const FLOOR_FRAGMENT = `
     float later = fract(time * 0.11 + 0.5) * (reach + 7.0);
     float pulse = exp(-abs(far - wave) * 2.2) * exp(-wave * 0.12) + exp(-abs(far - later) * 2.2) * exp(-later * 0.12);
     float fall = exp(-far * far / (reach * reach * 1.7));
-    vec3 teal = vec3(0.02, 0.50, 0.44);
-    vec3 blue = vec3(0.05, 0.16, 0.75);
-    vec3 color = mix(teal, blue, smoothstep(0.0, reach, far));
+    vec3 color = mix(vec3(0.03, 0.42, 0.90), vec3(0.02, 0.18, 0.70), smoothstep(0.0, reach, far));
     float light = line * (0.24 + 1.7 * pulse) * fall + pulse * 0.07 * fall + 0.32 * exp(-far * 1.1);
     gl_FragColor = vec4(color * light, 1.0);
   }
@@ -500,7 +498,7 @@ function resize() {
   camera.updateProjectionMatrix();
   shared.screen.value.set(width, height);
   shared.pixels.value = height / Math.tan((camera.fov * Math.PI) / 360) / 2;
-  glow.final.uniforms.edge.value.set(width, height, 17 * ratio, ratio);
+  glow.final.uniforms.edge.value.set(width, height, 4 * ratio, ratio);
   if (!running()) render();
 }
 
