@@ -68,7 +68,7 @@ def clean(text: str) -> str:
 
 def natural(text: str) -> list:
     """Puts disk 2 before disk 10."""
-    return [(0, int(part), "") if part.isdecimal() else (1, 0, part) for part in re.split(r"(\d+)", text)]
+    return [int(part) if part.isdecimal() else part for part in re.split(r"(\d+)", text)]
 
 
 def integer(text: str):
@@ -172,8 +172,7 @@ class Server:
     def real(self, place: str) -> str:
         """Where a link leads."""
         if place not in self.ways:
-            path = os.path.realpath(self.root + place)
-            self.ways[place] = path[len(self.root):] if path.startswith(self.root + "/") else path
+            self.ways[place] = os.path.realpath(self.root + place)[len(self.root):]
         return self.ways[place]
 
     # Programs
@@ -305,7 +304,7 @@ class Disk:
 
     def __init__(self, names: list, serial: str, wwn: str, model: str, size: int, state: str = "", place: str = "", otherwise: str = ""):
         self.key = key_of(serial, wwn, names[0] if names else otherwise)
-        self.names, self.devices, self.states = list(names), list(names[:1]), [state]
+        self.names, self.devices, self.states = list(names), list(names), [state]
         self.serial, self.wwn, self.model, self.sizes = serial, wwn, model, {wwn: size}
         self.place = self.label = place  # Where it is connected, and how to say that to people.
         self.bay = None  # The enclosure and the number of the bay, where the card that it is connected to knows them.
@@ -317,14 +316,13 @@ class Disk:
 
     def add(self, other) -> None:
         """The same disk at another cable."""
-        if other.serial and not self.serial:
+        if not self.serial:
             self.key, self.serial, self.wwn, self.model = other.key, other.serial, other.wwn, other.model
-        self.names += [name for name in other.names if name not in self.names]
+        self.names += other.names
         self.devices += other.devices
         self.states += other.states
         for wwn, size in other.sizes.items():
             self.sizes[wwn] = max(size, self.sizes.get(wwn, 0))
-        self.bay = self.bay or other.bay
 
     def says(self) -> tuple:
         """How Linux gets along with it. One way that works is enough."""
@@ -347,10 +345,8 @@ def scsi_disks(server: Server) -> list:
         way = server.real(about)
         if not re.fullmatch(r"sd[a-z]+", name) or not is_a_disk(server, name, about, way):
             continue
-        page, wwid = server.raw(about + "vpd_pg80"), server.word(about + "wwid")
-        serial = clean(page[4:4 + int.from_bytes(page[2:4], "big")].decode("ascii", "replace")) if page[1:2] == b"\x80" else ""
         disk = Disk(
-            [name], serial or (wwid.split()[-1] if wwid.startswith("t10.ATA") else ""), wwid[4:] if wwid.startswith("naa.") else "",
+            [name], clean(server.raw(about + "vpd_pg80")[4:].decode("ascii", "replace")), server.word(about + "wwid").partition(".")[2],
             server.word(about + "model"), (server.number("/sys/block/" + name + "/size") or 0) * 512, server.word(about + "state"), place_of(server, way),
         )
         disk.bay = bay_of(server, way)
@@ -360,15 +356,17 @@ def scsi_disks(server: Server) -> list:
 
 def is_a_disk(server: Server, name: str, about: str, way: str) -> bool:
     """Not a volume, a stick or something that another machine lends to this one."""
-    host, channel = re.search(r"/host(\d+)/", way + "/"), re.search(r"/\d+:(\d+):\d+:\d+$", way)
-    host = host.group(1) if host else ""
+    place = re.search(r"/host(\d+)/.*/\d+:(\d+):\d+:\d+$", way)
+    if not place:
+        return False  # Somebody pulls it out at this very moment.
+    host, channel = place.groups()
     return not (
         NO_DISK.search(server.word(about + "vendor") + " " + server.word(about + "model"))
         or "/usb" in way or server.word("/sys/block/" + name + "/removable") == "1"
         or server.word(about + "raid_level") not in ("", "N/A") or server.word(about + "dh_state") in SHARED
         or any(server.there("/sys/class/" + kind + "/host" + host) for kind in ("fc_host", "iscsi_host"))
         # This driver has the disks themselves on the first two channels, and its volumes behind them.
-        or (driver_of(server, host) == "megaraid_sas" and channel and int(channel.group(1)) > 1)
+        or (driver_of(server, host) == "megaraid_sas" and int(channel) > 1)
     )
 
 
@@ -388,7 +386,7 @@ def place_of(server: Server, way: str) -> str:
         where = "port " + (server.word("{}/ata_port/ata{}/port_no".format(*port.groups())) or port.group(2))
     else:
         where = os.path.basename(way).partition(":")[2]
-        hosts = [name for name in server.names(host.group(1)) if name.startswith("host")] if host else []
+        hosts = [name for name in server.names(host.group(1)) if name.startswith("host")]
         if len(hosts) > 1:  # Such a card looks like several, and each of them counts its disks from 0.
             where = "{}:{}".format(hosts.index(host.group(2)), where)
     return (card_of(way) + " " + where).strip()
@@ -419,11 +417,11 @@ def nvme_disks(server: Server) -> list:
         spaces = [re.sub(r"c\d+n", "n", space) for space in server.names(about) if re.fullmatch(r"nvme\d+(c\d+)?n\d+", space)]
         disk = Disk(
             spaces or [name], server.word(about + "serial"), server.word("/sys/block/" + spaces[0] + "/wwid").partition(".")[2] if spaces else "", model,
-            sum(server.number("/sys/block/" + space + "/size") or 0 for space in spaces) * 512, server.word(about + "state"), address or name,
+            sum(server.number("/sys/block/" + space + "/size") or 0 for space in spaces) * 512, server.word(about + "state"), address,
         )
         disk.devices = [name]
-        slot = slots.get(address.rpartition(".")[0]) if address else None
-        disk.label = "PCI slot " + slot if slot else disk.place
+        slot = slots.get(address.rpartition(".")[0])
+        disk.label = "PCI slot " + slot if slot else address
         found.append(disk)
     return found
 
@@ -439,11 +437,9 @@ def disks_of(server: Server) -> dict:
     called = names_of(found)
     for folder in ("/dev/disk/by-vdev/", "/dev/mapper/"):  # The names of vdev_id.conf and those of multipath.
         for name in server.names(folder):
-            about = "/sys/class/block/" + os.path.basename(server.real(folder + name))
-            if not server.there(about + "/partition") and server.word(about + "/dm/uuid")[:6] in ("", "mpath-"):
-                disk = disk_at(server, folder + name, called)
-                if disk:
-                    disk.links.append(folder + name)
+            disk = disk_at(server, folder + name, called)
+            if disk:
+                disk.links.append(folder + name)
     return found
 
 
@@ -452,19 +448,17 @@ def names_of(disks: dict) -> dict:
     return {name: disk for disk in disks.values() for name in disk.names + disk.devices}
 
 
-def below(server: Server, name: str, depth: int = 0) -> set:
+def below(server: Server, name: str) -> set:
     """The disks that a partition, a volume or a disk with two cables rests on."""
     about = server.real("/sys/class/block/" + name)
     if server.there(about + "/partition"):
-        return below(server, os.path.basename(os.path.dirname(about)), depth + 1)
-    under = server.names(about + "/slaves") if depth < 9 else []
-    return set().union(*[below(server, other, depth + 1) for other in under]) if under else {name}
+        return below(server, os.path.basename(os.path.dirname(about)))
+    under = server.names(about + "/slaves")
+    return set().union(*[below(server, other) for other in under]) if under else {name}
 
 
 def disk_at(server: Server, path: str, called: dict):
     """The disk that a path leads to, such as /dev/disk/by-vdev/A5-part1. None where it leads to several, or to no disk at all."""
-    if not path.startswith("/dev/") or not server.there(path):
-        return None
     found = {called.get(name) for name in below(server, os.path.basename(server.real(path)))}
     return found.pop() if len(found) == 1 else None
 
@@ -513,6 +507,10 @@ class Bay:
     def state(self) -> tuple:
         return worst(self.said) if self.said else ("empty", "")
 
+    def filled(self):
+        """How much of it is done, in percent, while the disk is being filled and somebody knows it."""
+        return self.percent if self.state()[0] == "rebuild" else None
+
 
 class Box:
     """A shelf, or bays of the server itself. A `whole` one lists every bay, so that a missing one is empty."""
@@ -528,6 +526,10 @@ class Box:
     def id(self) -> str:
         return min(self.names, key=lambda name: (len(name), name))
 
+    @property
+    def count(self) -> int:
+        return self.room or len(self.bays)
+
     def disks(self) -> list:
         return [bay.disk for bay in self.bays.values() if bay.disk]
 
@@ -538,7 +540,7 @@ def enclosures(server: Server) -> list:
     for address in server.names("/sys/class/enclosure"):
         about, bays = "/sys/class/enclosure/" + address + "/", []
         for name in server.names(about):
-            kind = server.word(about + name + "/type") if server.there(about + name + "/status") else ""
+            kind = server.word(about + name + "/type")
             if kind in ("device", "array device"):
                 digits, slot = re.search(r"\d+", name), server.number(about + name + "/slot")
                 slot = int(digits.group()) if slot is None and digits else slot
@@ -546,13 +548,13 @@ def enclosures(server: Server) -> list:
         if len({(bay["kind"], bay["slot"]) for bay in bays if bay["slot"] is not None}) < len(bays):
             for place, bay in enumerate(bays):  # It has no numbers, or uses one twice.
                 bay["slot"] = place
-        number, (host, channel, target) = server.word(about + "id"), (address.split(":") + ["", "", ""])[:3]
+        number, (host, channel, target) = server.word(about + "id"), (re.findall(r"\d+", address) + ["0", "0", "0"])[:3]
         if bays:
             found.append({
                 "address": address, "id": number if number.strip("0x") else server.word(about + "device/wwid") or address, "bays": bays,
                 "vendor": server.word(about + "device/vendor"), "model": server.word(about + "device/model"),
                 "driver": driver_of(server, host), "card": card_of(server.real(about + "device") + "/"),
-                "number": (integer(channel) or 0) * 128 + (integer(target) or 0),
+                "number": int(channel) * 128 + int(target),
             })
     return found
 
@@ -564,26 +566,27 @@ def feel(server: Server, way: dict) -> list:
     return [[found.get(bay["place"] + "/status"), found.get(bay["place"] + "/fault")] for bay in way["bays"]]
 
 
-def felt(status: str, fault: str, seen: bool) -> tuple:
-    """Whether something is in a bay, and what the enclosure thinks of it. `seen`: Linux knows the disk in it."""
+def felt(status: str, fault: str) -> tuple:
+    """Whether something is in a bay, and what the enclosure thinks of it."""
     if status == "not installed":
-        return seen, []
+        return False, []
     said = [(FEELS[status], "" if status == "OK" else "the enclosure says " + status) if status in FEELS else ("unknown", "the enclosure says " + (status or "nothing"))]
     light = integer(fault or "") or 0
     if light & 4:
         said.append(("failed", "the enclosure found a fault"))
     elif light & 2:  # Somebody switched it on, or the program that looks after ZFS did.
         said.append(("warn", "its fault light is on"))
-    return True if seen or status in FEELS else None, said
+    return True if status in FEELS else None, said
 
 
-def shelves(ways: list, called: dict) -> list:
+def shelves(ways: list, called: dict, known: list) -> list:
     """The boxes behind the enclosures. The two modules of a shelf show the same bays, each with its own cable to every disk.
-    `called`: what Linux calls a disk -> the disk. Two of them may turn out to be one."""
+    `called`: what Linux calls a disk -> the disk. Two of them may turn out to be one. `known`: the numbers of every box that is
+    remembered."""
     boxes = []
-    for way in sorted(ways, key=lambda way: (way["id"], natural(way["address"]))):
+    for way in ways:
         disks = {bay["slot"]: called[name] for bay in way["bays"] for name in bay["disks"] if name in called}
-        box = next((box for box in boxes if is_the_same(box, way["id"], disks)), None)
+        box = next((box for box in boxes if is_the_same(box, way["id"], disks, known)), None)
         if box is None:
             name = way["id"] + ("@" + way["address"] if any(way["id"] in box.names for box in boxes) else "")
             box = Box(name, way["vendor"], way["model"], is_inside(way["vendor"] + " " + way["model"], len(way["bays"])), True)
@@ -595,7 +598,7 @@ def shelves(ways: list, called: dict) -> list:
             box.names.add(way["id"])
         for one, (status, fault) in zip(way["bays"], way["felt"]):
             bay, disk = box.bays.setdefault(one["slot"], Bay(one["name"])), disks.get(one["slot"])
-            there, said = felt(status, fault, bool(disk))
+            there, said = felt(status, fault)
             # Two modules may know differently much. One that feels a disk is right, and then one that feels none.
             bay.there = True if True in (there, bay.there) else False if False in (there, bay.there) else None
             bay.said += said
@@ -606,12 +609,15 @@ def shelves(ways: list, called: dict) -> list:
     return boxes
 
 
-def is_the_same(box: Box, name: str, disks: dict) -> bool:
-    """Is this the box again, seen from its other module? Cheap ones give the same number to all, and good ones another one to each module."""
+def is_the_same(box: Box, name: str, disks: dict, known: list) -> bool:
+    """Is this the box again, seen from its other module? Good makers give each module a number of its own, and cheap ones the same
+    number to every box. So the disks have to tell it. A server that has just started may not have found them yet, but it remembers."""
     both = [box.bays[slot].disk is disk for slot, disk in disks.items() if slot in box.bays and box.bays[slot].disk]
-    if name in box.names and not (disks and box.disks()):
-        return True
-    return both.count(True) > both.count(False)
+    if both:
+        return both.count(True) >= both.count(False)
+    if name in box.names:
+        return not (disks and box.disks())
+    return any(name in names and box.names & names for names in known)
 
 
 def is_inside(name: str, room: int) -> bool:
@@ -635,7 +641,7 @@ def by_the_card(boxes: list, disks: dict) -> None:
             box = Box(shelf, vendor, model, is_inside(vendor + " " + model, room[shelf]))
             boxes.append(box)
         # Both have to count in the same way.
-        if box.whole and any(bay.disk.bay[1] != number for number, bay in box.bays.items() if bay.disk and bay.disk.bay):
+        if any(bay.disk.bay[1] != number for number, bay in box.bays.items() if bay.disk and bay.disk.bay):
             continue
         bay = box.bays.get(slot) if box.whole else box.bays.setdefault(slot, Bay("bay {}".format(slot)))
         if bay and not bay.disk:
@@ -691,19 +697,22 @@ def look_into(boxes: list, tools: list) -> None:
 
 # The words of "zpool status", and the other ones that its JSON uses for the same.
 ZFS = {
-    "ONLINE": "ok", "HEALTHY": "ok", "INUSE": "ok", "AVAIL": "spare", "DEGRADED": "warn", "OFFLINE": "warn", "CLOSED": "warn",
+    "ONLINE": "ok", "HEALTHY": "ok", "AVAIL": "spare", "DEGRADED": "warn", "OFFLINE": "warn", "CLOSED": "warn",
     "FAULTED": "failed", "UNAVAIL": "failed", "CANT_OPEN": "failed", "REMOVED": "failed",
 }
 # With these words, ZFS has the disk open. So the path that it names leads to this very disk.
-OPEN = ("ONLINE", "HEALTHY", "INUSE", "AVAIL", "DEGRADED")
+OPEN = ("ONLINE", "HEALTHY", "AVAIL", "DEGRADED")
 # With these, it did not find the disk. What the path leads to may be another one.
 LOST = ("UNAVAIL", "CANT_OPEN", "REMOVED")
+# A spare at work. It is listed a second time where it works, and only there ZFS says how it is.
+AT_WORK = "INUSE"
 # What JSON calls the reasons, in the words that people know from "zpool status".
 REASONS = {
     "ERR_EXCEEDED": "too many errors", "OPEN_FAILED": "cannot open", "IO_FAILURE": "experienced I/O failures", "CORRUPT_DATA": "corrupted data",
     "BAD_LABEL": "invalid label", "BAD_GUID_SUM": "missing device", "NO_REPLICAS": "insufficient replicas", "EXTERNAL": "external device fault",
-    "SPARED": "", "ACTIVE": "", "NONE": "",
+    "ACTIVE": "", "NONE": "",
 }
+ERRORS = ("read error", "write error", "checksum error")
 # A broken disk and the one that takes its place, and the spares of dRAID, which are only space on all of its disks.
 PAIR, SPREAD = re.compile(r"(replacing|spare)-\d"), re.compile(r"draid\d+-\d+-\d+")
 PLAIN = {"OFFLINE": "taken offline", "CLOSED": "taken offline", "UNAVAIL": "unavailable", "CANT_OPEN": "unavailable"}
@@ -719,7 +728,7 @@ def member(pool: str, group: str, path: str, state: str, why: str = "", percent=
 def amount(value) -> float:
     """12, "12" and "1.2K" as a number."""
     found = re.fullmatch(r"([\d.]+)([KMGTPEZ]?)", str(value))
-    return float(found.group(1)) * 1024 ** " KMGTPEZ".index(found.group(2) or " ") if found else 0.0
+    return float(found.group(1)) * 1024 ** " KMGTPEZ".index(found.group(2)) if found else 0.0
 
 
 def share(part, whole):
@@ -746,8 +755,11 @@ def zfs(server: Server):
         return None
     version = [int(part) for part in re.findall(r"\d+", server.word("/sys/module/zfs/version"))[:2]]
     if version >= [2, 3]:
-        found = of_json(server.ask([program, "status", "-j", "--json-int"], ZPOOL))
-        if found is not None:
+        try:
+            found = of_json(json.loads(server.ask([program, "status", "-j", "--json-int"], ZPOOL)))
+        except (ValueError, KeyError, TypeError, AttributeError):  # No answer, or the next version says it in another way.
+            found = None
+        if found:
             return found
     text = server.ask([program, "status", "-P"], ZPOOL)
     return False if text is None else of_text(text)
@@ -760,26 +772,23 @@ def is_filled(marked: bool, above: list, spread: set) -> bool:
     return marked and (not above or above[0] not in spread or bool(PAIR.match(above[-1])))
 
 
-def of_json(text: str):
+def of_json(said: dict):
     """From "zpool status -j". None when it does not tell enough, and then the text has to do.
 
     It looks every name up once more, and where it does not find one again, only the name is left. So it is asked without -P and -L,
     which change the names. And while a mirror or a dRAID is being rebuilt on its own, it does not say which of its disks gets the data."""
-    try:
-        pools = list(json.loads(text or "")["pools"].values())
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return None
-    members = []
-    for pool in pools:
-        parts = [("", vdev.get("vdevs") or {}) for vdev in (pool.get("vdevs") or {}).values()]
-        parts += [(kind, pool.get("l2cache" if kind == "cache" else kind) or {}) for kind in ("special", "dedup", "logs", "cache", "spares")]
+    pools, members = {}, []
+    for pool in said["pools"].values():
+        pools["zfs " + pool["name"]] = None
+        parts = [("", vdev["vdevs"]) for vdev in pool["vdevs"].values()]
+        parts += [(kind, pool.get("l2cache" if kind == "cache" else kind, {})) for kind in ("special", "dedup", "logs", "cache", "spares")]
         found = [(kind, leaf) for kind, vdevs in parts for leaf in leaves(vdevs, [])]
-        alone = pool.get("rebuild_stats") or (pool.get("scan_stats") or {}).get("rebuild_stats") or {}
-        if any("state" not in vdev for _, (_, _, vdev) in found) or any(one.get("state") == "ACTIVE" for one in alone.values()):
+        alone = pool.get("rebuild_stats") or pool.get("scan_stats", {}).get("rebuild_stats") or {}
+        if any("state" not in vdev for _, (_, _, vdev) in found) or any(one["state"] == "ACTIVE" for one in alone.values()):
             return None
-        spread = {above[0] for _, (above, title, _) in found if above and SPREAD.fullmatch(title)}
-        members += [of_leaf(pool, kind, above, vdev, spread) for kind, (above, _, vdev) in found if path_of(vdev)]
-    return {"pools": {"zfs " + pool["name"]: None for pool in pools}, "members": members}
+        spread = {above[0] for _, (above, title, _) in found if SPREAD.fullmatch(title) and above}
+        members += [of_leaf(pool, kind, above, vdev, spread) for kind, (above, _, vdev) in found if path_of(vdev) and vdev["state"] != AT_WORK]
+    return {"pools": pools, "members": members}
 
 
 def leaves(vdevs: dict, above: list):
@@ -793,23 +802,22 @@ def leaves(vdevs: dict, above: list):
 
 def path_of(vdev: dict) -> str:
     """Where a disk is, or was. Files, gaps in the numbering and spares that are only space on other disks have no such place."""
-    path = str(vdev.get("was") or vdev.get("path") or "")
+    path = str(vdev.get("was") or vdev.get("path"))
     return re.sub("/old$", "", path) if path.startswith("/dev/") else ""
 
 
 def of_leaf(pool: dict, kind: str, above: list, vdev: dict, spread: set) -> dict:
     """One disk out of the JSON."""
-    scan, percent, filling = pool.get("scan_stats") or {}, None, False
+    scan, percent, filling = pool.get("scan_stats", {}), None, False
     if scan.get("function") == "RESILVER" and scan.get("state") == "SCANNING":
         percent = share(scan.get("issued"), amount(scan.get("to_examine")) - amount(scan.get("skipped")))
         filling = is_filled(amount(vdev.get("scan_processed")) > 0, above, spread)
-    errors = [(vdev.get(key, 0), what) for key, what in (
-        ("read_errors", "read error"), ("write_errors", "write error"), ("checksum_errors", "checksum error"), ("slow_ios", "slow I/O"))]
+    errors = [(vdev.get(what.replace(" ", "_") + "s", 0), what) for what in ERRORS]
     reason, word = str(vdev.get("aux") or ""), vdev["state"]
     state, why = of_zfs(word, REASONS.get(reason, reason.lower().replace("_", " ")), errors, filling, amount(vdev.get("resilver_deferred")) > 0)
     return member(
         "zfs " + pool["name"], " / ".join([pool["name"]] + ([kind] if kind else above[:1])), path_of(vdev), state, why,
-        percent if state == "rebuild" and filling else None, word in OPEN and not vdev.get("was"), word in LOST, str(vdev.get("guid") or ""))
+        percent if filling else None, word in OPEN, word in LOST, str(vdev.get("guid", "")))
 
 
 def of_text(text: str) -> dict:
@@ -825,7 +833,7 @@ def of_text(text: str) -> dict:
             title, row = re.fullmatch(r"\t(\w+)", line.rstrip()), ROW.fullmatch(line.rstrip())
             if title:
                 kind = title.group(1)
-            elif row and row.group(2) != "NAME":
+            elif row:
                 rows.append((len(row.group(1)), kind, row))
         found, names = [], {}
         for (depth, kind, row), (after, *_) in zip(rows, rows[1:] + [(0,)]):
@@ -839,16 +847,16 @@ def of_text(text: str) -> dict:
             word, notes = row.group(3), re.split(r" {2,}", row.group(7) or "")
             was = next((note[4:] for note in notes if note.startswith("was ")), "")
             path = path_of({"path": was or row.group(2)})
-            if not path:
+            if word == AT_WORK or not path:  # The headings of the table have no path.
                 continue
-            errors = list(zip(row.group(4, 5, 6), ("read error", "write error", "checksum error")))
-            reason = next((note for note in notes if note and not note.startswith(("(", "was ", "block size", "in use by", "currently in use"))), "")
+            errors = list(zip(row.group(4, 5, 6), ERRORS))
+            reason = next((note for note in notes if not note.startswith(("(", "was ", "block size"))), "")
             filling = is_filled("(resilvering)" in notes, above, spread)
             state, why = of_zfs(word, reason, errors, filling, "(awaiting resilver)" in notes)
             members.append(member(
                 "zfs " + pool, " / ".join([pool] + ([kind] if kind else above[:1])), path, state, why,
-                percents.get(above[0] if above else "", percents.get("")) if state == "rebuild" and filling else None,
-                word in OPEN and not was, word in LOST, row.group(2) if was else ""))
+                percents.get(above[0] if above else "", percents.get("")) if filling else None,
+                word in OPEN, word in LOST, row.group(2) if was else ""))
     return {"pools": pools, "members": members}
 
 
@@ -857,13 +865,14 @@ def md(server: Server) -> dict:
     pools, members = {}, []
     for name in server.names("/sys/block"):
         about = "/sys/block/" + name + "/md/"
-        level, outside, state = (server.word(about + what) for what in ("level", "metadata_version", "array_state"))
-        # The disks of a RAID made by the board stand twice: in the array, and as "spares" in the container around it.
-        if not level or level == "container" or re.match("external:[^/]", outside) or state in ("clear", "inactive"):
+        level, state = server.word(about + "level"), server.word(about + "array_state")
+        # One that does not run says nothing about its disks. The container around a RAID made by the board never does, and lists
+        # all of its disks once more, as spares.
+        if not level or state in ("clear", "inactive"):
             continue
         pools["md " + name] = not server.number(about + "degraded") and state != "broken"
         done = re.fullmatch(r"(\d+) / (\d+)", server.word(about + "sync_completed"))
-        percent = share(*done.groups()) if done and server.word(about + "sync_action") == "recover" else None
+        percent = share(*done.groups()) if done else None
         for entry in server.names(about):
             if not entry.startswith("dev-"):
                 continue
@@ -878,7 +887,8 @@ def md(server: Server) -> dict:
                 state = "spare" if server.word(about + entry + "/slot") == "none" else "rebuild"
             else:
                 state, why = "doubt", "md says " + (",".join(words) or "nothing")
-            members.append(member("md " + name, name + " / " + level, "/dev/" + entry[4:], state, why, percent if state == "rebuild" else None, state != "failed"))
+            members.append(member(
+                "md " + name, name + " / " + level, "/dev/" + entry[4:], state, why, percent if state == "rebuild" else None, state != "failed"))
     return {"pools": pools, "members": members}
 
 
@@ -960,7 +970,7 @@ def facts(node, number: str, found: dict) -> dict:
     elif isinstance(node, list):
         for one in node:
             mine = list(rows(one, "EID:Slt"))
-            if len(mine) == 1 and mine[0] is not one:
+            if len(mine) == 1 and isinstance(one, dict):
                 flat(one, found.setdefault(drive_name(number, mine[0]), {}))
             else:
                 facts(one, number, found)
@@ -1004,11 +1014,9 @@ def raid_word(word: str, status: str) -> tuple:
 def answers_of(text: str):
     """What perccli or storcli say about every controller. None when it cannot be read."""
     try:
-        parts = json.loads(text or "")["Controllers"]
-        found = {str(part["Command Status"].get("Controller")): part.get("Response Data") for part in parts}
+        return {str(part["Command Status"].get("Controller")): part.get("Response Data") for part in json.loads(text)["Controllers"]}
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
-    return {number: answer if isinstance(answer, (dict, list)) else {} for number, answer in found.items() if number.isdecimal()}
 
 
 def lsi(server: Server, program: str, until: float):
@@ -1050,9 +1058,6 @@ def lsi_controller(number: str, answer: dict, about: dict, percents: dict, drive
         pool = "raid {} DG{}".format(name, group)
         kinds[group] = str(row["TYPE"])
         found["pools"][pool] = found["pools"].get(pool, True) and row["State"] == "Optl"
-    for row in rows(answer, "DG", "Type", "State"):
-        if row["State"] == "Msng":
-            found["pools"]["raid {} DG{}".format(name, row["DG"])] = False
     card = re.fullmatch(r"(\w\w):(\w\w):(\w\w):0?([0-7])", next((str(row["PCI Address"]) for row in rows(answer, "PCI Address")), ""))
     card = "00{}:{}:{}.{}".format(*card.groups()).lower() if card else ""
     boxes = {str(row["EID"]): raid_box(
@@ -1062,7 +1067,7 @@ def lsi_controller(number: str, answer: dict, about: dict, percents: dict, drive
     for row in rows(answer, "EID:Slt", "State"):
         eid, _, slot = (part.strip() for part in str(row["EID:Slt"]).partition(":"))
         box = boxes.setdefault(eid, raid_box(name + ("-" + eid if eid else ""), drivers, number=integer(eid), card=card))
-        if not slot.isdecimal() or any(drive["slot"] == int(slot) for drive in box["drives"]):
+        if not slot.isdecimal():
             continue
         place, group = drive_name(number, row), str(row.get("DG", "-"))
         more = about.get(place, {})
@@ -1077,7 +1082,7 @@ def lsi_controller(number: str, answer: dict, about: dict, percents: dict, drive
         box["drives"].append({
             "slot": int(slot), "bay": place, "said": said, "percent": percents.get(place), "heat": int(heat.group()) if heat else None,
             "serial": told(more, "sn|serial number"), "wwn": told(more, "wwn"),
-            "model": clean(str(row.get("Model") or "")) or told(more, "model( number)?"),
+            "model": clean(str(row.get("Model", ""))),
             "size": size_of(told(more, "raw size") or str(row.get("Size", ""))),
             "pool": "raid {} DG{}".format(name, group) if group.isdecimal() else "",
             "group": " / ".join(["DG" + group] + ([kinds[group]] if group in kinds else [])) if group.isdecimal() else "",
@@ -1105,8 +1110,6 @@ def hpe(server: Server, program: str, until: float):
             continue
         port, cage, slot = block["name"]
         box, pool = hpe_box(boxes, block, port, cage), "raid raid{controller} {array}".format(**block)
-        if any(drive["slot"] == int(slot) for drive in box["drives"]):
-            continue  # A spare for two arrays is listed twice.
         status = block.get("Status", "")
         percent = re.search(r"([\d.]+)%", status)
         box["drives"].append({
@@ -1137,7 +1140,7 @@ def hpe_blocks(text: str) -> list:
             controller = begin.group(1) if kind == "controller" else controller
             array = begin.group(1) if kind == "array" else "" if kind in ("controller", "cage", "other") else array
             found.append({"kind": kind, "name": begin.groups(), "controller": controller, "array": array})
-        elif found and ": " in line:
+        elif found:
             name, _, value = line.strip().partition(": ")
             found[-1].setdefault(name, value.strip())
     return found
@@ -1181,7 +1184,7 @@ def join_raid(boxes: list, answer: dict, silent: str, disks: dict, known: dict) 
             bay = places.get(disk.key) if disk else None
             bay = bay or box.bays.setdefault(drive["slot"] + shift, Bay(drive["bay"]))
             if bay.disk and bay.disk is not disk:
-                continue
+                continue  # Another disk is there by now, or the tool has listed this one before: a spare for two arrays stands in both.
             bay.disk = disk or Disk([], drive["serial"], drive["wwn"], drive["model"], drive["size"], otherwise=drive["bay"])
             bay.there, bay.name = True, bay.name or drive["bay"]
             bay.said += [doubtful(state, why, "the tool of the RAID controller", silent) for state, why in drive["said"]]
@@ -1196,8 +1199,7 @@ def join_raid(boxes: list, answer: dict, silent: str, disks: dict, known: dict) 
 def linux_disk(drive: dict, disks: dict):
     """The same disk as Linux sees it, if it does. A tool may print only the beginning of a long serial number."""
     for disk in disks.values():
-        short, long = sorted((drive["serial"], disk.serial), key=len)
-        if (len(short) >= 8 and long.startswith(short)) or (short and short == long) or (drive["wwn"] and drive["wwn"].lower() == disk.wwn.lower()):
+        if (len(drive["serial"]) >= 8 and disk.serial.startswith(drive["serial"])) or (drive["wwn"] and drive["wwn"].lower() == disk.wwn.lower()):
             return disk
     return None
 
@@ -1221,11 +1223,11 @@ def new_box(one: dict, boxes: list) -> Box:
     name, numbers = one["name"], {drive["slot"] for drive in one["drives"]}
     while any(name in box.names for box in boxes):
         name += "+"
-    first = 1 if one["room"] in numbers and 0 not in numbers else one["first"]
+    first = 1 if one["room"] in numbers else one["first"]
     numbers.update(range(first, first + one["room"]))
     inside = is_inside(one["model"], len(numbers)) if one["inside"] is None else one["inside"]
     box = Box(name, one["vendor"], one["model"], inside, bool(one["room"]))
-    box.bays = {number: Bay(one["bay"].format(number), False) for number in sorted(numbers)}
+    box.bays = {number: Bay(one["bay"].format(number), False) for number in numbers}
     boxes.append(box)
     return box
 
@@ -1268,7 +1270,7 @@ def health(server: Server, disks: dict, known: dict, now: float) -> None:
 def of_smartctl(text: str) -> dict:
     """From "smartctl -j": what is wrong and the degrees, as far as it says so."""
     try:
-        said = json.loads(text or "")
+        said = json.loads(text)
         passed, code, heat = said.get("smart_status", {}).get("passed"), said["smartctl"]["exit_status"], said.get("temperature", {}).get("current")
     except (ValueError, KeyError, TypeError, AttributeError):
         return {}
@@ -1283,7 +1285,7 @@ def of_smartctl(text: str) -> dict:
 def of_nvme(text: str) -> dict:
     """From "nvme smart-log -o json"."""
     try:
-        said = json.loads(text or "")
+        said = json.loads(text)
         return {"said": nvme_trouble(said), "heat": said["temperature"] - 273}
     except (ValueError, KeyError, TypeError, AttributeError):
         return {}
@@ -1333,21 +1335,20 @@ def use(server: Server, members: list, who: str, silent: str, called: dict, bays
     `owners` remembers which disk was meant by a path or a number of a pool. A path alone is not enough: after a change of disks,
     /dev/sdc is another one, and the pool still misses the old one. What is missed goes into `missed`: a disk, or a path when nobody
     knows whose it was -> what the pool says about it. Comes back with the owners for the next time."""
-    owned, taken = {}, set()
-    for one in sorted(members, key=lambda one: not one["works"]):  # Those that work come first: their paths belong to nobody else.
+    owned, taken = {}, set()  # What belongs to those that work: their paths, and the disks themselves.
+    for one in sorted(members, key=lambda one: not one["works"]):  # So they have to come first.
         names, place = [one["pool"] + " " + name for name in (one["guid"], one["path"]) if name], server.real(one["path"])
-        disk, free = disk_at(server, one["path"], called), one["works"] or not {place, names[-1]} & taken
-        if one["works"]:
-            taken.update((place, names[-1]))
-        # A path that belongs to another disk today still tells something when the one that had it the last time is gone.
-        key = next((owners[name] for name in names if name in owners and (free or name != names[-1] or owners[name] not in bays)), "")
-        if disk and free and (one["works"] or not key):
+        disk, free = disk_at(server, one["path"], called), not {place, names[-1]} & taken
+        # A path that belongs to another disk today still tells something, unless the one that had it the last time is at work.
+        key = next((owners[name] for name in names if name in owners and owners[name] not in taken), "")
+        if disk and (one["works"] or (free and not key)):
             if one["lost"] and not is_named_after(one["path"], disk):  # Nobody knows whether this disk is the lost one.
-                if disk.key in bays:
-                    bays[disk.key].said.append(("doubt", "{} misses the disk that had this name: {}".format(one["pool"].partition(" ")[2], one["why"])))
+                bays[disk.key].said.append(("doubt", "{} misses the disk that had this name: {}".format(one["pool"].partition(" ")[2], one["why"])))
                 continue
             key = disk.key
-        for name in names if key else ():
+        if one["works"] and disk:  # A pool may still believe in a disk that is gone.
+            taken.update((place, names[-1], key))
+        for name in names:
             owned.setdefault(name, key)
         if key in bays:
             bay = bays[key]
@@ -1355,7 +1356,7 @@ def use(server: Server, members: list, who: str, silent: str, called: dict, bays
             bay.said.append((state, why))
             bay.pools.append(one["pool"])
             bay.groups.append(one["group"])
-            if state == "rebuild":
+            if one["percent"] is not None:
                 bay.percent = one["percent"]
             if state == "failed":
                 bay.broke = [one["pool"], why]
@@ -1371,7 +1372,7 @@ def same_again(boxes: list, before: dict) -> None:
         for slot, bay in box.bays.items():
             disk, old = bay.disk, olds.get(str(slot))
             if disk and old and not disk.serial and old["serial"] and disk.model in ("", old["model"]):
-                disk.key, disk.serial, disk.model, disk.sizes = old["key"], old["serial"], old["model"], {"": disk.size or old["size"]}
+                disk.key, disk.serial, disk.model, disk.sizes = old["key"], old["serial"], old["model"], {"": old["size"]}
 
 
 def note(bay: Bay, old, pools: dict, now: float) -> dict:
@@ -1390,12 +1391,11 @@ def note(bay: Bay, old, pools: dict, now: float) -> dict:
 
 
 def group_of(bay: Bay) -> str:
-    """The pools of a disk in one line. A spare that works belongs to the place where it works."""
-    groups = list(dict.fromkeys(bay.groups))
-    return ", ".join([group for group in groups if not group.endswith(" / spares")] or groups)
+    """Where a disk belongs, in one line."""
+    return ", ".join(dict.fromkeys(bay.groups))
 
 
-def farewell(old: dict, feels: bool, missed: dict, pools: dict, now: float, whole: bool, young: bool):
+def farewell(old: dict, feels: bool, missed: dict, pools: dict, now: float, young: bool):
     """What became of a disk that is not there any more: (state, why, what to remember). None when it can be forgotten."""
     record = dict(old, gone=min(old["gone"] or now, now), since=now if old["since"] is None else min(old["since"], now))
     age, why = now - record["gone"], "gone since " + moment(record["gone"])
@@ -1417,7 +1417,7 @@ def farewell(old: dict, feels: bool, missed: dict, pools: dict, now: float, whol
         return "failed", why, dict(record, missed=True)
     if age < DAY:
         return "warn", "taken out", record
-    return None if age > WEEK and not whole else ("empty", "", dict(record, pools=[]))
+    return ("empty", "", dict(record, pools=[])) if age < WEEK else None
 
 
 def old_box(name: str, olds: dict, about: dict, boxes: list, here: dict) -> tuple:
@@ -1451,26 +1451,21 @@ def compare(boxes: list, memory: dict, missed: dict, pools: dict, now: float, yo
             if old["key"] in here or (bay and bay.disk):
                 continue  # It is somewhere else, or another one has its bay.
             if young and not old["gone"] and old["key"] not in missed:
-                records.setdefault(box.id, {})[slot] = old
-                continue
-            if blind and not old["device"]:  # Linux never saw this disk. Only such a tool could say that it is gone.
+                last = "doubt", "the server has just started and has not found this disk yet", old
+            elif blind and not old["device"]:  # Linux never saw this disk. Only such a tool could say that it is gone.
                 last = ("doubt", NO_TOOL, dict(old, gone=old["gone"] or now)) if now - (old["gone"] or now) < WEEK else None
             else:
-                last = farewell(old, bool(bay and bay.there), missed, pools, now, box.whole, young)
+                last = farewell(old, bool(bay and bay.there), missed, pools, now, young)
             if last:
                 state, why, record = last
-                bay = bay or box.bays.setdefault(slot, Bay())
+                bay = box.bays.setdefault(slot, Bay())
                 bay.name = bay.name or old["bay"]
-                bay.said += [(state, why)] if state != "empty" else []
-                bay.was = record if state != "empty" else None
+                if state != "empty":
+                    bay.said, bay.was = bay.said + [(state, why)], record
                 records.setdefault(box.id, {})[slot] = record
-    for box in list(boxes):
+    for box in boxes:
         not_alone(box, records.get(box.id, {}))
-        if box.lost and not any(bay.said for bay in box.bays.values()) and (box.whole or not box.bays):
-            boxes.remove(box)
-            if not young:
-                records.pop(box.id, None)
-    return {name: {str(slot): record for slot, record in sorted(olds.items())} for name, olds in records.items() if olds}
+    return {name: {str(slot): record for slot, record in olds.items()} for name, olds in records.items() if olds}
 
 
 def not_alone(box: Box, records: dict) -> None:
@@ -1478,9 +1473,9 @@ def not_alone(box: Box, records: dict) -> None:
     times = [record["since"] for record in records.values() if record["since"]]
     limit, left = max(3, len(records) // 10), box.disks()
     for slot, record in records.items():
-        bay, since = box.bays.get(slot), record["since"]
-        state, why = bay.state() if bay else ("", "")
-        if not since or not (state == "failed" or (state == "warn" and record["gone"])):
+        bay, since = box.bays[slot], record["since"]
+        state, why = bay.state()
+        if not since or state not in ("failed", "warn"):
             continue
         others = sum(abs(other - since) < 150 for other in times) - 1  # Two runs may each have seen a part of it.
         if box.lost and box.whole and max(times) - since < 150:
@@ -1526,7 +1521,7 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
     called, known, places = names_of(asked["disks"]), memory.get("boxes", {}), dict(memory.get("places", {}))
     for way in ways:
         way["felt"] = last_felt(words, "enclosure " + way["address"], found, len(way["bays"]), now)
-    boxes, pools, drivers = shelves(ways, called), {}, []
+    boxes, pools, drivers = shelves(ways, called, [set(old["names"]) for old in known.values()]), {}, []
     disks = {disk.key: disk for disk in called.values()}
     for name in TOOLS:
         answer, silent = words.of(name, found.get(name, False), now, RAID_PATIENCE)
@@ -1557,9 +1552,10 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
         heats = [found.get("heats", {}).get(name) for name in bay.disk.names + bay.disk.devices] + [bay.heat, about.get("heat")]
         bay.heat = next((heat for heat in heats if heat is not None), None)
 
-    age = server.word("/proc/uptime").split(".")[0]
-    records = compare(boxes, memory, missed, pools, now, integer(age) is not None and int(age) < YOUNG, not drivers)
-    # Some controllers only pretend to have an enclosure. Where nobody can say of a single bay whether something is in it, there is nothing to show.
+    age = server.word("/proc/uptime").partition(".")[0]
+    records = compare(boxes, memory, missed, pools, now, int(age or YOUNG) < YOUNG, not drivers)
+    # Some controllers only pretend to have an enclosure, and some boxes were taken away. Where nobody can say of a single bay whether
+    # something is in it, there is nothing to show.
     boxes = [box for box in boxes if any(bay.disk or bay.was or bay.there is not None for bay in box.bays.values())]
     name_the_server(server, boxes)
     keys = {record["key"] for olds in records.values() for record in olds.values()}
@@ -1567,9 +1563,8 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
         if key in keys and not any(name.startswith(pool + " ") for pool in pools):
             owners.setdefault(name, key)
     about = {box.id: {
-        "names": sorted(box.names), "vendor": box.vendor, "model": box.model, "inside": box.inside, "whole": box.whole, "room": box.room or len(box.bays),
-    } for box in boxes}
-    notes = ["A pool misses a disk that was gone before the first look, so nobody knows its bay: " + path for path in missed if path.startswith("/dev/")]
+        "names": sorted(box.names), "vendor": box.vendor, "model": box.model, "inside": box.inside, "whole": box.whole, "room": box.count} for box in boxes}
+    notes = ["A pool misses a disk, and nobody knows in which bay it was: " + path for path in missed if path.startswith("/dev/")]
     return boxes, {
         "version": 1, "asked": asked["asked"], "words": words.after, "owners": owners, "bays": records,
         "boxes": dict({name: known[name] for name in records if name in known}, **about),
@@ -1594,6 +1589,11 @@ def last_felt(words: Words, name: str, found: dict, room: int, now: float) -> li
 # ---------------------------------------------------------------------------
 
 
+def in_order(boxes: list) -> list:
+    """Every box with its bays, the way people count them."""
+    return [(box, sorted(box.bays.items())) for box in sorted(boxes, key=lambda box: natural(box.id))]
+
+
 def about_disk(bay: Bay, names: set) -> dict:
     """Which disk it is. One that is gone is described as it was, but its name may belong to another one by now."""
     if bay.disk:
@@ -1613,17 +1613,17 @@ def metrics(boxes: list, now: float) -> str:
     """The file for node_exporter."""
     names = {name for box in boxes for disk in box.disks() for name in disk.names}
     disks, percents, heats, about = [], [], [], []
-    for box in sorted(boxes, key=lambda box: natural(box.id)):
-        for slot, bay in sorted(box.bays.items()):
+    for box, bays in in_order(boxes):
+        for slot, bay in bays:
             state, why = bay.state()
             disk = about_disk(bay, names)
             disks.append(series("d_aquila_disk", 1, box=box.id, slot=slot, bay=bay.name, **disk, state=state, why=why))
-            if bay.percent is not None and state == "rebuild":
+            if bay.filled() is not None:
                 percents.append(series("d_aquila_disk_rebuilt_percent", "{:g}".format(bay.percent), box=box.id, slot=slot))
             if bay.heat is not None:
                 heats.append(series("d_aquila_disk_celsius", "{:g}".format(round(bay.heat, 1)), box=box.id, slot=slot))
         about.append(series(
-            "d_aquila_disk_box", 1, box=box.id, vendor=box.vendor, model=box.model, bays=box.room or len(box.bays), inside=int(box.inside), whole=int(box.whole)))
+            "d_aquila_disk_box", 1, box=box.id, vendor=box.vendor, model=box.model, bays=box.count, inside=int(box.inside), whole=int(box.whole)))
     parts = [
         ("d_aquila_disk", "Every bay for a disk. state is ok, warn, failed, rebuild, spare, empty or unknown.", disks),
         ("d_aquila_disk_rebuilt_percent", "", percents), ("d_aquila_disk_celsius", "", heats), ("d_aquila_disk_box", "", about),
@@ -1639,20 +1639,21 @@ def metrics(boxes: list, now: float) -> str:
 def table(boxes: list, notes: list) -> str:
     """The same for people."""
     names, lines = {name for box in boxes for disk in box.disks() for name in disk.names}, []
-    for box in sorted(boxes, key=lambda box: natural(box.id)):
+    for box, bays in in_order(boxes):
         title = " ".join(word for word in (box.vendor, box.model) if word)
-        lines += ["", "{}  {}{}, {}".format(box.id, title or "no name", " (inside this server)" if box.inside else "", counted(box.room or len(box.bays), "bay"))]
+        lines += ["", "{}  {}{}, {}".format(box.id, title or "no name", " (inside this server)" if box.inside else "", counted(box.count, "bay"))]
         found, empty = [("SLOT", "STATE", "WHY", "BELONGS TO", "DEVICE", "SIZE", "MODEL", "SERIAL", "HEAT", "NAME OF THE BAY")], []
-        for slot, bay in sorted(box.bays.items()):
+        for slot, bay in bays:
             state, why = bay.state()
             if state == "empty":
                 empty.append(str(slot))
                 continue
+            if bay.filled() is not None:
+                why = "{:g} % done".format(bay.percent)
             disk = about_disk(bay, names)
             found.append((
-                str(slot), state, why + ("{}{:g} % done".format(", " if why else "", bay.percent) if state == "rebuild" and bay.percent is not None else ""),
-                disk["group"], disk["device"], "{:.1f} TB".format(disk["bytes"] / 1e12) if disk["bytes"] else "", disk["model"], disk["serial"],
-                "{:.0f} C".format(bay.heat) if bay.heat is not None else "", bay.name,
+                str(slot), state, why, disk["group"], disk["device"], "{:.1f} TB".format(disk["bytes"] / 1e12) if disk["bytes"] else "",
+                disk["model"], disk["serial"], "{:.0f} C".format(bay.heat) if bay.heat is not None else "", bay.name,
             ))
         wide = [max(len(row[place]) for row in found) for place in range(len(found[0]))]
         if len(found) > 1:
