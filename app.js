@@ -44,6 +44,7 @@ function showLogin(message = "") {
   loginScreen?.classList.remove("hidden");
   appShell?.classList.add("locked");
   if (loginMessage && message) loginMessage.textContent = message;
+  hideLogs();
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = null;
   stopFollowing();
@@ -98,6 +99,7 @@ function showApp(auth) {
   if (isNewUser) resetReport();
   if (isNewUser) selectJobTab(onlyWatches() ? "queue" : "mine");
   if (isNewUser) openView(startView());
+  else if (inLogs()) openLogs(); // They were taken off the page when the session ended.
 }
 
 // Changing the language loads the page again. It opens where the reader was.
@@ -553,6 +555,7 @@ const BIG_LISTS = {
 };
 
 function switchView(view) {
+  if (view !== "logs") leaveLogs();
   document.querySelectorAll(".view").forEach((panel) => {
     panel.classList.toggle("active", panel.dataset.viewPanel === view);
   });
@@ -614,6 +617,7 @@ document.querySelector("#logoutButton")?.addEventListener("click", async () => {
     await apiPost("/api/auth/logout", {});
   } finally {
     showLogin(t("로그아웃되었습니다."));
+    resetLogs();
   }
 });
 

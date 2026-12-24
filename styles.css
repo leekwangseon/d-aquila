@@ -3529,6 +3529,26 @@ fieldset[data-manage]:disabled .chip {
   font-size: 13px;
 }
 
+/* As wide with one text as with the other. */
+.log-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 124px;
+}
+
+.log-retry[aria-disabled] {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.log-retry .icon {
+  width: 16px;
+  height: 16px;
+  animation: log-turn 1s linear infinite;
+}
+
 /* How much of it matters: three numbers that choose what the list shows. */
 .log-boxes {
   display: grid;
@@ -7186,6 +7206,15 @@ button.file-name:hover strong {
     font-size: 21px;
   }
 
+  /* The words take the whole line beside the sign, and a button comes below them. */
+  .log-verdict > div {
+    flex-basis: calc(100% - 64px);
+  }
+
+  .log-verdict .log-retry {
+    margin-left: 64px;
+  }
+
   #logHours {
     display: flex;
     width: 100%;
@@ -7221,7 +7250,7 @@ button.file-name:hover strong {
     font-size: 28px;
   }
 
-  .log-box small {
+  .log-box small:not(.part) {
     display: none;
   }
 

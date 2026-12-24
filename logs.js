@@ -37,10 +37,12 @@ const logFrom = (address) => address && t`${address}에서`;
 const logAs = (accounts) => accounts && t`계정 ${accounts}`;
 const logSpan = (seconds) => formatSpan(Math.abs(seconds)) || t`${Number(Math.abs(seconds).toPrecision(2))}초`;
 
-function logNames(names = [], count = names.length) {
-  const first = names.slice(0, 3);
-  return count > first.length && first.length ? t`${first.join(", ")} 외 ${count - first.length}개` : first.join(", ");
+// A closed row has room for three names, an opened one shows all that came along. The others are counted, servers with a word of their own.
+function logNames(names = [], count = names.length, most = names.length, say = (first, more) => t`${first} 외 ${more}개`) {
+  const first = names.slice(0, most);
+  return first.length && count > first.length ? say(first.join(", "), count - first.length) : first.join(", ");
 }
+const logNodes = (names = [], count, most) => logNames(names.map(serverName), count, most, (first, more) => t`${first} 외 ${more}대`);
 
 // What the programs of a cluster are for, because their own names say little.
 const LOG_SERVICES = [
@@ -54,7 +56,7 @@ const LOG_SERVICES = [
 ];
 const LOG_REASONS = {
   exit: t("이번에는 스스로 오류를 내고 끝났습니다."), time: t("이번에는 정해진 시간 안에 답하지 않아 중단되었습니다."), memory: t("이번에는 메모리가 부족해 종료되었습니다."),
-  signal: t("이번에는 밖에서 강제로 끝냈습니다."), crash: t("이번에는 잘못된 동작으로 꺼졌습니다.")
+  signal: t("이번에는 사람이나 다른 프로그램이 강제로 끝냈습니다."), crash: t("이번에는 잘못된 동작으로 꺼졌습니다.")
 };
 const LOG_DISKS = { read: t("읽지 못한 곳이 있음"), write: t("쓰지 못한 곳이 있음"), smart: t("디스크가 스스로 이상을 알림"), timeout: t("제때 답하지 않음") };
 const aboutService = ({ service, name }) => wordFor(LOG_SERVICES, service) || (name !== service && name);
@@ -64,19 +66,73 @@ const COOL_DOWN = t("팬이 도는지, 먼지나 물건이 바람길을 막지 �
 const WAKE_NODE = t("서버의 전원과 네트워크를 확인하세요. 서버가 켜져 있으면 그 서버에서 slurmd 서비스가 돌고 있는지 확인하세요.");
 const STORAGE_GONE = t("여러 서버가 함께 쓰는 저장소와 연결이 끊겼습니다. 다시 연결될 때까지 그곳의 파일을 쓰는 작업은 멈춰서 기다립니다.");
 const BRING_STORAGE = t("저장소 서버가 켜져 있는지, 네트워크가 연결되어 있는지 확인하세요. 저장소가 돌아오면 작업은 대개 이어서 돌아가니 급하게 취소하지 마세요.");
+const DISK_WEAK = t("디스크가 곧 고장 날 수 있다는 신호입니다. 고장 나면 그 디스크의 파일을 읽지 못하게 됩니다.");
+const CHANGE_DISK = t("먼저 중요한 파일을 다른 곳에 복사해 두세요. 그다음 디스크를 점검하고 교체하세요. 여러 디스크를 묶어 쓰는 서버(RAID)라면 나머지 디스크가 정상인지 확인한 뒤에 교체하세요.");
 
-// What D-aquila finds itself has a title of backend/alerts.py.
+// What D-aquila finds itself has a title of the server (alerts.Problem). The first pattern that fits explains it, and tests/test_log_page.py knows
+// which one has to fit.
 const LOG_PROBLEMS = [
+  [/Slurm에서만 꺼짐$/, { icon: "power", means: t("서버는 켜져 있는데 Slurm이 이 서버를 쓸 수 없다고 알렸습니다. 서버를 다시 켠 뒤나 그 서버의 slurmd 서비스가 멈췄을 때 많이 생기고, 그동안 그곳에서는 작업이 돌지 않습니다."), advice: t("그 서버에서 slurmd 서비스가 돌고 있는지 확인하세요. 돌고 있는데도 그대로이면 Slurm을 관리하는 사람에게 이 서버를 다시 쓰게 해 달라고 하세요.") }],
   [/꺼짐$/, { icon: "power", means: t("Slurm이 이 서버를 쓸 수 없다고 알렸습니다. 서버가 꺼졌거나 네트워크가 끊겼을 때 가장 많이 생기고, 그동안 그곳에서는 작업이 돌지 않습니다."), advice: WAKE_NODE }],
   [/점검 상태$/, { icon: "tool", means: t("이 서버는 새 작업을 받지 않고 쉬고 있습니다. 관리자가 점검하려고 쉬게 했거나, Slurm이 문제를 찾아 스스로 뺐을 때 생깁니다."), advice: t("일부러 쉬게 했다면 할 일이 없습니다. 아니라면 사유에 적힌 문제를 고친 뒤 다시 작업을 받게 하세요.") }],
   [/^Slurm 응답 없음/, { icon: "list", means: t("작업을 나눠 주는 Slurm이 답하지 않아 새 작업을 받을 수 없습니다. 이미 돌고 있는 작업은 대개 계속됩니다."), advice: t("Slurm을 관리하는 서버가 켜져 있는지, 그 서버에서 slurmctld 서비스가 돌고 있는지 확인하세요.") }],
   [/ GPU \d+°C/, { icon: "heat", means: t("GPU가 너무 뜨거우면 스스로 속도를 낮추고, 오래가면 고장 날 수 있습니다."), advice: COOL_DOWN }],
   [/파일 수 \d+% 사용$/, { icon: "disk", means: t("저장소에 둘 수 있는 파일의 개수에도 한도가 있습니다. 한도에 닿으면 공간이 남아 있어도 새 파일을 만들지 못합니다."), advice: t("작은 파일이 아주 많은 폴더를 찾아 하나로 묶거나 정리하세요. 지우기 전에는 파일 주인에게 먼저 물어보세요.") }],
   [/\d+% 사용$/, { icon: "disk", means: t("공간이 모두 차면 새 파일을 저장하지 못해 프로그램이 멈추거나 작업 결과가 없어질 수 있습니다."), advice: MAKE_ROOM }],
-  [/저장소 (서버 )?응답 없음$|연결 끊김$/, { icon: "stack", means: STORAGE_GONE, advice: BRING_STORAGE }],
-  [/수집 중단$|^Prometheus 응답 없음/, { icon: "graph", means: t("서버의 상태를 재고 모으는 프로그램이 답하지 않아 그래프가 비어 있습니다. 서버가 꺼졌거나 그 프로그램이 멈췄을 때 생깁니다."), advice: t("서버가 켜져 있는지 먼저 확인하세요. 켜져 있으면 '관리/설정'의 '연결'에서 어떤 프로그램이 답하지 않는지 볼 수 있습니다.") }]
+  [/디스크 고장$/, { icon: "disk", means: t("디스크 하나가 고장 났습니다. 여러 디스크를 묶어 쓰는 장비(RAID)라면 나머지 디스크로 계속 쓸 수 있지만, 더 고장 나면 파일을 잃을 수 있습니다."), advice: CHANGE_DISK }],
+  [/디스크 이상 징후$/, { icon: "disk", means: DISK_WEAK, advice: CHANGE_DISK }],
+  // For some reasons LOG_PARTS has better words.
+  [/부품 고장: /, {
+    icon: "chip",
+    means: t("서버 안에서 부품을 살피는 관리 보드(BMC)가 고장이라고 알렸습니다. 팬이나 전원 장치라면 나머지로 버티고 있을 수 있지만, 그대로 두면 서버가 느려지거나 꺼질 수 있습니다."),
+    advice: t("하드웨어 화면의 부품 상태에서 어떤 부품인지 확인하고, 서버 제조사에 점검이나 교체를 문의하세요.")
+  }],
+  [/부품 이상 징후: /, {
+    icon: "chip",
+    means: t("서버 안에서 부품을 살피는 관리 보드(BMC)가 이 부품이 평소와 다르다고 알렸습니다. 아직 돌아가더라도 고장의 신호일 수 있습니다."),
+    advice: t("하드웨어 화면의 부품 상태에서 까닭을 확인하세요. 선을 꽂는 부품이면 선이 빠지지 않았는지 먼저 보고, 그대로이면 서버 제조사에 점검을 문의하세요.")
+  }],
+  [/저장소 (서버 )?응답 없음$/, { icon: "stack", means: STORAGE_GONE, advice: BRING_STORAGE }],
+  // Nothing waits here: reading fails at once, and writing succeeds on the wrong disk.
+  [/연결 끊김$/, {
+    icon: "stack",
+    means: t("여러 서버가 함께 쓰는 저장소가 이 서버에서는 빠져 있습니다. 그곳의 파일이 보이지 않고, 지금 그 폴더에 저장하는 파일은 저장소가 아니라 이 서버의 디스크에 쌓일 수 있습니다."),
+    advice: t("저장소가 돌아올 때까지 그 폴더를 쓰는 작업은 시작하지 마세요. 저장소 서버가 켜져 있는지 확인하고, 서버를 관리하는 사람에게 저장소를 다시 연결(마운트)해 달라고 하세요."),
+    later: t("지금은 다시 연결되어 있습니다. 빠져 있던 동안 그 폴더에 저장한 파일은 저장소에 없을 수 있으니, 그때 돌던 작업의 결과를 확인하세요.")
+  }],
+  [/수집 중단$|^Prometheus 응답 없음/, { icon: "graph", means: t("서버의 상태를 재고 모으는 프로그램이 답하지 않아 그래프가 비어 있습니다. 서버가 꺼졌거나 그 프로그램이 멈췄을 때 생깁니다."), advice: t("서버가 켜져 있는지 먼저 확인하세요. 켜져 있으면 '관리/설정'의 '연결'에서 어떤 프로그램이 답하지 않는지 볼 수 있습니다.") }],
+  // These two are over when D-aquila can tell them.
+  [/^D-aquila 서버가 꺼졌다/, { icon: "power", means: t("D-aquila가 설치된 서버가 꺼졌다가 다시 켜졌습니다. 꺼져 있던 동안에는 다른 서버들을 살피지 못했고, 알림도 보내지 못했습니다."), later: t("일부러 껐다면 할 일이 없습니다. 아니라면 이 서버의 전원을 확인하고, 그동안 다른 서버에 문제가 없었는지 살펴보세요.") }],
+  [/^D-aquila가 멈췄다가/, { icon: "again", means: t("서버는 켜져 있었지만 D-aquila가 멈춰 있었습니다. 그동안에는 서버들을 살피지 못했고, 알림도 보내지 못했습니다."), later: t("D-aquila를 업데이트했거나 일부러 멈췄다면 할 일이 없습니다. 아니라면 D-aquila를 설치한 사람에게 알려 주세요.") }]
 ];
-const aboutProblem = ({ title }) => wordFor(LOG_PROBLEMS, title) || { icon: "alarm", means: t("D-aquila가 서버들을 살피다가 직접 찾은 문제입니다."), advice: t("제목에 적힌 서버나 저장소부터 확인하세요.") };
+// The title about a part has only its name. What to do hangs on the reason, which stands at the start of the detail (see parts.py): nobody needs a new
+// power supply because a cable fell out.
+const LOG_PARTS = [
+  [/ · 전원이 들어오지 않음/, {
+    icon: "plug",
+    means: t("서버의 전원 장치 하나에 전기가 들어오지 않았습니다. 이럴 때는 다른 전원 장치만으로 버티고, 그것마저 멈추면 서버가 꺼집니다."),
+    advice: t("전원선이 빠지지 않았는지, 선이 꽂힌 콘센트에 전기가 들어오는지 확인하세요. 모두 괜찮으면 서버 제조사에 교체를 문의하세요.")
+  }],
+  [/ · 서버 덮개가 열림/, {
+    icon: "server",
+    means: t("서버의 덮개가 열려 있거나, 열렸던 적이 있습니다. 덮개가 열려 있으면 바람이 새어 부품이 뜨거워집니다."),
+    advice: t("덮개를 끝까지 닫으세요. 닫혀 있는데도 그대로이면 관리 보드(BMC)에서 이 표시를 지우세요. 아무도 연 적이 없다면 누가 서버를 만졌는지 알아보세요.")
+  }],
+  [/ · 예비 없이 돌아가는 중/, {
+    icon: "power",
+    means: t("팬이나 전원 장치가 하나 모자라 여유가 없어졌습니다. 이대로도 돌아가지만, 하나가 더 멈추면 서버가 꺼질 수 있습니다."),
+    advice: t("하드웨어 화면의 부품 상태에서 멈춘 팬이나 전기가 들어오지 않는 전원 장치가 있는지 확인하세요.")
+  }],
+  // By the name of the part, or by the limit that it passed.
+  [/(고장|징후): [^·]*(temp|ambient|inlet|exhaust)| · 기준 \S+°C/i, {
+    icon: "heat",
+    means: t("서버 안의 온도가 정해진 기준을 벗어났습니다. 너무 뜨거우면 서버가 스스로 느려지거나 꺼질 수 있습니다."),
+    advice: COOL_DOWN
+  }]
+];
+const aboutPart = ({ title, detail }) => /부품 (고장|이상 징후): /.test(title) && wordFor(LOG_PARTS, `${title} · ${detail}`);
+const aboutProblem = (facts) => aboutPart(facts) || wordFor(LOG_PROBLEMS, facts.title)
+  || { icon: "alarm", means: t("D-aquila가 서버들을 살피다가 직접 찾은 문제입니다."), advice: t("제목에 적힌 서버나 저장소부터 확인하세요.") };
 
 // By the number of the error (Xid), as NVIDIA explains it.
 const LOG_GPU = {
@@ -96,7 +152,7 @@ const LOG_KINDS = {
   login_refused: {
     icon: "lock",
     title: (_, { level }) => (level === "info" ? t("로그인이 거절되었습니다") : t("로그인 시도가 여러 번 거절되었습니다")),
-    note: ({ from, users, user_count }) => [logFrom(from), logAs(logNames(users, user_count))],
+    note: ({ from, users, user_count }) => [logFrom(from), logAs(logNames(users, user_count, 3))],
     means: (_, { level }) => (level === "info"
       ? t("계정이나 비밀번호가 맞지 않아 서버가 막았습니다. 비밀번호를 잘못 입력했을 때 흔히 생깁니다.")
       : t("계정이나 비밀번호가 맞지 않아 서버가 모두 막았습니다. 비밀번호를 아무거나 넣어 보는 프로그램 때문에, 인터넷에 열린 서버에서는 흔한 일입니다.")),
@@ -218,25 +274,31 @@ const LOG_KINDS = {
     icon: "gear",
     title: ({ service, name }, { over }) => (over ? t`${service || name} 서비스가 멈췄다가 다시 켜졌습니다` : t`${service || name} 서비스가 멈췄습니다`),
     note: (facts) => [aboutService(facts)],
-    means: ({ why }) => [t("서비스는 서버 뒤에서 늘 돌고 있는 프로그램입니다."), LOG_REASONS[why]],
+    // systemd also calls it a service when a program runs for a moment every night and ends.
+    means: ({ why }) => [t("서비스는 서버가 알아서 돌리는 프로그램입니다. 늘 켜져 있는 것도 있고, 정해진 때에 잠깐 돌고 끝나는 것도 있습니다."), LOG_REASONS[why]],
     advice: t("지금 필요한 서비스인지 확인하고, 필요하면 다시 켜세요. 켜도 바로 멈추면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요."),
-    later: t("지금은 다시 켜져 있어 할 일이 없습니다. 자주 되풀이되면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요.")
+    later: t("그 뒤에는 제대로 돌았으니 할 일이 없습니다. 자주 되풀이되면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요.")
   },
+  // Only what is "bad" starts again and again right now. Anything else may have been a single time.
   service_restarts: {
     icon: "again",
-    title: ({ service }) => t`${service} 서비스가 자꾸 다시 시작됩니다`,
+    title: ({ service }, event) => (event.level === "bad" ? t`${service} 서비스가 자꾸 다시 시작됩니다`
+      : logOften(event) > 1 ? t`${service} 서비스가 여러 번 다시 시작되었습니다` : t`${service} 서비스가 꺼졌다가 저절로 다시 시작되었습니다`),
     note: (facts) => [aboutService(facts)],
-    means: t("켜졌다가 곧 꺼지기를 되풀이합니다. 설정이 잘못되었거나 필요한 파일이 없을 때 많이 생깁니다."),
-    advice: t("최근에 설정을 바꾸거나 업데이트했다면 그 일을 먼저 살펴보세요. 모르겠으면 서버를 관리하는 사람에게 알리세요.")
+    means: (_, { level }) => (level === "bad"
+      ? t("켜졌다가 곧 꺼지기를 되풀이합니다. 설정이 잘못되었거나 필요한 파일이 없을 때 많이 생깁니다.")
+      : t("이 서비스가 꺼지면 서버가 저절로 다시 켭니다. 꺼져 있던 동안에는 잠깐 쓸 수 없었을 수 있습니다.")),
+    advice: (_, { level }) => (level === "bad"
+      ? t("최근에 설정을 바꾸거나 업데이트했다면 그 일을 먼저 살펴보세요. 모르겠으면 서버를 관리하는 사람에게 알리세요.")
+      : t("한두 번이면 대개 그대로 두어도 됩니다. 되풀이되면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요.")),
+    later: t("그 뒤로는 다시 시작되지 않았습니다. 자주 되풀이되면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요.")
   },
   disk_error: {
     icon: "disk",
     title: ({ disk }) => (disk ? t`${disk} 디스크에 오류가 있습니다` : t("디스크에 오류가 있습니다")),
     note: ({ what }) => [LOG_DISKS[what]],
-    means: ({ what }) => (what === "timeout"
-      ? t("디스크가 제때 답하지 않았습니다. 디스크나 케이블, 연결하는 부품의 고장일 수 있습니다.")
-      : t("디스크가 곧 고장 날 수 있다는 신호입니다. 고장 나면 그 디스크의 파일을 읽지 못하게 됩니다.")),
-    advice: t("먼저 중요한 파일을 다른 곳에 복사해 두세요. 그다음 디스크를 점검하고 교체하세요. 여러 디스크를 묶어 쓰는 서버(RAID)라면 나머지 디스크가 정상인지 확인한 뒤에 교체하세요.")
+    means: ({ what }) => (what === "timeout" ? t("디스크가 제때 답하지 않았습니다. 디스크나 케이블, 연결하는 부품의 고장일 수 있습니다.") : DISK_WEAK),
+    advice: CHANGE_DISK
   },
   memory_error: {
     icon: "memory",
@@ -324,7 +386,7 @@ const LOG_KINDS = {
     title: ({ nodes = [], node_count: count = nodes.length }, { over }) => (count === 1
       ? over ? t`${serverName(nodes[0])} 노드가 응답하지 않다가 돌아왔습니다` : t`${serverName(nodes[0])} 노드가 응답하지 않습니다`
       : over ? t`노드 ${count}대가 응답하지 않다가 돌아왔습니다` : t`노드 ${count}대가 응답하지 않습니다`),
-    note: ({ nodes = [], node_count: count }) => [count > 1 && logNames(nodes.map(serverName), count)],
+    note: ({ nodes = [], node_count: count = nodes.length }) => [count > 1 && logNodes(nodes, count, 3)],
     means: t("작업을 나눠 주는 Slurm이 이 서버의 대답을 듣지 못했습니다. 서버가 꺼졌거나, 네트워크가 끊겼거나, 너무 바쁠 때 생깁니다. 그곳에서 돌던 작업은 실패할 수 있습니다."),
     advice: WAKE_NODE,
     later: t("지금은 응답하고 있어 할 일이 없습니다. 되풀이되면 그 서버의 네트워크를 확인하고, 너무 바쁘지 않은지 보세요.")
@@ -335,7 +397,7 @@ const LOG_KINDS = {
     note: ({ detail }) => [fromServer(detail)],
     means: (facts) => aboutProblem(facts).means,
     advice: (facts) => aboutProblem(facts).advice,
-    later: t("지금은 해결되어 할 일이 없습니다. 자주 되풀이되면 까닭을 찾아보세요.")
+    later: (facts) => aboutProblem(facts).later || t("지금은 해결되어 할 일이 없습니다. 자주 되풀이되면 까닭을 찾아보세요.")
   },
   other_error: {
     icon: "words",
@@ -356,7 +418,7 @@ const LOG_KINDS = {
 const LOG_FACTS = {
   from: [t("접속한 주소")], user: [t("계정")], users: [t("계정"), (users, { user_count }) => logNames(users, user_count)], as: [t("명령을 실행한 권한")],
   service: [t("서비스", "one")], name: [t("서비스 설명")], program: [t("프로그램")], job: [t("작업 번호")], disk: [t("디스크")], card: [t("네트워크 카드")], device: [t("장치")], place: [t("위치")],
-  xid: [t("오류 번호 (Xid)")], server: [t("저장소")], target: [t("저장소")], nodes: [t("노드"), (nodes, { node_count }) => logNames(nodes.map(serverName), node_count)]
+  xid: [t("오류 번호 (Xid)")], server: [t("저장소")], target: [t("저장소")], nodes: [t("노드"), (nodes, { node_count }) => logNodes(nodes, node_count)]
 };
 
 function logSay(event, part) {
@@ -367,6 +429,7 @@ function logSay(event, part) {
   return Array.isArray(text) ? text.filter(Boolean).join(part === "note" ? " · " : " ") : text || "";
 }
 
+const LOG_LEVELS = ["bad", "warn", "info"]; // as the strip counts them
 const logBox = ({ level, over }) => (level === "info" ? "know" : level === "bad" && !over ? "now" : "watch");
 const logTone = (event) => (event.over ? "ok" : LOG_BOXES[logBox(event)][0]);
 // A problem that D-aquila watches goes on since it began.
@@ -376,38 +439,56 @@ const logOften = ({ count, facts }) => Math.max(count, facts.times || 0);
 // --- the answers of the server, and what the reader chose -------------------------------------
 
 let logData = null; // the last answer
-let logChanges = null; // the change log, on the second tab
+let logChanges = null; // the change log, on the second tab, and when it came
 let logQuestion = null; // the one that is on its way
 let logTrouble = ""; // why the last one had no answer
+let logRetries = false; // somebody pressed "try again", and waits for it
 let logSoon = 0;
 let logTab = "happened";
 let logHours = LOG_HOURS[localStorage.getItem("logHours")] ? Number(localStorage.getItem("logHours")) : 24;
-let logGrip = null; // the columns between which a finger or the mouse moves
+let logColumns = []; // the strip as it is drawn: how much of each level is in each column
+let logGrip = null; // where a finger or the mouse went down on the strip, and what was chosen before
 const logChoice = { box: "", topic: "", host: "", words: "", from: 0, to: 0 };
 const logOpened = new Set(); // ids of rows, and keys of folds
 const logTexts = new WeakMap(); // what the search looks in, by event
+const logTimes = new WeakMap(); // when it happened, by event
+const logBoxLines = new WeakMap(); // the lines that a box shows, and what they were chosen by
 
 const inLogs = () => currentView === "logs";
 const isLogChosen = () => Object.values(logChoice).some(Boolean);
 
 function openLogs() {
-  drawLogs();
+  keepLogPlace(drawLogs);
   loadLogs();
 }
 
 // What one person looked for and found is not for the next one who signs in here.
 function resetLogs() {
-  logData = null;
-  logChanges = null;
-  logQuestion = null;
-  logTrouble = "";
+  hideLogs();
+  element("logOrdinary").open = false;
   logTab = "happened";
   logOpened.clear();
   forgetLogChoice();
 }
 
-function forgetLogChoice() {
-  Object.assign(logChoice, { box: "", topic: "", host: "", words: "", from: 0, to: 0 });
+// Whoever signs out leaves no line of the logs behind, also not where nobody sees it. What was chosen waits for the same person.
+function hideLogs() {
+  clearTimeout(logSoon);
+  [logData, logChanges, logQuestion, logTrouble, logRetries, logGrip] = [null, null, null, "", false, null];
+  ["logVerdict", "logBoxes", "logTicks", "logSince", "logTopics", "logHost", "logResult", "logSources", "logNotes", "logOrdinaryLines", "logChangesNote"].forEach((id) => put(id, ""));
+  ["logStrip", "logList", "logChanges", "logOrdinaryCount"].forEach((id) => element(id).replaceChildren());
+  element("logStrip").removeAttribute("aria-valuetext");
+  logBoxLines.delete(element("logOrdinaryLines"));
+}
+
+// Whoever comes back wants to know first what happened.
+function leaveLogs() {
+  logTab = "happened";
+  logTrouble = "";
+}
+
+function forgetLogChoice(keep = {}) {
+  Object.assign(logChoice, { box: "", topic: "", host: "", words: "", from: 0, to: 0, ...keep });
   element("logSearch").value = "";
 }
 
@@ -422,41 +503,64 @@ async function loadLogs() {
     const answer = await apiGet(hours ? `/api/logs?hours=${hours}` : "/api/audit?limit=120", 20000);
     if (question !== logQuestion) return;
     if (hours) takeLogs(answer);
-    else logChanges = answer.audit;
+    else takeLogChanges(answer);
     logTrouble = "";
   } catch (error) {
     if (question !== logQuestion) return;
     logTrouble = error.message;
   }
   logQuestion = null;
+  logRetries = false;
   keepLogPlace(drawLogs);
   // The first reading takes a while, and nobody should wait 15 seconds for the rest of it.
   if (hours && logData && !logData.ready && !logTrouble) logSoon = setTimeout(() => inLogs() && loadLogs(), 3000);
 }
 
-function takeLogs(answer) {
-  // A row is known by the id of what happened. Two with the same id would leave one behind after every answer.
-  const ids = new Set();
-  answer.events.forEach((event) => {
-    while (ids.has(event.id)) event.id += "+";
-    ids.add(event.id);
+// A row is known by its key. Two with the same one would leave one behind after every answer.
+function differLogKeys(items, name) {
+  const keys = new Set();
+  items.forEach((item) => {
+    while (keys.has(item[name])) item[name] += "+";
+    keys.add(item[name]);
   });
+  return keys;
+}
+
+function takeLogs(answer) {
+  const ids = differLogKeys(answer.events, "id");
   // News light up for a moment. After a change of the time everything would be news.
   const known = logData?.ready && logData.hours === answer.hours ? new Set(logData.events.map((event) => event.id)) : ids;
   const news = new Set([...ids].filter((id) => !known.has(id)));
   logData = { ...answer, news, arrived: Date.now() };
+  findLogTimes(answer);
+}
+
+// The server counts something in every column of the strip in which it happened, and what D-aquila noticed itself in all of them from its start to its
+// end. Of everything else at most the 20 newest lines come along, and not all of them count. So the strip decides: where it has more of a level than the
+// lines explain, that is something which had begun before and has older lines. Then a click on a column finds what the column shows.
+function findLogTimes({ events, strip, now }) {
+  const middles = (from, to) => strip.map((_, column) => logStart() + (column + 0.5) * logStep()).filter((time) => time > from && time < to);
+  const inStrip = (time, level) => strip[logColumnOf(time)]?.[LOG_LEVELS.indexOf(level)] || 0;
+  const explained = strip.map(() => [0, 0, 0]);
+  events.forEach((event) => {
+    const { kind, level, first, last, lines, ended } = event;
+    const times = [first, last, ...lines.map((line) => line.time)].filter((time) => inStrip(time, level));
+    if (kind === "problem") times.push(...middles(first, ended ?? now), ended ?? now);
+    logTimes.set(event, times);
+    new Set(times.map(logColumnOf)).forEach((column) => { if (explained[column]) explained[column][LOG_LEVELS.indexOf(level)] += 1; });
+  });
+  events.filter(({ kind }) => kind !== "problem").forEach((event) => {
+    const oldest = event.lines.length ? event.lines[event.lines.length - 1].time : event.last;
+    logTimes.get(event).push(...middles(event.first, oldest).filter((time) => inStrip(time, event.level) > explained[logColumnOf(time)][LOG_LEVELS.indexOf(event.level)]));
+  });
 }
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && inLogs()) loadLogs();
+  const signedIn = !element("appShell").classList.contains("locked");
+  if (!document.hidden && inLogs() && signedIn) openLogs();
 });
 
-// At most 20 lines of each come along. Where there were more, nobody here knows when the older ones were written.
-function wasThenInLog({ lines, count, first, last }, from, to) {
-  if (lines.some(({ time }) => time >= from && time < to)) return true;
-  const oldest = lines.length ? lines[lines.length - 1].time : last;
-  return count > lines.length && first < to && oldest >= from;
-}
+const wasThenInLog = (event) => logTimes.get(event).some((time) => time >= logChoice.from && time < logChoice.to);
 
 function logText(event) {
   if (!logTexts.has(event)) {
@@ -468,11 +572,11 @@ function logText(event) {
 
 const hasLogWords = (text) => logChoice.words.toLowerCase().split(/\s+/).every((word) => text.includes(word));
 
-// The numbers on the topics say what a click on them would show, so they leave the chosen topic out.
-function fitsInLog(event, topic = logChoice.topic) {
-  const { box, host, words, from, to } = logChoice;
+// The numbers on the boxes, the topics and the columns say what a click on them would show. So each of them leaves its own choice out.
+function fitsInLog(event, without) {
+  const { box, topic, host, words, to } = { ...logChoice, [without]: "" };
   return (!box || logBox(event) === box) && (!topic || event.topic === topic) && (!host || event.host === host)
-    && (!to || wasThenInLog(event, from, to)) && (!words || hasLogWords(logText(event)));
+    && (!to || wasThenInLog(event)) && (!words || hasLogWords(logText(event)));
 }
 
 function groupLog(events, nameOf) {
@@ -488,6 +592,9 @@ const logNow = () => (logData ? logData.now + (Date.now() - logData.arrived) / 1
 const logMidnight = () => new Date(logNow() * 1000).setHours(0, 0, 0, 0) / 1000;
 // The clock, and the date as well when it was not today.
 const logClock = (seconds) => Charts.clock(seconds, seconds < logMidnight() ? 2 * 86400 : 0);
+// An answer comes every 15 seconds. After two minutes without one nobody knows how it is now.
+const isLogOld = () => logNow() - logData.now > 120;
+const logStale = (seconds) => t`${logClock(seconds)}에 불러온 내용입니다. 새로 불러오지 못했습니다: ${logTrouble}`;
 
 function logAgo(seconds) {
   const passed = Math.max(logNow() - seconds, 0);
@@ -547,38 +654,53 @@ function drawLogs() {
   drawLogEnd();
 }
 
-const inLogBox = (box) => (logData?.events || []).filter((event) => logBox(event) === box);
 // Nothing was read. That is not the same as: nothing happened.
 const isLogSilent = ({ sources, events, ordinary }) => sources.length > 0 && !sources.some((source) => source.status === "ok") && !events.length && !ordinary.lines.length;
 
-function logVerdict() {
-  if (!logData && logTrouble) return { tone: "warn", icon: "alarm", title: t("기록을 불러오지 못했습니다"), detail: logTrouble };
-  if (!logData) return { tone: "todo", icon: "wait", title: t("기록을 읽고 있습니다"), detail: t("잠시만 기다리세요.") };
-  const [urgent, watch, known] = ["now", "watch", "know"].map(inLogBox);
-  const open = watch.filter((event) => !event.over);
-  const newest = (events) => events.sort((a, b) => logWhen(b) - logWhen(a))[0];
-  if (urgent.length) return { tone: "bad", icon: "alarm", title: t`지금 확인할 일이 ${urgent.length}가지 있습니다`, newest: newest(urgent) };
-  if (!logData.ready) return { tone: "todo", icon: "wait", title: t("기록을 읽고 있습니다"), detail: t("처음에는 조금 걸립니다. 찾는 대로 아래에 보여 드립니다.") };
-  if (isLogSilent(logData)) return { tone: "warn", icon: "away", title: t("기록을 읽을 수 없습니다"), detail: t("그래서 서버에 무슨 일이 있었는지 알 수 없습니다. 이유는 아래에 있습니다.") };
-  if (open.length) return { tone: "warn", icon: "eye", title: t`급한 일은 없고, 지켜볼 일이 ${watch.length}가지 있습니다`, newest: newest(open) };
-  if (watch.length) return { tone: "ok", icon: "check", title: t("지금은 확인할 일이 없습니다"), detail: t`문제가 ${watch.length}가지 있었지만 모두 해결되었습니다.` };
-  return {
-    tone: "ok", icon: "check",
-    title: isLogShort() ? t`${logClock(logData.since)}부터 지금까지 확인할 일이 없습니다` : t`${LOG_SPANS[logData.hours]} 동안 확인할 일이 없습니다`,
-    detail: known.length ? t`알아 둘 일만 ${known.length}가지 있습니다.` : t("서버에서 알릴 만한 일이 없었습니다.")
-  };
+// What was not read, or not all of it. The end of the page says why, and the first sentence is less certain. Every server lacks some of the files, which
+// is no reason to worry as long as something else was read.
+function logUnread({ sources }) {
+  const works = sources.some((source) => source.status === "ok");
+  return sources.filter(({ status }) => status === "limited" || (!works && status === "missing"));
 }
 
-// What makes the sentence less certain.
+function logVerdict() {
+  if (!logData && logTrouble && !logRetries) return { tone: "warn", icon: "alarm", title: t("기록을 불러오지 못했습니다"), detail: logTrouble };
+  // When a computer wakes up, the old answer is still here and a new one is on its way.
+  if (!logData || (isLogOld() && !logTrouble)) return { tone: "todo", icon: "wait", title: t("기록을 읽고 있습니다"), detail: t("잠시만 기다리세요.") };
+  if (isLogOld()) return { tone: "warn", icon: "away", title: t("지금 어떤지 알 수 없습니다"), detail: logStale(logData.now) };
+  const { host } = logChoice;
+  const here = logData.events.filter((event) => !host || event.host === host);
+  const [urgent, watch, known] = Object.keys(LOG_BOXES).map((box) => here.filter((event) => logBox(event) === box));
+  const open = watch.filter((event) => !event.over);
+  const newest = (events) => events.sort((a, b) => logWhen(b) - logWhen(a))[0];
+  const say = (text) => (host ? `${serverName(host)}: ${text}` : text);
+  if (urgent.length) return { tone: "bad", icon: "alarm", title: say(t`지금 확인할 일이 ${urgent.length}가지 있습니다`), newest: newest(urgent) };
+  if (!logData.ready) return { tone: "todo", icon: "wait", title: t("기록을 읽고 있습니다"), detail: t("처음에는 조금 걸립니다. 찾는 대로 아래에 보여 드립니다.") };
+  if (isLogSilent(logData)) return { tone: "warn", icon: "away", title: t("기록을 읽을 수 없습니다"), detail: t("그래서 서버에 무슨 일이 있었는지 알 수 없습니다. 이유는 아래에 있습니다.") };
+  if (open.length) return { tone: "warn", icon: "eye", title: say(t`급한 일은 없고, 지켜볼 일이 ${watch.length}가지 있습니다`), newest: newest(open) };
+  const found = watch.length ? t`문제가 ${watch.length}가지 있었지만 모두 해결되었습니다.` : known.length ? t`알아 둘 일만 ${known.length}가지 있습니다.` : "";
+  // Green is for what was read completely.
+  if (logUnread(logData).length) return { tone: "todo", icon: "note", title: say(t("읽은 기록에는 확인할 일이 없습니다")), detail: found };
+  const calm = isLogShort() ? t`${logClock(logData.since)}부터 지금까지 확인할 일이 없습니다` : t`${LOG_SPANS[logData.hours]} 동안 확인할 일이 없습니다`;
+  return { tone: "ok", icon: "check", title: say(watch.length ? t("지금은 확인할 일이 없습니다") : calm), detail: found || t("서버에서 알릴 만한 일이 없었습니다.") };
+}
+
+// What makes the sentence less certain, and what it leaves out.
 function logDoubts(newest) {
-  if (!logData) return [];
-  const { ready, sources, now } = logData;
+  if (!logData || isLogOld()) return [];
+  const { ready, events, now } = logData;
+  const elsewhere = logChoice.host ? events.filter((event) => event.host !== logChoice.host && logBox(event) === "now").length : 0;
   return [
-    logTrouble && t`${Charts.clock(now)}에 불러온 내용입니다. 새로 불러오지 못했습니다: ${logTrouble}`,
+    logTrouble && logStale(now),
     newest && !ready && t("아직 기록을 읽는 중이라 더 있을 수 있습니다."),
-    sources.some((source) => source.status === "ok") && sources.some((source) => source.status === "limited") && t("다 읽지 못한 기록이 있습니다. 이유는 화면 맨 아래에 있습니다.")
+    ready && !isLogSilent(logData) && logUnread(logData).length > 0 && t("다 읽지 못한 기록이 있습니다. 이유는 화면 맨 아래에 있습니다."),
+    elsewhere > 0 && t`다른 서버에 지금 확인할 일이 ${elsewhere}가지 있습니다.`
   ].filter(Boolean);
 }
+
+// A click has to show that it did something, also when the answer takes a while.
+const logRetryButton = (id) => `<button class="ghost-action log-retry" id="${id}" type="button" data-log-retry${logRetries ? ' aria-disabled="true"' : ""}>${logRetries ? `${logIcon("wait")}${t("불러오는 중")}` : t("다시 시도")}</button>`;
 
 function drawLogTop() {
   const { tone, icon, title, detail, newest } = logVerdict();
@@ -588,16 +710,17 @@ function drawLogTop() {
     <span class="log-badge ${icon}">${logIcon(icon)}</span>
     <div>
       <h2>${escapeHtml(title)}</h2>
-      ${newest ? `<button class="log-newest" id="logNewest" type="button" data-log-show="${escapeHtml(newest.id)}"><span>${escapeHtml(logSay(newest, "title"))}</span><small aria-live="off">${escapeHtml(serverName(newest.host))} · ${logTime(logWhen(newest))}</small></button>` : `<p>${escapeHtml(detail)}</p>`}
+      ${newest ? `<button class="log-newest" id="logNewest" type="button" data-log-show="${escapeHtml(newest.id)}"><span>${escapeHtml(logSay(newest, "title"))}</span><small aria-live="off">${escapeHtml(serverName(newest.host))} · ${logTime(logWhen(newest))}</small></button>` : detail ? `<p>${escapeHtml(detail)}</p>` : ""}
       ${logDoubts(newest).map((doubt) => `<small class="log-doubt">${escapeHtml(doubt)}</small>`).join("")}
     </div>
-    ${logTrouble ? `<button class="ghost-action" id="logRetry" type="button" data-log-retry>${t("다시 시도")}</button>` : ""}`);
+    ${logTrouble ? logRetryButton("logRetry") : ""}`);
   const isKnown = logData && (logData.events.length > 0 || (logData.ready && !isLogSilent(logData)));
   put("logBoxes", Object.entries(LOG_BOXES).map(([box, [boxTone, boxIcon, name, note]]) => {
-    const count = inLogBox(box).length;
+    const here = (logData?.events || []).filter((event) => logBox(event) === box && (!logChoice.host || event.host === logChoice.host));
+    const count = here.filter((event) => fitsInLog(event, "box")).length;
     return `
       <button class="log-box${count ? "" : " none"}" id="logBox-${box}" type="button" data-log-box="${box}" data-tone="${boxTone}" aria-pressed="${logChoice.box === box}">
-        <span>${logIcon(boxIcon)}${name}</span><strong>${isKnown ? Charts.format(count, "count") : "–"}</strong><small>${note}</small>
+        <span>${logIcon(boxIcon)}${name}</span><strong>${isKnown ? Charts.format(count, "count") : "–"}</strong>${count < here.length ? `<small class="part">${t`전체 ${here.length}가지 중`}</small>` : `<small>${note}</small>`}
       </button>`;
   }).join(""));
 }
@@ -606,6 +729,7 @@ function drawLogTop() {
 
 const logStart = () => logData.now - logData.hours * 3600;
 const logStep = () => (logData.hours * 3600) / logData.strip.length;
+const logColumnOf = (time) => Math.min(Math.floor((time - logStart()) / logStep()), logData.strip.length - 1);
 // The server keeps less than what was asked for, or was not read further back.
 const isLogShort = () => logData.ready && logData.since > logStart() + logStep();
 const logSpanText = (from, to) => `${logClock(from)} – ${logDay(from) === logDay(to) ? Charts.clock(to) : logClock(to)}`;
@@ -615,20 +739,33 @@ function isLogColumnPicked(index) {
   return middle > logChoice.from && middle < logChoice.to;
 }
 
+// How much there was in each column. The server counted everything, also what was too much to send. What is chosen is counted here.
+function countLogColumns() {
+  if (!["box", "topic", "host", "words"].some((name) => logChoice[name])) return logData.strip;
+  const columns = logData.strip.map(() => [0, 0, 0]);
+  logData.events.filter((event) => fitsInLog(event, "to")).forEach((event) => {
+    new Set(logTimes.get(event).map(logColumnOf)).forEach((column) => { if (columns[column]) columns[column][LOG_LEVELS.indexOf(event.level)] += 1; });
+  });
+  return columns;
+}
+
 function logColumnRows(index) {
-  return Object.values(LOG_BOXES).map(([tone, , name], place) => ({ name, count: logData.strip[index]?.[place] || 0, color: `var(--${tone === "todo" ? "info" : tone})` }))
+  return Object.values(LOG_BOXES).map(([tone, , name], place) => ({ name, count: logColumns[index]?.[place] || 0, color: `var(--${tone === "todo" ? "info" : tone})` }))
     .filter((row) => row.count).map((row) => ({ ...row, value: String(row.count) }));
 }
 
+const isLogColumnUnread = (index) => logStart() + (index + 1) * logStep() <= logData.since;
+
 function drawLogStrip() {
   const strip = element("logStrip");
-  const columns = logData.strip.map(([bad, warn, info]) => ({ count: bad + warn + info, worst: bad ? "bad" : warn ? "warn" : info ? "info" : "" }));
+  logColumns = countLogColumns();
+  const columns = logColumns.map(([bad, warn, info]) => ({ count: bad + warn + info, worst: bad ? "bad" : warn ? "warn" : info ? "info" : "" }));
   const most = Math.max(...columns.map((column) => column.count), 4);
   while (strip.children.length < columns.length) strip.append(document.createElement("i"));
   columns.forEach(({ count, worst }, index) => {
     const bar = strip.children[index];
     bar.className = worst;
-    bar.classList.toggle("unread", logStart() + (index + 1) * logStep() <= logData.since);
+    bar.classList.toggle("unread", isLogColumnUnread(index));
     bar.classList.toggle("picked", isLogColumnPicked(index));
     bar.style.setProperty("--tall", count ? (0.2 + 0.8 * Math.sqrt(count / most)).toFixed(3) : 0);
   });
@@ -641,12 +778,12 @@ function drawLogStrip() {
   put("logSince", isLogShort() ? escapeHtml(t`${logClock(logData.since)}부터의 기록만 있습니다.`) : "");
 }
 
-// Whole hours or days, and "now" at the end. What would lie on the edge or on another one is left out.
+// Whole hours or days, and "now" at the end, unless it is long ago. What would lie on the edge or on another one is left out.
 function logTicks() {
   const [start, span] = [logStart(), logData.hours * 3600];
   const step = { 1: 900, 6: 3600, 24: 10800, 168: 86400 }[logData.hours];
   const midnight = new Date(start * 1000).setHours(0, 0, 0, 0) / 1000;
-  const ticks = [`<span class="now">${t("지금")}</span>`];
+  const ticks = [`<span class="now">${isLogOld() ? logClock(logData.now) : t("지금")}</span>`];
   for (let index = 1; midnight + index * step < start + span; index += 1) {
     const tick = midnight + index * step;
     const part = (tick - start) / span;
@@ -660,8 +797,9 @@ function logTicks() {
 }
 
 function chooseLogTime(first, last = first) {
-  const from = logStart() + Math.min(first, last) * logStep();
-  Object.assign(logChoice, { from, to: from + (Math.abs(last - first) + 1) * logStep() });
+  const end = Math.max(first, last) + 1;
+  // What happens this very moment belongs to the last column as well.
+  Object.assign(logChoice, { from: logStart() + Math.min(first, last) * logStep(), to: logStart() + end * logStep() + (end === logData.strip.length ? 1 : 0) });
   drawLogs();
 }
 
@@ -685,25 +823,34 @@ function tapLogColumn(index, isMouse) {
 element("logStrip").addEventListener("pointerdown", (event) => {
   if (!logData || event.button) return;
   element("logStrip").setPointerCapture(event.pointerId);
-  logGrip = { from: logColumnAt(event), to: logColumnAt(event), moved: false };
+  logGrip = { x: event.clientX, y: event.clientY, from: logColumnAt(event), to: logColumnAt(event), moved: false, before: { from: logChoice.from, to: logChoice.to } };
 });
 element("logStrip").addEventListener("pointermove", (event) => {
   if (!logData) return;
   const column = logColumnAt(event);
-  if (logGrip && column !== logGrip.to) {
+  // A finger that scrolls the page also moves a little to the side. Only one that goes along the strip chooses something.
+  const along = logGrip && Math.abs(event.clientX - logGrip.x);
+  if (logGrip && column !== logGrip.to && (logGrip.moved || (along >= 8 && along > Math.abs(event.clientY - logGrip.y)))) {
     Object.assign(logGrip, { to: column, moved: true });
     chooseLogTime(logGrip.from, column);
   }
   if (event.pointerType !== "mouse") return;
   const from = logStart() + column * logStep();
   const rows = logColumnRows(column);
-  Charts.showTip(event.clientX, event.clientY, logSpanText(from, from + logStep()), rows.length ? rows : [{ name: t("아무 일도 없었습니다."), value: "" }]);
+  Charts.showTip(event.clientX, event.clientY, logSpanText(from, from + logStep()), rows.length ? rows : [{ name: isLogColumnUnread(column) ? t("이때의 기록은 없습니다.") : t("아무 일도 없었습니다."), value: "" }]);
 });
 element("logStrip").addEventListener("pointerup", ({ pointerType }) => {
   if (logGrip && !logGrip.moved) tapLogColumn(logGrip.from, pointerType === "mouse");
   logGrip = null;
 });
-element("logStrip").addEventListener("pointercancel", () => { logGrip = null; });
+// The browser scrolls the page with this finger after all.
+element("logStrip").addEventListener("pointercancel", () => {
+  if (logGrip?.moved) {
+    Object.assign(logChoice, logGrip.before);
+    drawLogs();
+  }
+  logGrip = null;
+});
 element("logStrip").addEventListener("pointerleave", () => Charts.hideTip());
 element("logStrip").addEventListener("keydown", (event) => {
   if (!logData) return;
@@ -720,7 +867,7 @@ element("logStrip").addEventListener("keydown", (event) => {
 
 function drawLogChoices() {
   const { events } = logData;
-  const fits = events.filter((event) => fitsInLog(event, ""));
+  const fits = events.filter((event) => fitsInLog(event, "topic"));
   const topics = Object.keys(LOG_TOPICS).filter((topic) => topic === logChoice.topic || events.some((event) => event.topic === topic));
   const topicButton = (topic, sign, name, count) => `<button class="log-chip" id="logTopic-${topic}" type="button" data-log-topic="${topic}" aria-pressed="${logChoice.topic === topic}" ${count || logChoice.topic === topic ? "" : "disabled"}>${sign}${name}<small>${count}</small></button>`;
   put("logTopics", topicButton("", "", t("전체"), fits.length) + topics.map((topic) => topicButton(topic, logIcon(LOG_TOPICS[topic][0]), LOG_TOPICS[topic][1], fits.filter((event) => event.topic === topic).length)).join(""));
@@ -741,10 +888,16 @@ document.querySelector('[data-view-panel="logs"]').addEventListener("click", ({ 
   if (show) showInLog(show);
   if (fold) turnInLog(fold, button);
   if (button.matches(".log-head")) turnInLog(button.parentElement.dataset.key, button);
-  if (button.matches("[data-log-retry]")) loadLogs();
+  if (button.matches("[data-log-retry]") && !logRetries) {
+    logRetries = true;
+    drawLogs();
+    loadLogs();
+  }
   if (button.matches("[data-log-all]")) {
     forgetLogChoice();
     drawLogs();
+    // This button is gone now. The keyboard goes on at the choices.
+    element("logTopic-")?.focus({ preventScroll: true });
   }
 });
 element("logHost").addEventListener("change", ({ target }) => chooseInLog("host", target.value));
@@ -775,16 +928,18 @@ function chooseInLog(name, value) {
 
 function turnInLog(key, button) {
   const before = button.getBoundingClientRect().top;
-  const closes = logOpened.delete(key);
-  if (!closes) logOpened.add(key);
+  if (!logOpened.delete(key)) logOpened.add(key);
   drawLogList();
-  // Closing a long fold takes its button far up. The eyes stay with it.
-  if (closes) window.scrollBy({ top: button.getBoundingClientRect().top - before, behavior: "instant" });
+  // The button at the end of a long fold goes away with it. Then the first one takes its place, for the eyes and for the keyboard.
+  const stays = button.isConnected ? button : [...element("logList").querySelectorAll("[data-log-fold]")].find((item) => item.dataset.logFold === key);
+  stays.focus({ preventScroll: true });
+  window.scrollBy({ top: stays.getBoundingClientRect().top - before, behavior: "instant" });
 }
 
 function showInLog(id) {
   logOpened.add(id);
-  if (!logData.events.some((event) => event.id === id && fitsInLog(event))) forgetLogChoice();
+  // It is of the chosen server, but the other choices may hide it.
+  if (!logData.events.some((event) => event.id === id && fitsInLog(event))) forgetLogChoice({ host: logChoice.host });
   drawLogs();
   const row = [...element("logList").children].find((item) => item.dataset.key === id);
   row?.scrollIntoView(logScroll());
@@ -797,24 +952,41 @@ function drawLogList() {
   const shown = logData.events.filter((event) => fitsInLog(event));
   const urgent = shown.filter((event) => logBox(event) === "now").sort((a, b) => logWhen(b) - logWhen(a));
   const days = groupLog(shown.filter((event) => logBox(event) !== "now"), (event) => logDay(event.last));
-  arrangeLog([
+  arrangeLog(element("logList"), [
     ...(urgent.length ? logSection(LOG_BOXES.now[2], urgent, 3) : []),
     ...[...days].flatMap(([day, events]) => logSection(day, events, 2)),
     ...(shown.length ? [] : [logNothing()])
   ]);
   const { from, to } = logChoice;
-  const all = `<button class="log-link" type="button" data-log-all>${t("모두 보기")}</button>`;
   put("logResult", isLogChosen()
-    ? `<span>${escapeHtml(to ? t`${logSpanText(from, to)}에 있었던 일 ${shown.length}가지` : t`고른 조건에 맞는 일 ${shown.length}가지`)}</span>${all}`
+    ? `<span>${escapeHtml(to ? t`${logSpanText(from, to)}에 있었던 일 ${shown.length}가지` : t`고른 조건에 맞는 일 ${shown.length}가지`)}</span>${logAllButton("logAll")}`
     : "");
   showLogTimes();
 }
 
 const logPiece = (key, name, html) => ({ key, draw: (item) => { item.className = name; writeLog(item, html); } });
 const logRow = (event) => ({ key: event.id, draw: (item) => drawLogRow(item, event) });
+const logAllButton = (id) => `<button class="log-link" id="${id}" type="button" data-log-all>${t("모두 보기")}</button>`;
+
+// It stays the same button, open or closed. So the keyboard stays on it, and the next key reaches the first row that came.
+const logFold = (key, fold, text) => ({
+  key,
+  draw: (item) => {
+    if (!item.firstChild) {
+      item.className = "log-fold";
+      item.innerHTML = '<button class="log-link" type="button"></button>';
+    }
+    const button = item.firstChild;
+    button.dataset.logFold = fold;
+    button.setAttribute("aria-expanded", String(logOpened.has(fold)));
+    if (button.textContent !== text) button.textContent = text;
+  }
+});
 
 function logNothing() {
-  if (isLogChosen()) return logPiece("nothing", "empty-state", `<strong>${t("고른 조건에 맞는 일이 없습니다")}</strong><button class="log-link" type="button" data-log-all>${t("모두 보기")}</button>`);
+  // The strip counts what was too much to send as well.
+  const left = logChoice.to && logLeftOut();
+  if (isLogChosen()) return logPiece("nothing", "empty-state", `<strong>${t("고른 조건에 맞는 일이 없습니다")}</strong>${left ? `<span>${escapeHtml(left)}</span>` : ""}${logAllButton("logNothingAll")}`);
   return logPiece("nothing", "empty-state", `<strong>${logData.ready ? t("아직 알려 드릴 일이 없습니다") : t("찾는 중입니다")}</strong><span>${t("서버에서 무슨 일이 생기면 여기에 쉬운 말로 나옵니다.")}</span>`);
 }
 
@@ -845,27 +1017,43 @@ function foldLog(section, events, kindOf, first, say) {
     const key = `fold ${section} ${kindOf(event)}`;
     const open = logOpened.has(key);
     if (place >= first) return !open && logOpened.has(event.id) ? [logRow(event)] : [];
-    const button = `<button class="log-link" type="button" data-log-fold="${escapeHtml(key)}" aria-expanded="${open}">${open ? t("접기") : say(group.length - first)}</button>`;
-    return [logRow(event), ...(open ? group.slice(first).map(logRow) : []), logPiece(key, "log-fold", button)];
+    const more = group.slice(first);
+    if (!open) return [logRow(event), logFold(key, key, say(more.length))];
+    // The button stays above what it opened. After many rows there is a second one, so that nobody has to go all the way back.
+    return [logRow(event), logFold(key, key, t("접기")), ...more.map(logRow), ...(more.length > 5 ? [logFold(`${key} end`, key, t("접기"))] : [])];
   });
 }
 
-// To ask what somebody marks is slow, so nobody asks about rows that are new.
 function isMarkedIn(box) {
   const { isCollapsed, anchorNode } = getSelection();
   return !isCollapsed && box.contains(anchorNode);
 }
 
-// Writes only what is different, and leaves alone what somebody is marking to copy it.
+// Only what is different is written, and what somebody is marking to copy it is left alone. To ask for that is slow, so nobody asks about new rows.
+const staysInLog = (box, html) => written.get(box) === html || (written.has(box) && isMarkedIn(box));
+
 function writeLog(box, html) {
-  if (written.get(box) === html || (written.has(box) && isMarkedIn(box))) return;
+  if (staysInLog(box, html)) return;
   written.set(box, html);
   box.innerHTML = html;
 }
 
+// New lines come in on top of a box as well. Whoever reads further down in it keeps the line before the eyes. Another question starts at the top.
+function writeLogLines(box, lines, question = "") {
+  const texts = lines.map(logLine);
+  if (staysInLog(box, texts.join(""))) return;
+  const before = logBoxLines.get(box);
+  const place = (item) => item.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  const read = before?.question === question && box.scrollTop > 0 ? [...box.children].findIndex((item) => place(item) + item.offsetHeight > 0) : -1;
+  const away = read < 0 ? 0 : place(box.children[read]);
+  writeLog(box, texts.join(""));
+  logBoxLines.set(box, { texts, question });
+  const again = read < 0 ? -1 : texts.indexOf(before.texts[read]);
+  box.scrollTop = again < 0 ? 0 : box.scrollTop + place(box.children[again]) - away;
+}
+
 // Every piece keeps its element as long as it is there. So nothing closes, and nobody loses the keyboard, when news come in.
-function arrangeLog(pieces) {
-  const list = element("logList");
+function arrangeLog(list, pieces) {
   const focused = list.contains(document.activeElement) ? document.activeElement : null;
   const before = new Map([...list.children].map((item) => [item.dataset.key, item]));
   let next = list.firstElementChild;
@@ -883,7 +1071,7 @@ function arrangeLog(pieces) {
 
 // News come in on top. Whoever reads further down keeps the line before the eyes.
 function keepLogPlace(draw) {
-  const list = element("logList");
+  const list = element(logTab === "changes" ? "logChanges" : "logList");
   const top = (item) => item.getBoundingClientRect().top;
   const rows = [...list.children].filter((item) => item.matches(".log-item") && item.getBoundingClientRect().bottom > 80 && top(item) < window.innerHeight);
   const open = rows.filter((item) => item.matches(".open"));
@@ -929,7 +1117,7 @@ function drawLogMore(more, event) {
   raw.hidden = !event.lines.length;
   writeLog(summary, t`로그 원문 ${event.lines.length}줄`);
   writeLog(note, event.count > event.lines.length ? t`모두 ${count}번 가운데 가장 최근 것입니다.` : "");
-  writeLog(lines, event.lines.map(logLine).join(""));
+  writeLogLines(lines, event.lines);
 }
 
 function logFacts(event) {
@@ -954,25 +1142,26 @@ const LOG_SOURCES = [
   [/^system/i, t("Windows 시스템 기록")], [/^security/i, t("Windows 보안 기록")], [/^application/i, t("Windows 프로그램 기록")]
 ];
 
+const logLeftOut = () => logData.left_out > 0 && t`너무 많아서 덜 중요한 일 ${logData.left_out}가지는 빠졌습니다. 기간을 줄이면 모두 볼 수 있습니다.`;
+
 function drawLogEnd() {
-  const { sources, harmless, left_out: left, ordinary } = logData;
-  const works = sources.some((source) => source.status === "ok");
+  const { harmless, ordinary } = logData;
   const help = onWindows() ? t("그래서 빠진 일이 있을 수 있습니다. D-aquila를 관리자 권한으로 실행하면 대개 읽을 수 있습니다.") : t("그래서 빠진 일이 있을 수 있습니다. D-aquila를 설치한 사람에게 이 줄을 보여 주세요.");
-  const unread = sources.filter(({ status }) => status === "limited" || (!works && status === "missing"));
+  const unread = logUnread(logData);
   put("logSources", !unread.length ? "" : careRow({
     tone: "warn",
     title: t`다 읽지 못한 기록: ${unread.map(({ name }) => wordFor(LOG_SOURCES, name) || name).join(", ")}`,
     detail: `${help} (${unread.map(({ name, detail }) => [name, detail].filter(Boolean).join(": ")).join(", ")})`
   }));
   put("logNotes", [
-    left > 0 && t`너무 많아서 덜 중요한 일 ${left}가지는 빠졌습니다. 기간을 줄이면 모두 볼 수 있습니다.`,
+    logLeftOut(),
     harmless > 0 && t`서버가 늘 남기는 뜻 없는 경고 ${harmless}개는 빼고 보여 드렸습니다.`
   ].filter(Boolean).map((note) => `<p>${escapeHtml(note)}</p>`).join(""));
   const { host, words } = logChoice;
   const lines = ordinary.lines.filter((line) => (!host || line.host === host) && (!words || hasLogWords(`${line.host} ${line.source} ${line.text}`.toLowerCase())));
   element("logOrdinary").hidden = !ordinary.lines.length;
   setText("#logOrdinaryCount", t`${lines.length}줄`);
-  if (element("logOrdinary").open) writeLog(element("logOrdinaryLines"), lines.map((line) => logLine(onWindows() ? { ...line, host: "" } : line)).join(""));
+  if (element("logOrdinary").open) writeLogLines(element("logOrdinaryLines"), onWindows() ? lines.map((line) => ({ ...line, host: "" })) : lines, `${host}\n${words}`);
 }
 
 element("logOrdinary").addEventListener("toggle", () => {
@@ -996,24 +1185,45 @@ const AUDIT_NAMES = {
 };
 const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility)/, "server"], [/^access/, "key"], [/^alerts/, "alarm"]];
 
-function auditRow({ action, user, status, time, detail }) {
+function takeLogChanges({ audit }) {
+  const entries = audit.filter((entry) => Date.parse(entry.time)).map((entry) => ({ ...entry, key: JSON.stringify([entry.time, entry.user, entry.action, entry.status]) }));
+  differLogKeys(entries, "key"); // The record knows whole seconds only.
+  logChanges = { entries, arrived: logNow() };
+}
+
+function auditRow({ key, action, user, status, time, detail }) {
   const refused = status === "ok" ? "" : status === "denied" ? t("거절됨") : t("실패");
   // The server does not write down a name that it does not know, because people type their password there by mistake.
   const who = user === "(unknown)" ? t("모르는 이름") : user === "system" ? "D-aquila" : user;
-  return `
-    <div class="log-item" data-tone="${refused ? "warn" : "todo"}"><div class="log-head">
-      <span class="log-badge">${logIcon(wordFor(AUDIT_ICONS, action) || "tool")}</span>
-      <span class="log-what"><strong>${escapeHtml(AUDIT_NAMES[action] || action || "-")}</strong><small>${escapeHtml([who, logFrom(action === "auth.login" && detail?.from), detail?.name].filter(Boolean).join(" · "))}</small></span>
-      <span class="log-tags">${refused ? `<span class="log-often">${refused}</span>` : ""}</span>
-      ${logTime(Date.parse(time) / 1000)}
-    </div></div>`;
+  return {
+    key,
+    draw: (item) => {
+      item.className = "log-item";
+      item.dataset.tone = refused ? "warn" : "todo";
+      writeLog(item, `
+        <div class="log-head">
+          <span class="log-badge">${logIcon(wordFor(AUDIT_ICONS, action) || "tool")}</span>
+          <span class="log-what"><strong>${escapeHtml(AUDIT_NAMES[action] || action || "-")}</strong><small>${escapeHtml([who, logFrom(action === "auth.login" && detail?.from), detail?.name].filter(Boolean).join(" · "))}</small></span>
+          <span class="log-tags">${refused ? `<span class="log-often">${refused}</span>` : ""}</span>
+          ${logTime(Date.parse(time) / 1000)}
+        </div>`);
+    }
+  };
 }
 
 function drawLogChanges() {
-  const days = groupLog((logChanges || []).filter((entry) => Date.parse(entry.time)), (entry) => logDay(Date.parse(entry.time) / 1000));
-  const [title, detail] = logChanges ? [t("아직 기록이 없습니다"), t("로그인하거나 설정을 바꾸면 여기에 적힙니다.")]
-    : logTrouble ? [t("기록을 불러오지 못했습니다"), logTrouble] : [t("기록을 읽고 있습니다"), t("잠시만 기다리세요.")];
-  put("logChanges", [...days].map(([day, entries]) => `<div class="log-day"><h3>${escapeHtml(day)}</h3></div>${entries.map(auditRow).join("")}`).join("")
-    || `<div class="empty-state"><strong>${title}</strong><span>${escapeHtml(detail)}</span></div>`);
+  const { entries = [], arrived } = logChanges || {};
+  put("logChangesNote", !logTrouble ? "" : careRow({
+    tone: "warn",
+    title: logChanges ? t("새 기록이 오지 않습니다") : t("기록을 불러오지 못했습니다"),
+    detail: logChanges ? logStale(arrived) : logTrouble,
+    after: logRetryButton("logChangesRetry")
+  }));
+  const [title, detail] = logChanges ? [t("아직 기록이 없습니다"), t("로그인하거나 설정을 바꾸면 여기에 적힙니다.")] : [t("기록을 읽고 있습니다"), t("잠시만 기다리세요.")];
+  const nothing = logPiece("nothing", "empty-state", `<strong>${title}</strong><span>${detail}</span>`);
+  arrangeLog(element("logChanges"), [
+    ...[...groupLog(entries, (entry) => logDay(Date.parse(entry.time) / 1000))].flatMap(([day, rows]) => [logPiece(`day ${day}`, "log-day", `<h3>${escapeHtml(day)}</h3>`), ...rows.map(auditRow)]),
+    ...(entries.length || (logTrouble && !logRetries && !logChanges) ? [] : [nothing])
+  ]);
   showLogTimes();
 }
