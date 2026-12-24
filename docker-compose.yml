@@ -52,6 +52,7 @@ services:
     volumes:
       # Settings, the audit log and job records. Without this they vanish with the container.
       - ./generated:/app/generated
+      # Follows the server: what is mounted or unmounted there later, is so in here as well. Docker does that by itself for "/".
       - /:/host:ro
       # The one place D-aquila may write: people save and upload files with their own accounts.
       # rslave: homes that autofs connects later, or connects again, also appear in the container.

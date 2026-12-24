@@ -463,6 +463,22 @@ class LookTests(unittest.TestCase):
         self.assertEqual([item.title for item in found.bad], ["n1 꺼짐", "n2 GPU 91°C"])
         self.assertEqual([item.title for item in self.look(self.gone, self.gone).bad], ["Slurm 응답 없음", "Prometheus 응답 없음"])
 
+    def test_a_dead_disk_holds_up_one_thread_and_no_page(self):
+        back, asked = threading.Event(), []
+
+        def ask():
+            asked.append(1)
+            if len(asked) == 2:
+                back.wait(10)
+            return len(asked)
+
+        disks = d_aquila.InTime(ask, 0)
+        self.assertEqual(disks.take(5), 1)
+        self.assertEqual(([disks.take(0.05) for _ in range(3)], len(asked)), ([1, 1, 1], 2))
+        back.set()
+        disks._thread.join(5)
+        self.assertEqual((disks.last, disks.take(5)), (2, 3))
+
     def test_a_node_that_never_started_does_not_hide_the_others(self):
         # What Slurm says about a node that was added and is still switched off.
         new = "NodeName=n2 CPUAlloc=0 CPUTot=8 CPULoad=N/A Gres=gpu:4 NodeAddr=n2 NodeHostName=n2 RealMemory=6000 FreeMem=N/A State=DOWN* Partitions=gpu BootTime=None"

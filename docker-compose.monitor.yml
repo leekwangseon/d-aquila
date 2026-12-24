@@ -38,6 +38,7 @@ services:
     volumes:
       # Settings, the audit log and the recorded numbers. Without this they vanish with the container.
       - ./generated:/app/generated
+      # Follows the server: what is mounted or unmounted there later, is so in here as well. Docker does that by itself for "/".
       - /:/host:ro
 
 volumes:

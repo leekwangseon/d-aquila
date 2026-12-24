@@ -18,6 +18,7 @@ import socket
 import threading
 import urllib.error
 from collections import Counter
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -941,6 +942,35 @@ def read_filesystems() -> list[dict[str, Any]]:
     return filesystems
 
 
+class InTime:
+    """The last answer to a question that may never be answered, such as how full a network disk is whose server is gone.
+
+    It is asked in a thread of its own, and not again before that one is back. So a dead disk holds up one thread, not every page.
+    """
+
+    def __init__(self, ask: Callable[[], Any], first: Any) -> None:
+        self.ask = ask
+        self.last = first
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._since = 0.0
+
+    def _work(self) -> None:
+        self.last = self.ask()
+
+    def take(self, wait: float) -> Any:
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread, self._since = threading.Thread(target=self._work, name="in-time", daemon=True), time.monotonic()
+                self._thread.start()
+            thread, since = self._thread, self._since
+        thread.join(max(0.0, since + wait - time.monotonic()))
+        return self.last
+
+
+FILESYSTEMS = InTime(lambda: read_filesystems(), [])
+
+
 def local_ip() -> str | None:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -1820,7 +1850,7 @@ def system_metrics() -> dict[str, Any]:
             "free_bytes": disk.free,
             "usage_percent": round(disk.percent, 1),
         },
-        "filesystems": read_filesystems(),
+        "filesystems": FILESYSTEMS.take(3),
         "disk_io": {
             "read_bytes_per_sec": bytes_per_second(disk_read_delta / 0.2),
             "write_bytes_per_sec": bytes_per_second(disk_write_delta / 0.2),
