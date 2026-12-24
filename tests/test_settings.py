@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -48,6 +49,20 @@ class SettingsFile(unittest.TestCase):
 
     def screen(self) -> dict:
         return d_aquila.get_prometheus_config()["prometheus"]
+
+
+class AfterARestart(SettingsFile):
+    def test_everything_that_a_screen_saves_is_there_again(self):
+        saved = set(re.findall(r'RUNTIME_CONFIG\["(\w+)"\] = ', Path(d_aquila.__file__).read_text(encoding="utf-8")))
+        self.assertIn("storage_arrays", saved)
+        self.start("http://localhost:9090")
+        self.assertEqual(saved - set(d_aquila.RUNTIME_CONFIG), set())
+        array = {"name": "me5-1", "address": "192.0.2.7", "username": "monitor", "password": "secret"}
+        d_aquila.RUNTIME_CONFIG["storage_arrays"] = [array]
+        d_aquila.save_runtime_config()
+        self.start("http://localhost:9090")
+        self.assertEqual(saved - set(d_aquila.RUNTIME_CONFIG), set())
+        self.assertEqual(d_aquila.typed_arrays(), [array])
 
 
 class PrometheusAddress(SettingsFile):

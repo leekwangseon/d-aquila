@@ -494,6 +494,7 @@ def load_runtime_config() -> dict[str, Any]:
             "ondemand_url": None,
             "prometheus_read_url": "",
             "site": {},
+            "storage_arrays": [],
         }
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -513,6 +514,7 @@ def load_runtime_config() -> dict[str, Any]:
         "ondemand_url": data.get("ondemand_url"),
         "prometheus_read_url": data.get("prometheus_read_url") or "",
         "site": data.get("site") or {},
+        "storage_arrays": data.get("storage_arrays") or [],
     }
 
 
