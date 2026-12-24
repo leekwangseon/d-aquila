@@ -68,6 +68,13 @@ class HistoryTests(unittest.TestCase):
         again = mh.History(self.path)
         self.addCleanup(again.close)
         self.assertEqual([row["cpu"] for _, row in again.hours(start, start + 7200)], [10.0, 30.0])
+        # So has one that somebody went back to for a while.
+        again._db.execute("DELETE FROM hours WHERE t = ?", (start + 3600,))
+        again._db.commit()
+        again.close()
+        third = mh.History(self.path)
+        self.addCleanup(third.close)
+        self.assertEqual([row["cpu"] for _, row in third.hours(start, start + 7200)], [10.0, 30.0])
 
     def test_survives_a_restart(self):
         self.fill(NOW - 60, 60)

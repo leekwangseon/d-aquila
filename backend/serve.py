@@ -6,6 +6,7 @@ import uvicorn
 
 from backend.d_aquila import app
 from backend.mode import MODE
+from backend.request_origin import BehindAProxy
 
 
 class NotLive(logging.Filter):
@@ -19,4 +20,4 @@ class NotLive(logging.Filter):
 
 if __name__ == "__main__":
     logging.getLogger("uvicorn.access").addFilter(NotLive())
-    uvicorn.run(app, host=MODE.bind, port=8000)
+    uvicorn.run(BehindAProxy(app), host=MODE.bind, port=8000, proxy_headers=False)

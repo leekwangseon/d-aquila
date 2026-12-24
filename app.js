@@ -12,6 +12,7 @@ let latestNodeError = "";
 let latestIpmi = null;
 let latestJobError = "";
 let latestApprovals = [];
+let approvalTrouble = "";
 let refreshTimer = null;
 let currentUser = { username: "", role: "", permissions: [] };
 // What this installation is: "monitor" only watches, "full" has jobs, files and Jupyter as well.
@@ -520,6 +521,7 @@ async function refreshData() {
   latestJobError = jobData.unavailable ? (jobData.error || t("Slurm이 응답하지 않습니다.")) : "";
   jobs = jobData.jobs || [];
   latestApprovals = approvalData.approvals || [];
+  approvalTrouble = approvalData.error || "";
   showNow();
   fetchStorageHistory();
   const turn = ++arrived;

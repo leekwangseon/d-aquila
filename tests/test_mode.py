@@ -113,6 +113,50 @@ class Watching(unittest.TestCase):
         collecting = sorted((method, path) for method, paths in d_aquila.COLLECTING.items() for path in paths)
         self.assertEqual([tuple(part) for part in self.ask(program, D_AQUILA_COLLECT="true")["there"]], sorted(listed + folders + collecting))
 
+    def test_a_false_host_opens_no_door(self):
+        """The address of a request can be put together with the Host header, and then "x?" in it hides the path from whoever looks there."""
+        program = """
+            for host in ("localhost", "x?", "x/y", "x#", "a/api/health?"):
+                answer[host] = [client.get(path, headers={"Host": host}).status_code for path in ("/api/audit", "/api/access-model", "/api/logs", "/api/history", "/api/health", "/app.js")]
+            answer["me"] = client.get("/api/auth/me").json()["permissions"]
+            answer["changes"] = [client.post(path, json={}, headers={"Host": "x?"}).status_code for path in ("/api/access-model", "/api/admin/check")]
+        """
+        for mode in ("monitor", "full"):
+            answer = self.ask(program, D_AQUILA_MODE=mode)
+            self.assertEqual((answer.pop("me"), answer.pop("changes")), ([], [401, 401]), mode)
+            self.assertEqual(list(answer.values()), [[401, 401, 401, 401, 200, 200]] * 5, mode)
+
+    def test_what_nobody_may_do_without_an_account(self):
+        answer = self.ask("""
+            answer["long"] = client.post("/api/auth/login", content=b'{"username": "' + b"x" * 70000 + b'"}').status_code
+            answer["login"] = client.post("/api/auth/login", json={"username": "hana", "password": "wrong"}).status_code
+            before = d_aquila.AUDIT_LOG_PATH.read_text()
+            answer["logout"] = [client.post("/api/auth/logout").status_code for _ in range(3)]
+            answer["quiet"] = d_aquila.AUDIT_LOG_PATH.read_text() == before
+            answer["nobody"] = d_aquila.has_permission(None, "dashboard.view")
+            page = client.get("/")
+            answer["frame"] = [page.headers["X-Frame-Options"], page.headers["Content-Security-Policy"]]
+        """)
+        self.assertEqual(answer, {"long": 413, "login": 401, "logout": [200] * 3, "quiet": True, "nobody": False, "frame": ["SAMEORIGIN", "frame-ancestors 'self'"]})
+
+    def test_a_request_for_approval_holds_a_job_and_nothing_else(self):
+        """Everybody who works on approvals reads the list, so one bad row would close it for all of them."""
+        answer = self.ask("""
+            mock.patch.object(accounts, "sign_in", lambda name, password, peer="", make_home=True: name).start()
+            d_aquila.audit = lambda *more, **others: None
+            assert client.post("/api/auth/login", json={"username": "alice", "password": "right"}).status_code == 200
+            deep = []
+            for _ in range(200):
+                deep = [deep]
+            def request(**parameters):
+                return client.post("/api/approvals", json={"template_id": "cpu-basic", "parameters": parameters}).status_code
+            answer["bad"] = [request(cpu="many"), request(cpu=10 ** 9), request(name=deep), request(name={"a": 1}), request(script="x" * 300000)]
+            answer["fine"] = request(cpu="4", name="first", extra=deep, gpu=None)
+            answer["kept"] = [row["parameters"] for row in client.get("/api/approvals").json()["approvals"]]
+            answer["many"] = sorted({request() for _ in range(49)}) + [request()]
+        """, D_AQUILA_MODE="full")
+        self.assertEqual(answer, {"bad": [400] * 5, "fine": 200, "kept": [{"cpu": 4, "name": "first"}], "many": [200, 429]})
+
     def test_nothing_that_works_on_jobs_or_files_is_on_the_list(self):
         for path in d_aquila.WATCHING["POST"] | d_aquila.COLLECTING["POST"]:
             self.assertNotRegex(path, r"job|files|jupyter|approvals|submit")

@@ -26,10 +26,10 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import psutil
-from fastapi import Cookie, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi import Cookie, FastAPI, HTTPException, Query, Request, Response, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
@@ -136,7 +136,8 @@ def refuse_reader(path: str, token: str | None) -> JSONResponse | None:
 
 @app.middleware("http")
 async def auth_middleware(request: Request, call_next):
-    path = request.url.path
+    # Not request.url: that is put together with the Host header, in which everybody can write what he likes.
+    path = request.scope["path"]
     changes = request.method not in {"GET", "HEAD", "OPTIONS"}
     if changes and not request_origin.same_origin(request.headers):
         return JSONResponse({"detail": request_origin.REFUSAL, "message": request_origin.REFUSAL}, status_code=403)
@@ -152,7 +153,21 @@ async def auth_middleware(request: Request, call_next):
     if not path.startswith("/jupyter/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
+        # On a login node another user can have a page on another port. It must not show this one without a frame around it and let somebody click there.
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
     return response
+
+
+def longest_body(path: str) -> int | None:
+    """So many bytes may arrive there. None: whoever reads it has a limit of his own."""
+    if path in {"/api/files/content", clusters.PATH} or path.startswith("/jupyter/"):
+        return None
+    # The places of some thousand servers in the racks are the longest that the page ever sends.
+    return 64 * 1024 if path == "/api/auth/login" else 4 * 1024 * 1024
+
+
+app.add_middleware(request_origin.ShortBodies, most=longest_body)
 
 
 class SubmitRequest(BaseModel):
@@ -488,6 +503,10 @@ def default_report() -> dict[str, Any]:
     return {"customer": "", "company": "", "person": "", "phone": "", "price": None, "monthly": False, "recipients": [], "language": "ko"}
 
 
+# What can be told on Windows, which has neither Slurm nor Prometheus.
+ON_WINDOWS = ("gpu.hot", "disk.full", "cluster.silent", "cluster.problem", "warranty.ends")
+
+
 def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
     """Bring saved alert settings up to date. Kinds of problems that did not exist yet when they were saved are switched on."""
     if "urgent_only" not in stored:
@@ -501,7 +520,8 @@ def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
         # Before the watching existed, only these two could be chosen, and nothing ever sent them.
         known = ["node.down", "target.down"]
     events = list(stored.get("enabled_events") or [])
-    if set(events) & set(alerts.PROBLEMS):
+    # Kinds that the screen does not show stay in the list. They do not mean that somebody wants to hear anything.
+    if any(kind in alerts.PROBLEMS and not kind.startswith("cluster.") and (not IS_WINDOWS or kind in ON_WINDOWS) for kind in events):
         events += [kind for kind in alerts.PROBLEMS if kind not in known]
     return {**default_alert_channels(), **stored, "enabled_events": events, "known_problems": sorted(alerts.PROBLEMS)}
 
@@ -663,7 +683,7 @@ def role_allows(username: str | None, permission: str) -> bool:
 
 
 def has_permission(username: str | None, permission: str) -> bool:
-    return permission not in MODE.off and role_allows(username, permission)
+    return bool(username) and permission not in MODE.off and role_allows(username, permission)
 
 
 def may_enter(username: str) -> bool:
@@ -936,7 +956,8 @@ def logout(response: Response, d_aquila_session: str | None = Cookie(default=Non
     if d_aquila_session:
         SESSIONS.pop(d_aquila_session, None)
     response.delete_cookie(SESSION_COOKIE)
-    audit("auth.logout", username, {})
+    if username:  # Everybody can ask for this, and must not be able to fill the log.
+        audit("auth.logout", username, {})
     return {"authenticated": False}
 
 
@@ -2030,23 +2051,24 @@ def submit_approved(approval: dict[str, Any]) -> None:
     approval.pop("auto_submit_error", None)
 
 
+MAY_BE_ASKED = ("gpu_type", "nodes", "ntasks", "array", "account", "qos", "dependency", "workdir", "output", "notify_email", "language")
+MOST_WAITING = 50  # Requests of one person.
+
+
 def submit_request_from_template(template: dict[str, Any], parameters: dict[str, Any] | None = None) -> SubmitRequest:
     params = parameters or {}
-    payload = {
-        "name": params.get("name") or template.get("name") or template.get("id") or "d-aquila-job",
-        "partition": params.get("partition") or template.get("partition") or "batch",
-        "cpu": int(params.get("cpu") or template.get("cpu") or 1),
-        "gpu": int(params["gpu"] if params.get("gpu") is not None else template.get("gpu") or 0),
-        "memory": str(params.get("memory") or template.get("memory") or "1G"),
-        "time": str(params.get("time") or template.get("time") or "01:00:00"),
-        "script": str(params.get("script") or template.get("script") or "#!/bin/bash\nhostname\n"),
-    }
-    for key in ("gpu_type", "nodes", "ntasks", "array", "account", "qos", "dependency", "workdir", "output", "notify_email", "language"):
-        if params.get(key):
-            payload[key] = params[key]
     try:
-        return SubmitRequest(**payload)
-    except ValueError as exc:
+        return SubmitRequest(
+            name=params.get("name") or template.get("name") or template.get("id") or "d-aquila-job",
+            partition=params.get("partition") or template.get("partition") or "batch",
+            cpu=int(params.get("cpu") or template.get("cpu") or 1),
+            gpu=int(params["gpu"] if params.get("gpu") is not None else template.get("gpu") or 0),
+            memory=str(params.get("memory") or template.get("memory") or "1G"),
+            time=str(params.get("time") or template.get("time") or "01:00:00"),
+            script=str(params.get("script") or template.get("script") or "#!/bin/bash\nhostname\n"),
+            **{key: params[key] for key in MAY_BE_ASKED if params.get(key)},
+        )
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
         raise HTTPException(status_code=400, detail="요청한 작업 값이 올바르지 않습니다.") from exc
 
 
@@ -2474,8 +2496,11 @@ def collect_metrics() -> dict[str, float]:
     return values
 
 
+Moment = Annotated[float | None, Query(allow_inf_nan=False)]
+
+
 @app.get("/api/history")
-def metric_history(range: str = "6h", start: float | None = None, end: float | None = None) -> dict[str, Any]:
+def metric_history(range: str = "6h", start: Moment = None, end: Moment = None) -> dict[str, Any]:
     """Return the numbers of the cluster and of this server over time."""
     begin, until = metrics_history.period(range, start, end)
     kept = HISTORY.read(begin, until)
@@ -2687,7 +2712,7 @@ def known_metric(metric: str) -> str:
 
 
 @app.get("/api/history/nodes")
-def node_history(metric: str = "cpu", range: str = "6h", start: float | None = None, end: float | None = None) -> dict[str, Any]:
+def node_history(metric: str = "cpu", range: str = "6h", start: Moment = None, end: Moment = None) -> dict[str, Any]:
     """Return one number of every server over time."""
     unit = NODE_QUERIES[known_metric(metric)][0]
     begin, until = metrics_history.period(range, start, end)
@@ -3550,13 +3575,18 @@ def request_approval(request: ApprovalRequest, username: str = Cookie(default=No
     if not template:
         raise HTTPException(status_code=404, detail="템플릿을 찾을 수 없습니다.")
     check_notify_email(str(request.parameters.get("notify_email") or "").strip())
+    # Only what makes a job is kept, in the form in which it will be submitted. Everybody who works on approvals reads this list.
+    job = submit_request_from_template(template, request.parameters)
+    asked = {key: getattr(job, key) for key in ("name", "partition", "cpu", "gpu", "memory", "time", "script", *MAY_BE_ASKED) if request.parameters.get(key) is not None}
+    if sum(item.get("requester") == user and item.get("status") == "pending" for item in RUNTIME_CONFIG.get("approvals") or []) >= MOST_WAITING:
+        raise HTTPException(status_code=429, detail=f"승인을 기다리는 요청이 {MOST_WAITING}개 있습니다. 처리된 뒤에 다시 요청하세요.")
     approval = {
         "id": secrets.token_hex(8),
         "template_id": request.template_id,
         "template_name": template.get("name"),
         "requester": user,
         "status": "pending",
-        "parameters": request.parameters,
+        "parameters": asked,
         "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
     RUNTIME_CONFIG.setdefault("approvals", []).insert(0, approval)
@@ -3893,9 +3923,12 @@ def disk_sources() -> dict[str, Any]:
     found: dict[str, set[str]] = {source: set() for source in ("array", "bmc", "server")}
     for box in disks_view() or []:
         found[box["source"]].add(box["host"] or box["name"])
+    # The program that reads the disks is newer than the exporters of some installations. A server that has it says so, also when it has no disk.
+    heard = {*DISKS_KNOWN.get("servers", {}), *found["bmc"]}
     return {
         "arrays": {**ASKED_ARRAYS.take(0), **ARRAYS.trouble()}, "boards": {**ASKED_BOARDS.take(0), **BOARD_DISKS.trouble()},
         "found": {source: sorted(names, key=hardware.natural) for source, names in found.items()},
+        "unread": [server["name"] for server in storage_view()["servers"] if server["name"] not in heard] if MODE.collects and not IS_WINDOWS else [],
         "typed": [{key: row[key] for key in ("name", "address", "username")} for row in typed_arrays()],  # The password goes in, but never out again.
     }
 
@@ -4447,7 +4480,7 @@ def set_server_name(request: ServerNameRequest, username: str = Cookie(default=N
 def alert_events() -> dict[str, str]:
     """What can be told here. Jobs and approvals only happen where D-aquila has them, and Windows has neither Slurm nor Prometheus."""
     if IS_WINDOWS:
-        events = {kind: alerts.PROBLEMS[kind] for kind in ("gpu.hot", "disk.full", "cluster.silent", "cluster.problem", "warranty.ends")}
+        events = {kind: alerts.PROBLEMS[kind] for kind in ON_WINDOWS}
     else:
         events = alerts.PROBLEMS if MODE.monitor else alerts.EVENTS
     others = connected_clusters()
@@ -4716,7 +4749,8 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
 def upkeep_view(fresh: bool = False) -> dict[str, Any]:
     if fresh:
         HARDWARE_FACTS["at"] = 0.0
-    settings, servers = upkeep_settings(), upkeep_servers()
+    servers = upkeep_servers()  # First, because this may give a server its name, also in the settings.
+    settings = upkeep_settings()
     versions = [] if IS_WINDOWS else upkeep.compare(servers, settings["firmware_baseline"])
     warranty = upkeep.warranties(servers, settings["warranty_inventory"], server_day())
     return {"checks": upkeep_checks(servers, versions, warranty), "versions": versions, "warranty": {**warranty, "soon": upkeep.SOON}, "site": written_site()}
@@ -4724,9 +4758,10 @@ def upkeep_view(fresh: bool = False) -> dict[str, Any]:
 
 def dated_devices(today: date) -> list[dict[str, Any]]:
     """Every device whose warranty has a date, for the message before it ends."""
-    saved = upkeep_settings()["warranty_inventory"]
-    dated = any(isinstance(row, dict) and row.get("expires") for row in saved)
-    return upkeep.ending(upkeep.warranties(upkeep_servers(), saved, today)) if dated else []
+    if not any(isinstance(row, dict) and row.get("expires") for row in upkeep_settings()["warranty_inventory"]):
+        return []
+    servers = upkeep_servers()  # First, because this may give a server its name, also in the settings.
+    return upkeep.ending(upkeep.warranties(servers, upkeep_settings()["warranty_inventory"], today))
 
 
 WATCHER.warranties = alerts.Warranties(GENERATED_DIR / "warranties-told.json", dated_devices)
@@ -4761,6 +4796,9 @@ def set_warranties(request: WarrantyRequest, username: str = Cookie(default=None
     user = session_user(username)
     require_permission(user, "admin.manage")
     servers, others = ([{"name": " ".join(row.name.split()), "tag": row.tag.strip(), "until": str(row.until)} for row in rows] for rows in (request.servers, request.others))
+    [(name, times)] = Counter(row["name"] for row in servers + others).most_common(1) or [("", 0)]
+    if times > 1:
+        raise HTTPException(status_code=400, detail=f"이름이 같은 장비가 있습니다. 서로 다른 이름을 적으세요: {name}")
     boxes = [server for server in upkeep_servers() if server["kind"] == hardware.BOX]
     inventory = upkeep.keep_warranties(upkeep_settings()["warranty_inventory"], servers, others, boxes)
     return save_upkeep(user, "admin.warranty", {"dates": sum(1 for row in inventory if row["expires"])}, warranty_inventory=inventory)

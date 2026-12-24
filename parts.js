@@ -238,7 +238,7 @@ function partNotes({ boards, servers }) {
     boards.state === "lost" && { tone: "bad", title: t`찾을 수 없는 파일: ${boards.file}`, detail: t`${BMC_LIST}의 accounts 줄에 적은 파일입니다. 위치를 확인하세요.` },
     boards.wrong?.length && { tone: "warn", title: t`이해할 수 없는 줄이 있는 파일: ${BMC_LIST}`, detail: t`${boards.wrong.join(", ")}번째 줄을 확인하세요.` },
     without.length && { tone: "todo", title: t`관리 보드(BMC, iDRAC) 계정이 없는 서버 ${without.length}대`, detail: t`${names(without)}. 주소와 읽기 전용 계정을 이 서버의 ${BMC_LIST} 파일에 적으면 모든 부품이 보입니다.${sensors} 적는 방법은 설명서(README)의 '전력'에 있습니다.` },
-    refused.length && { tone: "warn", title: t`관리 보드가 로그인을 거절한 서버 ${refused.length}대`, detail: t`${names(refused)}. ${BMC_LIST} 파일의 계정과 비밀번호를 확인하세요.` },
+    refused.length && { tone: "warn", title: t`관리 보드가 로그인을 거절한 서버 ${refused.length}대`, detail: t`${names(refused)}. ${BMC_LIST} 파일의 계정과 비밀번호가 맞는지, 그 계정에 웹 로그인 권한이 있는지 확인하세요.` },
     silent.length && { tone: "warn", title: t`관리 보드가 답하지 않는 서버 ${silent.length}대`, detail: t`${names(silent)}. 관리 포트의 주소와 네트워크를 확인하세요.` },
     cannot.length && { tone: "todo", title: t`관리 보드가 부품을 알려 주지 않는 서버 ${cannot.length}대`, detail: t`${names(cannot)}. 오래된 관리 보드에는 이 기능(Redfish)이 없습니다.` },
     first.length && { tone: "todo", title: t`처음 읽는 중인 서버 ${first.length}대`, detail: t`${names(first)}. 몇 분 뒤에 저절로 나옵니다.` }

@@ -123,6 +123,9 @@ body {
   color: var(--ink);
   font-size: 14px;
   line-height: 1.5;
+  /* A Korean word broken in two is hard to read. */
+  overflow-wrap: break-word;
+  word-break: keep-all;
 }
 
 h1,
@@ -2418,7 +2421,8 @@ input[type="checkbox"].switch:disabled {
   background: none;
 }
 
-.care-card > .care-row + .care-row {
+.care-card > .care-row + .care-row,
+.care-card > div > .care-row + .care-row {
   margin-top: 14px;
 }
 

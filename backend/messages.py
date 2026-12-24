@@ -369,7 +369,8 @@ def telegram_text(subject: str, text: str, mark: str, link: tuple[str, str]) -> 
 
 def teams_card(subject: str, text: str, event: str, link: tuple[str, str]) -> dict[str, Any]:
     def block(words: str, **look: Any) -> dict[str, Any]:
-        return {"type": "TextBlock", "text": words, "wrap": True, **look}
+        # Teams makes a link of "[name](address)". The name of a job may look like that, so something that nobody sees goes in between.
+        return {"type": "TextBlock", "text": words.replace("](", "]\u200b("), "wrap": True, **look}
 
     style = {"alert.started": "attention", "alert.ended": "good", "alert.warranty": "warning"}.get(event, "emphasis")
     body = [{"type": "Container", "style": style, "bleed": True, "items": [block(_short(subject), size="medium", weight="bolder")]}]

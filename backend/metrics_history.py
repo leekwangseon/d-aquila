@@ -66,8 +66,7 @@ class History:
             db.execute("CREATE TABLE IF NOT EXISTS fine (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS coarse (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS hours (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
-            if db.execute("SELECT 1 FROM hours LIMIT 1").fetchone() is None:
-                self._first_hours(db)
+            self._missing_hours(db)
             db.commit()
             self._db = db
         return self._db
@@ -105,9 +104,9 @@ class History:
         if averages:
             db.execute("INSERT OR REPLACE INTO hours VALUES (?, ?)", (start, json.dumps(averages)))
 
-    def _first_hours(self, db: sqlite3.Connection) -> None:
-        """An installation from before the hours were kept has them in its five minutes."""
-        for (hour,) in db.execute("SELECT DISTINCT t / ? FROM coarse", (HOUR,)).fetchall():
+    def _missing_hours(self, db: sqlite3.Connection) -> None:
+        """A version from before the hours were kept has them in its five minutes."""
+        for (hour,) in db.execute("SELECT DISTINCT t / ? FROM coarse EXCEPT SELECT t / ? FROM hours", (HOUR, HOUR)).fetchall():
             self._summarise_hour(db, hour * HOUR)
 
     def read(self, begin: float, end: float, points: int = 360, now: float | None = None) -> dict[str, Any]:

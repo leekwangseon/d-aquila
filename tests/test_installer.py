@@ -223,6 +223,15 @@ set +e; (set -e; install_docker; tell_notes) 2>&1; echo "code $?"; cat "$STEPS"'
         self.assertIn("remove podman-docker", said)
 
 
+class Disks(Parts):
+    @unittest.skipUnless(Path("/run/systemd/system").is_dir(), "needs systemd")
+    def test_whoever_did_not_want_them_watched_is_remembered(self):
+        commands = 'OLD_ENV="$(cat "$INSTALL_DIR/.env")"; bash() { echo asked >&3; }; exec 3>&1; watch_own_disks'
+        off = "D_AQUILA_WATCH_DISKS='false'\n"
+        for before, settings, asked in (("A=1\n", {}, True), (off, {}, False), ("A=1\n", {"D_AQUILA_WATCH_DISKS": "false"}, False), (off, {"D_AQUILA_WATCH_DISKS": "true"}, True)):
+            self.assertEqual("asked" in self.run_part(commands, before=before, **settings), asked, (before, settings))
+
+
 class Modes(Parts):
     """Only watching or everything, who may open it, and with which address. All of it is asked before anything is changed."""
 

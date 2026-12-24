@@ -49,11 +49,11 @@ MOST_ON_A_PHONE = 10
 
 # A warranty is told so many days before it ends. 0 is its last day.
 WARRANTY_DAYS = (90, 30, 7, 0)
-# In the morning, when somebody is there who can ask for an offer.
-WARRANTY_HOUR = 9
+# From nine to six, when somebody is there who can ask for an offer. The first look is in the morning.
+WARRANTY_HOURS = (9, 18)
 # One that ended longer ago was over before D-aquila was told about it. The list on the page shows it.
 WARRANTY_OVER = 30
-# When no mail gets out for so long, the next one tells it.
+# When no mail gets out for so long, the next one tells it. After the last day there is no next one.
 WARRANTY_TRIES = 7 * 86400
 # So many devices stand in one mail.
 WARRANTY_ROWS = 100
@@ -353,13 +353,25 @@ def _load(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _save(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+_UNSAVED: set[Path] = set()
+
+
+def _save(path: Path, data: dict[str, Any]) -> bool:
+    """False on a disk that is full or read-only. People have to hear of just that, so everything goes on with what is in memory."""
     temporary = path.with_suffix(".tmp")
-    handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(handle, "w", encoding="utf-8") as stream:
-        json.dump(data, stream, ensure_ascii=False)
-    os.replace(temporary, path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=False)
+        os.replace(temporary, path)
+    except OSError as exc:
+        if path not in _UNSAVED:
+            log.warning("Could not write %s: %s. After a restart some messages may come again.", path, exc)
+        _UNSAVED.add(path)
+        return False
+    _UNSAVED.discard(path)
+    return True
 
 
 def server_zone(root: str = "") -> ZoneInfo | None:
@@ -439,8 +451,7 @@ class ProblemBook:
     def save(self) -> None:
         data = {"problems": self.items, "seen": sorted(self.seen), "past": self.past}
         text = json.dumps(data)
-        if text != self._saved:
-            _save(self.path, data)
+        if text != self._saved and _save(self.path, data):
             self._saved = text
 
     def update(self, found: Findings, now: float) -> None:
@@ -790,10 +801,13 @@ class Absence:
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.last = 0.0  # The first start.
         try:
             self.last = path.stat().st_mtime
+            # An older version leaves no sign, but it writes down its numbers. Somebody may have gone back to one for a while.
+            self.last = max([self.last, *(file.stat().st_mtime for file in path.parent.glob("metrics.sqlite3*"))])
         except OSError:
-            self.last = 0.0  # The first start.
+            pass
         self.item: dict[str, Any] | None = None
 
     def here(self, now: float) -> dict[str, Any] | None:
@@ -818,12 +832,19 @@ class Absence:
 class Warranties:
     """Knows which warranties people have to hear about. It looks once a day, and a device is told once for each of WARRANTY_DAYS."""
 
+    ABOUT = ("name", "label", "model", "tag", "until")
+
     def __init__(self, path: Path, rows: Callable[[date], list[dict[str, Any]]]) -> None:
         self.path = path
         self.rows = rows  # Every device with a date, the first one to end first.
         data = _load(path)
         self.day = str(data.get("day") or "")
-        self.devices: dict[str, dict[str, Any]] = data.get("devices") or {}
+        # told: who heard of which step. Somebody may have changed the file by hand, and then it only forgets.
+        saved = data["devices"].items() if isinstance(data.get("devices"), dict) else ()
+        self.devices: dict[str, dict[str, Any]] = {
+            name: item for name, item in saved
+            if isinstance(item, dict) and item.keys() >= {*self.ABOUT, "step", "since", "told"} and isinstance(item["told"], dict) and isinstance(item["since"], (int, float))
+        }
 
     @staticmethod
     def reached(days: int) -> int | None:
@@ -831,24 +852,34 @@ class Warranties:
         return min((step for step in WARRANTY_DAYS if days <= step), default=None) if days >= -WARRANTY_OVER else None
 
     def look(self, now: float, today: date) -> None:
-        devices = {}
-        for row in self.rows(today):
+        rows, devices = self.rows(today), {}
+        names = {row["name"] for row in rows}
+        gone = [item for name, item in self.devices.items() if name not in names]
+        for row in rows:
+            about = {key: str(row.get(key) or "") for key in self.ABOUT}
+            about["tag"] = about["tag"] or str(row.get("serial") or "")  # What the server says of itself, when nobody typed it.
+            before = self.devices.get(row["name"])
+            if not before:  # Perhaps it only has another name now.
+                before = next((item for item in gone if (item["until"], item["tag"]) == (about["until"], about["tag"])), None)
+                gone = [item for item in gone if item is not before]
+            if before and before["until"] != about["until"]:
+                before = None  # A new date starts over.
             step = self.reached(row["days"])
-            before = self.devices.get(row["name"]) or {}
-            if step is not None:
-                same = (before.get("until"), before.get("step")) == (row["until"], step)
-                about = {key: str(row.get(key) or "") for key in ("name", "label", "model", "tag", "until")}
-                about["tag"] = about["tag"] or str(row.get("serial") or "")  # What the server says of itself, when nobody typed it.
-                devices[row["name"]] = {**about, "step": step, "since": before["since"] if same else now, "told": before["told"] if same else []}
+            # Whoever heard of it stays written down, also while the clock of the server is wrong.
+            if step is not None or before:
+                devices[row["name"]] = {**about, "step": step, "since": before["since"] if before and before["step"] == step else now, "told": before["told"] if before else {}}
         self.day, self.devices = str(today), devices
         self.save()
 
     def news(self, channel: str, now: float) -> list[dict[str, Any]]:
-        return [row for row in self.devices.values() if channel not in row["told"] and now - row["since"] < WARRANTY_TRIES]
+        def late(row: dict[str, Any]) -> bool:
+            return row["step"] != WARRANTY_DAYS[-1] and now - row["since"] >= WARRANTY_TRIES
+
+        return [row for row in self.devices.values() if row["step"] is not None and channel not in row["told"].get(str(row["step"]), ()) and not late(row)]
 
     def told(self, channel: str, rows: list[dict[str, Any]]) -> None:
         for row in rows:
-            row["told"].append(channel)
+            row["told"].setdefault(str(row["step"]), []).append(channel)
         self.save()
 
     def save(self) -> None:
@@ -965,7 +996,7 @@ class Watcher:
         local = datetime.fromtimestamp(now, writer.zone)
         # Nothing is ticked off while nobody can be told. Before a message that is late it looks again: somebody may have typed a new date since the morning.
         waiting = [name for name in channels if self.retry.ready(name, now) and (self.warranties.day != str(local.date()) or self.warranties.news(name, now))]
-        if not waiting or local.hour < WARRANTY_HOUR:
+        if not waiting or not WARRANTY_HOURS[0] <= local.hour < WARRANTY_HOURS[1]:
             return
         writer.language = settings.get("language") or "ko"
         try:

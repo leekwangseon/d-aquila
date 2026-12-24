@@ -344,14 +344,21 @@ function warrantyGroups(rows, open) {
 function drawWarrantyNews() {
   const { alert_channels: channels, in_use: used } = careData.alarms || {};
   if (!channels) return put("warrantyNews", "");
-  const ways = used.filter((name) => !channels.urgent_only.includes(name)).map((name) => CHANNEL_NAMES[name]);
+  const names = (list) => list.map((name) => CHANNEL_NAMES[name]).join(", ");
   const on = channels.enabled_events.includes("warranty.ends");
-  put("warrantyNews", careRow(on && ways.length
-    ? { tone: "ok", title: t`끝나기 전에 미리 알립니다: ${ways.join(", ")}`, detail: t("끝나기 90일, 30일, 7일 전과 끝나는 날 아침 9시에 한 번씩 보냅니다.") }
+  const ways = on ? used.filter((name) => !channels.urgent_only.includes(name)) : [];
+  const broken = brokenAlarms(careData.alarms);
+  const fine = ways.filter((name) => !broken.includes(name));
+  const mine = can("alerts.manage"), go = mine && ["care:alarms", t("장애 알림 열기")];
+  put("warrantyNews", careRow(
+    fine.length ? { tone: "ok", title: t`끝나기 전에 미리 알립니다: ${names(fine)}`, detail: t("끝나기 90일, 30일, 7일 전과 끝나는 날 아침 9시에 한 번씩 보냅니다.") }
+    : ways.length ? { tone: "bad", title: t`알림을 보내지 못하고 있습니다: ${names(ways)}`, detail: t("그래서 보증이 끝나기 전에도 알려 드릴 수 없습니다. 이유는 장애 알림에 나옵니다."), go }
     : {
-      tone: "todo", title: t("끝나기 전에 알림을 받을 곳이 없습니다"), go: can("alerts.manage") && ["care:alarms", t("장애 알림 열기")],
-      detail: !used.length ? t("장애 알림에서 메일을 켜면 끝나기 90일, 30일, 7일 전과 끝나는 날에 미리 알려 드립니다.")
-        : on ? t("지금 켜진 알림은 급한 장애만 받습니다. 장애 알림에서 메일을 켜거나 '모든 장애'로 바꾸세요.") : t("장애 알림의 '무엇을 알릴까요?'에서 장비 보증 알림을 켜세요.")
+      tone: "todo", title: t("끝나기 전에 알림을 받을 곳이 없습니다"), go,
+      detail: !mine ? t("관리자가 장애 알림에서 켤 수 있습니다.")
+        : !on ? t("장애 알림의 '무엇을 알릴까요?'에서 장비 보증 알림을 켜세요.")
+        : used.length ? t("지금 켜진 알림은 급한 장애만 받습니다. 장애 알림에서 메일을 켜거나 '모든 장애'로 바꾸세요.")
+        : t("장애 알림에서 메일을 켜면 끝나기 90일, 30일, 7일 전과 끝나는 날에 미리 알려 드립니다.")
     }));
 }
 
@@ -493,6 +500,13 @@ function drawDiskLink() {
   // The same accounts read the power. Some of them may do that and nothing else.
   if (boards.refused.length) rows.push(careRow({ tone: "off", title: t("서버의 원격 관리 보드 (iDRAC, iLO 등)"), detail: t`디스크를 읽으려면 계정에 웹 로그인 권한이 더 필요합니다: ${manyNames(boards.refused)}` }));
   if (arrays.state === "open") rows.push(careRow({ tone: "bad", title: arrays.file, detail: t("다른 사람도 읽을 수 있는 파일이라 비밀번호를 읽지 않았습니다. 파일 권한을 600으로 바꾸세요.") }));
+  // An exporter from before D-aquila looked at disks. Those that have none at all stand below, at the servers that are watched.
+  const without = new Set(serversToEquip());
+  const old = careData.links.disks.unread.filter((name) => !without.has(name));
+  if (old.length) rows.push(careRow({
+    tone: "todo", title: t`디스크 상태를 보내지 않는 저장소 서버 ${old.length}대`,
+    detail: t`${manyNames(old, 8)}. 측정 프로그램이 예전 것이면 디스크를 읽지 않습니다. D-aquila가 설치된 서버에서 다음 명령을 한 번 더 실행하세요.`
+  }) + deployCommand(old));
   put("diskLink", careRow(diskLink()) + rows.join(""));
 }
 
@@ -572,11 +586,12 @@ function drawLinks() {
 const serversToEquip = () => [...new Set(missingTargets().filter((target) => !/ipmi/i.test(target.job)).map((target) => serverPart(target.instance)))];
 
 // This takes a login to each of the servers, which a page must not have. So it is one line for the terminal.
+const deployCommand = (names) => `
+  <div class="command"><code>cd /opt/d-aquila && sudo bash scripts/setup-exporters.sh deploy ${escapeHtml(names.join(" "))}</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>`;
 const howToEquip = (names) => careRow({
   tone: "todo", title: t`측정 프로그램이 아직 없는 서버 ${names.length}대`,
   detail: t`${manyNames(names, 8)}. D-aquila가 설치된 서버에서 다음 명령을 실행하면 설치되고, 1분 안에 그래프에 나옵니다.`
-}) + `
-  <div class="command"><code>cd /opt/d-aquila && sudo bash scripts/setup-exporters.sh deploy ${escapeHtml(names.join(" "))}</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>
+}) + deployCommand(names) + `
   <p class="care-hint">${t("이 서버에서 그 서버들로 비밀번호 없이 SSH 접속이 되어야 합니다. 디스크 없이 이미지로 부팅하는 노드는 이미지에도 넣어야 다시 켠 뒤에 남아 있습니다.")}</p>`;
 
 // Without https a page may not use the clipboard by itself. What is selected can always be copied.
@@ -605,6 +620,7 @@ element("storageLink").addEventListener("click", async ({ target }) => {
 });
 
 element("diskLink").addEventListener("click", async ({ target }) => {
+  if ("copy" in target.dataset) return copyBeside(target);
   const name = target.dataset.array;
   if (!name || !window.confirm(t`저장소 장비를 목록에서 뺄까요? ${name}`)) return;
   target.disabled = true;
@@ -1291,7 +1307,8 @@ function drawJobSettings() {
   // Whatever waits, and the last few that somebody decided.
   const waiting = latestApprovals.filter((item) => item.status === "pending");
   const decided = latestApprovals.filter((item) => item.status !== "pending").slice(0, 5);
-  put("approvalList", `${waiting.length ? "" : `<p class="care-hint">${t("승인을 기다리는 요청이 없습니다.")}</p>`}${[...waiting, ...decided].map(approvalRow).join("")}`);
+  const none = approvalTrouble ? t`승인 요청을 읽지 못했습니다: ${approvalTrouble}` : t("승인을 기다리는 요청이 없습니다.");
+  put("approvalList", `${waiting.length ? "" : `<p class="care-hint">${escapeHtml(none)}</p>`}${[...waiting, ...decided].map(approvalRow).join("")}`);
   put("templateList", (careData.templates?.templates || []).map(templateRow).join("") || `<p class="care-hint">${t("아직 없습니다.")}</p>`);
   fillForm(careForms.policyForm);
 }

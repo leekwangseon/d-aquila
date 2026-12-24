@@ -12,7 +12,7 @@ export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
 
 # Written to the settings only when this run sets them. The program has its own defaults.
 OPTIONAL_SETTINGS="D_AQUILA_LOGIN_MAX_FAILURES D_AQUILA_LOGIN_BLOCK_MINUTES D_AQUILA_ADMIN_USERS D_AQUILA_ADMIN_GROUPS D_AQUILA_ONDEMAND_URL
-  D_AQUILA_ENABLE_JUPYTER D_AQUILA_JUPYTER_SETUP D_AQUILA_JUPYTER_PORTS"
+  D_AQUILA_ENABLE_JUPYTER D_AQUILA_JUPYTER_SETUP D_AQUILA_JUPYTER_PORTS D_AQUILA_WATCH_DISKS"
 
 # What the previous install wrote down for a setting.
 previous() {
@@ -783,7 +783,8 @@ setup_exporters() {
 
 # Which disk of this server is broken, only its administrator can read. A timer writes it down once a minute, and D-aquila shows it.
 watch_own_disks() {
-  [ "${D_AQUILA_WATCH_DISKS:-true}" = "true" ] || return 0
+  local wanted="${D_AQUILA_WATCH_DISKS:-$(previous D_AQUILA_WATCH_DISKS)}"
+  [ "${wanted:-true}" = "true" ] || return 0
   [ -d /run/systemd/system ] || return 0
   bash "$INSTALL_DIR/scripts/setup-exporters.sh" disks >/dev/null 2>&1 || note \
     "The disks of this server are not watched. To see why: sudo bash $INSTALL_DIR/scripts/setup-exporters.sh disks" \

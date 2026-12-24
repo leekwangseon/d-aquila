@@ -1126,7 +1126,7 @@ WHO = ("vendor", "model", "tag", "serial", "bios", "bmc", "board", "power", "sta
 # Why nothing is known about the parts of a server.
 WHY = {
     "first": "원격 관리 보드(BMC)를 처음 읽는 중입니다.",
-    "refused": "원격 관리 보드(BMC)가 계정을 받지 않습니다. bmc.conf 파일의 계정과 비밀번호를 확인하세요.",
+    "refused": "원격 관리 보드(BMC)가 계정을 받지 않습니다. bmc.conf 파일의 계정과 비밀번호가 맞는지, 그 계정에 웹 로그인 권한이 있는지 확인하세요.",
     "silent": "원격 관리 보드(BMC)가 답하지 않습니다. 주소와 네트워크를 확인하세요.",
     "without": "이 서버의 원격 관리 보드(BMC)는 부품 정보(Redfish)를 알려 주지 않습니다.",
     "none": "원격 관리 보드(BMC) 계정이 없습니다. bmc.conf 파일에 적으면 부품 상태가 보입니다.",

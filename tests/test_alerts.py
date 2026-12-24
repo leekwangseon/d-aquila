@@ -3,6 +3,7 @@
 import email
 import http.server
 import json
+import os
 import socketserver
 import sys
 import tempfile
@@ -494,6 +495,14 @@ class WatchTests(WithMailServer):
         self.run_for(1200 + 3600, 1200 + 3900)
         self.assertEqual(self.subjects, ["[D-aquila] D-aquila가 멈췄다가 다시 시작했습니다"])
 
+    def test_an_older_version_leaves_no_sign_but_it_was_there(self):
+        self.run_for(0, 300)
+        (self.folder / "metrics.sqlite3").touch()
+        os.utime(self.folder / "metrics.sqlite3", (1_000_000 + 86400, 1_000_000 + 86400))
+        self.watcher = self.make()
+        self.run_for(86400 + 120, 86400 + 600)
+        self.assertEqual(self.subjects, [])
+
     def test_the_first_start_is_no_return(self):
         self.started = 1_000_000 - 60
         self.run_for(0, 600)
@@ -752,6 +761,17 @@ class SettingsTests(WithMailServer):
         unused = d_aquila.complete_alert_channels({**old, "smtp_host": ""})
         self.assertEqual(set(unused["enabled_events"]), {"approval.request", *alerts.PROBLEMS})
 
+    def test_kinds_that_the_screen_does_not_show_ask_for_nothing(self):
+        """Somebody switched everything off, but what is hidden here stayed on the list."""
+        known = [kind for kind in alerts.PROBLEMS if kind != "warranty.ends"]
+
+        def on(*events):
+            return "warranty.ends" in d_aquila.complete_alert_channels({"enabled_events": events, "smtp_host": "h", "known_problems": known})["enabled_events"]
+
+        self.assertEqual((on("node.down"), on("cluster.silent", "approval.request"), on()), (True, False, False))
+        with mock.patch.object(d_aquila, "IS_WINDOWS", True):
+            self.assertEqual((on("node.down", "aquila.off"), on("node.down", "disk.full")), (False, True))
+
     def test_events_are_put_into_words(self):
         d_aquila.send_event("approval.request", {"template_name": "GPU", "requester": "alice", "status": "pending", "parameters": {"script": "secret"}}, self.server.settings())
         text = self.server.mails[0][1].get_content()
@@ -937,6 +957,7 @@ class WarrantyTests(WithMailServer):
         super().setUp()
         self.zone = ZoneInfo("Asia/Seoul")
         self.ends = {"gpu01": "2027-03-10"}
+        self.tags = {}
         self.asked = 0
         # A restart in the middle of a test would be told as well.
         self.options = self.server.settings(enabled_events=["warranty.ends"])
@@ -948,7 +969,7 @@ class WarrantyTests(WithMailServer):
 
     def rows(self, today):
         self.asked += 1
-        rows = [{"name": name, "label": name, "model": "Dell R760", "tag": f"TAG{name[-2:]}", "until": until, "days": upkeep.days_left(until, today)} for name, until in self.ends.items()]
+        rows = [{"name": name, "label": name, "model": "Dell R760", "tag": self.tags.get(name, f"TAG{name[-2:]}"), "until": until, "days": upkeep.days_left(until, today)} for name, until in self.ends.items()]
         return upkeep.ending({"servers": rows})
 
     def at(self, day, hour=9, minute=0):
@@ -1040,6 +1061,66 @@ class WarrantyTests(WithMailServer):
         self.options["smtp_port"] = port
         self.days("2026-12-17", "2027-02-08")
         self.assertEqual(self.said, ["30일 남음: gpu01"])
+
+    def test_the_end_is_told_however_late(self):
+        """After the last day there is no next step that would tell it."""
+        self.at("2027-03-03")
+        port, self.options["smtp_port"] = self.options["smtp_port"], 1
+        self.days("2027-03-10", "2027-03-20")
+        self.options["smtp_port"] = port
+        self.days("2027-03-21", "2027-05-30")
+        self.assertEqual(self.said, ["7일 남음: gpu01", "11일 지남: gpu01"])
+
+    def test_nobody_gets_mail_in_the_evening(self):
+        self.at("2026-12-10", 18)
+        self.at("2026-12-10", 23, 50)
+        self.assertEqual((self.asked, self.subjects), (0, []))
+        self.at("2026-12-11")
+        self.assertEqual(self.said, ["89일 남음: gpu01"])
+
+    def test_a_full_disk_does_not_keep_it_back(self):
+        web = WebServer()
+        self.addCleanup(web.stop)
+        self.options = self.server.settings(enabled_events=["warranty.ends"], slack_webhook_url=f"{web.url}/slack", urgent_only=[], alive_url=f"{web.url}/ping")
+        with mock.patch.object(alerts.os, "replace", side_effect=OSError(28, "No space left on device")), self.assertLogs("uvicorn.error", "WARNING") as log:
+            self.days("2026-12-10", "2026-12-12")
+        self.assertEqual(self.said, ["90일 남음: gpu01"])
+        self.assertEqual([path for path, _ in web.heard if path == "/slack"], ["/slack"])
+        self.assertIn("/ping", [path for path, _ in web.heard])
+        self.assertEqual(sum("warranties-told.json" in line for line in log.output), 1)
+        self.at("2026-12-13")
+        self.start()
+        self.days("2026-12-13", "2026-12-14")
+        self.assertEqual(len(self.subjects), 1)
+
+    def test_a_clock_that_was_wrong_for_a_while(self):
+        self.at("2026-12-10")
+        for wrong in ("2020-01-01", "2035-01-01"):
+            self.start()
+            self.at(wrong, 10)
+        self.start()
+        self.days("2026-12-12", "2027-02-08")
+        self.assertEqual(self.said, ["90일 남음: gpu01", "30일 남음: gpu01"])
+
+    def test_another_name_is_no_other_device(self):
+        self.ends, self.tags = {"192.0.2.5": "2027-03-10", "switch 1": "2027-03-10"}, {"192.0.2.5": "", "switch 1": "S1", "oss1": "", "core switch": "S1", "switch 2": "S2"}
+        self.at("2026-12-10")
+        self.start()
+        self.ends = {"oss1": "2027-03-10", "core switch": "2027-03-10"}
+        self.at("2026-12-11")
+        self.assertEqual(self.said, ["90일 남음: 192.0.2.5 외 1대"])
+        self.ends["switch 2"] = "2027-03-10"
+        self.at("2026-12-12")
+        self.assertEqual(self.said[1:], ["88일 남음: switch 2"])
+
+    def test_a_file_that_somebody_changed(self):
+        good = {"name": "gpu01", "label": "gpu01", "model": "", "tag": "TAG01", "until": "2027-03-10", "step": 90, "since": 1.0, "told": {"90": ["mail"]}}
+        for devices, mails in (([], 1), ({"gpu01": 5}, 1), ({"gpu01": {"until": "2027-03-10"}}, 1), ({"gpu01": {**good, "told": ["mail"]}}, 1), ({"gpu01": {**good, "since": None}}, 1), ({"gpu01": good}, 0)):
+            (self.folder / "warranties-told.json").write_text(json.dumps({"day": "2026-12-09", "devices": devices}), encoding="utf-8")
+            self.start()
+            before = len(self.subjects)
+            self.at("2026-12-10")
+            self.assertEqual(len(self.subjects) - before, mails, devices)
 
     def test_nothing_is_ticked_off_while_nobody_can_be_told(self):
         for options in (self.server.settings(enabled_events=["node.down"]), self.server.settings(enabled_events=["warranty.ends"], email_recipients=[])):

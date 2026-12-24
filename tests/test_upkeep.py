@@ -242,6 +242,10 @@ class Screen(unittest.TestCase):
         self.assertEqual([row["until"] for row in view["warranty"]["servers"]], [soon, later, "", ""])
         self.assertEqual([row["name"] for row in view["warranty"]["others"]], ["leaf1"])
         self.assertEqual(self.ask(path="/api/admin/warranty", json={"servers": [{"name": "gpu01", "until": "tomorrow"}]}), 422)
+        # A date belongs to a name. With two of the same name, one of the dates would never be told.
+        twice = {"servers": [{"name": "gpu01", "until": soon}], "others": [{"name": "leaf1", "until": later}, {"name": " leaf1 ", "until": soon}]}
+        self.assertEqual(self.ask(path="/api/admin/warranty", json=twice), 400)
+        self.assertEqual([row["name"] for row in self.ask()["warranty"]["others"]], ["leaf1"])
 
     def test_alarms_count_only_when_somebody_gets_them(self):
         ready = {**d_aquila.default_alert_channels(), "smtp_host": "mail.example.org", "email_recipients": ["ops@example.org"], "smtp_from": "d-aquila@example.org"}
