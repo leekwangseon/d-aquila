@@ -528,7 +528,21 @@ cat >/dev/null
 for word in "$@"; do case "$word" in root@*) node="${word#root@}" ;; esac; done
 command="${*: -1}"
 echo "$node $command" >> "$(dirname "$0")/reached"
-case "$command" in *findmnt*) [ "$node" = n2 ] ;; esac
+case "$command" in
+  "hostname "*) [ "$node" != "$LOCKED" ] ;;
+  *findmnt*) [ "$node" = n2 ] ;;
+  "uname -m") echo "$MACHINE" ;;
+  "nvidia-smi -L"*) [ "$node" = own-gpu ] ;;
+  *"node_exporter --version"*) false ;;
+esac
+"""
+# What answers on the nodes, and GitHub.
+CURL = r"""#!/bin/bash
+echo "$*" >> "$(dirname "$0")/asked"
+case "$*" in
+  *github.com*) while [ "$1" != -o ]; do shift; done; echo archive > "$2" ;;
+  *"//$CLOSED:"*) exit 7 ;;
+esac
 """
 SCONTROL = r"""#!/bin/bash
 echo "NodeName=n1 Gres=(null) CfgTRES=cpu=4"
@@ -546,25 +560,115 @@ class Exporters(unittest.TestCase):
         self.reports = self.folder / "generated" / "exporters"
         self.install("scontrol", SCONTROL)
         self.install("ssh", SSH)
+        self.install("curl", CURL)
+        self.install("getent", '#!/bin/bash\n[ "$2" != "$NAMELESS" ]\n')
 
     def install(self, name: str, program: str) -> None:
         (self.folder / name).write_text(program, encoding="utf-8")
         (self.folder / name).chmod(0o755)
 
-    def run_mode(self, mode: str) -> str:
+    def run_mode(self, *words: str, fails: bool = False, **settings: str) -> str:
         done = subprocess.run(
-            ["bash", str(SCRIPTS / "setup-exporters.sh"), mode], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30,
-            env={"PATH": f"{self.folder}:/usr/bin:/bin", "D_AQUILA_GENERATED_DIR": str(self.folder / "generated")},
+            ["bash", str(SCRIPTS / "setup-exporters.sh"), *words], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30,
+            env={"PATH": f"{self.folder}:/usr/bin:/bin", "D_AQUILA_GENERATED_DIR": str(self.folder / "generated"), "D_AQUILA_EXPORTER_PAUSE": "0", **settings},
         )
-        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
-        return done.stdout
+        self.assertEqual(done.returncode, int(fails), done.stdout + done.stderr)
+        self.assertEqual("" if fails else done.stderr, "")
+        return done.stdout + done.stderr
+
+    def results(self) -> list[str]:
+        return (self.reports / "deploy-results.txt").read_text(encoding="utf-8").splitlines()
+
+    def lines(self, name: str) -> list[str]:
+        return (self.folder / name).read_text(encoding="utf-8").splitlines()
 
     def test_every_node_is_served(self):
         said = self.run_mode("deploy")
-        results = (self.reports / "deploy-results.txt").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(results, ["node-exporter gpu1 OK", "node-exporter n1 OK", "node-exporter n2 OK", "dcgm-exporter gpu1 OK"])
+        self.assertEqual(self.results(), ["node-exporter gpu1 OK", "node-exporter n1 OK", "node-exporter n2 OK", "dcgm-exporter gpu1 OK"])
         self.assertIn("forget the exporter at their next start: n2.", said)
         self.assertIn("inside the image", said)
+
+    def test_only_the_servers_that_were_named(self):
+        self.run_mode("plan")
+        lists = sorted((self.folder / "generated" / "prometheus" / "file_sd").iterdir())
+        for path in lists:
+            path.write_text("[]", encoding="utf-8")
+        said = self.run_mode("deploy", "oss1", "n1", "own-gpu", "oss1")
+        self.assertEqual(self.results(), ["node-exporter n1 OK", "node-exporter oss1 OK", "node-exporter own-gpu OK", "dcgm-exporter own-gpu OK"])
+        self.assertEqual({line.split()[0] for line in self.lines("reached")}, {"n1", "oss1", "own-gpu"})
+        self.assertEqual([path.read_text(encoding="utf-8") for path in lists], ["[]"] * 3)
+        self.assertIn("D-aquila does not collect from these servers yet: n1 oss1 own-gpu.", said)
+
+    def test_what_d_aquila_asks_already_needs_no_hint(self):
+        self.run_mode("plan")
+        self.assertNotIn("NOTE", self.run_mode("deploy", "N1"))
+
+    def test_another_prometheus_has_to_know_the_new_server(self):
+        self.assertIn("Prometheus that you use: oss1:9100", self.run_mode("deploy", "oss1"))
+
+    def test_what_did_not_work_is_told(self):
+        said = self.run_mode("deploy", "oss1", "oss2", fails=True, LOCKED="oss1", CLOSED="oss2")
+        self.assertEqual(self.results(), ["ssh oss1 FAILED", "node-exporter oss2 UNREACHABLE"])
+        self.assertIn("ssh-copy-id root@oss1", said)
+        self.assertNotIn("/etc/hosts", said)
+        self.assertIn("gets no answer from: oss2:9100.", said)
+        said = self.run_mode("deploy", "oss1", fails=True, LOCKED="oss1", NAMELESS="oss1")
+        self.assertIn("does not know the address of: oss1. Write it into /etc/hosts", said)
+        self.assertNotIn("ssh-copy-id", said)
+        # The installer goes on without the nodes that are switched off.
+        self.run_mode("deploy", LOCKED="n1", CLOSED="n2")
+        self.assertEqual(self.results(), ["node-exporter gpu1 OK", "ssh n1 FAILED", "node-exporter n2 UNREACHABLE", "dcgm-exporter gpu1 OK"])
+
+    def test_only_names_are_accepted(self):
+        for words, reason in ((("deploy", "oss1;reboot"), "no name of a server"), (("deploy", "-oProxyCommand=x"), "no name of a server"), (("plan", "oss1"), "Only \"deploy\"")):
+            self.assertIn(reason, self.run_mode(*words, fails=True))
+        self.assertFalse((self.folder / "reached").exists())
+
+    def test_the_nodes_need_no_internet(self):
+        self.run_mode("deploy", "n1", "n2", MACHINE="x86_64")
+        archive = self.reports / "downloads" / "node_exporter-1.8.2.linux-amd64.tar.gz"
+        self.assertEqual(archive.read_text(encoding="utf-8"), "archive\n")
+        self.assertEqual(len([line for line in self.lines("asked") if "github.com" in line]), 1)
+        self.assertEqual([line.split()[0] for line in self.lines("reached") if "cat > /opt/d-aquila-exporters/node-exporter/archive.part" in line], ["n1", "n2"])
+
+    def open_port(self, script: str, connection: str = "10.1.0.1 50000 10.1.0.31 22", **answers: str) -> list[str]:
+        """Run the part of a script for the nodes that opens the firewall. Returns what it changed, and what it said."""
+        self.run_mode("generate-scripts")
+        self.install("ip", '#!/bin/bash\necho "2: ib0    inet 10.1.0.31/16 brd 10.1.255.255 scope global ib0"\n')
+        self.install("firewall-cmd", """#!/bin/bash
+case "$*" in
+  --state) [ -n "$FIREWALLD" ] ;;
+  "--get-zone-of-interface=ib0") echo internal ;;
+  *--get-target*) echo "${TARGET:-default}" ;;
+  *--query-port=*) [ -n "$OPEN" ] ;;
+  *--query-rich-rule=*) false ;;
+  *) echo "firewall-cmd $*" >> "$(dirname "$0")/changed" ;;
+esac
+""")
+        self.install("ufw", """#!/bin/bash
+[ "$1" = status ] && { echo "Status: ${UFW:-inactive}"; exit; }
+echo "ufw $*" >> "$(dirname "$0")/changed"
+""")
+        (self.folder / "changed").write_text("", encoding="utf-8")
+        text = (self.reports / "scripts" / script).read_text(encoding="utf-8")
+        function = text[text.index("open_port() {"):]
+        done = subprocess.run(
+            ["bash", "-c", "set -euo pipefail\nPORT=9100\n" + function[:function.index("\n}\n") + 3] + "open_port"], capture_output=True, encoding="utf-8", timeout=30,
+            env={"PATH": f"{self.folder}:/usr/bin:/bin", "SSH_CONNECTION": connection, "D_AQUILA_OPEN_FIREWALL": "true", **answers},
+        )
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return self.lines("changed") + done.stdout.splitlines()
+
+    def test_a_firewall_on_a_node_lets_only_this_server_in(self):
+        rule = '--zone=internal --add-rich-rule=rule family="ipv4" source address="10.1.0.1" port port="9100" protocol="tcp" accept'
+        for script in ("install-node-exporter-remote.sh", "install-dcgm-exporter-remote.sh"):
+            with self.subTest(script):
+                self.assertEqual(self.open_port(script, FIREWALLD="1"), [
+                    f"firewall-cmd --permanent {rule}", f"firewall-cmd {rule}", "The firewall (firewalld, zone internal) lets 10.1.0.1 in on port 9100 now.",
+                ])
+                self.assertEqual(self.open_port(script, UFW="active"), ["ufw allow proto tcp from 10.1.0.1 to any port 9100", "The firewall (ufw) lets 10.1.0.1 in on port 9100 now."])
+                for unchanged in ({}, {"FIREWALLD": "1", "OPEN": "1"}, {"FIREWALLD": "1", "TARGET": "ACCEPT"}, {"FIREWALLD": "1", "D_AQUILA_OPEN_FIREWALL": ""}, {"FIREWALLD": "1", "connection": ""}):
+                    self.assertEqual(self.open_port(script, **unchanged), [], unchanged)
 
     def test_planning_logs_in_nowhere(self):
         self.assertNotIn("NOTE", self.run_mode("plan"))

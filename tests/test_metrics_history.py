@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -82,6 +83,18 @@ class HistoryTests(unittest.TestCase):
 
     def test_empty(self):
         self.assertEqual(self.history.read(NOW - 3600, NOW, now=NOW)["series"], {})
+        self.assertEqual(self.history.at(NOW - 3600, 60, 60, now=NOW), {})
+
+    def test_at_the_times_of_another_graph(self):
+        self.fill(NOW - 900, 915, lambda t: float((t - NOW) // 15))
+        # A point speaks of the minute before it.
+        self.assertEqual(self.history.at(NOW - 120, 60, 3, now=NOW)["cpu"], [-9.5, -5.5, -1.5])
+
+    def test_no_holes_between_five_minute_averages(self):
+        self.fill(NOW - 3 * 86400, 3600, lambda t: 30.0)
+        for step in (15, 135, 600):
+            cells = self.history.at(NOW - 3 * 86400 + 600, step, 1800 // step, now=NOW)["cpu"]
+            self.assertEqual((len(cells), set(cells)), (1800 // step, {30.0}), step)
 
 
 class SamplerTests(unittest.TestCase):
@@ -92,6 +105,54 @@ class SamplerTests(unittest.TestCase):
         second = sampler.read()
         self.assertTrue(0 <= second["cpu"] <= 100)
         self.assertGreaterEqual(second["net_rx"], 0)
+
+    def test_memory_is_not_rounded(self):
+        with mock.patch.object(mh.psutil, "virtual_memory", return_value=mock.Mock(total=1000, available=983.57)):
+            self.assertAlmostEqual(mh.memory_percent(), 1.643)
+
+
+class RecentTests(unittest.TestCase):
+    """The numbers of the last seconds, for the page of this server."""
+
+    def setUp(self):
+        self.now, self.slept, self.counted = 100.0, [], {"cpu_total": 0.0, "cpu_idle": 0.0, "net_rx": 0, "net_tx": 0, "disk_read": 0, "disk_write": 0}
+        self.recent = mh.Recent()
+        for target, name, value in (
+            (mh.time, "monotonic", lambda: self.now), (mh.time, "sleep", self.later), (mh, "server_counters", lambda: dict(self.counted)),
+        ):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def later(self, seconds, busy=0.01):
+        """48 processors, and a part of one of them has something to do."""
+        self.slept.append(seconds)
+        self.now += seconds
+        self.counted["cpu_total"] += 48 * seconds
+        self.counted["cpu_idle"] += 48 * seconds * (1 - busy)
+        self.counted["net_rx"] += 1000 * seconds
+
+    def test_the_first_visitor_waits_a_moment(self):
+        found = self.recent.rates()
+        self.assertEqual(self.slept, [0.2])
+        self.assertAlmostEqual(found["cpu"], 1)
+        self.assertAlmostEqual(found["net_rx"], 1000)
+
+    def test_nobody_waits_after_that(self):
+        self.recent.look()
+        self.later(10, busy=0.0004)
+        self.slept.clear()
+        self.assertAlmostEqual(self.recent.rates()["cpu"], 0.04)
+        self.later(2, busy=0.0004)  # Two seconds are not enough, so this counts from the first look.
+        self.assertAlmostEqual(self.recent.rates()["net_rx"], 1000)
+        self.assertEqual(self.slept, [2])
+
+    def test_an_old_look_says_nothing_about_now(self):
+        self.recent.look()
+        self.later(3600, busy=0.5)
+        self.slept.clear()
+        self.assertAlmostEqual(self.recent.rates()["cpu"], 1)
+        self.assertEqual(self.slept, [0.2])
 
 
 if __name__ == "__main__":

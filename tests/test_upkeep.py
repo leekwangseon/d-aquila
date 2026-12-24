@@ -50,6 +50,18 @@ class Versions(unittest.TestCase):
         self.assertEqual(upkeep.different(upkeep.compare(servers, wanted)), ["c"])
 
 
+    def test_the_servers_of_a_storage_have_a_kernel_of_their_own(self):
+        """It is the one that their Lustre was made for. Compared with the nodes it would always be wrong."""
+        kernels = {"n1": "5.14.0-687", "n2": "5.14.0-687", "n3": "5.14.0-687", "oss1": "5.14.0-611_lustre", "oss2": "5.14.0-611_lustre", "mds1": "5.14.0-570_lustre"}
+        servers = [server(name, versions={"kernel": kernel, "slurm": "26.05"}, kind="slurm" if name.startswith("n") else "storage") for name, kernel in kernels.items()]
+        rows = upkeep.compare(servers, {})
+        self.assertEqual([(row["kind"], row["model"], row["right"]) for row in rows], [("kernel", "", "5.14.0-687"), ("kernel", "storage", "5.14.0-611_lustre"), ("slurm", "", "26.05")])
+        self.assertEqual(upkeep.different(rows), ["mds1"])
+        wanted = upkeep.choose_version({"kernel": "5.14.0-687"}, "kernel", "storage", "5.14.0-570_lustre")
+        self.assertEqual(wanted, {"kernel": "5.14.0-687", "storage": {"kernel": "5.14.0-570_lustre"}})
+        self.assertEqual(upkeep.different(upkeep.compare(servers, wanted)), ["oss1", "oss2"])
+
+
 class Warranties(unittest.TestCase):
     TODAY = date(2026, 12, 23)
 
@@ -112,6 +124,8 @@ class Screen(unittest.TestCase):
             mock.patch.object(d_aquila, "session_user", side_effect=lambda cookie: cookie), mock.patch.object(d_aquila, "user_role", side_effect=lambda user: user),
             mock.patch.object(d_aquila, "save_runtime_config", side_effect=lambda: self.written.append(1)), mock.patch.object(d_aquila, "hardware_servers", side_effect=lambda: [dict(row) for row in self.servers]),
             mock.patch.object(d_aquila, "targets", side_effect=lambda: {"targets": self.asked}), mock.patch.object(d_aquila, "hardware_names", return_value={"10.0.0.3": "gpu03"}),
+            # The machine that runs these tests may have a storage and sensors of its own.
+            mock.patch.object(d_aquila, "server_has", return_value=False), mock.patch.object(d_aquila, "BOARDS", d_aquila.InTime(lambda: d_aquila.NO_BOARDS, d_aquila.NO_BOARDS)),
         ):
             patch.start()
             self.addCleanup(patch.stop)
@@ -125,7 +139,7 @@ class Screen(unittest.TestCase):
 
     def test_what_needs_attention(self):
         view = self.ask()
-        self.assertEqual([row["id"] for row in view["checks"]], list(upkeep.CHECKS))
+        self.assertEqual([row["id"] for row in view["checks"]], [name for name in upkeep.CHECKS if name != "storage-up"])
         self.assertEqual(self.checks(view), {
             "nodes-up": ("warn", ["gpu03"]), "prometheus-targets-up": ("warn", ["gpu03"]), "ipmi-visible": ("warn", ["gpu01"]), "versions-match": ("warn", ["gpu03"]),
             "warranty-valid": ("todo", []), "alerts-ready": ("todo", []), "audit-enabled": ("ok", []),
@@ -140,6 +154,39 @@ class Screen(unittest.TestCase):
             view = self.ask()
             self.assertEqual([self.checks(view)[name][0] for name in four], ["warn", "warn", "unknown", "unknown"])
             self.assertEqual([row["away"] for row in view["checks"]][:4], ["slurm", "prometheus", "prometheus", "prometheus"])
+
+    def test_a_program_that_never_ran_is_something_to_do(self):
+        self.servers.pop(2)
+        self.asked = [{"job": "node", "instance": "gpu01:9100", "health": "up", "answered": True}, {"job": "node", "instance": "gpu02:9100", "health": "down", "answered": False}]
+        row = next(row for row in self.ask()["checks"] if row["id"] == "prometheus-targets-up")
+        self.assertEqual((row["state"], row["wrong"], row["missing"]), ("todo", [], ["gpu02"]))
+        self.asked[0]["health"] = "down"
+        self.assertEqual(self.checks(self.ask())["prometheus-targets-up"], ("warn", ["gpu01"]))
+
+    def test_the_servers_of_the_storage(self):
+        self.servers += [server(name, kind="storage", storage={"state": state, "roles": ["OSS"], "disks": []}) for name, state in (("oss1", "ok"), ("oss2", "away"), ("oss3", "rest"))]
+        self.assertEqual(self.checks(self.ask())["storage-up"], ("warn", ["oss2"]))
+        # One that autofs connects when somebody needs it is fine, and so is one that nobody could ask about yet.
+        states = {"scratch": {"connected": False}, "home": {"connected": False, "waiting": True}, "data": {"connected": None}, "work": {"connected": True}}
+        with mock.patch.object(d_aquila, "storage_view", return_value={"filesystems": [{"name": name, "folder": f"/{name}", **state} for name, state in states.items()], "servers": []}):
+            self.assertEqual(self.checks(self.ask())["storage-up"], ("warn", ["/scratch", "oss2"]))
+
+    def test_the_board_management_that_is_asked_without_a_program(self):
+        def seen(**boards):
+            with mock.patch.object(d_aquila, "boards_view", return_value={"state": "ok", "count": 3, "wrong": [], "file": "/etc/d-aquila/bmc.conf", "silent": [], "refused": [], "without": [], **boards}):
+                return next((row["state"], row["count"], row["wrong"], row["mend"]) for row in self.ask()["checks"] if row["id"] == "ipmi-visible")
+
+        self.asked = self.asked[:2]
+        self.assertEqual(seen(), ("ok", 3, [], False))
+        self.assertEqual(seen(state="none", count=0), ("todo", 0, [], False))
+        self.assertEqual(seen(silent=["gpu03"], refused=["gpu01"]), ("warn", 3, ["gpu01", "gpu03"], False))
+        self.assertEqual(seen(without=["gpu01"]), ("ok", 3, [], False))  # Nobody can change that.
+        for wrong in ({"state": "open", "count": 0}, {"state": "lost", "count": 0}, {"state": "tool"}, {"wrong": [3]}):
+            self.assertEqual(seen(**wrong)[::3], ("warn", True), wrong)
+        self.assertEqual(seen(state="tool", count=0)[0], "todo")
+        # It is asked by D-aquila itself, so Prometheus may be away.
+        with mock.patch.object(d_aquila.WATCHER.problems, "seen", {"prometheus"}), mock.patch.object(d_aquila, "targets", side_effect=HTTPException(503, "x")):
+            self.assertEqual((seen()[0], seen(state="none", count=0)[0]), ("ok", "unknown"))
 
     def test_a_check_that_nobody_wants_is_switched_off(self):
         view = self.ask(path="/api/admin/check", json={"id": "ipmi-visible", "on": False})

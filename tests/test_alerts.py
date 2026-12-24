@@ -169,8 +169,8 @@ class WatchTests(WithMailServer):
     def make(self):
         return alerts.Watcher(self.folder, [alerts.Look(lambda: self.found)], lambda: self.options, lambda: alerts.Writer("Demo"))
 
-    def run_for(self, start, end, bad=(), good=()):
-        self.found = Findings(list(bad), set(good))
+    def run_for(self, start, end, bad=(), good=(), gone=()):
+        self.found = Findings(list(bad), set(good), set(gone))
         for now in range(start, end, 30):
             self.watcher.step(1_000_000 + now)
 
@@ -216,6 +216,12 @@ class WatchTests(WithMailServer):
             self.run_for(turn * 600, turn * 600 + 300, [NODE("n1")])
             self.run_for(turn * 600 + 300, turn * 600 + 600, good={"node.down:n1"})
         self.assertEqual(len(self.subjects), 3)
+        # Then somebody takes it out of Slurm. Nobody has to wait half an hour to see whether it stays on.
+        self.run_for(7200, 7500, [NODE("n1")])
+        self.run_for(7500, 7600, gone={"node.down:n1"})
+        self.assertEqual(len(self.watcher.status()["problems"]), 1)
+        self.run_for(7600, 7700, gone={"node.down:n1"})
+        self.assertEqual((self.watcher.status()["problems"], len(self.subjects)), ([], 4))
 
     def test_a_failed_mail_is_sent_later(self):
         self.server.refuse = {"ops@example.com"}
@@ -437,7 +443,12 @@ class LookTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         watcher = alerts.Watcher(Path(folder.name), [], dict, lambda: alerts.Writer("Demo"))
-        for name, value in (("WATCHER", watcher), ("IS_WINDOWS", False)):
+        self.storage = {"filesystems": [], "servers": []}
+        self.followed = []
+        for name, value in (
+            ("WATCHER", watcher), ("IS_WINDOWS", False), ("ASKED_PROMETHEUS", set()), ("storage_view", lambda: self.storage),
+            ("follow_servers", lambda nodes, storage, errors: self.followed.append(([node["name"] for node in nodes], [server["name"] for server in storage], errors))),
+        ):
             patch = mock.patch.object(d_aquila, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -462,6 +473,72 @@ class LookTests(unittest.TestCase):
         found = self.look([[node]], answer)
         self.assertEqual([item.title for item in found.bad], ["n1 꺼짐", "n2 GPU 91°C"])
         self.assertEqual([item.title for item in self.look(self.gone, self.gone).bad], ["Slurm 응답 없음", "Prometheus 응답 없음"])
+
+    def asked(self, up, before=()):
+        """Prometheus asks these servers. `before` are those of which it still knows that they answered once."""
+        def answer(path, params=None):
+            if path.endswith("targets"):
+                return {"activeTargets": [{"labels": {"job": "node", "instance": f"{name}:9100"}, "health": "up" if fine else "down", "lastError": "" if fine else "refused"} for name, fine in up.items()]}
+            return {"result": [{"metric": {"instance": f"{name}:9100"}, "value": [0, "1"]} for name in before] if "max_over_time(up" in params["query"] else []}
+
+        return answer
+
+    def test_a_program_that_was_never_started_wakes_nobody_up(self):
+        nodes = [[{"name": "n1", "hostname": "n1", "addr": "n1", "state": "IDLE", "reason": ""}]]
+        self.assertEqual(self.look(nodes, self.asked({"n1": False})).bad, [])
+        self.assertEqual([row["answered"] for row in self.targets(self.asked({"n1": False}))], [False])
+        self.assertEqual(self.look(nodes, self.asked({"n1": True})).bad, [])
+        self.assertEqual([item.key for item in self.look(nodes, self.asked({"n1": False})).bad], ["target.down:n1"])
+        self.assertEqual([row["answered"] for row in self.targets(self.asked({"n1": False}))], [True])
+        # Somebody took it out of the list and put it in again. Then it starts from the beginning.
+        self.look(nodes, self.asked({"n2": True}))
+        self.assertEqual(self.look(nodes, self.asked({"n1": False})).bad, [])
+
+    def targets(self, answer):
+        with mock.patch.object(d_aquila, "prometheus", side_effect=answer):
+            return d_aquila.targets()["targets"]
+
+    def test_what_answered_before_this_version_is_missed(self):
+        nodes = [[{"name": "n1", "hostname": "n1", "addr": "n1", "state": "IDLE", "reason": ""}]]
+        self.assertEqual([item.key for item in self.look(nodes, self.asked({"n1": False, "n2": False}, before=["n1"])).bad], ["target.down:n1"])
+
+    def test_a_server_that_left_takes_its_problems_along(self):
+        book, seen = d_aquila.WATCHER.problems, d_aquila.WATCHER.problems.seen
+        nodes = [{"name": name, "hostname": name, "addr": name, "state": "DOWN*", "reason": ""} for name in ("n1", "n2")]
+        for turn in range(3):
+            book.update(self.look([nodes], self.asked({"n3": True})), 1000.0 + 60 * turn)
+        self.assertEqual(sorted(book.items), ["node.down:n1", "node.down:n2"])
+        self.assertIn("slurm", seen)
+        self.assertIn("node.down:n2", self.look([nodes[:1]], self.asked({"n3": True})).gone)
+
+    def test_the_lists_follow_what_is_there(self):
+        node = {"name": "n1", "hostname": "n1", "addr": "n1", "state": "IDLE", "reason": ""}
+        self.storage = {"filesystems": [], "servers": [{"name": "oss1", "address": "10.1.0.31", "state": "ok", "roles": ["OSS"], "disks": []}]}
+        self.look([[node]], self.asked({"n1": False}))
+        self.assertEqual(self.followed, [(["n1"], ["oss1"], ["refused"])])
+        # Slurm is away. That does not mean that its nodes left.
+        self.look(self.gone, self.asked({"n1": True}))
+        self.assertEqual(len(self.followed), 1)
+
+    def test_without_slurm_the_storage_is_followed(self):
+        self.look(self.gone, self.gone)
+        self.assertEqual(self.followed, [([], [], [])])
+
+    def test_a_server_of_the_storage_that_is_away(self):
+        def storage(state):
+            disks = [{"name": "OST0000", "server": "oss1", "state": state}, {"name": "MDT0000", "server": "mds1", "state": "ok"}]
+            return {"filesystems": [{"name": "scratch", "folder": "/scratch", "connected": True, "disks": disks}], "servers": [
+                {"name": "mds1", "address": "10.1.0.21", "state": "ok", "roles": ["MGS", "MDS"], "disks": ["scratch-MDT0000"]},
+                {"name": "oss1", "address": "10.1.0.31", "state": state, "roles": ["OSS"], "disks": ["scratch-OST0000"]},
+            ]}
+
+        self.storage = storage("ok")
+        found = self.look(self.gone, self.asked({"oss1": True}))
+        self.assertEqual((found.bad, {"storage.down:/scratch", "storage.down:mds1", "storage.down:oss1"} - found.good), ([], set()))
+        self.storage = storage("away")
+        bad, = self.look(self.gone, self.asked({"oss1": False})).bad  # One message, not a second one about its program.
+        self.assertEqual((bad.key, bad.title), ("storage.down:oss1", "oss1 저장소 서버 응답 없음"))
+        self.assertIn("scratch-OST0000", bad.detail)
 
     def test_a_dead_disk_holds_up_one_thread_and_no_page(self):
         back, asked = threading.Event(), []
@@ -488,6 +565,36 @@ class LookTests(unittest.TestCase):
             self.assertEqual([(row["name"], row["cpu_load"], row["cpu_total"], row["gpu_total"]) for row in rows], [("n1", 7.95, 8, 0), ("n2", None, 8, 4)])
             with mock.patch.object(d_aquila, "prometheus", side_effect=self.gone), mock.patch.object(d_aquila, "read_nvidia_smi", return_value={"summary": {"count": 0}}):
                 self.assertEqual([item.title for item in d_aquila.look_at_cluster().bad], ["n1 꺼짐", "n2 꺼짐"])
+
+
+class StorageProblems(unittest.TestCase):
+    def filesystem(self, used=40.0, files=1.0, connected=True, **disks):
+        names = {"OST0000": used, "OST0001": used, "MDT0000": 95.0, **disks}  # The names have a disk of their own. It fills up with files, not with bytes.
+        return {
+            "name": "scratch", "folder": "/scratch", "connected": connected, "total_bytes": 10 << 40, "used_bytes": 0, "free_bytes": 5 << 40, "usage_percent": used, "files_percent": files,
+            "disks": [{"name": name, "server": "oss1", "state": "ok", "usage_percent": percent} for name, percent in names.items()],
+        }
+
+    def keys(self, found):
+        return sorted(item.key for item in found.bad), sorted(found.good)
+
+    def test_how_full_it_is(self):
+        every = ["disk.full:/scratch", "disk.full:/scratch OST", "disk.full:/scratch files"]
+        self.assertEqual(self.keys(alerts.judge_file_systems([self.filesystem()])), ([], every))
+        self.assertEqual(self.keys(alerts.judge_file_systems([self.filesystem(used=93.0)])), (every[:1], every[1:]))
+        self.assertEqual(self.keys(alerts.judge_file_systems([self.filesystem(OST0001=97.0)])), ([every[1]], [every[0], every[2]]))
+        self.assertEqual(self.keys(alerts.judge_file_systems([self.filesystem(files=99.0)])), ([every[2]], every[:2]))
+        self.assertEqual(self.keys(alerts.judge_file_systems([self.filesystem(connected=False)])), ([], []))
+
+    def test_the_fullest_disk_comes_first(self):
+        bad, = alerts.judge_file_systems([self.filesystem(OST0000=92.4, OST0001=97.0)]).bad
+        self.assertEqual(bad.title, "/scratch 일부 디스크(OST) 97% 사용")
+        self.assertTrue(bad.detail.startswith("OST0001 97%, OST0000 92%."))
+
+    def test_a_file_system_that_is_not_connected(self):
+        for connected, waiting, keys in ((False, False, (["storage.down:/scratch"], [])), (False, True, ([], ["storage.down:/scratch"])), (None, False, ([], [])), (True, False, ([], ["storage.down:/scratch"]))):
+            seen = {"filesystems": [{**self.filesystem(connected=connected), "waiting": waiting}], "servers": []}
+            self.assertEqual(self.keys(alerts.judge_storage(seen)), keys, (connected, waiting))
 
 
 if __name__ == "__main__":

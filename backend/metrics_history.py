@@ -14,6 +14,7 @@ import os
 import sqlite3
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
@@ -105,6 +106,16 @@ class History:
                 rows += db.execute("SELECT t, data FROM fine WHERE t >= ? AND t < ? ORDER BY t", (max(newest, start), limit)).fetchall()
         return {"start": start, "step": step, "count": count, "series": _buckets(rows, start, step, count)}
 
+    def at(self, start: int, step: int, count: int, now: float | None = None) -> dict[str, list[float | None]]:
+        """The numbers at the times of a graph from Prometheus, where a point speaks of the time before it."""
+        now = time.time() if now is None else now
+        table = "fine" if start - step >= now - FINE_SECONDS - INTERVAL else "coarse"
+        with self._lock:
+            rows = self._open().execute(f"SELECT t, data FROM {table} WHERE t > ? AND t <= ? ORDER BY t", (start - step - COARSE_STEP, start + (count - 1) * step)).fetchall()
+        if table == "coarse" and step < COARSE_STEP:
+            rows = [(when + later, text) for when, text in rows for later in range(0, COARSE_STEP, step)]
+        return _buckets(rows, start - step + 1, step, count)
+
     def close(self) -> None:
         with self._lock:
             if self._db is not None:
@@ -127,39 +138,80 @@ def _buckets(rows: list[tuple[int, str]], start: int, step: int, count: int) -> 
     return {key: [round(total / number, 3) if number else None for total, number in cells] for key, cells in totals.items()}
 
 
+def memory_percent() -> float:
+    """psutil rounds this to one digit. On a server with a lot of memory that hides what goes on in it."""
+    memory = psutil.virtual_memory()
+    return 100 * (memory.total - memory.available) / memory.total if memory.total else 0.0
+
+
+def server_counters() -> dict[str, float]:
+    """What this server counts since it started."""
+    cpu = psutil.cpu_times()
+    # Guest time is part of user time on Linux.
+    total = sum(cpu) - getattr(cpu, "guest", 0) - getattr(cpu, "guest_nice", 0)
+    idle = cpu.idle + getattr(cpu, "iowait", 0)
+    disk = psutil.disk_io_counters()
+    received, sent = network.counters()
+    return {
+        "cpu_total": total, "cpu_idle": idle,
+        "net_rx": received, "net_tx": sent,
+        "disk_read": disk.read_bytes if disk else 0, "disk_write": disk.write_bytes if disk else 0,
+    }
+
+
+def rates(before: float, old: dict[str, float], now: float, new: dict[str, float]) -> dict[str, float]:
+    """How busy the processors were between two looks, and the bytes per second."""
+    seconds = max(now - before, 0.001)
+    change = {key: max(new[key] - old[key], 0) for key in new}
+    values = {key: change[key] / seconds for key in ("net_rx", "net_tx", "disk_read", "disk_write")}
+    if change["cpu_total"] > 0:
+        values["cpu"] = min(100.0, 100 * (1 - change["cpu_idle"] / change["cpu_total"]))
+    return values
+
+
 class ServerSampler:
-    """Read the load of this server. Rates come from the difference to the last call."""
+    """Read the load of this server for the graphs. Rates come from the difference to the last call."""
 
     def __init__(self) -> None:
         self._last: tuple[float, dict[str, float]] | None = None
 
-    def _counters(self) -> dict[str, float]:
-        cpu = psutil.cpu_times()
-        # Guest time is part of user time on Linux.
-        total = sum(cpu) - getattr(cpu, "guest", 0) - getattr(cpu, "guest_nice", 0)
-        idle = cpu.idle + getattr(cpu, "iowait", 0)
-        disk = psutil.disk_io_counters()
-        received, sent = network.counters()
-        return {
-            "cpu_total": total, "cpu_idle": idle,
-            "net_rx": received, "net_tx": sent,
-            "disk_read": disk.read_bytes if disk else 0, "disk_write": disk.write_bytes if disk else 0,
-        }
-
     def read(self) -> dict[str, float]:
-        now, counters = time.monotonic(), self._counters()
-        values: dict[str, float] = {"memory": psutil.virtual_memory().percent}
+        now, counters = time.monotonic(), server_counters()
+        values: dict[str, float] = {"memory": memory_percent()}
         if hasattr(os, "getloadavg"):
             values["load1"], values["load5"], values["load15"] = os.getloadavg()
         if self._last:
-            before, old = self._last
-            seconds = max(now - before, 0.001)
-            change = {key: max(counters[key] - old[key], 0) for key in counters}
-            if change["cpu_total"] > 0:
-                values["cpu"] = min(100.0, 100 * (1 - change["cpu_idle"] / change["cpu_total"]))
-            values.update({key: change[key] / seconds for key in ("net_rx", "net_tx", "disk_read", "disk_write")})
+            values.update(rates(*self._last, now, counters))
         self._last = (now, counters)
         return values
+
+
+class Recent:
+    """The load of this server in the last seconds, for everybody who opens the page.
+
+    A shorter look says little: on a large server that rests, nothing at all happens in a part of a second.
+    """
+
+    def __init__(self, least: float = 4, most: float = 40) -> None:
+        self.least, self.most = least, most
+        self._looks: deque[tuple[float, dict[str, float]]] = deque(maxlen=60)
+        self._lock = threading.Lock()
+
+    def look(self) -> tuple[float, dict[str, float]]:
+        now, counters = time.monotonic(), server_counters()
+        with self._lock:
+            if not self._looks or now - self._looks[-1][0] >= 1:
+                self._looks.append((now, counters))
+        return now, counters
+
+    def rates(self) -> dict[str, float]:
+        now, counters = self.look()
+        with self._lock:
+            old = [look for look in self._looks if self.least <= now - look[0] <= self.most]
+        if not old:
+            time.sleep(0.2)
+            old, (now, counters) = [(now, counters)], (time.monotonic(), server_counters())
+        return rates(*old[-1], now, counters)
 
 
 def start(history: History, collect: Callable[[], dict[str, float]]) -> None:

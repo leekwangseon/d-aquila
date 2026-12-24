@@ -76,7 +76,8 @@ def server_command(command: list[str]) -> list[str]:
     return [shutil.which("chroot") or "/usr/sbin/chroot", root, *command] if root else command
 
 
-def on_server(command: list[str], request: bytes = b"", timeout: int = LOOKUP_TIMEOUT) -> subprocess.CompletedProcess[bytes]:
+def on_server(command: list[str], request: bytes = b"", timeout: int = LOOKUP_TIMEOUT, secrets: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
+    """`secrets` reach the program as variables. Only root can read those, and a list of programs shows only the command."""
     try:
         return subprocess.run(
             server_command(command),
@@ -85,7 +86,7 @@ def on_server(command: list[str], request: bytes = b"", timeout: int = LOOKUP_TI
             input=request,
             timeout=timeout,
             cwd="/",
-            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8"},
+            env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8", **(secrets or {})},
         )
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(status_code=503, detail=REFUSALS["unavailable"][1]) from exc

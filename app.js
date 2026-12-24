@@ -2,6 +2,8 @@ const API_BASE = location.origin;
 
 let jobs = [];
 let latestNodes = [];
+let latestOthers = []; // servers that are no nodes of Slurm
+let latestStorage = {};
 let latestTargets = [];
 let latestSummary = null;
 let latestSystem = null;
@@ -211,6 +213,7 @@ function nodeHealthType(node) {
 }
 
 function nodeFarmType(node) {
+  if (node.kind) return node.kind === "storage" ? "storage" : "other";
   if (/^(login|head|master|mgmt)/i.test(node.name || "")) return "login";
   return Number(node.gpu_total || 0) > 0 || String(node.gres || "").includes("gpu") ? "gpu" : "cpu";
 }
@@ -218,40 +221,55 @@ function nodeFarmType(node) {
 function renderNodeCards(nodes) {
   const list = document.querySelector("#nodeCardList");
   if (!nodes.length) {
-    renderEmptyInline("#nodeCardList", latestNodes.length ? t("해당하는 노드가 없습니다") : t("노드 데이터 없음"), latestNodes.length ? t("위에서 다른 조건을 고르세요.") : t("Slurm이 연결되면 노드가 표시됩니다."));
+    list.drawn = "";
+    const some = allServers().length > 0;
+    renderEmptyInline("#nodeCardList", some ? t("해당하는 노드가 없습니다") : t("노드 데이터 없음"), some ? t("위에서 다른 조건을 고르세요.") : t("Slurm이 연결되면 노드가 표시됩니다."));
     return;
   }
   const bar = (name, note, percent, tone) => `
     <div class="node-bar"><span>${name}<em>${note}</em></span><i style="--part: ${Math.max(0, Math.min(100, percent))}%; --tone: ${tone}"></i></div>`;
-  const titles = { login: t("로그인·관리 노드"), cpu: t("CPU 노드"), gpu: t("GPU 노드") };
-  list.innerHTML = Object.keys(titles).map((type) => {
+  const usage = (name, value, tone) => (Number.isFinite(measured(value)) ? bar(name, Charts.format(Number(value), "%"), Number(value), tone) : "");
+  const titles = { login: t("로그인·관리 노드"), cpu: t("CPU 노드"), gpu: t("GPU 노드"), storage: t("저장소 서버"), other: t("Slurm 밖의 서버") };
+  // The fullest disks of a storage server. One can hold dozens of them.
+  const disks = ({ storage }) => {
+    const known = (storage?.disks || []).slice().sort((a, b) => (b.usage_percent ?? -1) - (a.usage_percent ?? -1));
+    return known.slice(0, 3).map((disk) => (disk.usage_percent === undefined ? "" : bar(escapeHtml(disk.name), Charts.format(disk.usage_percent, "%"), disk.usage_percent, fullTone(disk.usage_percent, TONE.disk)))).join("")
+      + (known.length > 3 ? `<small>${t`디스크 ${known.length - 3}개 더`}</small>` : "");
+  };
+  const footer = (node) => {
+    const partitions = String(node.partitions || "").split(",").filter(Boolean);
+    const labels = [...(node.storage?.roles || []), ...(node.storage?.version ? [`Lustre ${node.storage.version}`] : []), ...partitions.slice(0, 3), ...(partitions.length > 3 ? [`+${partitions.length - 3}`] : []), ...(node.kind === "self" ? [t("D-aquila가 설치된 서버")] : [])];
+    return labels.map((label) => `<span>${escapeHtml(label)}</span>`).join("");
+  };
+  // A node of Slurm can hold a part of the storage as well.
+  const reason = (node) => (node.kind ? "" : [isTroubled(node) && node.reason, node.storage && isTroubled({ kind: "storage", ...node.storage }) && t`저장소: ${STORAGE_STATES[node.storage.state][1]}`].filter(Boolean).join(", "));
+  const cards = Object.keys(titles).map((type) => {
     const group = sortedNodes(nodes).filter((node) => nodeFarmType(node) === type);
     if (!group.length) return "";
     const gpus = sumOf(group, "gpu_total");
     return `
       <section class="node-group">
-        <h3>${titles[type]} <span>${t`${group.length}대 · CPU ${sumOf(group, "cpu_alloc")}/${sumOf(group, "cpu_total")}${gpus ? ` · GPU ${sumOf(group, "gpu_alloc")}/${gpus}` : ""}`}</span></h3>
+        <h3>${titles[type]} <span>${group[0].kind ? t`${group.length}대` : t`${group.length}대 · CPU ${sumOf(group, "cpu_alloc")}/${sumOf(group, "cpu_total")}${gpus ? ` · GPU ${sumOf(group, "gpu_alloc")}/${gpus}` : ""}`}</span></h3>
         <div class="node-cards">
-          ${group.map((node) => {
-            const health = nodeHealthType(node);
-            const used = nodeUsagePercent(node.cpu_alloc, node.cpu_total);
-            const load = measured(node.cpu_usage_percent);
-            const memory = measured(node.memory_usage_percent);
-            const partitions = String(node.partitions || "").split(",").filter(Boolean);
-            return `
-              <article class="node-card ${health}" data-node="${escapeHtml(node.name)}">
-                <header><strong title="${escapeHtml(node.name)}">${escapeHtml(node.name)}</strong><b>${escapeHtml(node.state || "-")}</b></header>
-                ${bar(t("CPU 할당"), `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, used, TONE.cpu)}
-                ${Number.isFinite(load) ? bar(t("CPU 사용률"), `${Math.round(load)}%`, load, TONE.receive) : ""}
-                ${Number.isFinite(memory) ? bar(t("메모리"), `${Math.round(memory)}%`, memory, TONE.memory) : ""}
+          ${group.map((node) => `
+              <article class="node-card ${conditionOf(node)}" data-node="${escapeHtml(node.name)}">
+                <header><strong title="${escapeHtml(node.name)}">${escapeHtml(node.name)}</strong><b>${escapeHtml(stateText(node))}</b></header>
+                ${node.kind ? "" : bar(t("CPU 할당"), `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, nodeUsagePercent(node.cpu_alloc, node.cpu_total), TONE.cpu)}
+                ${usage(t("CPU 사용률"), node.cpu_usage_percent, TONE.receive)}
+                ${usage(t("메모리"), node.memory_usage_percent, TONE.memory)}
                 ${Number(node.gpu_total || 0) ? bar(t("GPU 할당"), `${node.gpu_alloc || 0} / ${node.gpu_total}`, nodeUsagePercent(node.gpu_alloc, node.gpu_total), TONE.gpu) : ""}
-                ${["warn", "down"].includes(health) && node.reason ? `<p>${escapeHtml(node.reason)}</p>` : ""}
-                <footer>${partitions.slice(0, 3).map((name) => `<span>${escapeHtml(name)}</span>`).join("")}${partitions.length > 3 ? `<span>+${partitions.length - 3}</span>` : ""}</footer>
-              </article>`;
-          }).join("")}
+                ${disks(node)}
+                ${reason(node) ? `<p>${escapeHtml(reason(node))}</p>` : ""}
+                ${node.kind === "storage" && node.state === "rest" ? `<small>${t("아무도 쓰지 않아 연결을 풀어 두었습니다. 누가 쓰면 저절로 다시 연결됩니다.")}</small>` : ""}
+                <footer>${footer(node)}</footer>
+              </article>`).join("")}
         </div>
       </section>`;
   }).join("");
+  // New cards for the same numbers would end the light around the one that somebody looks for.
+  if (list.drawn === cards) return;
+  list.innerHTML = cards;
+  list.drawn = cards;
 }
 
 // What needs attention now, most important first.
@@ -259,19 +277,22 @@ function renderAlerts() {
   const events = [
     ...latestNodes.filter((node) => nodeHealthType(node) === "down").map((node) => ({ level: "bad", title: t`${node.name} 꺼짐`, detail: node.reason || node.state })),
     ...latestNodes.filter((node) => nodeHealthType(node) === "warn").map((node) => ({ level: "warn", title: `${node.name} ${node.state}`, detail: node.reason || t("Slurm 상태를 확인하세요") })),
-    ...latestTargets.filter((target) => target.health !== "up").map((target) => ({
+    ...storageTroubles(),
+    ...silentTargets().map((target) => ({
       level: "warn",
       title: t`${target.job || "prometheus"} 수집 대상이 응답하지 않음`,
       detail: `${target.instance || target.scrapeUrl || "-"} ${String(target.lastError || "").replace(/^.*(dial tcp|lookup) /, "$1 ")}`.trim(),
       raw: `${target.instance || ""} ${target.lastError || ""}`.trim()
     }))
   ];
+  const missing = serversToEquip();
+  if (missing.length) events.push({ level: "info", title: t`측정 프로그램이 아직 없는 서버 ${missing.length}대`, detail: t`${manyNames(missing)}. 관리/설정의 '연결'에 설치하는 방법이 있습니다.` });
   const now = currentNumbers();
   [[t("디스크"), now.disk], [t("메모리"), now.memory]].forEach(([name, value]) => {
     if (value >= 80) events.push({ level: value >= 90 ? "bad" : "warn", title: t`${name} 사용률 ${Math.round(value)}%`, detail: t("공간을 비우거나 늘려야 할 수 있습니다.") });
   });
   if (now.pending) events.push({ level: "info", title: t`작업 ${now.pending}개가 기다리는 중`, detail: t("자원이 비면 순서대로 시작합니다.") });
-  if (!latestNodes.length && !jobs.length && latestSystem?.edition !== "windows") events.push({ level: "info", title: t("Slurm이 연결되지 않음"), detail: t("이 서버의 상태만 표시합니다.") });
+  if (!latestNodes.length && !jobs.length && latestSystem?.edition !== "windows") events.push({ level: "info", title: t("Slurm이 연결되지 않음"), detail: latestOthers.length > 1 ? t("작업과 노드 할당은 보이지 않습니다.") : t("이 서버의 상태만 표시합니다.") });
   if (!events.length) events.push({ level: "ok", title: t("확인할 것 없음"), detail: t("노드와 저장 공간이 모두 정상입니다.") });
   const order = { bad: 0, warn: 1, info: 2, ok: 3 };
   events.sort((a, b) => order[a.level] - order[b.level]);
@@ -510,7 +531,7 @@ const AUDIT_NAMES = {
   "jupyter.start": t("Jupyter 실행"), "file.move": t("파일 옮기기"), "file.delete": t("파일 지우기"),
   "approval.request": t("승인 요청"), "approval.decision": t("승인 또는 반려"), "approval.submit": t("승인된 작업 제출"), "approval.auto_submit": t("승인된 작업 제출"),
   "policy.update": t("작업 규칙 바꾸기"), "template.save": t("작업 템플릿 저장"), "template.delete": t("작업 템플릿 지우기"),
-  "prometheus.update": t("지켜볼 서버 바꾸기"), "prometheus.address": t("Prometheus 주소 바꾸기"), "prometheus.test": t("Prometheus 연결 시험"), "prometheus.apply": t("Prometheus에 설정 반영"),
+  "prometheus.update": t("지켜볼 서버 바꾸기"), "prometheus.follow": t("지켜볼 서버가 저절로 바뀜"), "storage.forget": t("저장소 지우기"), "prometheus.address": t("Prometheus 주소 바꾸기"), "prometheus.test": t("Prometheus 연결 시험"), "prometheus.apply": t("Prometheus에 설정 반영"),
   "ondemand.update": t("Open OnDemand 주소 바꾸기"), "site.update": t("클러스터 이름과 위치 바꾸기"), "facility.update": t("전산실 배치 바꾸기"), "racks.arrange": t("랙 배치와 서버 이름 바꾸기"),
   "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.test": t("시험 알림 보내기"),
   "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기")
@@ -545,7 +566,7 @@ async function refreshData() {
     loadOptional("/api/jobs", { jobs: [] }),
     loadOps("/api/targets", { targets: [] }),
     loadOps("/api/logs?limit=220", { logs: [], summary: {}, sources: [] }),
-    loadOps("/api/ipmi", { targets: [], sensors: [], inlet_temperatures: [], power_readings: [], summary: {} }),
+    loadOps("/api/ipmi", { targets: [], sensors: [], inlet_temperatures: [], power_readings: [], servers: [], boards: {}, summary: {} }),
     loadOps("/api/audit?limit=120", { audit: [], summary: {} }),
     loadWhere(!onlyWatches(), "/api/job-policy", { policy: {} }),
     loadWhere(!onlyWatches(), "/api/approvals", { approvals: [] })
@@ -562,9 +583,11 @@ async function refreshData() {
     item.textContent = isWindowsEdition ? "DASAN DATA Windows Server" : "DASAN DATA HPC";
   });
   latestLogs = logData.unavailable ? { logs: [], summary: {}, sources: [], error: logData.error } : logData;
-  latestIpmi = ipmiData.unavailable ? { targets: [], sensors: [], inlet_temperatures: [], power_readings: [], summary: {} } : ipmiData;
+  latestIpmi = ipmiData;
   latestAudit = auditData.unavailable ? { audit: [], summary: {} } : auditData;
   latestNodes = nodeData.nodes || [];
+  latestOthers = nodeData.others || [];
+  latestStorage = nodeData.storage || {};
   latestNodeError = nodeData.error || "";
   latestTargets = targetData.targets || [];
   latestJobError = jobData.unavailable ? (jobData.error || t("Slurm이 응답하지 않습니다.")) : "";
@@ -575,7 +598,7 @@ async function refreshData() {
   const connected = !summary.unavailable || !system.unavailable || !nodeData.unavailable || !jobData.unavailable || !targetData.unavailable || !logData.unavailable || !ipmiData.unavailable;
   setApiState(connected ? t("실시간 연결") : t("연결 끊김"), connected);
   // What answers right now. Whether Prometheus does is only known to people who may see its page.
-  const answering = isWindowsEdition ? { Windows: connected } : { System: !system.unavailable, Slurm: !nodeData.unavailable, Prometheus: can("ops.view") && !targetData.unavailable };
+  const answering = isWindowsEdition ? { Windows: connected } : { System: !system.unavailable, Slurm: !nodeData.unavailable && !nodeData.error, Prometheus: can("ops.view") && !targetData.unavailable };
   setText("#apiSources", Object.keys(answering).filter((name) => answering[name]).join(" / "));
 
   // One piece after the other, so that the live picture does not stop every 15 seconds. The history is there by now in

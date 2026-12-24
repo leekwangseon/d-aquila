@@ -100,7 +100,18 @@ class PrometheusAddress(SettingsFile):
 
 
 class WatchedNodes(SettingsFile):
-    """The installer writes the nodes of Slurm into the lists of Prometheus. The settings screen must not lose them."""
+    """The nodes of Slurm get into the lists of Prometheus by themselves. The settings screen must not lose them."""
+
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.hosts = Path(folder.name) / "etc" / "hosts"
+        self.hosts.parent.mkdir()
+        self.hosts.write_text("127.0.0.1 localhost\n", encoding="utf-8")
+        patch = mock.patch.object(d_aquila.accounts, "host_root", return_value=folder.name)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def install(self, *nodes: str) -> None:
         """What setup-exporters.sh writes with every installation and update, and the start of D-aquila after it."""
@@ -111,6 +122,13 @@ class WatchedNodes(SettingsFile):
         d_aquila.target_file("ipmi-exporter").write_text("[]", encoding="utf-8")
         self.start("http://localhost:9090")
         d_aquila.keep_added_targets()
+
+    def slurm_has(self, *nodes: str, gpus: tuple[str, ...] = (), errors: tuple[str, ...] = (), addresses: dict[str, str] | None = None, storage: dict[str, str] | None = None) -> list[dict]:
+        """D-aquila looks at Slurm and the storage, which it does every 30 seconds. Returns what it wrote into the change log."""
+        rows = [{"name": node, "addr": (addresses or {}).get(node, node), "gpu_total": 4 if node in gpus else 0} for node in nodes]
+        with mock.patch.object(d_aquila, "audit") as audit:
+            d_aquila.follow_servers(rows, [{"name": name, "address": address} for name, address in (storage or {}).items()], errors)
+        return [call.args for call in audit.call_args_list]
 
     def files(self) -> list[bytes]:
         return [d_aquila.target_file(job).read_bytes() for job in d_aquila.EXPORTERS.values()]
@@ -178,6 +196,86 @@ class WatchedNodes(SettingsFile):
         self.install("n1")
         self.assertEqual(self.screen()["node_targets"], ["n1:9100"])
 
+    def test_a_new_node_comes_in_by_itself(self):
+        self.install("n1")
+        self.assertEqual(self.slurm_has("n1", "n2", "g1", gpus=("n1", "g1")), [("prometheus.follow", None, {"added": ["g1:9100", "g1:9400", "n2:9100"], "removed": []})])
+        self.assertEqual((self.screen()["node_targets"], self.screen()["dcgm_targets"]), (["g1:9100", "n1:9100", "n2:9100"], ["g1:9400", "n1:9400"]))
+        before = self.files()
+        self.assertEqual((self.slurm_has("n1", "n2", "g1", gpus=("n1", "g1")), self.files()), ([], before))
+        self.assertEqual(self.slurm_has("n1", "n2"), [("prometheus.follow", None, {"added": [], "removed": ["g1:9100", "g1:9400", "n1:9400"]})])
+
+    def test_nothing_is_written_down_that_nobody_chose(self):
+        self.install("n1")
+        self.slurm_has("n1", "n2")
+        self.assertFalse(self.path.exists())
+
+    def test_what_was_taken_out_stays_out_also_after_an_update(self):
+        self.install("n1", "n2")
+        self.save_servers(node_targets=["n1:9100"])
+        for _ in range(2):
+            self.slurm_has("n1", "n2", "n3", gpus=("n2",))
+            self.assertEqual((self.screen()["node_targets"], self.screen()["dcgm_targets"]), (["n1:9100", "n3:9100"], ["n2:9400"]))
+            self.install("n1", "n2", "n3")
+            self.assertEqual(self.screen()["node_targets"], ["n1:9100", "n3:9100"])
+        self.save_address("http://monitor.example.org:9090")
+        self.slurm_has("n1", "n2", "n3")
+        self.assertEqual(self.screen()["node_targets"], ["n1:9100", "n3:9100"])
+        self.save_servers(node_targets=["n1", "n2", "n3"])
+        self.slurm_has("n2", "n3")
+        self.assertEqual(self.screen()["node_targets"], ["n2:9100", "n3:9100"])
+
+    def test_a_list_that_somebody_is_still_changing(self):
+        self.install("n1", "n2")
+        shown = self.screen()
+        self.slurm_has("n1", "n2", "n3")
+        self.save_servers(**{**shown, "node_targets": ["n1", "storage"]}, before=shown)
+        self.assertEqual(self.screen()["node_targets"], ["n1:9100", "n3:9100", "storage:9100"])
+
+    def test_all_servers_in_the_file_of_an_older_version(self):
+        # It wrote down whole lists, so nobody can say what was added by hand. A node of Slurm was not.
+        lists = {"node_targets": ["n1:9100", "n2:9100", "storage:9100"], "dcgm_targets": [], "ipmi_targets": ["bmc:9290"]}
+        self.path.write_text(json.dumps({"prometheus": {"url": "http://localhost:9090", **lists}}), encoding="utf-8")
+        self.install("n1", "n2")
+        self.slurm_has("n1", "n2")
+        self.slurm_has("n1")
+        self.assertEqual((self.screen()["node_targets"], self.screen()["ipmi_targets"]), (["n1:9100", "storage:9100"], ["bmc:9290"]))
+
+    def test_a_node_is_found_without_a_new_start(self):
+        """Prometheus keeps the /etc/hosts of its start, so D-aquila writes the address into the list. The graphs keep the name."""
+        self.install("n1")
+        self.hosts.write_text("10.1.0.11 n1\n10.1.0.12 n2\n", encoding="utf-8")
+        self.slurm_has("n1", "n2", "n3", addresses={"n3": "10.1.0.13"})
+        file = d_aquila.target_file("node-exporter")
+        asked = lambda: {target: group["labels"].get("instance") for group in json.loads(file.read_text(encoding="utf-8")) for target in group["targets"]}  # noqa: E731
+        self.assertEqual(asked(), {"n3:9100": None, "10.1.0.11:9100": "n1:9100", "10.1.0.12:9100": "n2:9100"})
+        self.assertEqual(self.screen()["node_targets"], ["n1:9100", "n2:9100", "n3:9100"])
+        self.hosts.write_text("10.1.0.11 n1\n10.1.0.99 n2\n", encoding="utf-8")
+        self.assertEqual(self.slurm_has("n1", "n2", "n3", addresses={"n3": "10.1.0.13"}, errors=("dial tcp: lookup n3: no such host",)), [])
+        after = {"10.1.0.11:9100": "n1:9100", "10.1.0.99:9100": "n2:9100", "10.1.0.13:9100": "n3:9100"}
+        self.assertEqual(asked(), after)
+        self.save_servers()
+        self.assertEqual(asked(), after)
+
+    def test_the_servers_of_the_storage_come_in_too(self):
+        self.install("n1")
+        storage = {"mds01": "10.1.0.21", "oss01": "10.1.0.31", "N1": "10.1.0.1"}  # The last one is a node of Slurm as well.
+        self.assertEqual(self.slurm_has("n1", storage=storage, gpus=("n1",)), [("prometheus.follow", None, {"added": ["mds01:9100", "oss01:9100"], "removed": []})])
+        self.assertEqual(self.screen()["dcgm_targets"], ["n1:9400"])
+        self.save_servers(node_targets=["n1:9100", "mds01:9100"])
+        self.assertEqual(self.slurm_has("n1", storage=storage, gpus=("n1",)), [])
+        self.install("n1")
+        self.slurm_has("n1", storage=storage, gpus=("n1",))
+        self.assertEqual(self.screen()["node_targets"], ["mds01:9100", "n1:9100"])
+
+    def test_a_server_without_slurm(self):
+        self.install("localhost", "gpu7")
+        self.assertEqual(self.slurm_has(), [])
+        self.assertEqual(self.slurm_has(storage={"mds01": "10.1.0.21", "oss01": "10.1.0.31"}), [("prometheus.follow", None, {"added": ["mds01:9100", "oss01:9100"], "removed": []})])
+        self.save_servers(node_targets=["localhost:9100", "gpu7:9100", "mds01:9100"])
+        for _ in range(2):
+            self.assertEqual(self.slurm_has(storage={"mds01": "10.1.0.21", "oss01": "10.1.0.31"}), [])
+        self.assertEqual(self.screen()["node_targets"], ["gpu7:9100", "localhost:9100", "mds01:9100"])
+
     def test_empty_lists_of_an_older_version_remove_nothing(self):
         self.path.write_text(json.dumps({"prometheus": {"url": "http://localhost:9090", "node_targets": [], "dcgm_targets": [], "ipmi_targets": []}}), encoding="utf-8")
         self.install("n1")
@@ -188,6 +286,8 @@ class WatchedNodes(SettingsFile):
         d_aquila.target_file("node-exporter").write_text("{", encoding="utf-8")
         d_aquila.keep_added_targets()
         self.assertEqual(self.screen()["node_targets"], [])
+        self.slurm_has("n1")
+        self.assertEqual(self.screen()["node_targets"], ["n1:9100"])
 
 
 class Place(SettingsFile):

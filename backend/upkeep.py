@@ -13,13 +13,17 @@ from backend.hardware import natural
 
 
 # In the order of the screen.
-CHECKS = ("nodes-up", "prometheus-targets-up", "ipmi-visible", "versions-match", "warranty-valid", "alerts-ready", "audit-enabled")
+# "storage-up" is only there where the server uses Lustre.
+CHECKS = ("nodes-up", "storage-up", "prometheus-targets-up", "ipmi-visible", "versions-match", "warranty-valid", "alerts-ready", "audit-enabled")
 # A Windows server is watched on its own, without Slurm and Prometheus.
 WINDOWS_CHECKS = ("warranty-valid", "alerts-ready", "audit-enabled")
 
 VERSIONS = ("kernel", "os", "nvidia_driver", "slurm", "bios", "bmc")
 # These belong to the hardware, so only servers of the same model can have the same one.
 OF_A_MODEL = frozenset({"bios", "bmc"})
+# The servers of a storage need the kernel that their Lustre was made for. They are only compared with each other.
+OF_THE_STORAGE = frozenset({"kernel", "os"})
+STORAGE = "storage"
 
 # A warranty that ends within this many days needs attention.
 SOON = 90
@@ -34,8 +38,9 @@ SOON = 90
 OF_A_PROGRAM = {"slurm": "nodes-up", "prometheus": "prometheus-targets-up"}
 
 
-def check(name: str, on: bool, looked_at: int, wrong: list[str], away: str = "", **more: Any) -> dict[str, Any]:
+def check(name: str, on: bool, looked_at: int, wrong: list[str], away: str = "", missing: list[str] | None = None, **more: Any) -> dict[str, Any]:
     """One line of the screen. Where there is nothing to look at yet, nothing is wrong either: that is still to do.
+    So is what is `missing`: a program that never ran on these servers.
 
     `away` is a program that used to answer and is silent now. That is wrong in itself, and for the other
     checks that ask it nobody can say anything until it is back.
@@ -43,8 +48,8 @@ def check(name: str, on: bool, looked_at: int, wrong: list[str], away: str = "",
     if away:
         state = "warn" if OF_A_PROGRAM[away] == name else "unknown"
     else:
-        state = "todo" if not looked_at else "warn" if wrong else "ok"
-    return {"id": name, "on": on, "state": state if on else "off", "count": looked_at, "wrong": wrong, "away": away, **more}
+        state = "todo" if not looked_at else "warn" if wrong else "todo" if missing else "ok"
+    return {"id": name, "on": on, "state": state if on else "off", "count": looked_at, "wrong": wrong, "away": away, "missing": missing or [], **more}
 
 
 def is_on(rules: list[Any], name: str) -> bool:
@@ -62,17 +67,26 @@ def switch(rules: list[Any], name: str, on: bool) -> list[Any]:
 # ---------------------------------------------------------------------------
 
 
-def chosen_version(wanted: dict[str, Any], kind: str, model: str) -> str:
+def group_of(server: dict[str, Any], kind: str) -> str | None:
+    """The servers that should have the same version have the same group. None: nobody can tell what is right for this one."""
+    if kind in OF_A_MODEL:
+        return server["model"] or None
+    return STORAGE if kind in OF_THE_STORAGE and server.get("kind") == STORAGE else ""
+
+
+def chosen_version(wanted: dict[str, Any], kind: str, group: str) -> str:
     """The version that an administrator chose as the right one. Empty: the most common one is right."""
-    table = (wanted.get("models") or {}).get(model) or {} if kind in OF_A_MODEL else wanted
+    table = (wanted.get("models") or {}).get(group) or {} if kind in OF_A_MODEL else wanted.get(STORAGE) or {} if group == STORAGE else wanted
     return str(table.get(kind) or "")
 
 
-def choose_version(wanted: dict[str, Any], kind: str, model: str, version: str) -> dict[str, Any]:
-    if kind not in OF_A_MODEL:
-        return {**wanted, kind: version}
-    models = wanted.get("models") or {}
-    return {**wanted, "models": {**models, model: {**(models.get(model) or {}), kind: version}}}
+def choose_version(wanted: dict[str, Any], kind: str, group: str, version: str) -> dict[str, Any]:
+    if kind in OF_A_MODEL:
+        models = wanted.get("models") or {}
+        return {**wanted, "models": {**models, group: {**(models.get(group) or {}), kind: version}}}
+    if kind in OF_THE_STORAGE and group == STORAGE:
+        return {**wanted, STORAGE: {**(wanted.get(STORAGE) or {}), kind: version}}
+    return {**wanted, kind: version}
 
 
 def compare(servers: list[dict[str, Any]], wanted: dict[str, Any]) -> list[dict[str, Any]]:
@@ -81,17 +95,17 @@ def compare(servers: list[dict[str, Any]], wanted: dict[str, Any]) -> list[dict[
     for kind in VERSIONS:
         groups: dict[str, dict[str, list[str]]] = {}
         for server in servers:
-            version, model = server["versions"].get(kind), server["model"] if kind in OF_A_MODEL else ""
-            if version and (model or kind not in OF_A_MODEL):
-                groups.setdefault(model, {}).setdefault(version, []).append(server["label"])
-        for model in sorted(groups, key=natural):
-            found = groups[model]
+            version, group = server["versions"].get(kind), group_of(server, kind)
+            if version and group is not None:
+                groups.setdefault(group, {}).setdefault(version, []).append(server["label"])
+        for group in sorted(groups, key=natural):
+            found = groups[group]
             order = sorted(found, key=lambda version: (len(found[version]), natural(version)), reverse=True)
-            chosen = chosen_version(wanted, kind, model)
+            chosen = chosen_version(wanted, kind, group)
             rows.append(
                 {
                     "kind": kind,
-                    "model": model,
+                    "model": group,
                     "chosen": chosen,
                     "right": chosen or order[0],
                     "versions": [{"version": version, "servers": sorted(found[version], key=natural)} for version in order],

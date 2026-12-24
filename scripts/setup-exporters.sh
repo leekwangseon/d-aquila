@@ -8,12 +8,14 @@ GENERATED_DIR="${D_AQUILA_GENERATED_DIR:-$REPO_ROOT/generated}"
 FILE_SD_DIR="$GENERATED_DIR/prometheus/file_sd"
 REPORT_DIR="$GENERATED_DIR/exporters"
 MODE="${1:-${D_AQUILA_EXPORTER_MODE:-plan}}"
+SERVERS=("${@:2}")
 SSH_USER="${D_AQUILA_EXPORTER_SSH_USER:-root}"
 SSH_OPTS="${D_AQUILA_EXPORTER_SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new}"
 NODE_EXPORTER_VERSION="${D_AQUILA_NODE_EXPORTER_VERSION:-1.8.2}"
 NODE_EXPORTER_PORT="${D_AQUILA_NODE_EXPORTER_PORT:-9100}"
 DCGM_EXPORTER_PORT="${D_AQUILA_DCGM_EXPORTER_PORT:-9400}"
 DCGM_EXPORTER_IMAGE="${D_AQUILA_DCGM_EXPORTER_IMAGE:-nvcr.io/nvidia/k8s/dcgm-exporter:3.3.8-3.6.0-ubuntu22.04}"
+OPEN_FIREWALL="${D_AQUILA_OPEN_FIREWALL:-true}"
 
 # sudo looks in fewer places. Slurm built from source is usually in one of these.
 export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
@@ -41,11 +43,17 @@ die() {
 usage() {
   cat <<EOF
 Usage: scripts/setup-exporters.sh [plan|generate-scripts|deploy]
+       scripts/setup-exporters.sh deploy SERVER...
 
 Modes:
   plan              Detect nodes and generate reports/file_sd targets only.
   generate-scripts  Generate reports, file_sd targets, and reusable installer scripts.
   deploy            Generate everything and SSH deploy exporters to detected nodes.
+  deploy SERVER...  Install them on these servers only, for example on those of the storage: deploy mds01 oss01 oss02
+                    이름을 적은 서버에만 설치합니다. 다른 서버와 수집 목록은 바꾸지 않습니다.
+
+A server with a firewall (firewalld or ufw) lets this one in, and nobody else. To leave the firewalls alone, set
+D_AQUILA_OPEN_FIREWALL=false.
 
 Environment:
   D_AQUILA_EXPORTER_SSH_USER=root
@@ -62,13 +70,29 @@ normalize_mode() {
     -h|--help|help) usage; exit 0 ;;
     *) die "Unknown exporter setup mode: $MODE" ;;
   esac
+  [ "${#SERVERS[@]}" -eq 0 ] || [ "$MODE" = "deploy" ] || die "Only \"deploy\" takes names of servers: ${SERVERS[*]}"
+  local server
+  for server in ${SERVERS[@]+"${SERVERS[@]}"}; do
+    [[ "$server" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "This is no name of a server: $server"
+  done
+}
+
+is_here() {
+  [ "$1" = "localhost" ] || [ "$1" = "$(uname -n)" ] || [ "$1" = "$(uname -n | cut -d. -f1)" ]
+}
+
+# Run a command on a server. It reads what this function reads.
+feed() {
+  if is_here "$1"; then
+    # Where the administrator logged in from is nobody's business here.
+    env -u SSH_CONNECTION bash -c "$2"
+  else
+    ssh $SSH_OPTS "${SSH_USER}@$1" "$2"
+  fi
 }
 
 remote() {
-  local node="$1"
-  shift
-  # -n: without it ssh would swallow the list of nodes that the caller is reading, and only the first one would be served.
-  ssh -n $SSH_OPTS "${SSH_USER}@${node}" "$@"
+  feed "$1" "$2" < /dev/null
 }
 
 detect_nodes() {
@@ -123,7 +147,7 @@ json_targets() {
   {
     printf '[\n'
     printf '  {\n'
-    printf '    "labels": {"d_aquila_role": "%s"},\n' "$label"
+    printf '    "labels": {"job": "%s"},\n' "$label"
     printf '    "targets": [\n'
     local first=1
     while IFS= read -r node; do
@@ -156,17 +180,13 @@ image_commands() {
 # Such a node keeps its system in memory.
 starts_from_image() {
   local check='[ -e /warewulf ] || case "$(findmnt -no FSTYPE /)" in rootfs|ramfs|tmpfs|overlay|squashfs) true ;; *) false ;; esac'
-  if [ "$1" = "localhost" ]; then
-    bash -c "$check"
-  else
-    remote "$1" "bash -c '$check'"
-  fi
+  remote "$1" "$check"
 }
 
 write_plan() {
   mkdir -p "$FILE_SD_DIR" "$REPORT_DIR"
-  json_targets "$REPORT_DIR/all-nodes.txt" "$NODE_EXPORTER_PORT" "node" "$FILE_SD_DIR/node-exporter.json"
-  json_targets "$REPORT_DIR/gpu-nodes.txt" "$DCGM_EXPORTER_PORT" "gpu" "$FILE_SD_DIR/dcgm-exporter.json"
+  json_targets "$REPORT_DIR/all-nodes.txt" "$NODE_EXPORTER_PORT" "node-exporter" "$FILE_SD_DIR/node-exporter.json"
+  json_targets "$REPORT_DIR/gpu-nodes.txt" "$DCGM_EXPORTER_PORT" "dcgm-exporter" "$FILE_SD_DIR/dcgm-exporter.json"
   if [ ! -f "$FILE_SD_DIR/ipmi-exporter.json" ]; then
     printf '[]\n' > "$FILE_SD_DIR/ipmi-exporter.json"
   fi
@@ -219,9 +239,35 @@ EOF
   log "Report: $REPORT_DIR/install-report.txt"
 }
 
+# What both scripts do about a firewall on the server where they run.
+OPEN_PORT="$(cat <<'EOF'
+# The server that installs this collects the numbers. A firewall lets that one in, and nobody else.
+open_port() {
+  local from here card zone rule
+  read -r from _ here _ <<< "${SSH_CONNECTION:-}"
+  [ -n "$from" ] && [ "${D_AQUILA_OPEN_FIREWALL:-}" = "true" ] || return 0
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    card="$(ip -o addr show | awk -v here="$here" '{ split($4, part, "/") } part[1] == here && !seen++ { print $2 }')"
+    zone="$(firewall-cmd --get-zone-of-interface="$card" 2>/dev/null || firewall-cmd --get-default-zone)"
+    rule="rule family=\"$([[ "$from" == *:* ]] && echo ipv6 || echo ipv4)\" source address=\"$from\" port port=\"$PORT\" protocol=\"tcp\" accept"
+    if [ "$(firewall-cmd --permanent --zone="$zone" --get-target 2>/dev/null)" = "ACCEPT" ] || firewall-cmd --zone="$zone" --query-port="$PORT/tcp" >/dev/null 2>&1 ||
+      firewall-cmd --zone="$zone" --query-rich-rule="$rule" >/dev/null 2>&1; then
+      return 0
+    fi
+    # Both at once, because reading the files again would drop what others opened without saving it.
+    firewall-cmd --permanent --zone="$zone" --add-rich-rule="$rule" >/dev/null && firewall-cmd --zone="$zone" --add-rich-rule="$rule" >/dev/null || return 0
+    echo "The firewall (firewalld, zone $zone) lets $from in on port $PORT now."
+  elif LC_ALL=C ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
+    ufw allow proto tcp from "$from" to any port "$PORT" >/dev/null || return 0
+    echo "The firewall (ufw) lets $from in on port $PORT now."
+  fi
+}
+EOF
+)"
+
 write_generated_scripts() {
   mkdir -p "$REPORT_DIR/scripts"
-  cat > "$REPORT_DIR/scripts/install-node-exporter-remote.sh" <<'EOF'
+  cat - <(printf '%s\n' "$OPEN_PORT") > "$REPORT_DIR/scripts/install-node-exporter-remote.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 VERSION="${NODE_EXPORTER_VERSION:-1.8.2}"
@@ -234,11 +280,27 @@ case "$ARCH" in
 esac
 BASE="/opt/d-aquila-exporters/node-exporter"
 URL="https://github.com/prometheus/node_exporter/releases/download/v${VERSION}/node_exporter-${VERSION}.linux-${ARCH}.tar.gz"
+
+EOF
+  cat >> "$REPORT_DIR/scripts/install-node-exporter-remote.sh" <<'EOF'
+
+# Somebody may have installed one for another Prometheus. It serves both, and a second one would find the port taken.
+if [ -d /run/systemd/system ] && [ ! -e /etc/systemd/system/node-exporter.service ] && curl -fsS --noproxy '*' --max-time 3 "http://127.0.0.1:$PORT/metrics" 2>/dev/null | grep '^node_exporter_build_info' >/dev/null; then
+  echo "A node_exporter answers on port $PORT already. It stays as it is."
+  open_port
+  exit 0
+fi
+
 mkdir -p "$BASE"
 cd "$BASE"
-if [ ! -x "$BASE/node_exporter" ]; then
-  curl -fsSL "$URL" -o node_exporter.tgz
-  tar -xzf node_exporter.tgz --strip-components=1
+if ! ./node_exporter --version 2>&1 | grep -F "version $VERSION " >/dev/null; then
+  # The server that installs this usually brought the archive along.
+  if [ ! -s "node_exporter-$VERSION.tgz" ]; then
+    curl -fsSL "$URL" -o archive.part
+    mv archive.part "node_exporter-$VERSION.tgz"
+  fi
+  tar -xzf "node_exporter-$VERSION.tgz" --strip-components=1 --no-same-owner
+  rm -f node_exporter*.tgz
 fi
 cat > /etc/systemd/system/node-exporter.service <<SERVICE
 [Unit]
@@ -256,18 +318,24 @@ WantedBy=multi-user.target
 SERVICE
 if [ -d /run/systemd/system ]; then
   systemctl daemon-reload
-  systemctl enable --now node-exporter
+  systemctl enable node-exporter
+  systemctl restart node-exporter
+  open_port
 else
   # Inside an image nothing is running. The node starts it when it boots.
   systemctl enable node-exporter
 fi
 EOF
 
-  cat > "$REPORT_DIR/scripts/install-dcgm-exporter-remote.sh" <<'EOF'
+  cat - <(printf '%s\n' "$OPEN_PORT") > "$REPORT_DIR/scripts/install-dcgm-exporter-remote.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 PORT="${DCGM_EXPORTER_PORT:-9400}"
 IMAGE="${DCGM_EXPORTER_IMAGE:-nvcr.io/nvidia/k8s/dcgm-exporter:3.3.8-3.6.0-ubuntu22.04}"
+
+EOF
+  cat >> "$REPORT_DIR/scripts/install-dcgm-exporter-remote.sh" <<'EOF'
+
 nvidia-smi >/dev/null
 if command -v docker >/dev/null 2>&1; then
   docker rm -f dcgm-exporter >/dev/null 2>&1 || true
@@ -279,84 +347,140 @@ else
   echo "Docker or Podman is required for automatic dcgm-exporter deployment." >&2
   exit 1
 fi
+open_port
 EOF
 
   chmod +x "$REPORT_DIR/scripts/"*.sh
   log "Generated reusable remote installer scripts in $REPORT_DIR/scripts"
 }
 
-ssh_check() {
-  local node="$1"
-  if [ "$node" = "localhost" ]; then
-    return 0
+# Nodes often have no way to the internet. This server loads the program once and passes it on.
+bring_node_exporter() {
+  local node="$1" arch name file base="/opt/d-aquila-exporters/node-exporter"
+  arch="$(remote "$node" "uname -m")" || return 0
+  case "$arch" in
+    x86_64) arch="amd64" ;;
+    aarch64) arch="arm64" ;;
+    *) return 0 ;;
+  esac
+  name="node_exporter-$NODE_EXPORTER_VERSION"
+  ! remote "$node" "$base/node_exporter --version 2>&1 | grep -F 'version $NODE_EXPORTER_VERSION ' >/dev/null" || return 0
+  file="$REPORT_DIR/downloads/$name.linux-$arch.tar.gz"
+  if [ ! -s "$file" ]; then
+    mkdir -p "$REPORT_DIR/downloads"
+    # Without internet here, the node may still have some.
+    curl -fsSL "https://github.com/prometheus/node_exporter/releases/download/v$NODE_EXPORTER_VERSION/$name.linux-$arch.tar.gz" -o "$file.part" || return 0
+    mv "$file.part" "$file"
   fi
-  remote "$node" "hostname >/dev/null"
+  feed "$node" "mkdir -p $base && cat > $base/archive.part && mv $base/archive.part $base/$name.tgz" < "$file" || true
 }
 
 deploy_node_exporter() {
-  local node="$1"
-  log "Deploying node-exporter to $node"
-  if [ "$node" = "localhost" ]; then
-    NODE_EXPORTER_VERSION="$NODE_EXPORTER_VERSION" NODE_EXPORTER_PORT="$NODE_EXPORTER_PORT" bash "$REPORT_DIR/scripts/install-node-exporter-remote.sh"
-    return
-  fi
-  ssh $SSH_OPTS "${SSH_USER}@${node}" "NODE_EXPORTER_VERSION='$NODE_EXPORTER_VERSION' NODE_EXPORTER_PORT='$NODE_EXPORTER_PORT' bash -s" < "$REPORT_DIR/scripts/install-node-exporter-remote.sh"
+  log "Deploying node-exporter to $1"
+  bring_node_exporter "$1"
+  feed "$1" "NODE_EXPORTER_VERSION='$NODE_EXPORTER_VERSION' NODE_EXPORTER_PORT='$NODE_EXPORTER_PORT' D_AQUILA_OPEN_FIREWALL='$OPEN_FIREWALL' bash -s" < "$REPORT_DIR/scripts/install-node-exporter-remote.sh"
 }
 
 deploy_dcgm_exporter() {
-  local node="$1"
-  log "Deploying dcgm-exporter to $node"
-  if [ "$node" = "localhost" ]; then
-    DCGM_EXPORTER_PORT="$DCGM_EXPORTER_PORT" DCGM_EXPORTER_IMAGE="$DCGM_EXPORTER_IMAGE" bash "$REPORT_DIR/scripts/install-dcgm-exporter-remote.sh"
-    return
+  log "Deploying dcgm-exporter to $1"
+  feed "$1" "DCGM_EXPORTER_PORT='$DCGM_EXPORTER_PORT' DCGM_EXPORTER_IMAGE='$DCGM_EXPORTER_IMAGE' D_AQUILA_OPEN_FIREWALL='$OPEN_FIREWALL' bash -s" < "$REPORT_DIR/scripts/install-dcgm-exporter-remote.sh"
+}
+
+# Prometheus asks from this server. So the last question is whether it gets an answer here.
+answers() {
+  local try
+  command -v curl >/dev/null 2>&1 || return 0
+  for try in $(seq "$3"); do
+    ! curl -fsS --noproxy '*' --max-time 3 -o /dev/null "http://$1:$2/metrics" 2>/dev/null || return 0
+    sleep "${D_AQUILA_EXPORTER_PAUSE:-2}"
+  done
+  return 1
+}
+
+# Slurm knows which of its nodes have a GPU. Any other server is asked.
+has_gpu() {
+  grep -qxF "$1" "$REPORT_DIR/gpu-nodes.txt" || { ! grep -qxF "$1" "$REPORT_DIR/all-nodes.txt" && ! is_here "$1" && remote "$1" "nvidia-smi -L 2>/dev/null | grep GPU >/dev/null"; }
+}
+
+# Install one kind of exporter on a server and write down how it went.
+install_on() {
+  local kind="$1" node="$2" port="$3" patience="$4" result="OK"
+  if ! "deploy_${kind}_exporter" "$node"; then
+    result="FAILED"
+  elif ! answers "$node" "$port" "$patience"; then
+    result="UNREACHABLE"
+    unreachable="$unreachable $node:$port"
   fi
-  ssh $SSH_OPTS "${SSH_USER}@${node}" "DCGM_EXPORTER_PORT='$DCGM_EXPORTER_PORT' DCGM_EXPORTER_IMAGE='$DCGM_EXPORTER_IMAGE' bash -s" < "$REPORT_DIR/scripts/install-dcgm-exporter-remote.sh"
+  printf '%s-exporter %s %s\n' "$kind" "$node" "$result" >> "$REPORT_DIR/deploy-results.txt"
+  [ "$result" != "FAILED" ]
 }
 
 deploy() {
+  local node forgetful="" locked="" nameless="" unreachable="" unwatched="" commands nodes=() gpus=()
   write_generated_scripts
   : > "$REPORT_DIR/deploy-results.txt"
-  local forgetful=""
+  if [ "${#SERVERS[@]}" -gt 0 ]; then
+    mapfile -t nodes < <(printf '%s\n' "${SERVERS[@]}" | sort -u)
+  else
+    mapfile -t nodes < "$REPORT_DIR/all-nodes.txt"
+  fi
 
-  while IFS= read -r node; do
-    [ -n "$node" ] || continue
-    if ssh_check "$node"; then
-      if deploy_node_exporter "$node"; then
-        printf 'node-exporter %s OK\n' "$node" >> "$REPORT_DIR/deploy-results.txt"
-        ! starts_from_image "$node" || forgetful="$forgetful $node"
-      else
-        printf 'node-exporter %s FAILED\n' "$node" >> "$REPORT_DIR/deploy-results.txt"
-      fi
-    else
+  for node in "${nodes[@]}"; do
+    if ! remote "$node" "hostname >/dev/null"; then
+      if getent hosts "$node" >/dev/null 2>&1; then locked="$locked $node"; else nameless="$nameless $node"; fi
       printf 'ssh %s FAILED\n' "$node" >> "$REPORT_DIR/deploy-results.txt"
+      continue
     fi
-  done < "$REPORT_DIR/all-nodes.txt"
+    if install_on node "$node" "$NODE_EXPORTER_PORT" 4; then
+      ! starts_from_image "$node" || forgetful="$forgetful $node"
+    fi
+    ! has_gpu "$node" || gpus+=("$node")
+    grep -qiF "\"$node:" "$FILE_SD_DIR/node-exporter.json" 2>/dev/null || unwatched="$unwatched $node"
+  done
+  for node in ${gpus[@]+"${gpus[@]}"}; do
+    install_on dcgm "$node" "$DCGM_EXPORTER_PORT" 15 || true
+  done
 
+  log "Deployment results ($REPORT_DIR/deploy-results.txt):"
   while IFS= read -r node; do
-    [ -n "$node" ] || continue
-    if ssh_check "$node"; then
-      if deploy_dcgm_exporter "$node"; then
-        printf 'dcgm-exporter %s OK\n' "$node" >> "$REPORT_DIR/deploy-results.txt"
-      else
-        printf 'dcgm-exporter %s FAILED\n' "$node" >> "$REPORT_DIR/deploy-results.txt"
-      fi
-    fi
-  done < "$REPORT_DIR/gpu-nodes.txt"
-
-  log "Deployment results: $REPORT_DIR/deploy-results.txt"
+    log "  $node"
+  done < "$REPORT_DIR/deploy-results.txt"
+  if [ -n "$locked" ]; then
+    mapfile -t commands < <(printf "ssh-copy-id $SSH_USER@%s\n" $locked)
+    note "this server could not log in to these servers as $SSH_USER:$locked. They have to accept its SSH key. Then run this script again:" \
+      "다음 서버에 $SSH_USER 계정으로 로그인하지 못했습니다:$locked. 이 서버의 SSH 키를 등록한 뒤 다시 실행하세요." \
+      "${commands[@]}"
+  fi
+  if [ -n "$nameless" ]; then
+    note "this server does not know the address of:$nameless. Write it into /etc/hosts, then run this script again." \
+      "이 서버가 주소를 모르는 이름입니다:$nameless. /etc/hosts에 주소를 적은 뒤 다시 실행하세요."
+  fi
+  if [ -n "$unreachable" ]; then
+    note "the exporter was started, but this server gets no answer from:$unreachable. A firewall in between keeps the port closed, or the exporter stopped again." \
+      "exporter를 실행했지만 이 서버에서 다음 주소로 연결되지 않습니다:$unreachable. 중간의 방화벽이 막고 있거나 exporter가 다시 멈췄습니다."
+  fi
   if [ -n "$forgetful" ]; then
-    local commands
     mapfile -t commands < <(image_commands)
     note "these nodes start from an image and forget the exporter at their next start:$forgetful. Put it into their image as well:" \
       "다음 노드는 이미지로 부팅하므로, 다시 켜면 설치한 exporter가 사라집니다:$forgetful. 노드 이미지에도 넣어 주세요." \
       "${commands[@]}"
   fi
+  if [ -n "$unwatched" ] && [ "${#SERVERS[@]}" -gt 0 ] && [ ! -e "$FILE_SD_DIR/node-exporter.json" ]; then
+    note "D-aquila does not collect by itself here. Add these servers to the Prometheus that you use:$(printf " %s:$NODE_EXPORTER_PORT" $unwatched)" \
+      "여기서는 D-aquila가 직접 수집하지 않습니다. 쓰고 있는 Prometheus의 수집 대상에 다음 서버를 더하세요:$(printf " %s:$NODE_EXPORTER_PORT" $unwatched)"
+  elif [ -n "$unwatched" ] && [ "${#SERVERS[@]}" -gt 0 ]; then
+    note "D-aquila does not collect from these servers yet:$unwatched. It finds nodes of Slurm and servers of a Lustre storage by itself within a minute. Add any other server on the settings page." \
+      "D-aquila가 아직 값을 모으지 않는 서버입니다:$unwatched. Slurm 노드와 Lustre 저장소 서버는 1분 안에 저절로 들어옵니다. 다른 서버는 설정 화면의 '지켜볼 서버'에 이름을 더하세요."
+  fi
+  # The installer goes on without them. Whoever named the servers wants to know.
+  [ "${#SERVERS[@]}" -eq 0 ] || ! grep -q -e FAILED -e UNREACHABLE "$REPORT_DIR/deploy-results.txt"
 }
 
 main() {
   normalize_mode
   detect_nodes
-  write_plan
+  # D-aquila keeps the lists by itself. Only the installer writes them anew.
+  [ "${#SERVERS[@]}" -gt 0 ] || write_plan
   case "$MODE" in
     plan|generate-scripts)
       # Neither logs in to a node, but Warewulf on this server says enough.

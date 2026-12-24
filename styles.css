@@ -793,7 +793,7 @@ body.windows-edition [data-view-panel="graphs"] .panel {
   font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
-  text-shadow: 0 0 6px #04060d, 0 0 3px #04060d, 0 0 14px rgba(90, 169, 255, 0.8);
+  text-shadow: 0 0 2px #04060d, 0 0 3px #04060d, 0 0 4px #04060d, 0 0 8px #04060d, 0 0 14px rgba(90, 169, 255, 0.8);
   transition: opacity 0.3s;
 }
 
@@ -1616,9 +1616,74 @@ button.chart-legend-row:hover,
   box-shadow: 0 0 10px var(--good);
 }
 
+.signals .bad i {
+  background: var(--bad);
+  box-shadow: 0 0 10px var(--bad);
+}
+
 .signals strong {
   margin-left: auto;
   font-size: 13px;
+}
+
+/* The shared storage: how full it is on the left, and its servers on the right. */
+.storage-view {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.storage-servers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.storage-servers button {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 9px 13px;
+  border: 1px solid color-mix(in srgb, var(--tone) 38%, transparent);
+  border-radius: 11px;
+  background: linear-gradient(100deg, color-mix(in srgb, var(--tone) 15%, transparent), transparent 80%), var(--panel-2);
+  color: var(--ink);
+  text-align: left;
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+
+.storage-servers button:hover {
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--tone) 24%, transparent);
+  transform: translateY(-1px);
+}
+
+.storage-servers i {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tone);
+  box-shadow: 0 0 10px var(--tone);
+}
+
+.storage-servers span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 650;
+}
+
+.storage-servers small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.storage-servers strong {
+  margin-left: auto;
+  font-size: 13px;
+  text-align: right;
 }
 
 .event-list {
@@ -1766,8 +1831,11 @@ button.chart-legend-row:hover,
 }
 
 .node-card.busy { --state: var(--info); }
+.node-card.linked { --state: #9a86f5; }
+.node-card.watched { --state: #12b5a5; }
 .node-card.warn { --state: var(--warn); }
 .node-card.down { --state: var(--bad); }
+.node-card.unknown { --state: #7c89a3; }
 
 .node-card.found {
   animation: found 2.4s ease-out;
@@ -1825,6 +1893,11 @@ button.chart-legend-row:hover,
   color: #ffd9a0;
   font-size: 12px;
   overflow-wrap: anywhere;
+}
+
+.node-card small {
+  color: var(--soft);
+  font-size: 12px;
 }
 
 .node-card footer {
@@ -2187,6 +2260,7 @@ input[type="checkbox"].switch:disabled {
 .care-row.todo,
 .care-verdict.todo,
 .care-mark.todo,
+.link-tile.todo,
 .time-left.todo { --tone: var(--info); }
 
 .care-pages {
@@ -2366,6 +2440,10 @@ input[type="checkbox"].switch:disabled {
   background: none;
 }
 
+.care-card > .care-row + .care-row {
+  margin-top: 14px;
+}
+
 .care-card h4 {
   margin-top: 16px;
 }
@@ -2383,8 +2461,48 @@ input[type="checkbox"].switch:disabled {
   margin-top: 6px;
 }
 
-#watchedNote > .care-row {
+#watchedNote > .care-row,
+#watchedMissing > .care-row {
   margin-top: 12px;
+}
+
+#watchedMissing:not([hidden]) {
+  margin-bottom: 20px;
+}
+
+#nodeGraphNote {
+  margin-top: 14px;
+}
+
+/* A line for the terminal, and the button that copies it. */
+.command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(4, 8, 18, 0.6);
+}
+
+.command code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 6px 0;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.command .ghost-action {
+  flex: none;
+  min-height: 34px;
+  font-size: 13px;
+}
+
+.command + .care-hint {
+  margin-top: 8px;
 }
 
 .care-card > .ghost-action {
@@ -2894,15 +3012,15 @@ fieldset[data-manage]:disabled .chip {
   color: var(--muted);
 }
 
-.watched {
+.watched-list {
   margin-top: 18px;
 }
 
-.watched h4 {
+.watched-list h4 {
   margin: 0;
 }
 
-.watched .add-missing {
+.watched-list .add-missing {
   margin-top: 8px;
   border-color: rgba(94, 234, 212, 0.5);
 }
@@ -3392,6 +3510,8 @@ fieldset[data-manage]:disabled .chip {
 
 .rack-legend .busy { --tone: #3b93f7; }
 .rack-legend .idle { --tone: #2fb95d; }
+.rack-legend .linked { --tone: #9a86f5; }
+.rack-legend .unknown { --tone: #7c89a3; }
 .rack-legend .watched { --tone: #12b5a5; }
 .rack-legend .warn { --tone: #f5b01b; }
 .rack-legend .down { --tone: #f0504f; }
@@ -4355,6 +4475,11 @@ button.file-name:hover strong {
 }
 
 @media (max-width: 1240px) {
+  .storage-view {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
   .wide-3,
   .wide-4 { grid-column: span 6; }
   .wide-5,

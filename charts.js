@@ -276,10 +276,22 @@ const Charts = (() => {
     if (value === null || value === undefined || !Number.isFinite(value)) return "–";
     const [size, name] = scaleOf(value, unit);
     const number = Math.abs(value / size);
-    const digits = unit === "count" || Number.isInteger(number) ? 0 : number >= 100 ? 0 : number >= 10 ? 1 : unit === "load" ? 2 : 1;
+    const digits = unit === "count" || Number.isInteger(number) ? 0 : number >= 100 ? 0 : number >= 10 ? 1 : unit === "load" || (unit === "%" && number < 1) ? 2 : 1;
     const text = number.toLocaleString(LOCALE, { maximumFractionDigits: digits });
     const label = unit === "count" || unit === "load" ? "" : name;
     return `${text}${label && !label.startsWith("%") && !label.startsWith("°") ? " " : ""}${label}`;
+  }
+
+  // Where there is little room: "87%", and "0.04%" for a server that rests.
+  const share = (value) => format(value >= 10 ? Math.round(value) : value, "%");
+
+  // A server that rests uses less than one percent. On a scale up to 100% its line would lie on the floor and look as if
+  // nothing moved, so the scale ends right above what there is.
+  const TOPS = [0.2, 0.5, 1, 2, 5, 10, 25, 50, 100];
+
+  function topFor(values, least = 0) {
+    const most = values.reduce((found, value) => Math.max(found, value ?? 0), 0);
+    return most > 0 ? TOPS.find((top) => top >= least && top >= most * 1.15) ?? 100 : 100;
   }
 
   function niceStep(span, parts) {
@@ -547,6 +559,12 @@ const Charts = (() => {
       });
     }
 
+    // Where the scale ends, or nothing when the values decide.
+    ceiling() {
+      const { unit, max } = this.options;
+      return unit === "%" && max === 100 && !this.empty ? topFor(this.layers().flatMap((layer) => layer.upper)) : max;
+    }
+
     draw(part) {
       const width = this.stage.clientWidth;
       const height = this.stage.clientHeight;
@@ -558,7 +576,7 @@ const Charts = (() => {
       const { unit = "", limits = [] } = this.options;
       const layers = this.empty ? [] : this.layers();
       const values = layers.flatMap((layer) => layer.upper).filter((value) => value !== null);
-      let high = this.options.max ?? Math.max(...values, 0);
+      let high = this.ceiling() ?? Math.max(...values, 0);
       let low = this.options.min ?? Math.min(...values, 0);
       if (this.options.max === undefined) {
         limits.forEach((limit) => {
@@ -725,7 +743,10 @@ const Charts = (() => {
     drawLegend() {
       const unit = this.options.unit;
       const head = element("div", "chart-legend-row chart-legend-head");
-      head.append(element("span", "", ""), element("b", "", t("최근")), element("b", "", t("평균")), element("b", "", t("최대")));
+      const top = this.ceiling();
+      const scale = element("span", "", top < this.options.max ? t`눈금 0–${format(top, unit)}` : "");
+      scale.title = scale.textContent && t("값이 작아서 잘 보이도록 눈금을 줄였습니다.");
+      head.append(scale, element("b", "", t("최근")), element("b", "", t("평균")), element("b", "", t("최대")));
       const rows = this.lines.map((line) => {
         const values = line.values.filter((value) => value !== null);
         const row = element("button", "chart-legend-row");
@@ -753,11 +774,12 @@ const Charts = (() => {
     }
   }
 
-  // One row for every node, one column for every moment.
+  // One row for every node, one column for every moment. The lowest color still differs from a moment without a value,
+  // or a cluster at rest would look like one that nobody measures.
   const RAMPS = {
-    cool: ["#131a2a", "#123a52", "#0f6674", "#14a098", "#5ee6c5", "#e9fff6"],
-    heat: ["#17142a", "#472057", "#8f2a63", "#d9474e", "#f98d3c", "#fdeaa0"],
-    power: ["#141a2b", "#263469", "#3f55b8", "#5c86ee", "#93c0fb", "#eaf4ff"]
+    cool: ["#182c41", "#164a62", "#117484", "#14a098", "#5ee6c5", "#e9fff6"],
+    heat: ["#2a1d42", "#552463", "#962c65", "#d9474e", "#f98d3c", "#fdeaa0"],
+    power: ["#1b2747", "#2a3c7c", "#4059bd", "#5c86ee", "#93c0fb", "#eaf4ff"]
   };
 
   function ramp(name, part) {
@@ -782,16 +804,17 @@ const Charts = (() => {
       this.rows = Object.entries(data.nodes || {}).sort(([a], [b]) => a.localeCompare(b, "en", { numeric: true }));
       this.data = { start: data.start, step: data.step, count: data.count, end: data.start + (data.count - 1) * data.step };
       this.note.textContent = this.rows.length ? "" : this.options.empty || "";
-      const all = this.rows.flatMap(([, values]) => values).filter((value) => value !== null);
-      this.low = this.options.min ?? 0;
-      this.high = this.options.max ?? Math.max(...all, 1);
+      const all = this.rows.flatMap(([, values]) => values);
+      const { unit, min = 0, max } = this.options;
+      this.low = min;
+      this.high = unit === "%" && max === 100 ? topFor(all, 10) : max ?? all.reduce((most, value) => Math.max(most, value ?? 0), 1);
       const size = this.rows.length > 60 ? 10 : this.rows.length > 30 ? 14 : 18;
       this.stage.style.height = this.rows.length ? `${this.rows.length * size + PLOT.top + PLOT.bottom}px` : "";
       this.draw();
       const colors = RAMPS[this.options.ramp || "cool"];
       const bar = element("i");
       bar.style.background = `linear-gradient(90deg, ${colors.join(", ")})`;
-      this.scale.replaceChildren(...(this.rows.length ? [element("span", "", format(this.low, this.options.unit)), bar, element("span", "", format(this.high, this.options.unit))] : []));
+      this.scale.replaceChildren(...(this.rows.length ? [element("span", "", format(this.low, unit)), bar, element("span", "", format(this.high, unit))] : []));
     }
 
     draw() {
@@ -1033,7 +1056,7 @@ const Charts = (() => {
       name.textContent = item.name;
       name.title = item.name;
       note.textContent = item.note || "";
-      value.textContent = item.text ?? format(Math.round(item.value), "%");
+      value.textContent = item.text ?? share(item.value);
       const fill = row.lastChild.firstChild;
       fill.style.setProperty("--colors", item.colors || `${fade(item.color, 0.45)}, ${item.color}`);
       requestAnimationFrame(() => fill.style.setProperty("--part", `${Math.min(Math.max(item.value || 0, 0), 100)}%`));
@@ -1248,7 +1271,7 @@ const Charts = (() => {
   motion.show();
 
   return {
-    AQUILA, sky, spread, motion, LineChart, HeatMap, stats, gauge, bars, donut, honeycomb, format, clock, fade, ramp, showTip, hideTip,
+    AQUILA, sky, spread, motion, LineChart, HeatMap, stats, gauge, bars, donut, honeycomb, format, share, clock, fade, ramp, showTip, hideTip,
     onZoom: (callback) => { onZoom = callback; }
   };
 })();

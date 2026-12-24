@@ -48,6 +48,7 @@ PROBLEMS = {
     "slurm.down": "Slurm 응답 없음",
     "gpu.hot": f"GPU {HOT}°C 이상",
     "disk.full": f"저장 공간 {FULL}% 이상",
+    "storage.down": "저장소 서버 응답 없음",
     "target.down": "수집 프로그램 중단",
 }
 EVENTS = {
@@ -74,14 +75,16 @@ class Problem:
 
 @dataclass
 class Findings:
-    """What one look at the cluster showed. Whatever is in neither list is not known right now."""
+    """What one look at the cluster showed. Whatever is in none of these is not known right now."""
 
     bad: list[Problem] = field(default_factory=list)
     good: set[str] = field(default_factory=set)
+    gone: set[str] = field(default_factory=set)  # Over, because the server or the storage was taken out.
 
     def add(self, other: Findings) -> None:
         self.bad += other.bad
         self.good |= other.good
+        self.gone |= other.gone
 
 
 # ---------------------------------------------------------------------------
@@ -125,16 +128,19 @@ def host_of(instance: str) -> str:
 
 
 def judge_targets(targets: Iterable[dict[str, Any]], names: dict[str, str], silent: set[str]) -> Findings:
-    """Look at the exporters. `silent` holds nodes that are down or in maintenance: theirs are expected to stop."""
+    """Look at the exporters. `silent` holds nodes that are down or in maintenance: theirs are expected to stop.
+
+    One that never answered was not started yet. People find that on the screens, and are not woken up for it.
+    """
     found = Findings()
     hosts: dict[str, list[dict[str, Any]]] = {}
     for target in targets:
         hosts.setdefault(host_of(target.get("instance") or ""), []).append(target)
     for host, items in hosts.items():
         name = names.get(host) or host
-        stopped = [item for item in items if item.get("health") == "down"]
+        stopped = [item for item in items if item.get("health") == "down" and item.get("answered", True)]
         if not stopped:
-            if all(item.get("health") == "up" for item in items):
+            if all(item.get("health") in {"up", "down"} for item in items):
                 found.good.add(f"target.down:{host}")
             continue
         if {name.split(".")[0], host} & silent:
@@ -165,13 +171,68 @@ def size_text(size: float) -> str:
 
 
 def judge_disks(disks: Iterable[dict[str, Any]]) -> Findings:
-    found = Findings(good={"disk.full:?"})
+    """Look at how full the disks are. Whoever could read them has no silent one among them."""
+    found = judge_space(disks)
+    found.good.add(DISKS_SILENT.key)
+    return found
+
+
+def judge_space(disks: Iterable[dict[str, Any]]) -> Findings:
+    found = Findings()
     for disk in disks:
         place, used = disk["mountpoint"], float(disk["usage_percent"])
         if used >= FULL:
             found.bad.append(Problem("disk.full", place, f"{place} 저장 공간 {used:.0f}% 사용", f"{size_text(disk['free_bytes'])} 남았습니다."))
         elif used < ROOMY:
             found.good.add(f"disk.full:{place}")
+    return found
+
+
+def listed(names: list[str], most: int = 6) -> str:
+    return f"{', '.join(names[:most])} 외 {len(names) - most}개" if len(names) > most else ", ".join(names)
+
+
+def judge_storage(seen: dict[str, Any]) -> Findings:
+    """Look at the Lustre file systems of this server and at the servers behind them."""
+    found = Findings()
+    for item in seen["filesystems"]:
+        place = item["folder"] or item["name"]
+        if item["connected"] or item.get("waiting"):
+            found.good.add(f"storage.down:{place}")
+        elif item["connected"] is not None:
+            found.bad.append(Problem("storage.down", place, f"{place} 연결 끊김", "저장소가 이 서버에 연결(마운트)되어 있지 않습니다."))
+    states = {f"{item['name']}-{disk['name']}": disk["state"] for item in seen["filesystems"] for disk in item["disks"]}
+    for server in seen["servers"]:
+        name, state = server["name"], server["state"]
+        if state in {"away", "part"}:
+            lost = [disk for disk in server["disks"] if states.get(disk) == "away"]
+            detail = f"{listed(lost)}에 연결되지 않습니다. 여기에 있는 파일을 쓰는 작업은 멈춥니다." if lost else "Lustre 관리 서버(MGS)에 연결되지 않습니다."
+            found.bad.append(Problem("storage.down", name, f"{name} 저장소 서버 응답 없음", detail))
+        elif state in {"ok", "off", "spare", "rest"}:
+            found.good.add(f"storage.down:{name}")
+    return found
+
+
+def judge_file_systems(filesystems: Iterable[dict[str, Any]]) -> Findings:
+    """Look at how full Lustre is: as a whole, each of its data disks, and the number of files it can hold."""
+    found = Findings()
+    for item in filesystems:
+        place = item["folder"] or item["name"]
+        if not item["connected"] or not item.get("total_bytes"):
+            continue
+        found.add(judge_space([{"mountpoint": place, **item}]))
+        disks = {disk["name"]: disk["usage_percent"] for disk in item["disks"] if disk["name"].startswith("OST") and "usage_percent" in disk}
+        full = sorted((name for name in disks if disks[name] >= FULL), key=lambda name: -disks[name])
+        if full and item["usage_percent"] < FULL:
+            most_full = listed([f"{name} {disks[name]:.0f}%" for name in full])
+            found.bad.append(Problem("disk.full", f"{place} OST", f"{place} 일부 디스크(OST) {disks[full[0]]:.0f}% 사용", f"{most_full}. 다른 디스크는 비어 있어도 여기에 있는 파일은 늘어나지 못합니다."))
+        elif max(disks.values(), default=0) < ROOMY or item["usage_percent"] >= FULL:
+            found.good.add(f"disk.full:{place} OST")
+        files = item.get("files_percent", 0)
+        if files >= FULL:
+            found.bad.append(Problem("disk.full", f"{place} files", f"{place} 파일 수 {files:.0f}% 사용", "만들 수 있는 파일 수가 얼마 남지 않았습니다."))
+        elif files < ROOMY:
+            found.good.add(f"disk.full:{place} files")
     return found
 
 
@@ -291,7 +352,7 @@ class ProblemBook:
         for key, item in list(self.items.items()):
             if key in bad:
                 continue
-            if key not in found.good:
+            if key not in found.good | found.gone:
                 if now - item["seen"] > FORGET_AFTER:
                     del self.items[key]
             elif not item["opened"]:
@@ -299,9 +360,14 @@ class ProblemBook:
             else:
                 item["seen"] = now
                 item["ended"] = item.get("ended") or now
-                if not item.get("closed") and now - item["ended"] >= (END_AFTER_UNSTEADY if item.get("unsteady") else END_AFTER):
+                # What was taken out does not come and go any more.
+                if not item.get("closed") and now - item["ended"] >= (END_AFTER_UNSTEADY if item.get("unsteady") and key not in found.gone else END_AFTER):
                     item["closed"] = now
                     self._ended[key] = now
+
+    def of_others(self, kinds: set[str], there: set[str]) -> set[str]:
+        """The problems of these kinds whose server is not among those that are there. It left, so nobody has to look after it."""
+        return {key for key in list(self.items) if key.split(":", 1)[0] in kinds and key.split(":", 1)[1] not in there}
 
     def news(self, channel: str, kinds: Iterable[str], now: float) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Return the problems whose start, and those whose end, should be told through this channel now."""

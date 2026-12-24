@@ -4,9 +4,9 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>D-aquila | HPC Operations Platform</title>
-    <link rel="stylesheet" href="./styles.css?v=20261223-care" />
-    <script src="./english.js?v=20261223-care"></script>
-    <script src="./lang.js?v=20261223-care"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261224-storage" />
+    <script src="./english.js?v=20261224-storage"></script>
+    <script src="./lang.js?v=20261224-storage"></script>
   </head>
   <body>
     <section class="login-screen" id="loginScreen">
@@ -164,7 +164,7 @@
               <div class="panel-header">
                 <div>
                   <h2>노드 지도</h2>
-                  <p>한 칸이 노드 한 대입니다. 누르면 자세히 봅니다.</p>
+                  <p>한 칸이 서버 한 대입니다. 누르면 자세히 봅니다.</p>
                 </div>
                 <div class="segmented" data-node-map role="group" aria-label="노드 지도에 표시할 값">
                   <button type="button" data-mode="state" aria-pressed="true">상태</button>
@@ -184,6 +184,18 @@
                 </div>
               </div>
               <div id="jobFlowChart"></div>
+            </article>
+            <article class="panel wide-12" id="storagePanel" hidden>
+              <div class="panel-header">
+                <div>
+                  <h2>저장소 (Lustre)</h2>
+                  <p>여러 서버가 함께 쓰는 저장소와 그 뒤에 있는 서버입니다. 서버를 누르면 자세히 봅니다.</p>
+                </div>
+              </div>
+              <div class="storage-view">
+                <div id="storageSpace"></div>
+                <div class="storage-servers" id="storageServers"></div>
+              </div>
             </article>
             <article class="panel wide-4">
               <div class="panel-header">
@@ -295,7 +307,7 @@
               <div class="panel-header">
                 <div>
                   <h2>노드별 추이</h2>
-                  <p>한 줄이 노드 한 대이고, 밝을수록 높습니다.</p>
+                  <p>한 줄이 서버 한 대이고, 밝을수록 높습니다.</p>
                 </div>
                 <div class="segmented" id="nodeMetricPicker" role="group" aria-label="노드별 추이에 표시할 값">
                   <button type="button" data-metric="cpu" aria-pressed="true">CPU</button>
@@ -304,9 +316,11 @@
                   <button type="button" data-metric="gpu_temp" aria-pressed="false">GPU 온도</button>
                   <button type="button" data-metric="gpu_power" aria-pressed="false">GPU 전력</button>
                   <button type="button" data-metric="network" aria-pressed="false">네트워크</button>
+                  <button type="button" data-metric="power" aria-pressed="false" hidden>전력</button>
                 </div>
               </div>
               <div id="nodeHeatMap"></div>
+              <div id="nodeGraphNote" hidden></div>
             </article>
             <article class="panel wide-8 slurm-only">
               <div class="panel-header">
@@ -371,14 +385,23 @@
               </div>
               <div id="jobCountChart"></div>
             </article>
-            <article class="panel wide-12">
+            <article class="panel wide-6" id="storageHistoryPanel" hidden>
               <div class="panel-header">
                 <div>
-                  <h2>GPU 전력</h2>
-                  <p>모든 GPU를 더한 값입니다.</p>
+                  <h2>저장소 사용률 추이</h2>
+                  <p>여러 서버가 함께 쓰는 저장소가 얼마나 찼는지 보여 줍니다.</p>
                 </div>
               </div>
-              <div id="gpuPowerChart"></div>
+              <div id="storageHistory"></div>
+            </article>
+            <article class="panel wide-6" id="wattsPanel">
+              <div class="panel-header">
+                <div>
+                  <h2>전력 추이</h2>
+                  <p>서버 전체가 쓰는 전력과, 그 안에서 GPU와 CPU가 쓰는 전력입니다.</p>
+                </div>
+              </div>
+              <div id="wattsChart"></div>
             </article>
           </div>
         </section>
@@ -418,9 +441,11 @@
                 <div class="rack-legend">
                   <span class="busy">사용 중</span>
                   <span class="idle">비어 있음</span>
+                  <span class="linked" data-if="linked" hidden>연결됨</span>
                   <span class="watched">감시 중</span>
                   <span class="warn">점검/오류</span>
                   <span class="down">꺼짐</span>
+                  <span class="unknown" data-if="unknown" hidden>확인 안 됨</span>
                   <small>끌면 돌아가고, 휠이나 두 손가락으로 확대됩니다. 계속 멀어지면 우주로 나갑니다.</small>
                 </div>
               </div>
@@ -649,7 +674,7 @@
               <div class="panel-header">
                 <div>
                   <h2>노드 지도</h2>
-                  <p>한 칸이 노드 한 대입니다. 누르면 아래에서 찾아 줍니다.</p>
+                  <p>한 칸이 서버 한 대입니다. 누르면 아래에서 찾아 줍니다.</p>
                 </div>
                 <div class="segmented" data-node-map role="group" aria-label="노드 지도에 표시할 값">
                   <button type="button" data-mode="state" aria-pressed="true">상태</button>
@@ -709,16 +734,34 @@
               </div>
               <div id="thermalChart" class="tall"></div>
             </article>
-            <article class="panel wide-6">
+            <article class="panel wide-6" id="powerPanel">
               <div class="panel-header">
                 <div>
-                  <h2>GPU 전력 추이</h2>
-                  <p>모든 GPU를 더한 값입니다.</p>
+                  <h2>전력 추이</h2>
+                  <p>서버 전체가 쓰는 전력과, 그 안에서 GPU와 CPU가 쓰는 전력입니다.</p>
                 </div>
               </div>
               <div id="powerChart"></div>
             </article>
-            <article class="panel wide-6">
+            <article class="panel wide-6 slurm-only">
+              <div class="panel-header">
+                <div>
+                  <h2>서버별 전력</h2>
+                  <p>지금 전력을 많이 쓰는 순서입니다.</p>
+                </div>
+              </div>
+              <div id="serverWatts"></div>
+            </article>
+            <article class="panel wide-6" id="serverWattsPanel" hidden>
+              <div class="panel-header">
+                <div>
+                  <h2>서버별 전력 추이</h2>
+                  <p>한 줄이 서버 한 대이고, 밝을수록 많이 씁니다.</p>
+                </div>
+              </div>
+              <div id="serverWattsMap"></div>
+            </article>
+            <article class="panel wide-6" id="thermalMapPanel">
               <div class="panel-header">
                 <div>
                   <h2>노드별 GPU 온도</h2>
@@ -745,7 +788,7 @@
               </div>
               <div class="event-list" id="powerEventList"></div>
             </article>
-            <article class="panel wide-12">
+            <article class="panel wide-12" id="ipmiPanel" hidden>
               <div class="panel-header">
                 <div>
                   <h2>IPMI 전력과 흡기 온도</h2>
@@ -968,6 +1011,7 @@
                 </div>
                 <div id="linkVerdict"></div>
                 <section class="care-card" id="slurmLink"></section>
+                <section class="care-card" id="storageLink" hidden></section>
                 <section class="care-card">
                   <div id="prometheusLink"></div>
                   <details class="advanced-fields">
@@ -992,8 +1036,9 @@
                 <section class="care-card collecting-only">
                   <h3>지켜볼 서버</h3>
                   <div id="watchedNote" hidden></div>
+                  <div id="watchedMissing" hidden></div>
                   <form id="watchedForm" novalidate>
-                    <p class="care-hint">D-aquila가 값을 모으는 서버입니다. Slurm 노드는 설치하거나 업데이트할 때 저절로 들어갑니다.</p>
+                    <p class="care-hint">D-aquila가 값을 모으는 서버입니다. Slurm 노드와 저장소(Lustre) 서버는 저절로 들어오고, 없어지면 1분 안에 저절로 빠집니다. 여기서 뺀 서버는 다시 넣을 때까지 빠져 있습니다.</p>
                     <fieldset data-manage="prometheus.manage">
                       <div id="watchedLists"></div>
                     </fieldset>
@@ -1367,14 +1412,14 @@ date</textarea>
       </form>
     </dialog>
 
-    <script type="module" src="./hardware3d.js?v=20261223-care"></script>
-    <script type="module" src="./cluster3d.js?v=20261223-care"></script>
-    <script src="./charts.js?v=20261223-care"></script>
-    <script src="./dashboards.js?v=20261223-care"></script>
-    <script src="./racks.js?v=20261223-care"></script>
-    <script src="./settings.js?v=20261223-care"></script>
-    <script src="./jobs.js?v=20261223-care"></script>
-    <script src="./files.js?v=20261223-care"></script>
-    <script src="./app.js?v=20261223-care"></script>
+    <script type="module" src="./hardware3d.js?v=20261224-storage"></script>
+    <script type="module" src="./cluster3d.js?v=20261224-storage"></script>
+    <script src="./charts.js?v=20261224-storage"></script>
+    <script src="./dashboards.js?v=20261224-storage"></script>
+    <script src="./racks.js?v=20261224-storage"></script>
+    <script src="./settings.js?v=20261224-storage"></script>
+    <script src="./jobs.js?v=20261224-storage"></script>
+    <script src="./files.js?v=20261224-storage"></script>
+    <script src="./app.js?v=20261224-storage"></script>
   </body>
 </html>

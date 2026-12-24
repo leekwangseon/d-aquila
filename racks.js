@@ -1,9 +1,6 @@
 // The page around the 3D racks: it loads what /api/hardware knows, shows the chosen server, and lets an
 // administrator move servers and name them. hardware3d.js draws. Loaded before app.js, like jobs.js.
 
-const RACK_STATES = {
-  busy: [t("사용 중"), TONE.busy], idle: [t("비어 있음"), TONE.idle], watched: [t("감시 중"), TONE.cpu], warn: [t("점검/오류"), TONE.warn], down: [t("꺼짐"), TONE.down]
-};
 const EMPTY_RACK = "#41527a";
 const RACK_HELP = t("서버를 끌어 옮기세요. 더블클릭하면 이름을 바꿀 수 있습니다.");
 
@@ -103,11 +100,20 @@ const modelText = (server) => {
 
 const wattsText = (server) => (server.watts ? `${Charts.format(server.watts, "W")}${server.watts_from === "gpu" ? t(" (GPU만)") : ""}` : "");
 
+// The words for its state, and the colour of its lights.
+function rackState(server) {
+  const [state, color] = SERVER_STATES[server.condition];
+  return [server.kind === "storage" ? stateText(server) : state, color];
+}
+
 function rackTip(server) {
-  const [state, color] = RACK_STATES[server.condition];
+  const [state, color] = rackState(server);
   const cpu = cpuShare(server);
+  const full = fullestDisk(server);
   return [
     { name: t("상태"), value: state, color },
+    ...(server.storage ? [{ name: t("저장소에서 맡은 일"), value: rolesOf(server) }] : []),
+    ...(full >= 0 ? [{ name: t("가장 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
     ...(server.label !== server.name ? [{ name: t("노드 이름"), value: server.name }] : []),
     ...(server.model ? [{ name: t("모델"), value: modelText(server) }] : []),
     ...(cpu === null ? [] : [{ name: knownShare(server.cpu_usage_percent) === null ? t("CPU 할당") : t("CPU 사용률"), value: Charts.format(cpu * 100, "%"), color: TONE.cpu }]),
@@ -125,10 +131,10 @@ function drawRacks() {
   const mean = (values) => (values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0);
   const racks = shownRacks().map((rack) => {
     const own = inside.get(rack.id);
-    const worst = ["down", "warn", "busy", "idle", "watched"].find((state) => own.some((server) => server.condition === state));
+    const worst = ["down", "warn", "busy", "idle", "linked", "watched", "unknown"].find((state) => own.some((server) => server.condition === state));
     const watts = own.reduce((sum, server) => sum + (server.watts || 0), 0);
     return {
-      ...rack, watts, used: own.reduce((sum, server) => sum + server.units, 0), color: worst ? RACK_STATES[worst][1] : EMPTY_RACK,
+      ...rack, watts, used: own.reduce((sum, server) => sum + server.units, 0), color: worst ? SERVER_STATES[worst][1] : EMPTY_RACK,
       load: mean(own.map((server) => Math.max(cpuShare(server) ?? 0, mean(gpuShares(server).map((value) => Math.max(value, 0)))))),
       heat: Math.max(...own.map(serverHeat), 0), power: rack.watts_max && watts ? watts / rack.watts_max : null
     };
@@ -141,7 +147,7 @@ function drawRacks() {
     editing: !!rackDraft, picked: rackPicked, rack: rackChosen, racks,
     servers: servers.map((server) => ({
       name: server.name, label: server.label, rack: server.rack, start_u: server.start_u, units: server.units, pinned: server.pinned,
-      color: RACK_STATES[server.condition][1], off: server.condition === "down", alarm: ["warn", "down"].includes(server.condition),
+      color: SERVER_STATES[server.condition][1], off: server.condition === "down", alarm: ["warn", "down"].includes(server.condition),
       cpu: cpuShare(server), memory: knownShare(server.memory_usage_percent), heat: serverHeat(server), gpus: gpuShares(server), disks: server.disks, rows: rackTip(server)
     })),
     plan: planMove, move: moveServer, pick: pickServer, twice: nameServer
@@ -191,6 +197,7 @@ function pickServer(name) {
 // --- panel ------------------------------------------------------------------------------
 
 function drawRackPanel(servers, racks) {
+  document.querySelectorAll(".rack-legend [data-if]").forEach((key) => { key.hidden = !servers.some((server) => server.condition === key.dataset.if); });
   const guessed = servers.filter((server) => server.units_from === "guess").length;
   setText("#rackSummary", t`서버 ${servers.length}대를 랙 ${racks.length}개에 그렸습니다.${guessed ? t` ${guessed}대는 모델을 몰라 높이를 추정했습니다.` : ""}`);
   setText("#rackCount", t`${racks.length}개`);
@@ -225,7 +232,7 @@ function drawRackPanel(servers, racks) {
 }
 
 function rackDetail(server) {
-  const [state, color] = RACK_STATES[server.condition];
+  const [state, color] = rackState(server);
   const rack = rackNamed(server.rack);
   const cpu = knownShare(server.cpu_usage_percent);
   const usage = (value) => (knownShare(value) === null ? "" : t`사용률 ${Charts.format(value, "%")}`);
@@ -241,13 +248,16 @@ function rackDetail(server) {
     ["GPU", server.gpu_total ? both(`${server.gpu_model || "GPU"} × ${server.gpu_total}`, server.kind === "slurm" ? t`${server.gpu_alloc}장 할당` : "") : t("없음")],
     [t("디스크"), server.disks === null || server.disks === undefined ? "" : t`${server.disks}개`],
     [t("전력"), wattsText(server)],
+    [t("저장소에서 맡은 일"), rolesOf(server)],
+    [t("저장소 디스크"), (server.storage?.disks || []).map((disk) => [disk.name, disk.usage_percent === undefined ? "" : Charts.format(disk.usage_percent, "%")].filter(Boolean).join(" ")).join(", ")],
+    ["Lustre", server.storage?.version],
     [t("파티션"), server.partitions],
     [t("마지막 부팅"), server.boot_time ? formatWhen(server.boot_time) : ""],
     [t("사유"), server.reason.replaceAll("_", " ")]
   ].filter(([, value]) => value);
   const bars = server.gpus.filter((gpu) => gpu.usage !== null).map((gpu) => `
     <li><span>GPU ${escapeHtml(gpu.index)}</span><i style="--part:${Math.min(Math.max(gpu.usage, 0), 100)}%"></i><b>${escapeHtml([Charts.format(gpu.usage, "%"), gpu.temp === null ? "" : `${Math.round(gpu.temp)}°C`, gpu.watts === null ? "" : Charts.format(Math.round(gpu.watts), "W")].filter(Boolean).join(" · "))}</b></li>`).join("");
-  const origin = { self: t("D-aquila가 설치된 서버"), watched: t("Slurm 밖의 서버") }[server.kind];
+  const origin = { self: t("D-aquila가 설치된 서버"), watched: t("Slurm 밖의 서버"), storage: t("여러 서버가 함께 쓰는 저장소의 서버") }[server.kind];
   return `
     <div class="rack-detail-head"><strong>${escapeHtml(server.label)}</strong><span class="rack-state" style="--tone:${color}">${escapeHtml(state)}</span></div>
     ${origin ? `<p>${origin}</p>` : ""}

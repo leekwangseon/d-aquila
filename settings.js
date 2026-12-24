@@ -143,17 +143,22 @@ const CHECKS = {
     warn: ({ wrong }) => t`꺼졌거나 점검 중인 노드가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`,
     todo: () => t("Slurm에서 받은 노드 정보가 없습니다. Slurm을 쓰지 않으면 이 점검을 끄세요.")
   },
+  "storage-up": {
+    name: t("저장소 (Lustre)"), go: ["care:links", t("연결 보기")],
+    ok: ({ count }) => t`저장소 서버 ${count}대에 문제가 없습니다.`,
+    warn: ({ wrong }) => t`연결이 끊겼거나 제대로 답하지 않습니다: ${manyNames(wrong)}`
+  },
   "prometheus-targets-up": {
     name: t("모니터링 프로그램"), go: ["care:links", t("연결 보기")],
     ok: ({ count }) => t`서버의 값을 보내 주는 프로그램 ${count}개가 모두 답합니다.`,
     warn: ({ wrong }) => t`값을 보내지 않는 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`,
-    todo: () => t("Prometheus에서 받은 값이 없습니다.")
+    todo: ({ missing }) => (missing.length ? t`측정 프로그램이 아직 없는 서버가 ${missing.length}대 있습니다: ${manyNames(missing)}` : t("Prometheus에서 받은 값이 없습니다."))
   },
   "ipmi-visible": {
     name: t("전원과 온도 센서"), go: ["view:power", t("전력/온도 보기")],
     ok: ({ count }) => t`서버 ${count}대의 센서(IPMI)가 모두 답합니다.`,
-    warn: ({ wrong }) => t`센서(IPMI)가 답하지 않는 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`,
-    todo: () => t("센서(IPMI) 값을 보내 주는 프로그램이 없습니다. 쓰지 않으면 이 점검을 끄세요.")
+    warn: ({ wrong, mend }) => (mend ? t("서버의 전력을 읽는 데 고칠 것이 있습니다. 전력/온도 화면의 알림에 자세히 나옵니다.") : t`센서(IPMI)가 답하지 않는 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`),
+    todo: () => t("서버의 전력을 읽는 방법을 아직 정하지 않았습니다. 필요 없으면 이 점검을 끄세요.")
   },
   "versions-match": {
     name: t("서버 버전"), go: ["care:versions", t("버전 비교")],
@@ -234,12 +239,13 @@ element("checkAgain").addEventListener("click", async ({ currentTarget: button }
 
 const VERSION_NAMES = { kernel: t("리눅스 커널"), os: t("운영체제"), nvidia_driver: t("GPU 드라이버"), slurm: "Slurm", bios: "BIOS", bmc: t("원격 관리(BMC) 펌웨어") };
 const othersOf = (row) => row.versions.filter((found) => found.version !== row.right);
+const groupOf = (row) => (row.kind === "kernel" || row.kind === "os" ? (row.model ? t("저장소 서버") : "") : row.model);
 
 function versionCard(row, index) {
   const total = row.versions.reduce((sum, found) => sum + found.servers.length, 0);
   const others = othersOf(row).reduce((sum, found) => sum + found.servers.length, 0);
   const known = row.versions.map((found) => found.version);
-  const note = [row.model, others ? t`${others}대가 다릅니다` : total > 1 ? t`${total}대가 모두 같습니다` : t`서버 ${total}대`].filter(Boolean).join(" · ");
+  const note = [groupOf(row), others ? t`${others}대가 다릅니다` : total > 1 ? t`${total}대가 모두 같습니다` : t`서버 ${total}대`].filter(Boolean).join(" · ");
   const name = `${careMark(others ? "warn" : "ok")}<div><strong>${escapeHtml(VERSION_NAMES[row.kind])}</strong><small>${escapeHtml(note)}</small></div>`;
   if (known.length === 1 && !row.chosen) return `<section class="version-card"><header>${name}<b>${escapeHtml(known[0])}</b></header></section>`;
   const options = [["", t("가장 많은 버전 (자동)")], ...(known.includes(row.chosen) || !row.chosen ? known : [row.chosen, ...known]).map((version) => [version, version])];
@@ -384,13 +390,27 @@ function slurmLink() {
   return { ...state, tone: "bad", detail: `${latestNodeError || t("노드 정보가 오지 않습니다.")} ${advice}` };
 }
 
+// The file systems that many servers share. Nothing where there are none.
+function storageLink() {
+  const { filesystems = [], servers = [] } = latestStorage;
+  if (!filesystems.length && !servers.length) return null;
+  const state = { title: t("저장소 (Lustre)") };
+  const cut = cutOff();
+  if (cut.length) return { ...state, tone: "bad", detail: t`이 서버에 연결(마운트)되어 있지 않은 저장소가 있습니다: ${manyNames(cut.map(folderOf))}` };
+  const wrong = servers.filter((server) => isTroubled({ ...server, kind: "storage" }));
+  if (wrong.length) return { ...state, tone: wrong.some((server) => server.state === "away") ? "bad" : "warn", detail: t`연결이 끊겼거나 제대로 답하지 않습니다: ${manyNames(wrong.map((server) => server.name))}` };
+  return { ...state, tone: "ok", detail: t`저장소 서버 ${servers.length}대의 상태와 남은 공간을 받고 있습니다.` };
+}
+
 function prometheusLink() {
   const { ready, problem } = careData.links.prometheus;
   const state = { title: "Prometheus" };
   if (!ready) return { ...state, tone: "bad", detail: fromServer(problem) || t("Prometheus가 답하지 않습니다.") };
   if (!latestTargets.length) return { ...state, tone: "warn", detail: t("Prometheus는 켜져 있지만 값을 모으는 서버가 없습니다.") };
-  const silent = latestTargets.filter((target) => target.health !== "up").length;
+  const [silent, missing] = [silentTargets().length, missingTargets().length];
   if (silent) return { ...state, tone: "warn", detail: t`값을 보내 주는 프로그램 ${latestTargets.length}개 중 ${silent}개가 답하지 않습니다.` };
+  if (missing === latestTargets.length) return { ...state, tone: "todo", detail: t("서버의 값을 보내 주는 프로그램을 아직 설치하지 않았습니다. 아래 '지켜볼 서버'에 방법이 있습니다.") };
+  if (missing) return { ...state, tone: "todo", detail: t`서버의 값을 보내 주는 프로그램 ${latestTargets.length - missing}개가 답합니다. ${missing}개는 아직 설치하지 않았습니다.` };
   return { ...state, tone: "ok", detail: t`서버의 값을 보내 주는 프로그램 ${latestTargets.length}개가 모두 답합니다.` };
 }
 
@@ -403,7 +423,7 @@ function loginLink() {
   return { ...state, tone: "bad", detail: t("서버의 PAM을 쓸 수 없습니다. 서버에 python3가 있는지, 컨테이너에 /host가 연결됐는지 확인하세요.") };
 }
 
-const allLinks = () => [slurmLink(), prometheusLink(), loginLink()];
+const allLinks = () => [slurmLink(), storageLink(), prometheusLink(), loginLink()].filter(Boolean);
 
 const TARGET_KINDS = [[/dcgm|gpu|nvidia/i, "GPU"], [/ipmi|bmc|redfish/i, t("전원과 온도")], [/node/i, t("서버 상태")], [/^prometheus$/i, "Prometheus"]];
 
@@ -419,10 +439,11 @@ function targetTiles() {
   const kinds = new Map();
   latestTargets.forEach((target) => kinds.set(kindOf(target), [...(kinds.get(kindOf(target)) || []), target]));
   const tiles = [...kinds].map(([name, targets]) => {
-    const silent = targets.filter((target) => target.health !== "up");
-    return `<div class="link-tile ${silent.length ? "warn" : "ok"}"><span>${escapeHtml(name)}</span><strong>${targets.length - silent.length}<small>/${targets.length}</small></strong></div>`;
+    const quiet = targets.filter((target) => target.health !== "up");
+    const tone = !quiet.length ? "ok" : quiet.some((target) => target.answered !== false) ? "warn" : "todo";
+    return `<div class="link-tile ${tone}"><span>${escapeHtml(name)}</span><strong>${targets.length - quiet.length}<small>/${targets.length}</small></strong></div>`;
   });
-  const silent = latestTargets.filter((target) => target.health !== "up");
+  const silent = silentTargets();
   return `
     ${tiles.length ? `<div class="link-tiles">${tiles.join("")}</div>` : ""}
     ${silent.length ? `<details class="advanced-fields"><summary>${t`답하지 않는 프로그램 ${silent.length}개 보기`}</summary>${silent.map((target) => `<div class="config-row" title="${escapeHtml(target.lastError)}"><strong>${escapeHtml(target.instance)}</strong><span>${escapeHtml([kindOf(target), wordFor(SILENT_REASONS, target.lastError) || target.lastError].filter(Boolean).join(": "))}</span></div>`).join("")}</details>` : ""}`;
@@ -434,14 +455,20 @@ function drawLinks() {
     put("linkVerdict", careVerdict("off", failed ? t("연결을 확인하지 못했습니다") : t("확인하는 중"), failed || t("잠시만 기다리세요.")));
     return;
   }
-  const links = allLinks();
+  const [links, storage] = [allLinks(), storageLink()];
   const wrong = links.filter((link) => ["warn", "bad"].includes(link.tone));
   put("linkVerdict", wrong.length
     ? careVerdict(wrong.some((link) => link.tone === "bad") ? "bad" : "warn", t`${wrong.map((link) => link.title).join(", ")}: 확인이 필요합니다`, t("아래에 이유와 할 일이 적혀 있습니다."))
     : careVerdict("ok", t("모두 잘 연결되어 있습니다"), t("값이 15초마다 새로 들어옵니다.")));
-  put("slurmLink", careRow(links[0]));
-  put("prometheusLink", careRow(links[1]) + targetTiles());
-  put("loginLink", careRow(links[2]));
+  put("slurmLink", careRow(slurmLink()));
+  element("storageLink").hidden = !storage;
+  // One that is gone for good would be missed forever.
+  put("storageLink", storage ? careRow(storage) + cutOff().map((item) => careRow({
+    tone: "off", title: folderOf(item), detail: t("이제 쓰지 않는 저장소라면 목록에서 지우세요. 저장소에 있는 파일은 그대로입니다."),
+    after: can("admin.manage") ? `<button class="ghost-action" type="button" data-forget="${escapeHtml(item.name)}">${t("목록에서 지우기")}</button>` : ""
+  })).join("") : "");
+  put("prometheusLink", careRow(prometheusLink()) + targetTiles());
+  put("loginLink", careRow(loginLink()));
   put("ondemandLink", careRow({ title: "Open OnDemand", ...(installed.ondemand_url
     ? { tone: "ok", detail: t("위쪽의 '작업 제출' 버튼이 이 주소를 엽니다.") }
     : { tone: "todo", detail: t("작업 제출, 파일, Jupyter는 Open OnDemand에 맡깁니다. 주소를 적으면 위쪽에 '작업 제출' 버튼이 생깁니다.") }) }));
@@ -461,8 +488,45 @@ function drawLinks() {
   put("watchedNote", elsewhere ? careRow({ tone: "off", title: t("다른 Prometheus가 지켜보고 있습니다"), detail: t("D-aquila는 이 서버에서 원래 쓰던 Prometheus의 값을 읽고 있습니다. 지켜볼 서버는 그 Prometheus의 설정 파일에서 더하고 뺍니다.") }) : "");
   element("watchedNote").hidden = !elsewhere;
   element("watchedForm").hidden = elsewhere;
+  const missing = elsewhere ? [] : serversToEquip();
+  element("watchedMissing").hidden = !missing.length;
+  put("watchedMissing", missing.length ? howToEquip(missing) : "");
   ["addressForm", "ondemandForm", "watchedForm"].forEach((id) => fillForm(careForms[id]));
 }
+
+// The servers whose graphs only need a program there. For the sensors (IPMI) every site has its own way.
+const serversToEquip = () => [...new Set(missingTargets().filter((target) => !/ipmi/i.test(target.job)).map((target) => serverPart(target.instance)))];
+
+// This takes a login to each of the servers, which a page must not have. So it is one line for the terminal.
+const howToEquip = (names) => careRow({
+  tone: "todo", title: t`측정 프로그램이 아직 없는 서버 ${names.length}대`,
+  detail: t`${manyNames(names, 8)}. D-aquila가 설치된 서버에서 다음 명령을 실행하면 설치되고, 1분 안에 그래프에 나옵니다.`
+}) + `
+  <div class="command"><code>cd /opt/d-aquila && sudo bash scripts/setup-exporters.sh deploy ${escapeHtml(names.join(" "))}</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>
+  <p class="care-hint">${t("이 서버에서 그 서버들로 비밀번호 없이 SSH 접속이 되어야 합니다. 디스크 없이 이미지로 부팅하는 노드는 이미지에도 넣어야 다시 켠 뒤에 남아 있습니다.")}</p>`;
+
+// Without https a page may not use the clipboard by itself. What is selected can always be copied.
+element("watchedMissing").addEventListener("click", ({ target }) => {
+  if (!("copy" in target.dataset)) return;
+  getSelection().selectAllChildren(target.previousElementSibling);
+  target.textContent = document.execCommand("copy") ? t("복사했습니다") : t("Ctrl+C를 누르세요");
+  setTimeout(() => { target.textContent = t("복사"); }, 3000);
+});
+
+element("storageLink").addEventListener("click", async ({ target }) => {
+  const name = target.dataset.forget;
+  if (!name || !window.confirm(t`저장소 ${name}을(를) 목록에서 지울까요? 다시 연결하면 저절로 돌아옵니다.`)) return;
+  target.disabled = true;
+  try {
+    latestStorage = await apiPost("/api/storage/forget", { name });
+    // Its servers leave with it, except those that hold a part of another file system.
+    latestOthers = latestOthers.filter((server) => server.kind !== "storage" || latestStorage.servers.some((other) => other.name === server.name));
+    drawCare();
+  } catch (error) {
+    alert(t`지우지 못했습니다: ${error.message}`);
+  }
+  target.disabled = false;
+});
 
 // Nobody has to type the http:// in front.
 function typedAddress(id, scheme) {
@@ -486,9 +550,10 @@ careForm("ondemandForm", "links", {
 const WATCHED = [
   ["node_targets", t("서버 상태"), t("CPU, 메모리, 디스크, 네트워크를 봅니다. 서버에 node_exporter가 켜져 있어야 합니다."), () => true],
   ["dcgm_targets", "GPU", t("GPU 사용률, 온도, 전력을 봅니다. 서버에 dcgm-exporter가 켜져 있어야 합니다."), (node) => Number(node.gpu_total) > 0],
-  ["ipmi_targets", t("전원과 온도"), t("서버 전체의 전력과 흡기 온도를 봅니다. ipmi_exporter가 켜져 있어야 합니다."), null]
+  ["ipmi_targets", t("전원과 온도"), t("서버 전체의 전력과 흡기 온도를 봅니다. 이미 ipmi_exporter를 쓰고 있을 때만 적으세요."), null]
 ];
 let watched = {};
+let watchedBefore = {}; // The lists as they were shown. Nodes that came in by themselves since then are not taken out again.
 
 const serverPart = (target) => target.replace(/:\d+$/, "");
 const watchedName = (key, target) => (target.endsWith(`:${careData.watched.ports[key]}`) ? serverPart(target) : target);
@@ -499,8 +564,9 @@ const missingNodes = (key, wanted) => {
 
 function fillWatched({ prometheus }) {
   watched = { ...prometheus };
+  watchedBefore = prometheus;
   element("watchedLists").innerHTML = WATCHED.map(([key, name, help]) => `
-    <section class="watched" data-watched="${key}">
+    <section class="watched-list" data-watched="${key}">
       <h4>${name}</h4>
       <p class="care-hint">${help}</p>
       <div class="chips"></div>
@@ -547,7 +613,7 @@ element("watchedLists").addEventListener("click", ({ target }) => {
 careForm("watchedForm", "links", {
   data: () => (careData.watched?.prometheus ? careData.watched : undefined), fill: fillWatched,
   read: () => Object.fromEntries(WATCHED.map(([key]) => [key, [...(watched[key] || []), element(`add-${key}`)?.value.trim()].filter(Boolean)])),
-  send: async (payload) => { careData.watched = await apiPost("/api/prometheus/config", payload); }
+  send: async (payload) => { careData.watched = await apiPost("/api/prometheus/config", { ...payload, before: watchedBefore }); }
 });
 
 // --- alarms -----------------------------------------------------------------------------------
@@ -558,7 +624,8 @@ const PROBLEM_NOTES = {
   "node.drain": t("관리자나 Slurm이 노드를 쉬게 했을 때"),
   "slurm.down": t("작업을 나눠 주는 Slurm이 답하지 않을 때"),
   "gpu.hot": t("냉각이나 먼지를 의심할 만큼 뜨거울 때"),
-  "disk.full": t("D-aquila가 설치된 서버의 디스크가 거의 찼을 때"),
+  "disk.full": t("D-aquila가 설치된 서버의 디스크나 함께 쓰는 저장소가 거의 찼을 때"),
+  "storage.down": t("작업이 쓰는 저장소(Lustre)의 연결이 끊기거나 서버가 답하지 않을 때"),
   "target.down": t("서버나 GPU의 값이 더 들어오지 않을 때"),
   "approval.request": t("승인할 작업이 들어왔을 때"),
   "approval.decision": t("승인하거나 반려했을 때"),
@@ -1176,8 +1243,14 @@ async function loadCare(again = false) {
 element("care").addEventListener("click", ({ target }) => {
   const page = target.closest("[data-care]")?.dataset.care;
   if (page) openCare(page);
+});
+// A line that says what to do can lead there from any screen.
+document.querySelector(".main").addEventListener("click", ({ target }) => {
   const [kind, place] = target.closest("[data-go]")?.dataset.go.split(":") || [];
-  if (kind === "care") openCare(place);
+  if (kind === "care") {
+    if (currentView !== "settings") openView("settings");
+    openCare(place);
+  }
   if (kind === "view") openView(place);
 });
 element("careBack").addEventListener("click", () => {

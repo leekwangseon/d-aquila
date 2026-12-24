@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import http.client
 import json
+import logging
 import math
 import os
 import platform
@@ -18,7 +19,7 @@ import socket
 import threading
 import urllib.error
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -32,7 +33,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, language, login_guard, messages, metrics_history, network, request_origin, slurm_jobs, upkeep
+from backend import accounts, alerts, file_transfer, hardware, host_mounts, jupyter, language, login_guard, lustre, messages, metrics_history, network, power, request_origin, slurm_jobs, upkeep, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 
@@ -43,6 +44,7 @@ CONFIG_PATH = GENERATED_DIR / "d-aquila-config.json"
 AUDIT_LOG_PATH = GENERATED_DIR / "audit.log"
 HISTORY = metrics_history.History(GENERATED_DIR / "metrics.sqlite3")
 SERVER_SAMPLER = metrics_history.ServerSampler()
+RECENT = metrics_history.Recent()
 PROMETHEUS_URL = os.getenv("D_AQUILA_PROMETHEUS_URL", "http://localhost:9090").rstrip("/")
 ENABLE_SUBMIT = os.getenv("D_AQUILA_ENABLE_SUBMIT", "false").lower() in {"1", "true", "yes", "on"}
 COMMAND_TIMEOUT = int(os.getenv("D_AQUILA_COMMAND_TIMEOUT", "10"))
@@ -211,6 +213,8 @@ class WatchedServersRequest(BaseModel):
     node_targets: list[str] = Field(default_factory=list)
     dcgm_targets: list[str] = Field(default_factory=list)
     ipmi_targets: list[str] = Field(default_factory=list)
+    # The lists as the screen showed them before they were changed.
+    before: dict[str, list[str]] | None = None
 
 
 class AddressRequest(BaseModel):
@@ -486,12 +490,24 @@ def keep_private(path: Path) -> None:
         pass
 
 
+WRITING = threading.Lock()
+
+
+def write_whole(path: Path, text: str, private: bool = False) -> None:
+    """Whoever reads the file finds the old text or the new one, never a part, also when the server goes off in between."""
+    with WRITING:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fresh = path.with_name(f".{path.name}.new")
+        if private:
+            keep_private(fresh)
+        fresh.write_text(text, encoding="utf-8")
+        os.replace(fresh, path)
+
+
 def save_runtime_config() -> None:
-    GENERATED_DIR.mkdir(parents=True, exist_ok=True)
-    keep_private(CONFIG_PATH)
     # A policy that nobody changed is not written down. D_AQUILA_ENABLE_SUBMIT would otherwise only count until the first setting is saved.
     kept = {key: value for key, value in RUNTIME_CONFIG.items() if key != "job_policy" or value != default_policy()}
-    CONFIG_PATH.write_text(json.dumps(kept, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_whole(CONFIG_PATH, json.dumps(kept, ensure_ascii=False, indent=2), private=True)
 
 
 def prometheus_base_url() -> str:
@@ -584,22 +600,28 @@ def slug(value: str) -> str:
 # What Prometheus asks on every server, and the port where that usually answers.
 EXPORTERS = {"node_targets": "node-exporter", "dcgm_targets": "dcgm-exporter", "ipmi_targets": "ipmi-exporter"}
 PORTS = {"node_targets": 9100, "dcgm_targets": 9400, "ipmi_targets": 9290}
+# The servers that belong in a list without being asked for. What reads the power supply of a server has a name of its own, which nobody knows.
+BY_THEMSELVES = {"node_targets": lambda server: True, "dcgm_targets": lambda server: server["gpu_total"] > 0}
+# The settings screen changes the lists, and so does the watching.
+LISTS_LOCK = threading.RLock()
+log = logging.getLogger("uvicorn.error")
 
 
 def target_file(job: str) -> Path:
     return GENERATED_DIR / "prometheus" / "file_sd" / f"{job}.json"
 
 
+def listed(job: str) -> dict[str, str]:
+    """What Prometheus reads: every target, and its address where the list holds one."""
+    try:
+        return watched.entries(json.loads(target_file(job).read_text(encoding="utf-8")))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
 def watched_targets() -> dict[str, list[str]]:
-    """The lists that Prometheus reads. The installer writes the nodes of Slurm into them."""
-    lists = {}
-    for key, job in EXPORTERS.items():
-        try:
-            groups = json.loads(target_file(job).read_text(encoding="utf-8"))
-            lists[key] = parse_target_lines([target for group in groups for target in group["targets"]])
-        except (OSError, ValueError, KeyError, TypeError):
-            lists[key] = []
-    return lists
+    """The targets in the lists, by name."""
+    return {key: parse_target_lines(list(listed(job))) for key, job in EXPORTERS.items()}
 
 
 def lists_are_read(now: dict[str, list[str]]) -> bool:
@@ -615,26 +637,72 @@ def lists_are_read(now: dict[str, list[str]]) -> bool:
     return any(str((target.get("discoveredLabels") or {}).get("__meta_filepath") or "").endswith(names) for target in asked)
 
 
-def write_targets(lists: dict[str, list[str]]) -> None:
-    """Write these lists. The others stay as they are."""
+def write_targets(lists: dict[str, list[str]], slurm: dict[str, str] | None = None, unknown: Iterable[str] = ()) -> None:
+    """Write these lists, with the addresses of today. A list that says the same already is left alone, and so are the others."""
+    try:
+        known = watched.names_in(Path(f"{accounts.host_root()}/etc/hosts").read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        known = {}
     for key, targets in lists.items():
-        job = EXPORTERS[key]
-        path = target_file(job)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        targets = parse_target_lines(targets)
-        path.write_text(json.dumps([{"labels": {"job": job}, "targets": targets}] if targets else [], indent=2), encoding="utf-8")
+        job, now = EXPORTERS[key], listed(EXPORTERS[key])
+        place = watched.places(now, parse_target_lines(targets), known, slurm, unknown)
+        if place != now:
+            write_whole(target_file(job), json.dumps(watched.groups(job, place), indent=2))
 
 
-def usual_port(key: str, targets: list[str]) -> int:
+def usual_port(key: str, targets: Iterable[str]) -> int:
     """The installer may have been told another one than usual. Then the servers in the list have it."""
     ports = Counter(int(target.rsplit(":", 1)[1]) for target in targets if re.search(r":\d+$", target))
     return ports.most_common(1)[0][0] if ports else PORTS[key]
 
 
+def list_choices(key: str) -> tuple[list[str], list[str]]:
+    """What administrators changed about a list: the targets they added, and the servers they took out."""
+    saved = RUNTIME_CONFIG.get("prometheus") or {}
+    return saved.get(key) or [], (saved.get("left_out") or {}).get(key) or []
+
+
+def remember_choices(lists: dict[str, watched.Watched]) -> None:
+    saved = RUNTIME_CONFIG.get("prometheus") or {}
+    left_out = {key: item.left_out for key, item in lists.items() if key in BY_THEMSELVES and item.left_out}
+    RUNTIME_CONFIG["prometheus"] = chosen_prometheus({**saved, **{key: item.by_hand for key, item in lists.items()}, "left_out": left_out})
+    save_runtime_config()
+
+
 def keep_added_targets() -> None:
-    """An update writes the nodes of Slurm into the lists again. What an administrator added on the screen comes back here."""
-    now, saved = watched_targets(), RUNTIME_CONFIG.get("prometheus") or {}
-    write_targets({key: now[key] + saved[key] for key in EXPORTERS if set(saved.get(key) or []) - set(now[key])})
+    """An update writes the nodes of Slurm into the lists again. What administrators changed comes back here."""
+    with LISTS_LOCK:
+        write_targets({key: watched.after_an_update(targets, *list_choices(key)) for key, targets in watched_targets().items()})
+
+
+def follow_servers(nodes: list[dict[str, Any]], storage: list[dict[str, Any]], errors: Iterable[str]) -> None:
+    """Let D-aquila's own Prometheus ask the nodes that Slurm has now, and the servers of the storage.
+
+    `errors` is what it says about those it asks already. Without any node there is no Slurm here. Then the list stays as it is.
+    """
+    known = {str(node[key]).lower() for node in nodes for key in ("name", "addr")} - {""}
+    servers = nodes + [{"name": server["name"], "addr": server["address"], "gpu_total": 0} for server in storage if not {server["name"].lower(), server["address"]} & known]
+    with LISTS_LOCK:
+        now, lists, news = watched_targets(), {}, False
+        for key, belongs in BY_THEMSELVES.items():
+            by_hand, left_out = list_choices(key)
+            given = set(now[key]) - set(by_hand)
+            names = [server["name"] for server in servers if belongs(server)] + ([] if nodes else [*left_out, *(watched.server_of(target) for target in given)])
+            lists[key] = watched.after_a_look(now[key], names, by_hand, left_out, usual_port(key, given or now[key]))
+            news |= (lists[key].by_hand, lists[key].left_out) != (sorted(by_hand), sorted(left_out))
+        wanted = {**now, **{key: item.targets for key, item in lists.items()}}
+        write_targets(wanted, {server["name"].lower(): server["addr"] for server in servers}, watched.not_found(errors))
+        if news:
+            remember_choices(lists)
+    before, after = ({target for targets in group.values() for target in targets} for group in (now, wanted))
+    if before != after:
+        audit("prometheus.follow", None, {"added": sorted(after - before), "removed": sorted(before - after)})
+
+
+def let_go(servers: set[str]) -> None:
+    """These belong to a storage that is gone for good. One that is a node of Slurm as well comes back with the next look."""
+    with LISTS_LOCK:
+        write_targets({key: [target for target in targets if watched.server_of(target) not in servers or target in list_choices(key)[0]] for key, targets in watched_targets().items()})
 
 
 EVENT_QUEUE: queue.Queue[tuple[str, dict[str, Any], dict[str, Any]]] = queue.Queue(maxsize=500)
@@ -948,19 +1016,29 @@ class InTime:
     It is asked in a thread of its own, and not again before that one is back. So a dead disk holds up one thread, not every page.
     """
 
-    def __init__(self, ask: Callable[[], Any], first: Any) -> None:
+    def __init__(self, ask: Callable[[], Any], first: Any, good_for: float = 0) -> None:
         self.ask = ask
         self.last = first
+        self.good_for = good_for  # So long an answer serves everybody who asks, in seconds.
+        self._answered = -math.inf
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._since = 0.0
 
     def _work(self) -> None:
-        self.last = self.ask()
+        try:
+            self.last = self.ask()
+        except HTTPException:
+            pass  # No answer either. The last one is still the best there is.
+        except Exception:  # noqa: BLE001 - the page has the last answer, and the reason belongs into the log.
+            log.exception("Could not read something of this server")
+        self._answered = time.monotonic()
 
     def take(self, wait: float) -> Any:
         with self._lock:
             if self._thread is None or not self._thread.is_alive():
+                if time.monotonic() - self._answered < self.good_for:
+                    return self.last
                 self._thread, self._since = threading.Thread(target=self._work, name="in-time", daemon=True), time.monotonic()
                 self._thread.start()
             thread, since = self._thread, self._since
@@ -969,6 +1047,119 @@ class InTime:
 
 
 FILESYSTEMS = InTime(lambda: read_filesystems(), [])
+
+
+# --- the servers of a Lustre file system ----------------------------------------------------
+
+STORAGE_PATH = GENERATED_DIR / "storage.json"
+STORAGE_KNOWN: dict[str, Any] = {}
+ADDRESS_NAMES: dict[str, tuple[float, str]] = {}
+
+
+def server_has(program: str) -> bool:
+    # Not whether the file is there: a link of the server points to another place when it is seen from the container.
+    return not IS_WINDOWS and any(os.path.lexists(f"{accounts.host_root()}{folder}/{program}") for folder in ("/usr/sbin", "/usr/bin", "/sbin", "/bin"))
+
+
+def ask_lustre(question: list[str]) -> str:
+    return accounts.on_server(question, timeout=60).stdout.decode("utf-8", errors="replace")
+
+
+def server_file(path: str) -> str:
+    try:
+        return Path(f"{accounts.host_root()}{path}").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def name_of_address(address: str) -> str:
+    """What the name service of this server calls an address. An address without a name stays what it is."""
+    asked, name = ADDRESS_NAMES.get(address, (-math.inf, ""))
+    if time.monotonic() - asked > 3600:
+        words = accounts.on_server(["getent", "hosts", address]).stdout.decode("utf-8", errors="replace").split()
+        name = words[1].split(".")[0] if len(words) > 1 else address
+        ADDRESS_NAMES[address] = (time.monotonic(), name)
+    return name
+
+
+def read_lustre() -> dict[str, Any]:
+    """Who holds the disks of the file systems, and what this server calls them."""
+    rows = lustre.connections(ask_lustre(lustre.WHO))
+    in_file = watched.servers_in(server_file("/etc/hosts"))
+    names = {"0@lo": socket.gethostname().split(".")[0]}  # This server holds a disk itself.
+    for nid in ({row["address"] for row in rows} | {nid for row in rows for nid in row["partners"]}) - names.keys():
+        address = lustre.address_of(nid)
+        names[nid] = in_file[address].split(".")[0] if address in in_file else name_of_address(address)
+    return {"rows": rows, "names": names}
+
+
+LUSTRE = InTime(read_lustre, None, good_for=10)
+LUSTRE_SIZES = InTime(lambda: lustre.sizes(ask_lustre(lustre.SIZES)), {}, good_for=10)
+
+
+def storage_view() -> dict[str, Any]:
+    """The Lustre file systems of this server and the servers behind them. Does not wait for one that is gone."""
+    if not STORAGE_KNOWN:
+        try:
+            STORAGE_KNOWN.update(json.loads(STORAGE_PATH.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            STORAGE_KNOWN.update(filesystems=[], servers=[])
+    if not server_has("lctl"):
+        return {"filesystems": [], "servers": []}
+    now = LUSTRE.take(3)
+    who = now or {"rows": [], "names": {}}
+    seen = lustre.picture(who["rows"], LUSTRE_SIZES.take(2), server_file("/proc/1/mounts"), lambda nid: who["names"].get(nid, lustre.address_of(nid)), STORAGE_KNOWN)
+    if now is None:
+        # Nobody answered yet since D-aquila started. That says nothing about the file systems.
+        return {**seen, "filesystems": [{**item, "connected": item["connected"] or None} for item in seen["filesystems"]]}
+    remember_storage(lustre.to_remember(seen))
+    return seen
+
+
+def remember_storage(known: dict[str, Any]) -> None:
+    if known != STORAGE_KNOWN:
+        STORAGE_KNOWN.update(known)
+        write_whole(STORAGE_PATH, json.dumps(known, ensure_ascii=False, indent=2))
+
+
+def storage_servers(seen: dict[str, Any]) -> list[dict[str, Any]]:
+    """The servers with what is known of every disk they hold."""
+    disks = {f"{item['name']}-{disk['name']}": disk for item in seen["filesystems"] for disk in item["disks"]}
+    return [{**server, "disks": [{**disks.get(name, {}), "name": name} for name in server["disks"]]} for server in seen["servers"]]
+
+
+class StorageRequest(BaseModel):
+    name: str = Field(max_length=80)
+
+
+@app.post("/api/storage/forget")
+def forget_storage(request: StorageRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Somebody disconnected a file system for good. Without this it would be missed forever."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    seen = storage_view()
+    gone = next((item for item in seen["filesystems"] if item["name"] == request.name and not item["connected"]), None)
+    if not gone:
+        raise HTTPException(status_code=409, detail="지금 연결되어 있는 저장소입니다. 서버에서 연결(마운트)을 푼 뒤에 지울 수 있습니다.")
+    others = [item for item in STORAGE_KNOWN["filesystems"] if item["name"] != request.name]
+    kept = [{**server, "disks": [disk for disk in server["disks"] if disk.rsplit("-", 1)[0] != request.name]} for server in STORAGE_KNOWN["servers"]]
+    remember_storage({"filesystems": others, "servers": [server for server in kept if others and (server["disks"] or "MGS" in server["roles"])]})
+    if MODE.collects:
+        let_go({server["name"].lower() for server in seen["servers"]} - {server["name"].lower() for server in STORAGE_KNOWN["servers"]})
+    audit("storage.forget", user, {"name": request.name})
+    return storage_view()
+
+
+def storage_disks(seen: dict[str, Any]) -> list[dict[str, Any]]:
+    """The connected file systems as rows for the list of disks."""
+    keys = ("total_bytes", "used_bytes", "free_bytes", "usage_percent")
+    return [{"device": "lustre", "mountpoint": item["folder"] or item["name"], "label": "Lustre", "fstype": "lustre", **{key: item[key] for key in keys}} for item in seen["filesystems"] if item["connected"] and item.get("total_bytes")]
+
+
+def every_disk() -> list[dict[str, Any]]:
+    disks = FILESYSTEMS.take(3)
+    there = {disk["mountpoint"] for disk in disks}
+    return disks + [disk for disk in storage_disks(storage_view()) if disk["mountpoint"] not in there]
 
 
 def local_ip() -> str | None:
@@ -1602,7 +1793,7 @@ def node_exporter_usage_by_name() -> dict[str, dict[str, float]]:
         name = instance_to_name.get(instance)
         value = row.get("value")
         if name and isinstance(value, (int, float)):
-            usage.setdefault(name, {})["cpu_usage_percent"] = round(value, 1)
+            usage.setdefault(name, {})["cpu_usage_percent"] = round(percent(value), 2)
 
     mem_rows = prom_series_value("100 * (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes))")
     for row in mem_rows:
@@ -1610,7 +1801,7 @@ def node_exporter_usage_by_name() -> dict[str, dict[str, float]]:
         name = instance_to_name.get(instance)
         value = row.get("value")
         if name and isinstance(value, (int, float)):
-            usage.setdefault(name, {})["memory_usage_percent"] = round(value, 1)
+            usage.setdefault(name, {})["memory_usage_percent"] = round(value, 2)
     return usage
 
 
@@ -1727,7 +1918,7 @@ def discovery() -> dict[str, Any]:
 @app.get("/api/summary")
 def summary() -> dict[str, Any]:
     if IS_WINDOWS:
-        cpu_percent = psutil.cpu_percent(interval=0.2)
+        cpu_percent = RECENT.rates().get("cpu", 0.0)
         memory = psutil.virtual_memory()
         gpu = read_nvidia_smi()
         gpu_summary = gpu.get("summary", {})
@@ -1738,9 +1929,9 @@ def summary() -> dict[str, Any]:
             "cluster_core_total": psutil.cpu_count(logical=True) or 0,
             "cluster_memory_total_bytes": memory.total,
             "cluster_memory_used_bytes": memory.used,
-            "cluster_memory_usage_percent": memory.percent,
-            "cpu_usage_percent": round(cpu_percent, 1),
-            "cluster_cpu_usage_percent": round(cpu_percent, 1),
+            "cluster_memory_usage_percent": round(metrics_history.memory_percent(), 3),
+            "cpu_usage_percent": round(cpu_percent, 3),
+            "cluster_cpu_usage_percent": round(cpu_percent, 3),
             "gpu_usage_percent": float(gpu_summary.get("avg_utilization_percent") or 0),
             "gpu_used": sum(1 for item in gpu.get("gpus", []) if float(item.get("utilization_percent") or 0) > 0),
             "gpu_total": int(gpu_summary.get("count") or 0),
@@ -1797,11 +1988,9 @@ def cluster_network() -> dict[str, float] | None:
 
 @app.get("/api/system")
 def system_metrics() -> dict[str, Any]:
-    received_a, sent_a = network.counters()
-    disk_io_a = psutil.disk_io_counters()
-    cpu_percent = psutil.cpu_percent(interval=0.2)
-    received_b, sent_b = network.counters()
-    disk_io_b = psutil.disk_io_counters()
+    busy = RECENT.rates()
+    received, sent = network.counters()
+    disk_io = psutil.disk_io_counters()
     memory = psutil.virtual_memory()
     disk_path = os.getenv("D_AQUILA_DISK_PATH") or ((Path.home().anchor or "C:\\") if IS_WINDOWS else "/")
     disk = psutil.disk_usage(disk_path)
@@ -1810,8 +1999,6 @@ def system_metrics() -> dict[str, Any]:
     uptime_seconds = datetime.now().timestamp() - boot_timestamp
     boot_time = datetime.fromtimestamp(boot_timestamp).isoformat(timespec="seconds")
     now = datetime.now().astimezone()
-    disk_read_delta = (disk_io_b.read_bytes - disk_io_a.read_bytes) if disk_io_a and disk_io_b else 0
-    disk_write_delta = (disk_io_b.write_bytes - disk_io_a.write_bytes) if disk_io_a and disk_io_b else 0
     os_release = read_os_release()
     gpu = read_nvidia_smi()
 
@@ -1830,7 +2017,7 @@ def system_metrics() -> dict[str, Any]:
         "uptime_seconds": round(uptime_seconds),
         "uptime_human": human_duration(uptime_seconds),
         "cpu": {
-            "usage_percent": round(cpu_percent, 1),
+            "usage_percent": round(busy.get("cpu", 0.0), 3),
             "logical_count": psutil.cpu_count(logical=True),
             "physical_count": psutil.cpu_count(logical=False),
             "load1": round(load_avg[0], 2),
@@ -1841,7 +2028,7 @@ def system_metrics() -> dict[str, Any]:
             "total_bytes": memory.total,
             "available_bytes": memory.available,
             "used_bytes": memory.used,
-            "usage_percent": round(memory.percent, 1),
+            "usage_percent": round(metrics_history.memory_percent(), 3),
         },
         "disk": {
             "path": disk_path,
@@ -1850,21 +2037,21 @@ def system_metrics() -> dict[str, Any]:
             "free_bytes": disk.free,
             "usage_percent": round(disk.percent, 1),
         },
-        "filesystems": FILESYSTEMS.take(3),
+        "filesystems": every_disk(),
         "disk_io": {
-            "read_bytes_per_sec": bytes_per_second(disk_read_delta / 0.2),
-            "write_bytes_per_sec": bytes_per_second(disk_write_delta / 0.2),
-            "read_bytes": disk_io_b.read_bytes if disk_io_b else 0,
-            "write_bytes": disk_io_b.write_bytes if disk_io_b else 0,
-            "read_count": disk_io_b.read_count if disk_io_b else 0,
-            "write_count": disk_io_b.write_count if disk_io_b else 0,
+            "read_bytes_per_sec": bytes_per_second(busy["disk_read"]),
+            "write_bytes_per_sec": bytes_per_second(busy["disk_write"]),
+            "read_bytes": disk_io.read_bytes if disk_io else 0,
+            "write_bytes": disk_io.write_bytes if disk_io else 0,
+            "read_count": disk_io.read_count if disk_io else 0,
+            "write_count": disk_io.write_count if disk_io else 0,
         },
         "network": {
-            "rx_bytes_per_sec": bytes_per_second(max(received_b - received_a, 0) / 0.2),
-            "tx_bytes_per_sec": bytes_per_second(max(sent_b - sent_a, 0) / 0.2),
+            "rx_bytes_per_sec": bytes_per_second(busy["net_rx"]),
+            "tx_bytes_per_sec": bytes_per_second(busy["net_tx"]),
             "link_bytes_per_sec": network.link_bytes_per_sec(),
-            "bytes_recv": received_b,
-            "bytes_sent": sent_b,
+            "bytes_recv": received,
+            "bytes_sent": sent,
         },
         "temperature": read_temperature(),
         "gpu": gpu,
@@ -1889,7 +2076,10 @@ NODE_QUERIES = {
     "gpu": ("%", "avg by (instance, Hostname) (avg_over_time(DCGM_FI_DEV_GPU_UTIL[{window}]))"),
     "gpu_temp": ("°C", "max by (instance, Hostname) (max_over_time(DCGM_FI_DEV_GPU_TEMP[{window}]))"),
     "gpu_power": ("W", "sum by (instance, Hostname) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[{window}]))"),
+    "power": ("W", " or ".join(f"max by (instance) (avg_over_time({meter}[{{window}}]))" for meter in ("ipmi_dcmi_power_consumption_watts", power.METERS))),
 }
+# What this server writes down by itself. Together they are its line in the graph above, where Prometheus does not have it.
+OWN_NUMBERS = {"cpu": ("server_cpu",), "memory": ("server_memory",), "network": ("server_net_rx", "server_net_tx")}
 
 
 def percent(value: float) -> float:
@@ -1899,6 +2089,7 @@ def percent(value: float) -> float:
 
 def collect_metrics() -> dict[str, float]:
     """Read the numbers that the graphs show. Whatever is not available is left out."""
+    RECENT.look()
     values = {f"server_{key}": value for key, value in SERVER_SAMPLER.read().items()}
     values["server_disk"] = psutil.disk_usage(os.getenv("D_AQUILA_DISK_PATH") or ((Path.home().anchor or "C:\\") if IS_WINDOWS else "/")).percent
     values["server_temp"] = read_temperature().get("max_celsius") or NO_VALUE
@@ -1915,6 +2106,8 @@ def collect_metrics() -> dict[str, float]:
             )
     if IS_WINDOWS:
         return values
+    values.update(power_numbers())
+    values.update({f"storage:{item['name']}": item["usage_percent"] for item in storage_view()["filesystems"] if "usage_percent" in item})
     try:
         rows = slurm_node_rows()
         states = run_command(["squeue", "-h", "-r", "-o", "%T"]).split()
@@ -1935,7 +2128,9 @@ def collect_metrics() -> dict[str, float]:
 def metric_history(range: str = "6h", start: float | None = None, end: float | None = None) -> dict[str, Any]:
     """Return the numbers of the cluster and of this server over time."""
     begin, until = metrics_history.period(range, start, end)
-    return HISTORY.read(begin, until)
+    kept = HISTORY.read(begin, until)
+    # The power of every single server is asked for with /api/history/nodes.
+    return {**kept, "series": {name: cells for name, cells in kept["series"].items() if not name.startswith("watts:")}}
 
 
 def host_of_instance(labels: dict[str, Any]) -> str:
@@ -1947,21 +2142,22 @@ def host_of_instance(labels: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def look_at_slurm(found: alerts.Findings) -> set[str]:
-    """Add what Slurm says about its nodes. Returns the names of nodes that are down or in maintenance."""
+def look_at_slurm(found: alerts.Findings) -> tuple[list[dict[str, Any]], set[str]]:
+    """Add what Slurm says about its nodes. Returns them, and the names of those that are down, asleep or in maintenance."""
     try:
         rows = slurm_node_rows(node_exporter_usage_by_name())
     except HTTPException as exc:
         # A server that never had Slurm has no problem with it.
         if "slurm" in WATCHER.problems.seen:
             found.bad.append(alerts.Problem("slurm.down", "slurm", "Slurm 응답 없음", " ".join(str(exc.detail).split())[:300]))
-        return set()
+        return [], set()
     if rows:
         WATCHER.problems.seen.add("slurm")
+        found.gone |= WATCHER.problems.of_others({"node.down", "node.drain"}, {row["name"] for row in rows})
     found.good.add("slurm.down:slurm")
     found.add(alerts.judge_nodes(rows))
-    quiet = [row for row in rows if alerts.node_condition(row["state"]) == "down" or "MAINT" in row["state"].upper()]
-    return {str(row[key]).split(".")[0] if key != "addr" else row[key] for row in quiet for key in ("name", "hostname", "addr")}
+    quiet = [row for row in rows if alerts.node_condition(row["state"]) == "down" or re.search("MAINT|POWER", row["state"].upper())]
+    return rows, {str(row[key]).split(".")[0] if key != "addr" else row[key] for row in quiet for key in ("name", "hostname", "addr")}
 
 
 def gpu_heat(names: dict[str, str]) -> dict[str, float]:
@@ -1978,14 +2174,43 @@ def gpu_heat(names: dict[str, str]) -> dict[str, float]:
     return heat
 
 
+def remember_answers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Note which exporters answer. One that never did was never started: something to do, but nothing that broke."""
+    seen = WATCHER.problems.seen
+    asked = {row["instance"] for row in rows}
+    seen.difference_update([key for key in seen if key.startswith("up:") and key[3:] not in asked])
+    seen.update(f"up:{row['instance']}" for row in rows if row["health"] == "up")
+    silent = {row["instance"] for row in rows if row["health"] == "down" and f"up:{row['instance']}" not in seen}
+    if silent - ASKED_PROMETHEUS:
+        # Before D-aquila began to note this, only Prometheus was there to see it.
+        for row in prom_series_value("max by (instance) (max_over_time(up[15d:10m]))"):
+            if row["value"] and row["metric"].get("instance") in silent:
+                seen.add(f"up:{row['metric']['instance']}")
+        ASKED_PROMETHEUS.update(silent)
+    return [{**row, "answered": has_answered(row)} for row in rows]
+
+
+def has_answered(row: dict[str, Any]) -> bool:
+    return row["health"] == "up" or f"up:{row['instance']}" in WATCHER.problems.seen
+
+
+ASKED_PROMETHEUS: set[str] = set()
+
+
 def look_at_cluster() -> alerts.Findings:
     found = alerts.Findings()
     names: dict[str, str] = {}
     if not IS_WINDOWS:
-        quiet = look_at_slurm(found)
+        nodes, quiet = look_at_slurm(found)
+        storage = storage_view()
+        found.add(alerts.judge_storage(storage))
+        found.gone |= WATCHER.problems.of_others({"storage.down"}, {item["folder"] or item["name"] for item in storage["filesystems"]} | {server["name"] for server in storage["servers"]})
+        quiet |= {server[key] for server in storage["servers"] if server["state"] == "away" for key in ("name", "address")}
+        rows: list[dict[str, Any]] = []
         try:
-            rows = targets()["targets"]
+            rows = remember_answers(targets()["targets"])
             WATCHER.problems.seen.add("prometheus")
+            found.gone |= WATCHER.problems.of_others({"target.down"}, {alerts.host_of(row["instance"]) for row in rows} | {"prometheus"})
             # Asked for the last day, so that a node that is off now still has its name.
             for row in prom_vector("last_over_time(node_uname_info[1d])"):
                 names[host_of_instance(row.get("metric", {}))] = str(row.get("metric", {}).get("nodename") or "").split(".")[0]
@@ -1994,17 +2219,24 @@ def look_at_cluster() -> alerts.Findings:
         except HTTPException as exc:
             if "prometheus" in WATCHER.problems.seen:
                 found.bad.append(alerts.Problem("target.down", "prometheus", "Prometheus 응답 없음", str(exc.detail)[:300]))
+        if MODE.collects and (nodes or "slurm" not in WATCHER.problems.seen):
+            try:
+                follow_servers(nodes, storage["servers"], [row["lastError"] for row in rows])
+            except Exception:  # noqa: BLE001 - a list that cannot be written must not end the watching.
+                log.exception("Could not bring the lists of Prometheus in line with the servers")
     found.add(alerts.judge_heat(gpu_heat(names)))
     return found
 
 
 def look_at_disks() -> alerts.Findings:
+    found = alerts.judge_file_systems(storage_view()["filesystems"])
     disks = read_filesystems()
     if not disks:
         path = os.getenv("D_AQUILA_DISK_PATH") or "/"
         usage = psutil.disk_usage(path)
         disks = [{"mountpoint": path, "usage_percent": usage.percent, "free_bytes": usage.free}]
-    return alerts.judge_disks(disks)
+    found.add(alerts.judge_disks(disks))
+    return found
 
 
 def all_jobs() -> list[dict[str, Any]]:
@@ -2042,7 +2274,7 @@ if not IS_WINDOWS and not MODE.monitor:
 
 @app.get("/api/history/nodes")
 def node_history(metric: str = "cpu", range: str = "6h", start: float | None = None, end: float | None = None) -> dict[str, Any]:
-    """Return one number of every node over time. This comes from Prometheus."""
+    """Return one number of every server over time. This comes from Prometheus, and for this server also from D-aquila itself."""
     if metric not in NODE_QUERIES:
         raise HTTPException(status_code=400, detail="지원하지 않는 항목입니다.")
     begin, until = metrics_history.period(range, start, end)
@@ -2053,6 +2285,7 @@ def node_history(metric: str = "cpu", range: str = "6h", start: float | None = N
     result = {"metric": metric, "unit": unit, "start": first, "step": step, "count": count, "nodes": {}}
     query = query.replace("{window}", f"{max(step, 60)}s").replace("{rate}", f"{max(step, 120)}s")
     span = {"start": str(first), "end": str(first + (count - 1) * step), "step": str(step)}
+    names, found = {}, []
     try:
         found = prometheus("/api/v1/query_range", {"query": query, **span}).get("result", [])
         # Asked for the whole period, so that a node that is off now still has its name.
@@ -2061,20 +2294,33 @@ def node_history(metric: str = "cpu", range: str = "6h", start: float | None = N
             for row in prometheus("/api/v1/query_range", {"query": "node_uname_info", **span}).get("result", [])
         }
     except HTTPException as exc:
-        return {**result, "error": str(exc.detail)}
+        result["error"] = str(exc.detail)
+    digits = 2 if unit == "%" else 1
     for row in found:
         labels = row.get("metric", {})
         host = host_of_instance(labels)
         # A DCGM exporter in a container reports the name of the container, so the node's own name comes first.
-        name = names.get(host) or labels.get("Hostname") or host
+        name = server_of(labels, names) if metric == "power" else names.get(host) or labels.get("Hostname") or host
         if not re.fullmatch(r"[\d.]+|\[.*\]", name):
             name = name.split(".")[0]
         cells = result["nodes"].setdefault(name, [None] * count)
         for when, text in row.get("values", []):
             place, value = round((float(when) - first) / step), float(text)
             if 0 <= place < count and math.isfinite(value):
-                cells[place] = round(percent(value) if unit == "%" else value, 1)
+                cells[place] = round(percent(value) if unit == "%" else value, digits)
+    for name, cells in own_lines(metric, HISTORY.at(first, step, count)).items():
+        result["nodes"].setdefault(name, [None if cell is None else round(cell, digits) for cell in cells])
     return result
+
+
+def own_lines(metric: str, kept: dict[str, list[float | None]]) -> dict[str, list[float | None]]:
+    """What D-aquila wrote down itself. Without any program on the nodes the graph still has the line of this server."""
+    if metric == "power":
+        return {key.removeprefix("watts:"): cells for key, cells in kept.items() if key.startswith("watts:")}
+    parts = [kept[key] for key in OWN_NUMBERS.get(metric, ()) if key in kept]
+    if not parts or not any(cell is not None for cell in parts[0]):
+        return {}
+    return {socket.gethostname().split(".")[0]: [None if None in cell else sum(cell) for cell in zip(*parts)]}
 
 
 @app.get("/api/targets")
@@ -2088,6 +2334,7 @@ def targets() -> dict[str, Any]:
                     "health": "up",
                     "lastError": "",
                     "scrapeUrl": "local psutil / Windows APIs",
+                    "answered": True,
                 }
             ]
         }
@@ -2101,6 +2348,7 @@ def targets() -> dict[str, Any]:
                 "health": target.get("health", ""),
                 "lastError": target.get("lastError", ""),
                 "scrapeUrl": target.get("scrapeUrl", ""),
+                "answered": has_answered({"health": target.get("health", ""), "instance": target.get("labels", {}).get("instance", "")}),
             }
             for target in active
         ]
@@ -2134,6 +2382,8 @@ def ipmi_details() -> dict[str, Any]:
             "sensors": [*sensors, *power],
             "inlet_temperatures": [],
             "power_readings": power,
+            "servers": [],
+            "boards": boards_view(),
             "summary": {
                 "targets": 0,
                 "up": 0,
@@ -2147,7 +2397,8 @@ def ipmi_details() -> dict[str, Any]:
     except HTTPException:
         targets_data = {"targets": []}
     ipmi_targets = [target for target in targets_data.get("targets", []) if "ipmi" in target.get("job", "").lower()]
-    sensor_rows = prom_series_value('ipmi_sensor_value')
+    # The exporter has a name of its own for temperatures and for power. The first one is for everything else.
+    sensor_rows = prom_series_value('{__name__=~"ipmi_sensor_value|ipmi_temperature_celsius|ipmi_power_watts"}')
     sensors = []
     inlet = []
     power = []
@@ -2155,12 +2406,12 @@ def ipmi_details() -> dict[str, Any]:
         metric = row.get("metric", {})
         value = row.get("value")
         name = str(metric.get("name") or metric.get("sensor") or metric.get("id") or "").lower()
-        sensor_type = str(metric.get("type") or "").lower()
+        sensor_type = str(metric.get("type") or metric.get("__name__") or "").lower()
         instance = str(metric.get("instance") or "")
         item = {
             "instance": instance,
             "name": metric.get("name") or metric.get("sensor") or metric.get("id") or "-",
-            "type": metric.get("type") or "-",
+            "type": metric.get("type") or {"ipmi_temperature_celsius": "Temperature", "ipmi_power_watts": "Power"}.get(metric.get("__name__"), "-"),
             "value": value,
         }
         sensors.append(item)
@@ -2169,19 +2420,22 @@ def ipmi_details() -> dict[str, Any]:
         if "temp" in sensor_type or "temp" in name:
             if any(word in name for word in ["inlet", "intake", "ambient", "front"]):
                 inlet.append(item)
-        if "power" in sensor_type or "watt" in name or "pwr" in name or "power" in name:
+        elif "power" in sensor_type or "watt" in name or "pwr" in name or "power" in name:
             power.append(item)
 
+    watts = server_watts(hardware_names())
     return {
         "targets": ipmi_targets,
         "sensors": sensors[:200],
         "inlet_temperatures": inlet[:80],
         "power_readings": power[:80],
+        "servers": [{"name": name, "watts": watts[name]} for name in sorted(watts, key=hardware.natural)],
+        "boards": boards_view(),
         "summary": {
             "targets": len(ipmi_targets),
             "up": sum(1 for target in ipmi_targets if target.get("health") == "up"),
             "inlet_max": max([item["value"] for item in inlet if item.get("value") is not None], default=None),
-            "power_sum": sum(item["value"] for item in power if item.get("value") is not None),
+            "power_sum": sum(watts.values()) or sum(item["value"] for item in power if item.get("value") is not None),
         },
     }
 
@@ -2477,7 +2731,7 @@ def nodes() -> dict[str, Any]:
             ],
             "edition": "windows",
         }
-    return {"nodes": slurm_node_rows(node_exporter_usage_by_name())}
+    return every_server()
 
 
 def slurm_node_rows(exporter_usage: dict[str, dict[str, float]] | None = None) -> list[dict[str, Any]]:
@@ -2669,14 +2923,15 @@ def set_prometheus_config(request: WatchedServersRequest, username: str = Cookie
     """Which servers D-aquila's own Prometheus asks. It reads the lists again by itself within half a minute."""
     user = session_user(username)
     require_permission(user, "prometheus.manage")
-    now, saved = watched_targets(), RUNTIME_CONFIG.get("prometheus") or {}
-    lists = {key: typed_targets(getattr(request, key), usual_port(key, now[key])) for key in EXPORTERS}
-    # Only what was added is remembered. The nodes of Slurm come from the installer, and change with the next update.
-    added = {key: sorted((set(saved.get(key) or []) | set(lists[key]) - set(now[key])) & set(lists[key])) for key in EXPORTERS}
-    RUNTIME_CONFIG["prometheus"] = chosen_prometheus({"url": prometheus_base_url(), **added})
-    write_targets({key: lists[key] for key in EXPORTERS if lists[key] != now[key]})
-    save_runtime_config()
-    audit("prometheus.update", user, {key: len(targets) for key, targets in lists.items()})
+    with LISTS_LOCK:
+        now, lists = watched_targets(), {}
+        for key in EXPORTERS:
+            port = usual_port(key, now[key])
+            shown = now[key] if request.before is None else parse_target_lines(request.before.get(key) or [])
+            lists[key] = watched.after_a_choice(now[key], shown, typed_targets(getattr(request, key), port), *list_choices(key), port)
+        remember_choices(lists)
+        write_targets({key: item.targets for key, item in lists.items()})
+    audit("prometheus.update", user, {key: len(item.targets) for key, item in lists.items()})
     return get_prometheus_config()
 
 
@@ -2693,12 +2948,12 @@ def set_prometheus_address(request: AddressRequest, username: str = Cookie(defau
     if not result["ok"]:
         raise HTTPException(status_code=400, detail=result["detail"])
     # The address of the installation is no choice of its own. It then follows the installation.
-    if MODE.collects:
-        saved = RUNTIME_CONFIG.get("prometheus") or {}
-        RUNTIME_CONFIG["prometheus"] = chosen_prometheus({**{key: saved.get(key) or [] for key in EXPORTERS}, "url": address})
-    else:
-        RUNTIME_CONFIG["prometheus_read_url"] = "" if address == PROMETHEUS_URL else address
-    save_runtime_config()
+    with LISTS_LOCK:
+        if MODE.collects:
+            RUNTIME_CONFIG["prometheus"] = chosen_prometheus({**{key: [] for key in EXPORTERS}, **(RUNTIME_CONFIG.get("prometheus") or {}), "url": address})
+        else:
+            RUNTIME_CONFIG["prometheus_read_url"] = "" if address == PROMETHEUS_URL else address
+        save_runtime_config()
     audit("prometheus.address", user, {"url": address})
     return {"url": prometheus_base_url()}
 
@@ -2914,7 +3169,7 @@ def submit_approval(approval_id: str, username: str = Cookie(default=None, alias
 # The rack view: what the servers are, how busy they are and where they stand. See hardware.py.
 # ---------------------------------------------------------------------------
 
-HARDWARE_FACTS: dict[str, Any] = {"at": 0.0, "servers": {}, "switches": {}}
+HARDWARE_FACTS: dict[str, Any] = {"at": 0.0, "servers": {}, "names": set(), "switches": {}}
 HARDWARE_FACTS_SECONDS = 300
 GPU_LABELS = "max by (instance, Hostname, gpu, modelName) "
 
@@ -2949,9 +3204,11 @@ def server_of(labels: dict[str, Any], names: dict[str, str]) -> str:
 
 def hardware_facts(names: dict[str, str]) -> dict[str, dict[str, Any]]:
     """Model, disks and versions of the servers. What was found stays known while Prometheus does not answer."""
-    if time.monotonic() - HARDWARE_FACTS["at"] < HARDWARE_FACTS_SECONDS and HARDWARE_FACTS["at"]:
+    new = set(names.values()) - HARDWARE_FACTS["names"]  # Nobody waits minutes to see what a server is that just came in.
+    if not new and HARDWARE_FACTS["at"] and time.monotonic() - HARDWARE_FACTS["at"] < HARDWARE_FACTS_SECONDS:
         return HARDWARE_FACTS["servers"]
     servers = HARDWARE_FACTS["servers"]
+    HARDWARE_FACTS["names"] |= new
     if names:
         # Asked for the last day, so that a server that is off now is still known.
         for row in prom_vector("last_over_time(node_dmi_info[1d])"):
@@ -3006,12 +3263,93 @@ def hardware_gpus(names: dict[str, str]) -> dict[str, dict[str, dict[str, Any]]]
 
 
 def hardware_power(names: dict[str, str]) -> dict[str, float]:
-    """Power of whole servers. The exporter names the board management, often "gpu01-bmc"."""
+    """Power of whole servers from Prometheus. The exporter names the board management, often "gpu01-bmc"."""
     found = {}
-    for row in prom_series_value("max by (instance) (ipmi_dcmi_power_consumption_watts)"):
-        if row["value"]:
-            found[server_of(row["metric"], names)] = round(row["value"])
+    for query in (power.METERS, "ipmi_dcmi_power_consumption_watts"):
+        for row in prom_series_value(f"max by (instance) ({query})"):
+            if row["value"]:
+                found[server_of(row["metric"], names)] = round(row["value"], 1)
     return found
+
+
+PROCESSORS = power.Processors()
+MOST_LINES = 64
+STARTED = time.monotonic()
+
+
+def ask_board(command: list[str], password: str) -> str:
+    try:
+        done = accounts.on_server(command, timeout=90, secrets={"IPMI_PASSWORD": password})
+    except HTTPException:
+        return ""
+    return (done.stdout + done.stderr).decode("utf-8", errors="replace")
+
+
+READINGS = power.Readings(ask_board)
+
+
+def secret_file(path: str) -> str:
+    """The text of a file with passwords. One that others can read is not used: PermissionError."""
+    file = Path(f"{accounts.host_root()}{path}")
+    if file.stat().st_mode & 0o077:
+        raise PermissionError(path)
+    return file.read_text(encoding="utf-8", errors="replace")
+
+
+def read_boards() -> dict[str, Any]:
+    """Ask the board management of every server that an administrator wrote into the file."""
+    boards, wrong, file = [], [], power.BMC_FILE
+
+    def read_accounts(path: str) -> str:
+        nonlocal file
+        file = path
+        text = secret_file(path)
+        file = power.BMC_FILE
+        return text
+
+    try:
+        boards, wrong = power.boards(secret_file(file), read_accounts)
+        state = "ok" if server_has("ipmitool") else "tool"
+    except PermissionError:
+        state = "open"
+    except OSError:
+        state = "none" if file == power.BMC_FILE else "lost"
+    READINGS.look(boards if state == "ok" else [])
+    return {"state": state, "count": len(boards), "wrong": wrong, "file": file}
+
+
+NO_BOARDS = {"state": "none", "count": 0, "wrong": [], "file": power.BMC_FILE}
+BOARDS = InTime(read_boards, NO_BOARDS, good_for=20)
+
+
+def boards_view() -> dict[str, Any]:
+    """What the screen says about them: how many there are, and what is wrong with some."""
+    return NO_BOARDS if IS_WINDOWS else {**BOARDS.take(0), "answered": len(READINGS.watts()), **READINGS.trouble()}
+
+
+def server_watts(names: dict[str, str] | None) -> dict[str, float]:
+    """What whole servers draw. Their board management knows it best."""
+    own = None if IS_WINDOWS else power.meter(Path(f"{accounts.host_root()}/sys/class/hwmon"))
+    found = {socket.gethostname().split(".")[0]: round(own, 1)} if own else {}
+    if names is not None:
+        found.update(hardware_power(names))
+    if not IS_WINDOWS:
+        BOARDS.take(0)
+        found.update({name if watched.is_address(name) else name.split(".")[0]: watts for name, watts in READINGS.watts().items()})
+    return found
+
+
+def power_numbers() -> dict[str, float]:
+    """Watts for the graphs: of all servers together, and of each one."""
+    watts = server_watts(hardware_names())
+    values = {f"watts:{name}": watts[name] for name in sorted(watts, key=hardware.natural)[:MOST_LINES]}
+    # Right after the start not every server has been asked yet. A sum without the others would look like a fall.
+    if watts and time.monotonic() - STARTED > 90:
+        values["power"] = sum(watts.values())
+    processors = PROCESSORS.watts(Path(f"{accounts.host_root()}/sys/class/powercap"), time.monotonic())
+    if processors is not None:
+        values["server_cpu_power"] = processors
+    return values
 
 
 def own_server_row() -> dict[str, Any]:
@@ -3021,46 +3359,75 @@ def own_server_row() -> dict[str, Any]:
         "name": socket.gethostname(),
         "state": "MONITORED",
         "cpu_total": psutil.cpu_count(logical=True) or 0,
-        "cpu_usage_percent": psutil.cpu_percent(interval=0.1),
-        "memory_usage_percent": round(memory.percent, 1),
+        "cpu_usage_percent": round(RECENT.rates().get("cpu", 0.0), 2),
+        "memory_usage_percent": round(metrics_history.memory_percent(), 2),
         "mem_total_mb": int(memory.total / 1024 / 1024),
         "gpu_total": len(gpus),
         "boot_time": datetime.fromtimestamp(psutil.boot_time()).isoformat(timespec="seconds"),
     }
 
 
-def hardware_servers() -> list[dict[str, Any]]:
+STORAGE_CONDITIONS = {"ok": "linked", "spare": "linked", "back": "warn", "part": "warn", "away": "down"}
+
+
+def names_of(row: dict[str, Any]) -> set[str]:
+    """The same server can be known by its Slurm name, its host name and its address."""
+    return {str(row.get(key) or "").split(".")[0] for key in ("name", "hostname")} | {str(row.get("addr") or "")} - {""}
+
+
+def beside_slurm(rows: list[dict[str, Any]], names: dict[str, str] | None, usage: dict[str, dict[str, float]], storage: dict[str, Any]) -> list[dict[str, Any]]:
+    """The servers that are no nodes of Slurm: those of the storage, others that Prometheus asks, and this one."""
+    known = set().union(*map(names_of, rows))
+    own = socket.gethostname().split(".")[0]
+    answers: dict[str, bool] = {}
+    for row in prom_series_value("max by (instance) (up)") if names else ():
+        host = host_of_instance(row["metric"])
+        answers[host] = answers.get(host, False) or bool(row["value"])
+    found = []
+    for server in storage_servers(storage):
+        about = {key: server[key] for key in ("state", "roles", "version", "disks")}
+        names_here = {server["name"], server["address"]} - {""}
+        node = next((row for row in rows if names_here & names_of(row)), None)
+        if node:
+            node["storage"] = about  # One server can do both.
+            continue
+        known |= names_here
+        measured = next((usage[name] for name in (server["name"], *((names or {}).get(host) for host in names_here)) if name in usage), {})
+        found.append({"name": server["name"], "addr": server["address"], "kind": "storage", "state": server["state"], "storage": about, **(own_server_row() if server["name"] == own else {}), **measured, "gpu_total": 0})
+        found[-1].update(name=server["name"], state=server["state"])
+    for host, name in (names or {}).items():
+        # A server that Prometheus no longer asks was taken away. One that does not answer is down.
+        if not {name, host} & known and host in answers:
+            known.add(name)
+            found.append({"name": name, "addr": host, "kind": "watched", "state": "MONITORED" if answers[host] else "DOWN", "gpu_total": 0, **usage.get(name, {})})
+    # A container that does not share the network of the server is named after its id.
+    if own not in known and not re.fullmatch(r"[0-9a-f]{12}", own):
+        found.append({**own_server_row(), "name": own, "kind": "self"})
+    return found
+
+
+def every_server() -> dict[str, Any]:
+    """The nodes of Slurm, the other servers and the storage. Slurm may be away: the others are still there."""
+    usage, error = node_exporter_usage_by_name(), ""
     try:
-        rows = nodes()["nodes"]
-    except HTTPException:
-        rows = []
+        rows = slurm_node_rows(usage)
+    except HTTPException as exc:
+        rows, error = [], str(exc.detail)
+    storage = storage_view()
+    return {"nodes": rows, "others": beside_slurm(rows, hardware_names(), usage, storage), "storage": storage, "error": error}
+
+
+def hardware_servers() -> list[dict[str, Any]]:
+    everything = nodes()
+    rows, others = everything["nodes"], everything.get("others") or []
     names = hardware_names()
     facts = hardware_facts(names or {})
     gpus = hardware_gpus(names) if names is not None else {}
-    power = hardware_power(names) if names is not None else {}
-    servers = {row["name"]: {**row, "kind": "windows" if IS_WINDOWS else "slurm"} for row in rows}
-    # The same server can be known by its Slurm name, its host name and its address.
-    known = {str(row.get(key) or "").split(".")[0] if key != "addr" else row.get(key): row["name"] for row in rows for key in ("name", "hostname", "addr")}
-
+    watts_of = server_watts(names)
     own = socket.gethostname().split(".")[0]
-    if names:
-        usage = None
-        answers: dict[str, bool] = {}
-        for row in prom_series_value("max by (instance) (up)"):
-            host = host_of_instance(row["metric"])
-            answers[host] = answers.get(host, False) or bool(row["value"])
-        for host, name in names.items():
-            # A server that Prometheus no longer asks was taken away. One that does not answer is down.
-            if name in known or host in known or host not in answers:
-                continue
-            known[name] = name
-            usage = node_exporter_usage_by_name() if usage is None else usage
-            servers[name] = {"name": name, "kind": "watched", "state": "MONITORED" if answers[host] else "DOWN", "gpu_total": len(gpus.get(name, {})), **usage.get(name, {})}
-    # A container that does not share the network of the server is named after its id.
-    if own not in known and not re.fullmatch(r"[0-9a-f]{12}", own):
-        known[own] = own
-        servers[own] = {**own_server_row(), "name": own, "kind": "self"}
-    if known.get(own) and not gpus.get(own):
+    known = {own} & set().union(*map(names_of, rows + others))
+    servers = {row["name"]: {**row, "kind": "windows" if IS_WINDOWS else "slurm"} for row in rows} | {row["name"]: row for row in others}
+    if known and not gpus.get(own):
         for gpu in read_nvidia_smi()["gpus"]:
             gpus.setdefault(own, {})[str(gpu["index"])] = {"model": gpu["name"], "usage": gpu["utilization_percent"], "temp": gpu["temperature_celsius"], "watts": gpu["power_watts"]}
 
@@ -3079,16 +3446,20 @@ def hardware_servers() -> list[dict[str, Any]]:
         gpu_model = next((card["model"] for card in cards if card["model"]), "") or (named.group(1) if named else "")
         vendor, model = fact.get("vendor", ""), fact.get("model", "")
         units, units_from = hardware.height_of(vendor, model, total, gpu_model)
-        whole_power, gpu_power = of(power, row), sum(card.get("watts") or 0 for card in cards)
+        whole_power, gpu_power = of(watts_of, row), sum(card.get("watts") or 0 for card in cards)
         state = str(row.get("state") or "")
-        condition = alerts.node_condition(state)
+        if row["kind"] == "storage":
+            condition = STORAGE_CONDITIONS.get(state, "unknown")
+        else:
+            condition = "watched" if state == "MONITORED" else alerts.node_condition(state)
         by_name, switch = hardware.rack_of_name(row["name"]), HARDWARE_FACTS["switches"].get(row["name"])
         result.append(
             {
                 "name": row["name"],
                 "kind": row["kind"],
                 "state": state,
-                "condition": "watched" if state == "MONITORED" else condition,
+                "condition": condition,
+                "storage": row.get("storage"),
                 "reason": "" if row.get("reason") in (None, "(null)") else str(row["reason"]),
                 "partitions": row.get("partitions") or "",
                 "vendor": vendor,
@@ -3359,15 +3730,23 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
         # The sensors have a check of their own, for whoever has none.
         sensors = [row for row in asked if "ipmi" in row["job"].lower()]
         programs = [row for row in asked if row not in sensors]
+        # The board management that D-aquila asks by itself is one of them, too.
+        boards = boards_view()
+        mend = boards["state"] in {"open", "lost"} or bool(boards["wrong"]) or (boards["state"] == "tool" and boards["count"] > 0)
+        asleep = sorted({*silent(sensors), *(labels.get(name, name) for name in boards["silent"] + boards["refused"])}, key=hardware.natural)
         in_slurm = [server for server in servers if server["kind"] == "slurm"]
+        storage = [server for server in servers if server.get("storage")]
         compared = max((sum(len(version["servers"]) for version in row["versions"]) for row in versions), default=0)
         found += [
             check("nodes-up", len(in_slurm), [server["label"] for server in in_slurm if server["condition"] in {"down", "warn"}], away="slurm" if "slurm" in used and not in_slurm else ""),
-            check("prometheus-targets-up", len(programs), silent(programs), away=no_values),
-            check("ipmi-visible", len(sensors), silent(sensors), away=no_values),
+            check("prometheus-targets-up", len(programs), silent([row for row in programs if row.get("answered", True)]), away=no_values, missing=silent([row for row in programs if not row.get("answered", True)])),
+            check("ipmi-visible", len(sensors) + boards["count"] + mend, [boards["file"]] if mend else asleep, away="" if mend or boards["count"] else no_values, mend=mend),
             # One server alone has nothing to differ from.
             check("versions-match", compared if compared > 1 else 0, upkeep.different(versions), away="" if compared > 1 else no_values),
         ]
+        if storage:
+            cut_off = [item["folder"] or item["name"] for item in storage_view()["filesystems"] if item["connected"] is False and not item.get("waiting")]
+            found.append(check("storage-up", len(storage), cut_off + [server["label"] for server in storage if STORAGE_CONDITIONS.get(server["storage"]["state"]) in {"warn", "down"}]))
     order = {name: place for place, name in enumerate(upkeep.WINDOWS_CHECKS if IS_WINDOWS else upkeep.CHECKS)}
     return sorted(found, key=lambda row: order[row["id"]])
 
@@ -3445,7 +3824,7 @@ WATCHING = {
     # These change D-aquila's own settings, and nothing else.
     "POST": {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
-        "/api/alert-channels", "/api/alert-channels/test", "/api/hardware/layout", "/api/ondemand", "/api/prometheus/address", "/api/site",
+        "/api/alert-channels", "/api/alert-channels/test", "/api/hardware/layout", "/api/ondemand", "/api/prometheus/address", "/api/site", "/api/storage/forget",
     },
 }
 COLLECTING = {

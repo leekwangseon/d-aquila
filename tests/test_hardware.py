@@ -293,6 +293,12 @@ class Saving(unittest.TestCase):
 
 
 class Finding(unittest.TestCase):
+    def setUp(self):
+        # The machine that runs these tests may have a storage and sensors of its own. test_lustre.py and test_power.py are about those.
+        for patch in (mock.patch.object(d_aquila, "server_has", return_value=False), mock.patch.object(d_aquila, "BOARDS", d_aquila.InTime(lambda: d_aquila.NO_BOARDS, d_aquila.NO_BOARDS))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
     def test_servers_are_put_together_from_every_source(self):
         answers = {
             "last_over_time(node_uname_info[1d])": [({"instance": f"10.0.0.{last}:9100", "nodename": name}, 1) for last, name in ((1, "gpu01.example.org"), (9, "store1"), (8, "store2"), (7, "sold"))],
@@ -311,11 +317,16 @@ class Finding(unittest.TestCase):
         def answer(_path, params=None):
             return {"result": [{"metric": labels, "value": [0, str(value)]} for labels, value in answers.get(params["query"], [])]}
 
-        slurm = {"nodes": [{"name": "gpu01", "hostname": "gpu01", "addr": "gpu01", "state": "MIXED", "gres": "gpu:h100:8(S:0-1)", "gpu_total": 8, "gpu_alloc": 3, "cpu_total": 96, "version": "26.05.6"}]}
-        with mock.patch.object(d_aquila, "prometheus", side_effect=answer), mock.patch.object(d_aquila, "nodes", return_value=slurm), mock.patch.object(
+        slurm = [{"name": "gpu01", "hostname": "gpu01", "addr": "gpu01", "state": "MIXED", "gres": "gpu:h100:8(S:0-1)", "gpu_total": 8, "gpu_alloc": 3, "cpu_total": 96, "version": "26.05.6"}]
+        with mock.patch.object(d_aquila, "prometheus", side_effect=answer), mock.patch.object(d_aquila, "slurm_node_rows", return_value=slurm), mock.patch.object(
             d_aquila, "run_command", return_value=""
-        ), mock.patch.object(d_aquila.socket, "gethostname", return_value="head"), mock.patch.object(d_aquila, "HARDWARE_FACTS", {"at": 0.0, "servers": {}, "switches": {}}):
+        ), mock.patch.object(d_aquila.socket, "gethostname", return_value="head"), mock.patch.object(d_aquila, "HARDWARE_FACTS", {"at": 0.0, "servers": {}, "names": set(), "switches": {}}):
             found = {row["name"]: row for row in d_aquila.hardware_servers()}
+            # They are kept for some minutes. A server that comes in meanwhile does not have to wait for that.
+            answers["last_over_time(node_dmi_info[1d])"].append(({"instance": "10.0.0.6:9100", "system_vendor": "Dell Inc.", "product_name": "PowerEdge R760xd2"}, 1))
+            self.assertNotIn("new1", d_aquila.hardware_facts(d_aquila.hardware_names()))
+            answers["last_over_time(node_uname_info[1d])"].append(({"instance": "10.0.0.6:9100", "nodename": "new1"}, 1))
+            self.assertEqual(d_aquila.hardware_facts(d_aquila.hardware_names())["new1"]["model"], "PowerEdge R760xd2")
         self.assertEqual(set(found), {"gpu01", "store1", "store2", "head"})
         gpu01 = found["gpu01"]
         self.assertEqual((gpu01["model"], gpu01["units"], gpu01["units_from"], gpu01["disks"], gpu01["condition"]), ("PowerEdge XE9680", 6, "model", 2, "busy"))
@@ -329,9 +340,9 @@ class Finding(unittest.TestCase):
 
     def test_without_slurm_and_prometheus_the_own_server_is_left(self):
         failing = HTTPException(status_code=503, detail="away")
-        with mock.patch.object(d_aquila, "prometheus", side_effect=failing), mock.patch.object(d_aquila, "nodes", side_effect=failing), mock.patch.object(
+        with mock.patch.object(d_aquila, "prometheus", side_effect=failing), mock.patch.object(d_aquila, "slurm_node_rows", side_effect=failing), mock.patch.object(
             d_aquila, "run_command", side_effect=failing
-        ), mock.patch.object(d_aquila.socket, "gethostname", return_value="alone.example.org"), mock.patch.object(d_aquila, "HARDWARE_FACTS", {"at": 0.0, "servers": {}, "switches": {}}):
+        ), mock.patch.object(d_aquila.socket, "gethostname", return_value="alone.example.org"), mock.patch.object(d_aquila, "HARDWARE_FACTS", {"at": 0.0, "servers": {}, "names": set(), "switches": {}}):
             view = d_aquila.hardware_view()
         self.assertEqual([row["name"] for row in view["servers"]], ["alone"])
         self.assertEqual(len(view["racks"]), 1)
