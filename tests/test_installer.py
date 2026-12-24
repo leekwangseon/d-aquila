@@ -404,6 +404,14 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
         self.assertEqual(self.written(before=text(monitor)), monitor)
         self.assertEqual(self.written(before=text(monitor), D_AQUILA_MODE="full"), full)
 
+    def test_pages_that_stayed_open(self):
+        def told(page: str) -> str:
+            return self.run_part(f"{page}; tell_open_pages; tell_notes")
+
+        self.assertIn("Load them again with F5", told('echo \'<html lang="ko">\' > "$INSTALL_DIR/index.html"'))
+        self.assertNotIn("F5", told('echo \'<html lang="ko" data-page="">\' > "$INSTALL_DIR/index.html"'))  # It knows how to load itself again.
+        self.assertNotIn("F5", told(":"))
+
     def test_docker_gets_what_was_written_down(self):
         """Docker Compose looks at the environment first, and there may be a word where .env has an address."""
         def started(bundled: str, **settings: str) -> list[str]:

@@ -28,6 +28,10 @@ DEVICE = re.compile(r"(.+)-((?:MDT|OST)[0-9a-fA-F]{4})-(?:mdc|osc)-[0-9a-fA-F]+"
 ANSWERS = {"FULL", "IDLE"}
 COMES_BACK = {"REPLAY", "REPLAY_LOCKS", "REPLAY_WAIT", "RECOVER"}
 ROLES = {"MGS": "MGS", "MDT": "MDS", "OST": "OSS"}
+# What a server is called often says what it does: mds01, scratch-oss-2.
+CALLED = {role: re.compile(rf"(?<![a-z])({words})(?![a-z])", re.I) for role, words in (("MGS", "mgs|mgt|mds|mdt"), ("MDS", "mds|mdt|mgs|mgt"), ("OSS", "oss|ost"))}
+# The board management of a server has an address of its own, and often a name like oss01-bmc. That is not the server.
+BOARD = re.compile(r"(?<![a-z])(bmc|ipmi|ilo|i?drac|xcc|imm|cimc)(?![a-z])", re.I)
 WORST_FIRST = ("away", "back", "unknown", "rest", "ok", "off")
 
 
@@ -116,6 +120,41 @@ def address_of(nid: str) -> str:
     return "" if nid.endswith("@lo") else nid.split("@", 1)[0]
 
 
+def names_by_number(rows: list[dict[str, Any]], names: Mapping[str, str], lines: Iterable[tuple[str, list[str]]]) -> dict[str, str]:
+    """The names of all servers by their NID, also of those that have only an address in `names`. `lines` are those of /etc/hosts.
+
+    Lustre often has a network of its own, and only the addresses of the other one have names. By custom a server has the
+    same last number in both: mds01 is 10.1.0.100 for ssh and 10.2.0.100 for Lustre. That alone could be chance. So the
+    name also has to say what the server does, and there must be only one like that. Otherwise the address stays.
+    """
+    does: dict[str, set[str]] = {}
+    together: dict[str, set[str]] = {}
+    for row in rows:
+        nids = {row["address"], *row["partners"]}
+        for nid in nids:
+            does.setdefault(nid, set()).add(ROLES[row["disk"][:3]])
+            together.setdefault(nid, set()).update(nids)
+    lines = [(address, words) for address, words in lines if not BOARD.search(" ".join(words))]
+    found = {}
+    for nid, roles in does.items():
+        address = address_of(nid)
+        if "." not in address or names[nid] != address:
+            continue
+        number = address[address.rindex("."):]
+        fitting = {words[0].split(".")[0] for other, words in lines if other.endswith(number) and all(any(CALLED[role].search(word) for word in words) for role in roles)}
+        shortest = min(fitting, key=len, default="")
+        # "mds01-ib" is mds01 in one more network, but "oss10" is not oss1.
+        if fitting and all(re.match(rf"{re.escape(shortest)}(?![a-z0-9])", name, re.I) for name in fitting):
+            found[nid] = shortest
+    # Two servers must not become one. The addresses of one server stand together at its disks.
+    called = {**names, **found}
+    sure = {
+        nid: name for nid, name in found.items()
+        if all(called[other].lower() != name.lower() or address_of(other) == address_of(nid) for other in called.keys() - together[nid])
+    }
+    return {**names, **sure}
+
+
 def _state(states: list[str]) -> str:
     """One word for a server whose disks have these states. "part" means that only some of them can be reached."""
     if not states:
@@ -127,6 +166,9 @@ def _state(states: list[str]) -> str:
 def picture(rows: list[dict[str, Any]], size: Mapping[str, dict[str, Any]], mounts: str, name_of: Callable[[str], str], before: Mapping[str, Any]) -> dict[str, Any]:
     """The file systems and their servers. What was there `before` and is not connected now is kept, so that it can be missed."""
     where, waiting = folders(mounts)
+    # A server that had only an address before may have a name now.
+    today = {address_of(nid): name_of(nid) for row in rows for nid in (*row["partners"], row["address"])}
+    renamed = {old["name"]: today.get(old["address"], old["name"]) for old in before.get("servers", ())}
     known = {item["name"]: item for item in before.get("filesystems", ())}
     filesystems = []
     for name in dict.fromkeys(row["filesystem"] for row in rows if row["filesystem"]):
@@ -143,7 +185,7 @@ def picture(rows: list[dict[str, Any]], size: Mapping[str, dict[str, Any]], moun
         folder = where.get(name) or known[name]["folder"]
         # autofs has either the folder itself, or the one above it.
         rests = name not in where and any(str(place) in waiting for place in (PurePosixPath(folder), *PurePosixPath(folder).parents))
-        disks = [{**disk, "state": "rest" if rests else "unknown"} for disk in known[name]["disks"]]
+        disks = [{**disk, "server": renamed.get(disk["server"], disk["server"]), "state": "rest" if rests else "unknown"} for disk in known[name]["disks"]]
         filesystems.append({"name": name, "folder": folder, "connected": name in where, "waiting": rests, "disks": disks})
     resting = {item["name"] for item in filesystems if item.get("waiting")}
 
@@ -170,7 +212,8 @@ def picture(rows: list[dict[str, Any]], size: Mapping[str, dict[str, Any]], moun
     for old in before.get("servers", ()):
         lost = [disk for disk in old["disks"] if disk.rsplit("-", 1)[0] not in there]
         if lost or not there:
-            item = servers.setdefault(old["name"], {"name": old["name"], "address": old["address"], "version": "", "roles": set(), "disks": [], "states": []})
+            name = renamed[old["name"]]
+            item = servers.setdefault(name, {"name": name, "address": old["address"], "version": "", "roles": set(), "disks": [], "states": []})
             item["roles"] |= set(old["roles"])
             item["disks"] += lost
             item["states"] = item["states"] or ["rest" if resting and {disk.rsplit("-", 1)[0] for disk in lost} <= resting else "unknown"]

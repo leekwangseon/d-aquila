@@ -82,6 +82,14 @@ class Addresses(unittest.TestCase):
             "n1": "10.1.0.11", "n1.cluster": "10.1.0.11", "n4": "fd00::4",
         })
 
+    def test_long_names_have_a_short_form(self):
+        hosts = "10.1.0.31 oss01.example.org\n10.1.0.99 oss02.elsewhere.org\n10.1.0.32 oss02 oss02.example.org\nfd00::33 oss03\n10.1.0.33 oss03.example.org\n"
+        self.assertEqual(watched.names_in(hosts).get("oss01"), None)
+        known = watched.short_names_in(hosts)
+        self.assertEqual((known["oss01"], known["oss01.example.org"]), ("10.1.0.31", "10.1.0.31"))
+        self.assertEqual((known["oss02"], known["oss02.elsewhere.org"]), ("10.1.0.32", "10.1.0.99"))  # Whoever is called just like that comes first.
+        self.assertEqual(known["oss03"], "fd00::33")
+
     def test_the_file_of_today_comes_first(self):
         known = watched.names_in(HOSTS)
         targets = ["n1:9100", "n2:9100", "10.0.0.7:9100", "[fd00::9]:9100"]

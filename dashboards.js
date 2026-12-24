@@ -500,7 +500,7 @@ function drawStorage() {
   }), t("연결된 저장소가 없습니다."));
   document.querySelector("#storageServers").innerHTML = servers.map((server) => {
     const [condition, state] = STORAGE_STATES[server.state] || STORAGE_STATES.unknown;
-    return `<button type="button" data-server="${escapeHtml(server.name)}" style="--tone:${SERVER_STATES[condition][1]}"><i></i><span>${escapeHtml(server.name)}<small>${escapeHtml(server.roles.join(" · "))}</small></span><strong>${escapeHtml(state)}</strong></button>`;
+    return `<button type="button" data-server="${escapeHtml(server.name)}" title="${escapeHtml(server.address || "")}" style="--tone:${SERVER_STATES[condition][1]}"><i></i><span>${escapeHtml(server.name)}<small>${escapeHtml(server.roles.join(" · "))}</small></span><strong>${escapeHtml(state)}</strong></button>`;
   }).join("");
 }
 

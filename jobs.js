@@ -748,6 +748,7 @@ async function sendSubmitForm(event) {
     const result = notebook ? await apiPost("/api/jupyter", payload) : approval
       ? await apiPost("/api/approvals", { template_id: payload.template_id, parameters: payload })
       : await apiPost("/api/jobs/submit", payload);
+    jobDraft = false;
     document.querySelector("#submitDialog").close();
     openView("jobs");
     selectJobTab("mine");
@@ -882,6 +883,14 @@ document.querySelector("#jobDialog").addEventListener("close", () => {
 document.querySelector("#openSubmit").addEventListener("click", () => openSubmitForm());
 document.querySelector("#openJupyter").addEventListener("click", () => openSubmitForm(null, "jupyter"));
 document.querySelector("#jobForm").addEventListener("submit", sendSubmitForm);
+// What somebody wrote stays in the form when it is closed, until the job is sent.
+let jobDraft = false;
+document.querySelector("#jobForm").addEventListener("input", () => {
+  jobDraft = true;
+});
+window.addEventListener("beforeunload", (event) => {
+  if (jobDraft) event.preventDefault();
+});
 document.querySelector("#notifyFailure").addEventListener("change", (event) => {
   setNotify("", event.target.checked);
   if (event.target.checked) submitForm().elements.notify_email.focus();

@@ -68,24 +68,32 @@ def is_address(text: str) -> bool:
     return "%" not in text  # Such an address means nothing without the name of a network card.
 
 
+def lines_of(hosts: str) -> list[tuple[str, list[str]]]:
+    """The addresses in the text of /etc/hosts, each with its names."""
+    lines = [line.split("#", 1)[0].split() for line in hosts.splitlines()]
+    return [(words[0], words[1:]) for words in lines if len(words) > 1 and is_address(words[0])]
+
+
 def names_in(hosts: str) -> dict[str, str]:
     """Name -> address, from the text of /etc/hosts. The first line with a name counts, and IPv4 comes before IPv6."""
     found: dict[int, dict[str, str]] = {4: {}, 6: {}}
-    for line in hosts.splitlines():
-        address, *names = line.split("#", 1)[0].split() or [""]
-        if is_address(address):
-            for name in names:
-                found[ipaddress.ip_address(address).version].setdefault(name.lower(), address)
+    for address, names in lines_of(hosts):
+        for name in names:
+            found[ipaddress.ip_address(address).version].setdefault(name.lower(), address)
     return {**found[6], **found[4]}
+
+
+def short_names_in(hosts: str) -> dict[str, str]:
+    """The same for names without their domain: "oss01" for oss01.example.org. A name that stands there just like that comes first."""
+    lines = [(address, [name.split(".")[0] for name in names]) for address, names in lines_of(hosts)]
+    return {**names_in("\n".join(" ".join([address, *names]) for address, names in lines)), **names_in(hosts)}
 
 
 def servers_in(hosts: str) -> dict[str, str]:
     """Address -> name, from the text of /etc/hosts. The first name of a line is the real one, the others are short forms."""
     found: dict[str, str] = {}
-    for line in hosts.splitlines():
-        address, *names = line.split("#", 1)[0].split() or [""]
-        if is_address(address) and names:
-            found.setdefault(address, names[0])
+    for address, names in lines_of(hosts):
+        found.setdefault(address, names[0])
     return found
 
 

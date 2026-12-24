@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import html
 import http.client
 import json
@@ -119,13 +120,14 @@ async def auth_middleware(request: Request, call_next):
     if changes and not request_origin.same_origin(request.headers):
         return JSONResponse({"detail": request_origin.REFUSAL, "message": request_origin.REFUSAL}, status_code=403)
     public_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me"}
-    if path.startswith("/api/") and path not in public_paths:
+    if path.startswith("/api/"):
         # Asks the server for the groups of this person. An LDAP server that is slow must not hold up everybody else.
-        refusal = await run_in_threadpool(refuse_reader, path, request.cookies.get(SESSION_COOKIE))
-        if refusal:
-            return refusal
+        refusal = None if path in public_paths else await run_in_threadpool(refuse_reader, path, request.cookies.get(SESSION_COOKIE))
+        response = refusal or await call_next(request)
+        response.headers["X-Aquila-Page"] = PAGE_MARK
+        return response
     response = await call_next(request)
-    if not path.startswith(("/api/", "/jupyter/")):
+    if not path.startswith("/jupyter/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
     return response
@@ -681,15 +683,28 @@ def follow_servers(nodes: list[dict[str, Any]], storage: list[dict[str, Any]], e
     `errors` is what it says about those it asks already. Without any node there is no Slurm here. Then the list stays as it is.
     """
     known = {str(node[key]).lower() for node in nodes for key in ("name", "addr")} - {""}
-    servers = nodes + [{"name": server["name"], "addr": server["address"], "gpu_total": 0} for server in storage if not {server["name"].lower(), server["address"]} & known]
+    hosts = server_file("/etc/hosts") if storage else ""
+    in_file, called = watched.servers_in(hosts), watched.short_names_in(hosts)
+
+    def way(server: dict[str, Any]) -> str:
+        """Where the storage has a network without names, the address that belongs to the name is the better one: this server logs in there."""
+        address = server["address"]
+        nameless = address and address not in in_file and name_of_address(address) == address
+        return called.get(server["name"].lower(), address) if nameless else address
+
+    servers = nodes + [{"name": server["name"], "addr": way(server), "gpu_total": 0} for server in storage if not {server["name"].lower(), server["address"]} & known]
+    # The lists may still hold a server by its address, from before it had a name.
+    now_called = {server["address"]: server["name"].lower() for server in storage if server["address"]}
     with LISTS_LOCK:
         now, lists, news = watched_targets(), {}, False
         for key, belongs in BY_THEMSELVES.items():
-            by_hand, left_out = list_choices(key)
+            by_hand, saved = list_choices(key)
+            left_out = [now_called.get(name, name) for name in saved]
             given = set(now[key]) - set(by_hand)
-            names = [server["name"] for server in servers if belongs(server)] + ([] if nodes else [*left_out, *(watched.server_of(target) for target in given)])
+            others = [] if nodes else [*left_out, *(watched.server_of(target) for target in given if watched.server_of(target) not in now_called)]
+            names = [server["name"] for server in servers if belongs(server)] + others
             lists[key] = watched.after_a_look(now[key], names, by_hand, left_out, usual_port(key, given or now[key]))
-            news |= (lists[key].by_hand, lists[key].left_out) != (sorted(by_hand), sorted(left_out))
+            news |= (lists[key].by_hand, lists[key].left_out) != (sorted(by_hand), sorted(saved))
         wanted = {**now, **{key: item.targets for key, item in lists.items()}}
         write_targets(wanted, {server["name"].lower(): server["addr"] for server in servers}, watched.not_found(errors))
         if news:
@@ -1085,12 +1100,13 @@ def name_of_address(address: str) -> str:
 def read_lustre() -> dict[str, Any]:
     """Who holds the disks of the file systems, and what this server calls them."""
     rows = lustre.connections(ask_lustre(lustre.WHO))
-    in_file = watched.servers_in(server_file("/etc/hosts"))
+    hosts = server_file("/etc/hosts")
+    in_file = watched.servers_in(hosts)
     names = {"0@lo": socket.gethostname().split(".")[0]}  # This server holds a disk itself.
     for nid in ({row["address"] for row in rows} | {nid for row in rows for nid in row["partners"]}) - names.keys():
         address = lustre.address_of(nid)
         names[nid] = in_file[address].split(".")[0] if address in in_file else name_of_address(address)
-    return {"rows": rows, "names": names}
+    return {"rows": rows, "names": lustre.names_by_number(rows, names, watched.lines_of(hosts))}
 
 
 LUSTRE = InTime(read_lustre, None, good_for=10)
@@ -1118,6 +1134,8 @@ def storage_view() -> dict[str, Any]:
 
 def remember_storage(known: dict[str, Any]) -> None:
     if known != STORAGE_KNOWN:
+        was = {server["address"]: server["name"] for server in STORAGE_KNOWN["servers"] if server["address"]}
+        rename_servers({was[server["address"]]: server["name"] for server in known["servers"] if was.get(server["address"], server["name"]) != server["name"]})
         STORAGE_KNOWN.update(known)
         write_whole(STORAGE_PATH, json.dumps(known, ensure_ascii=False, indent=2))
 
@@ -3502,8 +3520,8 @@ def rack_layout() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, 
 
 
 def hardware_view(servers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    servers = hardware_servers() if servers is None else servers  # First, because a server can get its name here.
     _layout, racks, devices, labels = rack_layout()
-    servers = hardware_servers() if servers is None else servers
     shown = hardware.arrange(servers, racks, devices)
     for rack in shown:
         inside = [server for server in servers if server["rack"] == rack["id"]]
@@ -3550,6 +3568,24 @@ def forget_shared_racks() -> None:
     """The next reader sees what was just changed."""
     with RACKS_LOCK:
         RACKS_SHARED["answer"] = b""
+
+
+def rename_servers(names: dict[str, str]) -> None:
+    """A server that is known by another name from now on, instead of its address for example, keeps its place and its dates."""
+    def renamed(rows: list[Any], key: str) -> list[Any]:
+        there = {row[key] for row in rows if row.get(key)} - names.keys()
+        return [{**row, key: names[row[key]]} if row.get(key) in names else row for row in rows if names.get(row.get(key)) not in there]
+
+    layout, _racks, devices, labels = rack_layout()
+    upkeep_now = upkeep_settings()
+    warranty = [row for row in upkeep_now["warranty_inventory"] if isinstance(row, dict)]
+    moved = {**layout, "devices": renamed(devices, "name"), "labels": {names.get(name, name): label for name, label in sorted(labels.items(), key=lambda item: item[0] not in names)}}
+    dated = {**upkeep_now, "warranty_inventory": renamed(warranty, "node")}
+    if (moved["devices"], moved["labels"], dated["warranty_inventory"]) != (devices, labels, warranty):
+        RUNTIME_CONFIG.update(facility_layout=moved, admin_lifecycle=dated)
+        save_runtime_config()
+        # Without the lock: whoever asks for the racks holds it while the servers are looked up, and that leads here.
+        RACKS_SHARED["at"] = -math.inf
 
 
 @app.post("/api/hardware/layout")
@@ -3797,17 +3833,29 @@ def set_warranties(request: WarrantyRequest, username: str = Cookie(default=None
 PAGE_FILES = {"index.html", "app.js", "charts.js", "cluster3d.js", "core3d.js", "dashboards.js", "files.js", "jobs.js", "hardware3d.js", "english.js", "lang.js", "racks.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css"}
 
 
+def mark_of_page(folder: Path) -> str:
+    """Another one after every change of the page. It stands in the page and comes with every answer, so that a page
+    that stayed open during an update sees the difference and loads itself again (checkPage in app.js)."""
+    whole = hashlib.sha256()
+    for name in sorted(PAGE_FILES):
+        whole.update(name.encode() + ((folder / name).read_bytes() if (folder / name).is_file() else b""))
+    return whole.hexdigest()[:12]
+
+
+PAGE_MARK = mark_of_page(ROOT)
+
+
 @app.get("/", include_in_schema=False)
-def index_page() -> FileResponse:
-    return FileResponse(ROOT / "index.html")
+def index_page() -> HTMLResponse:
+    return HTMLResponse((ROOT / "index.html").read_text(encoding="utf-8").replace('data-page=""', f'data-page="{PAGE_MARK}"', 1))
 
 
 @app.get("/{name}", include_in_schema=False)
-def page_file(name: str) -> FileResponse:
+def page_file(name: str) -> Response:
     # Everything else in the project folder stays private: settings, logs, job records.
     if name not in PAGE_FILES:
         raise HTTPException(status_code=404, detail="없는 주소입니다.")
-    return FileResponse(ROOT / name)
+    return index_page() if name == "index.html" else FileResponse(ROOT / name)
 
 
 for folder in ("assets", "vendor"):

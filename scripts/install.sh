@@ -672,7 +672,16 @@ home_propagation() {
   esac
 }
 
+# A page that stayed open loads itself again after an update. One from before December 24, 2026 does not know how.
+tell_open_pages() {
+  [ -f "$INSTALL_DIR/index.html" ] || return 0
+  grep -q 'data-page=' "$INSTALL_DIR/index.html" || note \
+    "Pages that are open in a browser are still the old ones, also after signing in again. Load them again with F5." \
+    "브라우저에 열어 둔 화면은 다시 로그인해도 예전 화면입니다. F5를 눌러 새로고침하세요."
+}
+
 install_files() {
+  tell_open_pages
   log "Installing files from $REPO_ROOT to $INSTALL_DIR"
   mkdir -p "$INSTALL_DIR/generated/prometheus/file_sd"
 

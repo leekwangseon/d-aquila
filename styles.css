@@ -2509,6 +2509,30 @@ input[type="checkbox"].switch:disabled {
   margin-top: 12px;
 }
 
+/* After an update, for as long as somebody is in the middle of something. */
+.update-notice {
+  position: fixed;
+  z-index: 1100;
+  bottom: 18px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 10px 10px 10px 18px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(94, 234, 212, 0.6);
+  border-radius: 14px;
+  background: #10242c;
+  box-shadow: 0 0 34px rgba(45, 212, 191, 0.28), 0 14px 40px rgba(0, 0, 0, 0.55);
+  font-weight: 650;
+}
+
+.update-notice .primary-action {
+  flex: none;
+}
+
 /* Appears when something is not saved yet, and stays in sight. */
 .save-bar {
   position: sticky;
@@ -4682,6 +4706,12 @@ button.file-name:hover strong {
 
   .save-bar p {
     flex-basis: 100%;
+  }
+
+  /* Below, it would lie on the buttons of the save bar. */
+  .update-notice {
+    top: 12px;
+    bottom: auto;
   }
 
   .role-table :is(th, td) {

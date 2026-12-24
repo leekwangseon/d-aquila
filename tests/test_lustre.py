@@ -166,6 +166,73 @@ class Pictures(unittest.TestCase):
         self.assertEqual(lustre.folders(text), ({"scratch": "/home two"}, {"/home"}))
 
 
+class NamesOfAnotherNetwork(unittest.TestCase):
+    """Lustre has a network of its own here, 10.2.0.0. The names in /etc/hosts belong to the other one."""
+
+    HOSTS = """
+127.0.0.1 localhost
+10.1.0.1 node01 node01-default
+10.1.0.100 mds01.cluster mds01
+10.1.0.101 oss01
+10.9.0.101 oss01-bmc
+10.1.0.102 oss02 # the new one
+10.1.0.105 host05
+10.1.0.106 lost-and-found
+10.1.0.107 storage7
+10.1.0.108 mds08
+10.1.0.109 oss09
+10.3.0.109 backup-oss
+"""
+
+    DISKS = {"MGS": "MGS", "MDS": "MDT0000", "OSS": "OST0000"}
+
+    def names(self, *disks, hosts=HOSTS, **known):
+        """The names of servers. Every disk is what its servers do, and their addresses."""
+        rows = [{"disk": self.DISKS[role], "address": f"{addresses[0]}@tcp", "partners": [f"{address}@tcp" for address in addresses]} for role, *addresses in disks]
+        plain = {nid: known.get("n" + nid.split("@")[0].replace(".", "_"), nid.split("@")[0]) for row in rows for nid in row["partners"]}
+        return {nid.split("@")[0]: name for nid, name in lustre.names_by_number(rows, plain, d_aquila.watched.lines_of(hosts)).items()}
+
+    def name(self, address, *roles, hosts=HOSTS):
+        found = self.names(*((role, address) for role in roles), hosts=hosts)[address]
+        return None if found == address else found
+
+    def test_the_same_number_and_the_same_work(self):
+        self.assertEqual(self.name("10.2.0.100", "MGS", "MDS"), "mds01")
+        self.assertEqual(self.name("10.2.0.101", "OSS"), "oss01")  # Not its board management.
+        self.assertEqual(self.name("10.2.0.102", "OSS"), "oss02")
+
+    def test_no_guess_without_both(self):
+        for address, role in (("10.2.0.1", "OSS"), ("10.2.0.105", "OSS"), ("10.2.0.106", "OSS"), ("10.2.0.107", "OSS"), ("10.2.0.108", "OSS"), ("10.2.0.110", "OSS"), ("10.2.0.10", "MDS")):
+            self.assertIsNone(self.name(address, role), address)
+        self.assertIsNone(self.name("10.2.0.100", "MDS", "OSS"))  # It does both, and mds01 says only one of them.
+
+    def test_no_guess_between_two(self):
+        self.assertIsNone(self.name("10.2.0.109", "OSS"))
+        self.assertIsNone(self.name("10.2.0.11", "OSS", hosts="10.1.0.11 oss1\n10.3.0.11 oss10\n"))
+        self.assertEqual(self.name("10.2.0.11", "OSS", hosts="10.1.0.11 oss1\n10.3.0.11 oss1-ib\n10.4.0.11 oss1\n"), "oss1")
+
+    def test_several_names_in_a_line(self):
+        for line in ("10.1.0.100 mds01 mgs01", "10.1.0.100 mds01 mds mgs", "10.1.0.100 mds01.example.org mds01 mds"):
+            self.assertEqual(self.name("10.2.0.100", "MGS", "MDS", hosts=line), "mds01", line)
+        self.assertEqual(self.name("10.2.0.100", "MDS", "OSS", hosts="10.1.0.100 storage1 mds01 oss01"), "storage1")
+
+    def test_no_board_management(self):
+        for line in ("10.1.0.111 oss01-bmc", "10.1.0.111 oss01.ipmi.example.org", "10.1.0.111 ilo-oss01 oss01b"):
+            self.assertIsNone(self.name("10.2.0.111", "OSS", hosts="10.1.0.11 oss01\n" + line), line)
+
+    def test_two_servers_do_not_become_one(self):
+        two = {"10.2.0.100": "10.2.0.100", "10.4.0.100": "10.4.0.100"}
+        self.assertEqual(self.names(("MDS", "10.2.0.100"), ("MDS", "10.4.0.100")), two)  # Two file systems, and each has a network of its own.
+        self.assertEqual(self.names(("MDS", "10.1.0.100"), ("MDS", "10.2.0.100"), n10_1_0_100="mds01"), {"10.1.0.100": "mds01", "10.2.0.100": "10.2.0.100"})
+        self.assertEqual(self.names(("MDS", "10.2.0.100", "10.4.0.100")), {address: "mds01" for address in two})  # One server in two networks.
+        self.assertEqual(self.names(("OSS", "10.2.0.101", "10.2.0.102")), {"10.2.0.101": "oss01", "10.2.0.102": "oss02"})  # They stand in for each other.
+
+    def test_other_addresses(self):
+        self.assertEqual(self.name("fd00::100", "MDS"), None)
+        self.assertEqual(self.name("?", "MDS"), None)
+        self.assertEqual(self.name("10.2.0.100", "MDS", hosts=""), None)
+
+
 class OnTheServer(unittest.TestCase):
     """The same through what the screens ask for. The server has a client that answers like the one above."""
 
@@ -224,6 +291,74 @@ class OnTheServer(unittest.TestCase):
         self.assertEqual([row["name"] for row in view["others"]], ["mds01", "head"])
         self.assertEqual([(row["name"], (row.get("storage") or {}).get("roles")) for row in view["nodes"]], [("n1", None), ("oss01", ["OSS"]), ("s2", ["OSS"])])
         self.assertEqual(self.servers()["oss01"]["kind"], "slurm")
+
+    def test_a_network_without_names(self):
+        """The names belong to the network for ssh. That one is also used to measure, because only there a firewall lets this server in."""
+        self.replace(d_aquila, "name_of_address", lambda address: address)
+        saved = {"racks": [], "devices": [{"name": "10.1.0.31", "rack": "auto-1", "start_u": 20, "units": 2}, {"name": "n1", "rack": "auto-1", "start_u": 1, "units": 1}], "labels": {"10.1.0.21": "Metadata", "n1": "First"}}
+        d_aquila.RUNTIME_CONFIG["facility_layout"] = saved
+        self.replace(d_aquila, "save_runtime_config", mock.Mock())
+        hosts = self.root / "etc/hosts"
+        hosts.write_text("10.8.0.1 n1\n", encoding="utf-8")
+        self.assertEqual(states(d_aquila.storage_view()), {"10.1.0.21": "ok", "10.1.0.31": "ok", "10.1.0.32": "ok"})
+        self.assertEqual({server["name"]: (server["start_u"], server["label"]) for server in d_aquila.hardware_view()["servers"] if server["name"] != "head"}["10.1.0.31"], (20, "10.1.0.31"))
+        d_aquila.save_runtime_config.assert_not_called()
+
+        hosts.write_text("10.8.0.1 n1\n10.8.0.21 mds01\n10.8.0.31 oss01.example.org\n10.8.0.32 oss02\n", encoding="utf-8")
+        racks = d_aquila.hardware_view()
+        self.assertEqual(states(d_aquila.storage_view()), {"mds01": "ok", "oss01": "ok", "oss02": "ok"})
+        shown = {server["name"]: server for server in racks["servers"]}
+        self.assertEqual((shown["oss01"]["start_u"], shown["mds01"]["label"]), (20, "Metadata"))
+        d_aquila.save_runtime_config.assert_called_once()
+        self.assertEqual(d_aquila.RUNTIME_CONFIG["facility_layout"]["labels"], {"mds01": "Metadata", "n1": "First"})
+
+        d_aquila.write_targets({"node_targets": ["10.1.0.21:9100", "10.1.0.31:9100"]})
+        look = lambda *errors: d_aquila.follow_servers([{"name": "n1", "addr": "n1", "gpu_total": 0}], d_aquila.storage_view()["servers"], errors)
+        look()
+        self.assertEqual(d_aquila.listed("node-exporter"), {"n1:9100": "10.8.0.1", "mds01:9100": "10.8.0.21", "oss01:9100": "", "oss02:9100": "10.8.0.32"})
+        look("dial tcp: lookup oss01 on 10.8.0.1:53: no such host")  # Only its long name is in the file.
+        self.assertEqual(d_aquila.listed("node-exporter")["oss01:9100"], "10.8.0.31")
+
+        # Somebody had taken one out of the list, when it was still there by its address. And without Slurm nothing old may stay behind.
+        d_aquila.RUNTIME_CONFIG["prometheus"] = {"left_out": {"node_targets": ["10.1.0.31"]}}
+        d_aquila.write_targets({"node_targets": ["n1:9100", "10.1.0.21:9100", "extra:9100"]})
+        d_aquila.follow_servers([], d_aquila.storage_view()["servers"], [])
+        self.assertEqual(set(d_aquila.listed("node-exporter")), {"n1:9100", "extra:9100", "mds01:9100", "oss02:9100"})
+        self.assertEqual(d_aquila.RUNTIME_CONFIG["prometheus"]["left_out"], {"node_targets": ["oss01"]})
+
+    def test_an_address_that_worked_stays(self):
+        """The addresses of Lustre have names here, but only long ones, and the board management has the same short one."""
+        (self.root / "etc/hosts").write_text("10.9.0.31 oss01.bmc\n10.1.0.31 oss01.example.org\n10.1.0.21 mds01\n10.1.0.32 oss02\n", encoding="utf-8")
+        d_aquila.follow_servers([{"name": "n1", "addr": "n1", "gpu_total": 0}], d_aquila.storage_view()["servers"], ["dial tcp: lookup oss01 on 10.8.0.1:53: no such host"])
+        self.assertEqual(d_aquila.listed("node-exporter")["oss01:9100"], "10.1.0.31")
+
+    def test_a_place_that_the_new_name_has_already(self):
+        self.replace(d_aquila, "save_runtime_config", mock.Mock())
+        d_aquila.RUNTIME_CONFIG["facility_layout"] = {"devices": [{"name": "10.1.0.31", "start_u": 20}, {"name": "oss01", "start_u": 5}, {"rack": "a"}], "labels": {"10.1.0.31": "old", "oss01": "new"}}
+        d_aquila.rename_servers({"10.1.0.31": "oss01"})
+        layout = d_aquila.RUNTIME_CONFIG["facility_layout"]
+        self.assertEqual((layout["devices"], layout["labels"]), ([{"name": "oss01", "start_u": 5}, {"rack": "a"}], {"oss01": "new"}))
+
+    def test_two_names_that_were_mixed_up(self):
+        self.replace(d_aquila, "save_runtime_config", mock.Mock())
+        d_aquila.RUNTIME_CONFIG["facility_layout"] = {"devices": [{"name": "oss01", "start_u": 20}, {"name": "oss02", "start_u": 5}]}
+        d_aquila.RUNTIME_CONFIG["admin_lifecycle"] = {"warranty_inventory": [{"node": "oss01", "expires": "2030-01-01"}, {"asset": "switch"}]}
+        d_aquila.rename_servers({"oss01": "oss02", "oss02": "oss01"})
+        self.assertEqual(d_aquila.RUNTIME_CONFIG["facility_layout"]["devices"], [{"name": "oss02", "start_u": 20}, {"name": "oss01", "start_u": 5}])
+        self.assertEqual(d_aquila.RUNTIME_CONFIG["admin_lifecycle"]["warranty_inventory"], [{"node": "oss02", "expires": "2030-01-01"}, {"asset": "switch"}])
+
+    def test_a_name_while_one_file_system_rests(self):
+        """Before the update both file systems were seen, and their servers had only addresses. Now one of the two is connected."""
+        self.replace(d_aquila, "name_of_address", lambda address: address)
+        hosts = self.root / "etc/hosts"
+        hosts.write_text("", encoding="utf-8")
+        self.said = who() + who().replace("scratch", "home")
+        self.assertEqual(set(states(d_aquila.storage_view())), {"10.1.0.21", "10.1.0.31", "10.1.0.32"})
+        hosts.write_text("10.8.0.21 mds01\n10.8.0.31 oss01\n10.8.0.32 oss02\n", encoding="utf-8")
+        self.said = who()
+        seen = d_aquila.storage_view()
+        self.assertEqual({server["name"]: len(server["disks"]) for server in seen["servers"]}, {"mds01": 2, "oss01": 2, "oss02": 2})
+        self.assertEqual({disk["server"] for item in seen["filesystems"] for disk in item["disks"]}, {"mds01", "oss01", "oss02"})
 
     def test_this_server_holds_a_disk_itself(self):
         self.said = who().replace(OSS1, "0@lo")

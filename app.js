@@ -138,11 +138,53 @@ function setApiState(text, ok = true) {
   apiState.classList.toggle("offline", !ok);
 }
 
+// After an update the server has another page, and names it with every answer. One that stayed open does not understand
+// the new answers: once its racks stayed empty. So it loads itself again, unless somebody is in the middle of something.
+let leaving = false;
+
+function isBusy() {
+  const field = document.activeElement;
+  const typing = field?.matches("textarea, input:not([type=checkbox], [type=radio])") && field.value && !loginForm.contains(field);
+  // Whoever would lose something says so when the page is closed (beforeunload).
+  return Boolean(typing || rackDraft || document.querySelector("dialog[open]") || !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+}
+
+function loadAgain() {
+  if (currentUser.username) sessionStorage.setItem("openAgain", currentView);
+  window.location.reload();
+}
+
+function checkPage(response) {
+  const own = document.documentElement.dataset.page; // Empty in a page that no server sent.
+  if (!own || leaving) return;
+  const there = response.headers.get("X-Aquila-Page");
+  const notice = document.querySelector("#updateNotice");
+  if (!there || there === own) {
+    notice.hidden = true;
+    return;
+  }
+  // It was loaded for this one already and is still the old one: something on the way keeps old files. Once is enough.
+  const stuck = sessionStorage.getItem("pageLoadedFor") === there;
+  if (stuck || isBusy()) {
+    notice.querySelector("p").textContent = stuck
+      ? t("D-aquila가 업데이트되었지만 브라우저가 예전 화면을 열었습니다. Ctrl+F5를 누르세요.")
+      : t("D-aquila가 업데이트되었습니다. 하던 일을 마치면 새 화면이 열립니다.");
+    notice.hidden = false;
+    return;
+  }
+  sessionStorage.setItem("pageLoadedFor", there);
+  leaving = true; // Not in loadAgain: after a click the browser may ask, and the answer can be to stay.
+  loadAgain();
+}
+
+document.querySelector("#updateNotice button").addEventListener("click", loadAgain);
+
 async function apiGet(path, timeoutMs = 5000) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", credentials: "same-origin", signal: controller.signal });
+    checkPage(response);
     if (response.status === 401) {
       showLogin(t("세션이 만료되었습니다. 다시 로그인하세요."));
       throw new Error(t("로그인이 필요합니다."));

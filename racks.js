@@ -100,9 +100,9 @@ const modelText = (server) => {
 
 const wattsText = (server) => (server.watts ? `${Charts.format(server.watts, "W")}${server.watts_from === "gpu" ? t(" (GPU만)") : ""}` : "");
 
-// The words for its state, and the colour of its lights.
+// The words for its state, and the colour of its lights. One state that nobody knows must not empty all the racks.
 function rackState(server) {
-  const [state, color] = SERVER_STATES[server.condition];
+  const [state, color] = SERVER_STATES[server.condition] || SERVER_STATES.unknown;
   return [server.kind === "storage" ? stateText(server) : state, color];
 }
 
@@ -147,7 +147,7 @@ function drawRacks() {
     editing: !!rackDraft, picked: rackPicked, rack: rackChosen, racks,
     servers: servers.map((server) => ({
       name: server.name, label: server.label, rack: server.rack, start_u: server.start_u, units: server.units, pinned: server.pinned,
-      color: SERVER_STATES[server.condition][1], off: server.condition === "down", alarm: ["warn", "down"].includes(server.condition),
+      color: rackState(server)[1], off: server.condition === "down", alarm: ["warn", "down"].includes(server.condition),
       cpu: cpuShare(server), memory: knownShare(server.memory_usage_percent), heat: serverHeat(server), gpus: gpuShares(server), disks: server.disks, rows: rackTip(server)
     })),
     plan: planMove, move: moveServer, pick: pickServer, twice: nameServer
