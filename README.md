@@ -181,7 +181,7 @@ cd d-aquila
 sudo bash scripts/install.sh
 ```
 
-설치 프로그램은 서버를 바꾸기 전에 모두 묻습니다. `Enter`만 누르면 관제 전용으로, 관리자만 SSH 터널로 여는 가장 안전한 설정이 됩니다. 서버에 Prometheus가 없으면 하나 켤지도 묻습니다.
+설치 프로그램은 서버를 바꾸기 전에 모두 묻습니다. `Enter`만 누르면 관제 전용으로, 이 서버의 모든 IP에서 열리고 관리자만 로그인하는 설정이 됩니다. 서버에 Prometheus가 없으면 하나 켤지도 묻습니다.
 
 ```text
 What is D-aquila for here? / D-aquila를 어떻게 쓰나요?
@@ -190,28 +190,68 @@ What is D-aquila for here? / D-aquila를 어떻게 쓰나요?
 
 Select / 선택 [1]:
 
-Who shall open D-aquila? / D-aquila를 누가 여나요?
-  1) tunnel    Administrators, through an SSH tunnel to this server. / 관리자만, 이 서버로 SSH 터널을 만들어 엽니다.
-  2) admins    Administrators, from every computer that reaches this server. / 관리자만, 이 서버에 닿는 모든 PC에서 엽니다.
-  3) everyone  Everybody with an account here, from every such computer. / 이 서버에 계정이 있는 모두가 그런 PC에서 엽니다.
+With which address shall people open D-aquila? / 어느 IP로 D-aquila를 여나요?
+  1) all              Every address of this server, also after it changes. / 이 서버의 모든 IP. 나중에 IP가 바뀌어도 열립니다.
+  2) 10.0.0.5         Only this one (eno1). / 이 IP로만 엽니다 (eno1).
+  3) 192.168.7.9      Only this one (eno2). / 이 IP로만 엽니다 (eno2).
+  4) tunnel           None, only through an SSH tunnel to this server. / IP로는 열지 않고, SSH 터널로만 엽니다.
+
+Select / 선택 [1]:
+
+Who may sign in? / 누가 로그인할 수 있나요?
+  1) admins    Administrators of this server. / 이 서버의 관리자만 로그인합니다.
+  2) everyone  Everybody with an account on this server. / 이 서버에 계정이 있는 모두가 로그인합니다.
 
 Select / 선택 [1]:
 ```
 
-SSH 터널로 열 때는 내 PC에서 다음을 실행해 둔 채 브라우저에서 `http://localhost:8000`을 엽니다.
+설치가 끝나면 열 주소를 알려 줍니다. 브라우저에서 `http://<서버 IP>:8000`을 엽니다. 암호화되지 않은 주소이므로, 인터넷에서 바로 닿는 서버라면 [HTTPS 프록시](#켜는-방법)를 앞에 두거나 SSH 터널로만 여세요.
+
+`tunnel`을 골랐다면 내 PC에서 다음을 실행해 둔 채 `http://localhost:8000`을 엽니다.
 
 ```bash
 ssh -L 8000:127.0.0.1:8000 <계정>@<서버>
 ```
 
-그 밖에는 `http://<서버 IP>:8000`을 엽니다.
+묻지 않고 정하려면 `D_AQUILA_BIND`에 `all`, `tunnel`, 또는 IP를 적습니다.
+
+```bash
+sudo D_AQUILA_BIND=10.0.0.5 bash scripts/install.sh
+```
 
 처음 화면은 영어입니다. 위쪽 막대나 로그인 화면의 `한국어` 버튼을 누르면 한국어로 바뀌고, 이 문서의 메뉴 이름은 한국어 화면을 기준으로 적었습니다. ([화면 언어](#화면-언어))
 
-Rocky Linux는 방화벽이 기본으로 켜져 있어 다른 PC에서 열리지 않을 수 있습니다. `install.sh`는 방화벽을 바꾸지 않고 필요한 명령만 알려 줍니다. SSH 터널로 열 때는 필요 없습니다.
+### 방화벽
+
+이 서버의 방화벽이 켜져 있으면 설치 프로그램이 찾아서 8000 포트를 엽니다. 무엇을 열었고 어떻게 다시 닫는지는 마지막에 알려 줍니다.
+
+| 방화벽 | 하는 일 |
+| --- | --- |
+| firewalld (Rocky Linux) | D-aquila를 여는 네트워크 카드의 영역(zone)에 8000 포트를 엽니다. `trusted`처럼 모두 받는 영역은 그대로 둡니다. |
+| ufw (Ubuntu) | 8000 포트를 엽니다. |
+| 직접 만든 nftables, iptables 규칙 | 바꾸지 않고, 포트를 열어야 한다고 알려 줍니다. |
+
+- 처음 설치할 때와 여는 IP를 바꿀 때만 엽니다. 업데이트할 때 닫혀 있으면 여는 명령만 알려 줍니다. 그사이 일부러 닫았을 수 있기 때문입니다.
+- SSH 터널로만 열 때, HTTPS 프록시 뒤에 둘 때(`D_AQUILA_COOKIE_SECURE=true`), 로그인을 껐을 때는 열지 않습니다.
+- 방화벽을 직접 관리한다면 `D_AQUILA_OPEN_FIREWALL=false`를 붙여 설치하세요. 여는 명령만 알려 줍니다. 반대로 `true`를 붙이면 업데이트할 때도 엽니다.
+- 회사나 학교에 따로 있는 방화벽 장비는 서버에서 알 수 없습니다. 같은 네트워크에서는 열리는데 밖에서 안 열리면 네트워크 담당자에게 문의하세요.
+
+### 서버의 IP가 바뀔 때
+
+설치한 뒤 다른 곳으로 옮기는 서버라면 `all`(기본값)로 설치하세요. IP가 바뀌면 새 IP로 열기만 하면 되고, 다시 설치하지 않습니다.
+
+한 IP로만 열게 설치했다면 그 IP가 없어진 뒤에는 D-aquila가 켜지지 않습니다. 설치 프로그램을 다시 실행하면 어느 IP로 열지 다시 묻습니다.
+
+`/etc/hosts`나 DNS 서버도 함께 바꿨다면 서버를 다시 켜거나 다음을 실행하세요. 컨테이너는 켜질 때 읽은 내용을 계속 씁니다.
 
 ```bash
-sudo firewall-cmd --permanent --add-port=8000/tcp && sudo firewall-cmd --reload
+sudo docker restart d-aquila d-aquila-prometheus
+```
+
+옮겨 갈 곳에서 `172.17.0.0/16` 대역을 쓴다면 Docker와 겹칩니다. Docker를 설치하기 전에 `/etc/docker/daemon.json`에 다른 대역을 적어 두세요.
+
+```json
+{"default-address-pools": [{"base": "10.213.0.0/16", "size": 24}]}
 ```
 
 ### 운영 중인 서버에 처음 설치할 때
@@ -233,12 +273,11 @@ D-aquila는 컨테이너 안에서 돌지만, Docker 자체는 서버의 네트�
 | --- | --- | --- |
 | 하는 일 | 노드, 작업 큐, 그래프, 전력, 온도, 로그, 3D 랙, 장애 알림 | 여기에 작업 제출과 취소, 파일, Jupyter, 승인 워크플로우 |
 | 들어올 수 있는 사람 | 관리자 | 서버 계정이 있는 모두 |
-| 열 수 있는 곳 | 이 서버 (다른 PC에서는 SSH 터널) | 이 서버에 닿는 모든 PC |
 | 서버에 쓰는 곳 | 설치 폴더 | 설치 폴더, 홈 폴더, `/run/faillock` |
 | Slurm 명령 | `sinfo`, `squeue`, `sacct`, `scontrol show` | 제출과 제어 명령도 |
 | Prometheus | 있는 것을 읽기만 함 | 없으면 함께 켜고, 노드 목록을 관리 |
 
-들어올 수 있는 사람, 열 수 있는 곳, Prometheus는 기본값이며 아래 설정으로 바꿉니다.
+들어올 수 있는 사람과 Prometheus는 기본값이며 아래 설정으로 바꿉니다.
 
 처음 설치할 때 묻습니다. 묻지 않고 설치하려면 앞에 적습니다.
 
@@ -260,11 +299,11 @@ sudo D_AQUILA_MODE=full bash scripts/install.sh
 
 | 이름 | 기본값 | 뜻 |
 | --- | --- | --- |
-| `D_AQUILA_BIND` | `127.0.0.1` | 접속을 받을 이 서버의 IP 주소. `0.0.0.0`이면 모든 주소에서 받습니다. |
+| `D_AQUILA_BIND` | `all` | 접속을 받을 이 서버의 IP. `all`이면 모든 IP에서, `tunnel`이면 SSH 터널로만 받습니다. |
 | `D_AQUILA_LOGIN` | `admins` | `everyone`이면 서버 계정이 있는 모두가 들어옵니다. 로그와 관리/설정 화면은 여전히 역할을 받은 사람에게만 보입니다. |
 | `D_AQUILA_ADMIN_USERS` | | 관리자로 볼 계정. 쉼표로 구분합니다. |
 | `D_AQUILA_ADMIN_GROUPS` | `sudo` | 관리자로 볼 그룹. `root`와 `wheel`은 적지 않아도 관리자입니다. |
-| `D_AQUILA_AUTH_MODE` | `pam` | `disabled`면 로그인하지 않습니다. `127.0.0.1`에서만 받을 때 쓸 수 있고, 이 서버에 접속할 수 있는 사람은 누구나 로그까지 봅니다. |
+| `D_AQUILA_AUTH_MODE` | `pam` | `disabled`면 로그인하지 않습니다. SSH 터널로만 받을 때 쓸 수 있고, 이 서버에 접속할 수 있는 사람은 누구나 로그까지 봅니다. |
 | `D_AQUILA_PROMETHEUS_URL` | `http://localhost:9090` | 읽을 Prometheus |
 | `D_AQUILA_COLLECT` | `false` | `true`면 D-aquila가 Prometheus를 직접 켜고 노드 목록을 관리합니다. 켠 Prometheus에는 이 서버에서만 접속할 수 있습니다. |
 | `D_AQUILA_ONDEMAND_URL` | | Open OnDemand 주소 |
@@ -283,6 +322,7 @@ Open OnDemand는 D-aquila에 들어 있지 않으므로 [공식 문서](https://
 
 ### 서버를 바꾸지 않습니다
 
+- 설치할 때 바꾸는 것은 두 가지입니다. Docker가 없으면 설치하고, 방화벽이 켜져 있으면 8000 포트를 엽니다([방화벽](#방화벽)). 커널, Slurm, 네트워크 설정은 바꾸지 않습니다.
 - 제출, 취소, 파일, Jupyter 기능은 화면에서만 숨기는 것이 아니라 서버 프로그램에서 빠집니다. 관리자도 쓸 수 없습니다.
 - 서버의 파일 시스템은 읽기 전용으로 연결하고, 설치 폴더의 `generated`에만 씁니다. 로그인해도 홈 폴더를 만들지 않습니다.
 - 비밀번호를 틀린 횟수를 세는 서버(`pam_faillock`)에서는 횟수를 적는 `/run/faillock`도 연결합니다. 여기에 쓸 수 없으면 서버가 로그인을 거부하기 때문입니다. 설치 프로그램이 알아서 정합니다.
@@ -669,7 +709,7 @@ Jupyter를 끄려면 `D_AQUILA_ENABLE_JUPYTER=false`로 설치합니다.
 sudo D_AQUILA_MODE=full D_AQUILA_ENABLE_SUBMIT=true bash scripts/install.sh
 ```
 
-사용자 비밀번호가 네트워크를 지나가므로, 사용자에게 열기 전에 HTTPS 리버스 프록시를 앞에 두고 `sudo D_AQUILA_COOKIE_SECURE=true bash scripts/install.sh`로 설치하세요. 이 값을 켜면 HTTPS로 접속할 때만 로그인이 유지됩니다.
+사용자 비밀번호가 네트워크를 지나가므로, 사용자에게 열기 전에 HTTPS 리버스 프록시를 앞에 두고 `sudo D_AQUILA_COOKIE_SECURE=true bash scripts/install.sh`로 설치하세요. 이 값을 켜면 HTTPS로 접속할 때만 로그인이 유지됩니다. 프록시가 같은 서버에 있으면 `D_AQUILA_BIND=127.0.0.1`도 함께 붙여, 프록시를 거치지 않고는 열 수 없게 하세요.
 
 nginx를 앞에 둔다면 다음처럼 설정합니다. 이 설정이 없으면 1MB가 넘는 파일을 올릴 수 없고, Jupyter의 노트북과 터미널이 연결되지 않으며, 로그인 실패를 모두 같은 주소로 셉니다.
 

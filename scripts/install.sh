@@ -51,6 +51,7 @@ PROMETHEUS_BIND="${D_AQUILA_PROMETHEUS_BIND:-}"
 MODE=""
 OLD_MODE=""
 BIND="${D_AQUILA_BIND:-}"
+OLD_BIND=""
 LOGIN="${D_AQUILA_LOGIN:-}"
 COLLECT="${D_AQUILA_COLLECT:-}"
 CHOICE=""
@@ -153,7 +154,6 @@ choose_mode() {
 
   # The other mode has its own defaults.
   if [ "$MODE" = "$OLD_MODE" ]; then
-    BIND="${BIND:-$(previous D_AQUILA_BIND)}"
     LOGIN="${LOGIN:-$(previous D_AQUILA_LOGIN)}"
     COLLECT="${COLLECT:-$(previous D_AQUILA_COLLECT)}"
     PROMETHEUS_BIND="${PROMETHEUS_BIND:-$(previous D_AQUILA_PROMETHEUS_BIND)}"
@@ -175,31 +175,112 @@ local_only() {
   esac
 }
 
-# Who may open D-aquila, and from where. Where it has jobs and files, these are for everybody with an account.
-choose_access() {
-  local login_off=""
-  [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ] || login_off="yes"
-  if [ "$MODE" = "monitor" ]; then
-    if [ -z "$BIND$LOGIN$login_off" ]; then
-      choose "Who shall open D-aquila? / D-aquila를 누가 여나요?" \
-        "tunnel    Administrators, through an SSH tunnel to this server. / 관리자만, 이 서버로 SSH 터널을 만들어 엽니다." \
-        "admins    Administrators, from every computer that reaches this server. / 관리자만, 이 서버에 닿는 모든 PC에서 엽니다." \
-        "everyone  Everybody with an account here, from every such computer. / 이 서버에 계정이 있는 모두가 그런 PC에서 엽니다."
-      case "$CHOICE" in
-        admins) BIND="0.0.0.0" ;;
-        everyone) BIND="0.0.0.0" LOGIN="everyone" ;;
-      esac
+every_address() {
+  case "$BIND" in
+    0.0.0.0|::) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The addresses of this server and their network cards, beginning with the one it goes out with. Those of containers and
+# virtual machines are left out: no other computer reaches them.
+addresses() {
+  local out
+  out="$(ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i += 1) if ($i == "dev" && !found) { print $(i + 1); found = 1 } }' || true)"
+  ip -4 -o addr show 2>/dev/null | awk -v out="$out" '
+    $2 ~ /^(lo$|docker|br-|veth|virbr|cni|flannel|cali|podman)/ || $4 ~ /^(127|169\.254)\./ { next }
+    { sub(/\/.*/, "", $4) }
+    $2 == out { print $4, $2; next }
+    { others = others $4 " " $2 "\n" }
+    END { printf "%s", others }' || true
+}
+
+# Those at which D-aquila can be opened.
+open_addresses() {
+  local address card
+  while read -r address card; do
+    if every_address || [ "$BIND" = "$address" ]; then
+      echo "$address $card"
     fi
+  done < <(addresses)
+}
+
+# Does this server have the address? IPv6 can be written in many ways, so nothing is said about it.
+has_address() {
+  case "$1" in
+    0.0.0.0|127.*|*:*) return 0 ;;
+  esac
+  command -v ip >/dev/null 2>&1 || return 0
+  ip -4 -o addr show 2>/dev/null | awk -v one="$1" '{ sub(/\/.*/, "", $4) } $4 == one { found = 1 } END { exit !found }'
+}
+
+# With which address people open D-aquila. All of them work unless somebody chooses one, so that it can still be opened
+# when the server gets another address, for example because it moves to where it will be used.
+choose_address() {
+  local address card options=() again=()
+  while read -r address card; do
+    options+=("$(printf '%-15s  Only this one (%s). / 이 IP로만 엽니다 (%s).' "$address" "$card" "$card")")
+    again+=("sudo D_AQUILA_BIND=$address bash scripts/install.sh   # $card")
+  done < <(addresses)
+
+  if [ -n "$BIND" ] && [ "$BIND" = "$OLD_BIND" ] && ! has_address "$BIND"; then
+    if [ ! -t 0 ]; then
+      note "this server no longer has the address $BIND, with which D-aquila was opened. Say which one to use from now on:" \
+        "D-aquila를 열던 IP $BIND 가 이 서버에 더 이상 없습니다. 이제 어느 IP로 열지 정하세요." \
+        "sudo D_AQUILA_BIND=all bash scripts/install.sh   # every address / 모든 IP" ${again[@]+"${again[@]}"}
+      die "Nothing was changed."
+    fi
+    printf '\n'
+    log "This server no longer has the address $BIND, with which D-aquila was opened."
+    log "D-aquila를 열던 IP $BIND 가 이 서버에 더 이상 없습니다."
+    BIND=""
+  fi
+  if [ -z "$BIND" ]; then
+    choose "With which address shall people open D-aquila? / 어느 IP로 D-aquila를 여나요?" \
+      "all              Every address of this server, also after it changes. / 이 서버의 모든 IP. 나중에 IP가 바뀌어도 열립니다." \
+      ${options[@]+"${options[@]}"} \
+      "tunnel           None, only through an SSH tunnel to this server. / IP로는 열지 않고, SSH 터널로만 엽니다."
+    BIND="$CHOICE"
+  fi
+
+  case "$BIND" in
+    all) BIND="0.0.0.0" ;;
+    tunnel) BIND="127.0.0.1" ;;
+  esac
+  if [[ ! "$BIND" =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9a-fA-F:.]*:[0-9a-fA-F:.]*)$ ]] || ! has_address "$BIND"; then
+    die "D_AQUILA_BIND must be all, tunnel, or an IP address of this server ($(addresses | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $1 }')), not $BIND."
+  fi
+}
+
+# Who may open D-aquila, and with which address.
+choose_access() {
+  local login_off="" asked=""
+  [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ] || login_off="yes"
+  if [ -n "$OLD_ENV" ]; then
+    OLD_BIND="$(previous D_AQUILA_BIND)"
+    # What it was where nothing is written down.
+    [ -n "$OLD_BIND" ] || case "$OLD_MODE" in full) OLD_BIND="0.0.0.0" ;; *) OLD_BIND="127.0.0.1" ;; esac
+  fi
+  BIND="${BIND:-$OLD_BIND}"
+  if [ "$MODE" = "monitor" ] && [ -n "$login_off" ]; then
     BIND="${BIND:-127.0.0.1}"
+  fi
+  [ -n "$BIND" ] || asked="yes"
+  choose_address
+
+  if [ "$MODE" = "monitor" ]; then
+    if [ -n "$asked" ] && [ -z "$LOGIN" ]; then
+      choose "Who may sign in? / 누가 로그인할 수 있나요?" \
+        "admins    Administrators of this server. / 이 서버의 관리자만 로그인합니다." \
+        "everyone  Everybody with an account on this server. / 이 서버에 계정이 있는 모두가 로그인합니다."
+      LOGIN="$CHOICE"
+    fi
     LOGIN="${LOGIN:-admins}"
   fi
   case "$LOGIN" in
     ""|admins|everyone) ;;
     *) die "D_AQUILA_LOGIN must be admins or everyone, not $LOGIN." ;;
   esac
-  if [[ -n "$BIND" && ! "$BIND" =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3}|[0-9a-fA-F:.]*:[0-9a-fA-F:.]*)$ ]]; then
-    die "D_AQUILA_BIND must be an IP address of this server, not $BIND."
-  fi
   if [ "$MODE" = "monitor" ] && [ -n "$login_off" ] && ! local_only; then
     die "Without a login, D-aquila may only listen on 127.0.0.1. Leave D_AQUILA_BIND out, or set D_AQUILA_AUTH_MODE=pam."
   fi
@@ -546,6 +627,10 @@ check_settings() {
     true|false|auto) ;;
     *) die "D_AQUILA_BUNDLED_PROMETHEUS must be true, false, or auto." ;;
   esac
+  case "${D_AQUILA_OPEN_FIREWALL:-}" in
+    ""|true|false) ;;
+    *) die "D_AQUILA_OPEN_FIREWALL must be true or false." ;;
+  esac
   if [ ! -f "$REPO_ROOT/docker-compose.yml" ] || [ ! -f "$REPO_ROOT/docker-compose.monitor.yml" ] || [ ! -f "$REPO_ROOT/Dockerfile" ]; then
     die "Could not find d-aquila project root. Run this script from a complete git clone."
   fi
@@ -634,6 +719,8 @@ monitor_files() {
 
 write_env() {
   local line name value
+  mkdir -p "$INSTALL_DIR/generated"
+  ! address_is_new || : > "$INSTALL_DIR/generated/new-address"
   cat > "$INSTALL_DIR/.env" <<EOF
 D_AQUILA_MODE=$MODE
 D_AQUILA_PROMETHEUS_URL=$PROMETHEUS_URL
@@ -765,29 +852,109 @@ sys.exit(0 if "user" in roles else 3)
   fi
 }
 
-# Rocky Linux closes every port but SSH by default. Opening one is up to the administrator.
-check_firewall() {
+# Was the address chosen in this run, or in one that did not get to its end?
+address_is_new() {
+  [ "$BIND" != "$OLD_BIND" ] || [ -e "$INSTALL_DIR/generated/new-address" ]
+}
+
+# The zones of firewalld that decide who reaches D-aquila.
+firewall_zones() {
+  local card zones="" usual
+  usual="$(firewall-cmd --get-default-zone 2>/dev/null || true)"
+  # A network card that is connected later belongs to the default zone.
+  ! every_address || zones="$usual"
+  while read -r _ card; do
+    zones="$zones $(firewall-cmd --get-zone-of-interface="$card" 2>/dev/null || echo "$usual")"
+  done < <(open_addresses)
+  [ -n "${zones// /}" ] || zones="$usual"
+  printf '%s\n' $zones | sort -u
+}
+
+# Rocky Linux closes every port but SSH, and on Ubuntu somebody may have switched ufw on. The port is opened together with a new
+# address. An update opens nothing: somebody may have closed it on purpose since then.
+open_firewall() {
+  local wanted="${D_AQUILA_OPEN_FIREWALL:-}" kind="" where="" zone rules opened=() closed=() undo=() todo=()
   # Behind an HTTPS proxy the port stays closed on purpose.
   [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ] && ! local_only || return 0
-  command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1 || return 0
-  firewall-cmd --query-port=8000/tcp >/dev/null 2>&1 && return 0
-  note "the firewall of this server keeps other computers away from port 8000. To let them in:" \
-    "이 서버의 방화벽 때문에 다른 컴퓨터에서 8000 포트에 접속할 수 없습니다. 열려면 다음을 실행하세요." \
-    "sudo firewall-cmd --permanent --add-port=8000/tcp && sudo firewall-cmd --reload"
+  if [ -z "$wanted" ] && address_is_new && [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ]; then
+    wanted="true"
+  fi
+
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    kind="firewalld"
+    rules="$(firewall_opens)"
+    for zone in $(firewall_zones); do
+      [ "$(firewall-cmd --permanent --zone="$zone" --get-target 2>/dev/null || true)" != "ACCEPT" ] || continue
+      ! grep -qE "^$zone: .*(^|[^0-9])8000([^0-9]|$)" <<< "$rules" || continue
+      # Both at once, because reading the files again would drop what others opened without saving it.
+      if [ "$wanted" = "true" ] && firewall-cmd --permanent --zone="$zone" --add-port=8000/tcp >/dev/null 2>&1 &&
+        firewall-cmd --zone="$zone" --add-port=8000/tcp >/dev/null 2>&1; then
+        opened+=("$zone")
+        undo+=("sudo firewall-cmd --permanent --zone=$zone --remove-port=8000/tcp && sudo firewall-cmd --zone=$zone --remove-port=8000/tcp")
+      else
+        closed+=("$zone")
+        todo+=("sudo firewall-cmd --permanent --zone=$zone --add-port=8000/tcp && sudo firewall-cmd --zone=$zone --add-port=8000/tcp")
+      fi
+    done
+  elif rules="$(LC_ALL=C ufw status 2>/dev/null)" && [[ "$rules" == *"Status: active"* ]]; then
+    kind="ufw"
+    if ! grep -qE '(^|[^0-9])8000([^0-9]|$)' <<< "$rules"; then
+      if [ "$wanted" = "true" ] && ufw allow 8000/tcp >/dev/null 2>&1; then
+        opened=("ufw") undo=("sudo ufw delete allow 8000/tcp")
+      else
+        closed=("ufw") todo=("sudo ufw allow 8000/tcp")
+      fi
+    fi
+  else
+    rules="$(nft list ruleset 2>/dev/null || true; iptables -S INPUT 2>/dev/null || true)"
+    if grep -qE 'hook input .*policy drop|^-P INPUT DROP|^-A INPUT -j (DROP|REJECT)' <<< "$rules" && ! grep -qE '(^|[^0-9])8000([^0-9]|$)' <<< "$rules"; then
+      note "this server has firewall rules of its own (nftables or iptables). D-aquila leaves them alone. To let other computers in, open TCP port 8000 where these rules are kept." \
+        "이 서버에는 직접 만든 방화벽 규칙(nftables 또는 iptables)이 있습니다. D-aquila는 그 규칙을 바꾸지 않습니다. 다른 PC에서 열려면 그 규칙을 두는 곳에서 TCP 8000 포트를 여세요."
+    fi
+  fi
+
+  if [ "${#opened[@]}" -gt 0 ]; then
+    [ "$kind" = "ufw" ] && where="ufw" || where="firewalld, zone ${opened[*]}"
+    note "port 8000 was opened in the firewall of this server ($where), so that other computers reach D-aquila. To close it again:" \
+      "다른 PC에서 D-aquila를 열 수 있게 이 서버의 방화벽($where)에서 8000 포트를 열었습니다. 다시 닫으려면:" "${undo[@]}"
+  fi
+  if [ "${#closed[@]}" -gt 0 ]; then
+    [ "$kind" = "ufw" ] && where="ufw" || where="firewalld, zone ${closed[*]}"
+    note "the firewall of this server ($where) keeps other computers away from port 8000. To let them in:" \
+      "이 서버의 방화벽($where) 때문에 다른 PC에서 8000 포트에 접속할 수 없습니다. 열려면 다음을 실행하세요." "${todo[@]}"
+  fi
+}
+
+# An address from the internet is more than most people want for a page with a login and without encryption.
+check_public_address() {
+  local address found=""
+  address_is_new && [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ] || return 0
+  while read -r address _; do
+    overlaps_any "$address" 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 || found="$found $address"
+  done < <(open_addresses)
+  [ -z "$found" ] || note "this server has a public address:$found. If no other firewall is in front of it, everybody on the internet can reach the login page, and passwords travel without encryption. Put an HTTPS proxy in front of D-aquila (see README), or open it with an inner address or an SSH tunnel only:" \
+    "이 서버에는 공인 IP가 있습니다:$found. 앞에 다른 방화벽이 없으면 인터넷의 누구나 로그인 화면에 닿고, 비밀번호가 암호화되지 않은 채 오갑니다. HTTPS 프록시를 앞에 두거나(README 참고), 내부 IP 하나로만 또는 SSH 터널로만 여세요." \
+    "sudo D_AQUILA_BIND=<inner address / 내부 IP> bash scripts/install.sh" \
+    "sudo D_AQUILA_BIND=tunnel bash scripts/install.sh"
 }
 
 # How to open D-aquila, and as whom.
 say_how_to_open() {
-  local name who="root" ko="root"
+  local name address card some="" who="root" ko="root"
   if local_only; then
     log "D-aquila answers on this server only. Run this on your own computer, then open http://localhost:8000 there:"
     log "D-aquila는 이 서버에서만 열립니다. 내 PC에서 다음을 실행한 뒤 http://localhost:8000 을 여세요."
     log "      ssh -L 8000:$(bound_to) <account>@<this server>"
   else
-    case "$BIND" in
-      ""|0.0.0.0|::) log "Open http://<login-node>:8000" ;;
-      *) log "Open $(own_address)" ;;
-    esac
+    while read -r address card; do
+      log "Open http://$address:8000 ($card)"
+      some="yes"
+    done < <(open_addresses)
+    [ -n "$some" ] || log "Open $(own_address)"
+    if every_address; then
+      log "When this server gets another address, open D-aquila with the new one. Nothing has to be installed again."
+      log "서버의 IP가 바뀌면 새 IP로 여세요. 다시 설치하지 않아도 됩니다."
+    fi
   fi
   if [ "${D_AQUILA_AUTH_MODE:-pam}" = "disabled" ]; then
     log "Nobody has to sign in. Everybody with an account on this server can open D-aquila, its logs included."
@@ -822,7 +989,9 @@ main() {
   start_app
   check_answers
   check_user_permission
-  check_firewall
+  open_firewall
+  check_public_address
+  rm -f "$INSTALL_DIR/generated/new-address"
   tell_notes
   log "Installation complete."
   say_how_to_open

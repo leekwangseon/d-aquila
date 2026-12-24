@@ -14,6 +14,13 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 COCKPIT = "<!DOCTYPE html><title>Loading...</title>"
 FIREWALL = "public {}\n  target: default\n  interfaces: {}\n  sources: \n  services: ssh\n  ports: {}\n  masquerade: no\n  forward-ports: \n  rich rules: "
 PROMETHEUS = '{"status":"success","data":{"resultType":"scalar","result":[1,"1"]}}'
+# Two network cards, and what else has an address on a server. It goes out with the second card.
+ADDRESSES = """ip() { case "$*" in
+  "-4 route show default") echo "default via 10.0.0.254 dev eth0 proto static metric 100" ;;
+  "-4 -o addr show") printf '%s\n' "1: lo    inet 127.0.0.1/8 scope host lo" "2: eth1    inet 192.168.7.9/24 brd 192.168.7.255 scope global eth1" \\
+    "3: eth0    inet ${OUTER:-10.0.0.5}/16 brd 10.0.255.255 scope global eth0" "4: docker0    inet 172.17.0.1/16 scope global docker0" "5: idrac    inet 169.254.1.2/24 scope link idrac" ;;
+esac; }
+"""
 
 
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
@@ -217,7 +224,7 @@ set +e; (set -e; install_docker; tell_notes) 2>&1; echo "code $?"; cat "$STEPS"'
 
 
 class Modes(Parts):
-    """Only watching or everything, who may open it, and from where. All of it is asked before anything is changed."""
+    """Only watching or everything, who may open it, and with which address. All of it is asked before anything is changed."""
 
     RUNNING = {"localhost:9090": PROMETHEUS}
     QUESTIONS = 'check_settings; choose_mode; choose_access; check_admin; choose_collecting; choose_exporter_mode "$WAY"'
@@ -226,7 +233,7 @@ class Modes(Parts):
 
     def choose(self, own: str = "", way: str = "", groups: str = "hana", **situation) -> tuple[str, str]:
         """What is decided, and all that was said. "own" is what Docker knows about a Prometheus of an earlier installation."""
-        stubs = f'''docker() {{ [ -n "{own}" ] && echo "{own}"; }}
+        stubs = f'''{ADDRESSES}docker() {{ [ -n "{own}" ] && echo "{own}"; }}
 id() {{ echo "{groups}"; }}
 REPO_ROOT="{SCRIPTS.parent}"; WAY="{way}"
 '''
@@ -235,16 +242,16 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY="{way}"
 
     def test_a_new_server_is_only_watched(self):
         chosen, said = self.choose()
-        self.assertEqual(chosen, "monitor bind=127.0.0.1 login=admins collect=false way=")
+        self.assertEqual(chosen, "monitor bind=0.0.0.0 login=admins collect=false way=")
         self.assertIn("D_AQUILA_MODE=full", said)
 
     def test_whoever_had_everything_keeps_it(self):
         chosen, said = self.choose(before=self.FULL)
-        self.assertEqual(chosen, "full bind= login= collect=true way=plan")
+        self.assertEqual(chosen, "full bind=0.0.0.0 login= collect=true way=plan")
         self.assertNotIn("NOTE", said)
 
     def test_asking_for_jobs_asks_for_everything(self):
-        self.assertEqual(self.choose(D_AQUILA_ENABLE_SUBMIT="true")[0], "full bind= login= collect=true way=plan")
+        self.assertEqual(self.choose(D_AQUILA_ENABLE_SUBMIT="true")[0], "full bind=0.0.0.0 login= collect=true way=plan")
         chosen, said = self.choose(before="D_AQUILA_MODE=monitor\n", D_AQUILA_ENABLE_SUBMIT="true")
         self.assertEqual(chosen.split()[0], "monitor")
         self.assertIn("sudo D_AQUILA_MODE=full D_AQUILA_ENABLE_SUBMIT=true bash scripts/install.sh", said)
@@ -255,29 +262,58 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY="{way}"
         self.assertEqual(self.choose(before=before)[0], "monitor bind=10.0.0.5 login=everyone collect=true way=plan")
         self.assertEqual(self.choose(before=before, D_AQUILA_LOGIN="admins", D_AQUILA_COLLECT="false")[0], "monitor bind=10.0.0.5 login=admins collect=false way=")
 
-    def test_another_mode_starts_anew(self):
+    def test_another_mode_starts_anew_at_the_same_address(self):
         chosen, said = self.choose(before=f"{self.FULL}D_AQUILA_BIND=10.0.0.5\n", D_AQUILA_MODE="monitor")
-        self.assertEqual(chosen, "monitor bind=127.0.0.1 login=admins collect=false way=")
+        self.assertEqual(chosen, "monitor bind=10.0.0.5 login=admins collect=false way=")
+        self.assertEqual(self.choose(before=self.FULL, D_AQUILA_MODE="monitor")[0], "monitor bind=0.0.0.0 login=admins collect=false way=")
         self.assertIn("sudo D_AQUILA_MODE=full bash scripts/install.sh", said)
         self.assertEqual((said.count("NOTE:"), said.count("참고:")), (1, 1))
         back = "D_AQUILA_MODE=monitor\nD_AQUILA_BIND=127.0.0.1\nD_AQUILA_LOGIN=admins\nD_AQUILA_COLLECT=false\n"
-        self.assertEqual(self.choose(before=back, D_AQUILA_MODE="full")[0], "full bind= login= collect=true way=plan")
+        self.assertEqual(self.choose(before=back, D_AQUILA_MODE="full")[0], "full bind=127.0.0.1 login= collect=true way=plan")
 
     def test_the_questions(self):
         for typed, chosen in (
-            ("\n\n", "monitor bind=127.0.0.1 login=admins collect=false way="),
-            ("1\n2\n", "monitor bind=0.0.0.0 login=admins collect=false way="),
-            ("monitor\neveryone\n", "monitor bind=0.0.0.0 login=everyone collect=false way="),
-            ("maybe\n2\n3\n", "full bind= login= collect=true way=deploy"),
+            ("\n\n\n", "monitor bind=0.0.0.0 login=admins collect=false way="),
+            ("1\n2\n2\n", "monitor bind=10.0.0.5 login=everyone collect=false way="),
+            ("monitor\n192.168.7.9\neveryone\n", "monitor bind=192.168.7.9 login=everyone collect=false way="),
+            ("\n10.0.0.6\ntunnel\n\n", "monitor bind=127.0.0.1 login=admins collect=false way="),
+            ("maybe\n2\n\n3\n", "full bind=0.0.0.0 login= collect=true way=deploy"),
+            ("2\n3\n\n", "full bind=192.168.7.9 login= collect=true way=plan"),
         ):
             with self.subTest(typed=typed):
                 self.assertEqual(self.choose(typed=typed)[0], chosen)
-        self.assertEqual(self.choose(typed="\n", D_AQUILA_MODE="monitor", D_AQUILA_BIND="10.0.0.5")[0], "monitor bind=10.0.0.5 login=admins collect=false way=")
+
+    def test_whoever_names_the_address_is_not_asked(self):
+        for address, bind in (("10.0.0.5", "10.0.0.5"), ("all", "0.0.0.0"), ("tunnel", "127.0.0.1"), ("0.0.0.0", "0.0.0.0"), ("2001:db8::5", "2001:db8::5")):
+            chosen, said = self.choose(typed="", D_AQUILA_MODE="monitor", D_AQUILA_BIND=address)
+            self.assertEqual(chosen, f"monitor bind={bind} login=admins collect=false way=")
+            self.assertNotIn("Select", said)
+
+    def test_only_addresses_that_others_can_reach_are_offered(self):
+        said = self.choose(typed="1\n\n\n")[1]
+        lines = [line.split() for line in said[said.index("With which address"):].splitlines()[1:6]]
+        self.assertEqual([line[:2] for line in lines if line], [["1)", "all"], ["2)", "10.0.0.5"], ["3)", "192.168.7.9"], ["4)", "tunnel"]])
+        self.assertIn("(eth1)", said)
+
+    def test_a_server_that_moved_is_asked_again(self):
+        before = "D_AQUILA_MODE=monitor\nD_AQUILA_BIND=10.9.9.9\nD_AQUILA_LOGIN=everyone\nD_AQUILA_COLLECT=false\n"
+        chosen, said = self.choose(before=before, typed="2\n")
+        self.assertEqual(chosen, "monitor bind=10.0.0.5 login=everyone collect=false way=")
+        self.assertIn("no longer has the address 10.9.9.9", said)
+        self.assertEqual(self.choose(before=before, D_AQUILA_BIND="all")[0], "monitor bind=0.0.0.0 login=everyone collect=false way=")
+        # Nobody is there to choose, and opening every address is no guess to make.
+        said = self.choose(before=before, fails=True)[1]
+        self.assertIn("sudo D_AQUILA_BIND=192.168.7.9 bash scripts/install.sh", said)
+        self.assertIn("Nothing was changed.", said)
+
+    def test_what_was_closed_stays_closed(self):
+        self.assertEqual(self.choose(before="D_AQUILA_MODE=monitor\nD_AQUILA_BIND=127.0.0.1\n")[0], "monitor bind=127.0.0.1 login=admins collect=false way=")
+        self.assertEqual(self.choose(before="D_AQUILA_MODE=monitor\n")[0], "monitor bind=127.0.0.1 login=admins collect=false way=")
 
     def test_a_server_without_prometheus_is_offered_one(self):
-        self.assertEqual(self.choose(typed="\n\n\n\n", answers={})[0], "monitor bind=127.0.0.1 login=admins collect=true way=plan")
-        self.assertEqual(self.choose(typed="\n\nno\n", answers={})[0], "monitor bind=127.0.0.1 login=admins collect=false way=")
-        self.assertEqual(self.choose(answers={})[0], "monitor bind=127.0.0.1 login=admins collect=false way=")  # Nobody was there to say yes.
+        self.assertEqual(self.choose(typed="\n\n\n\n\n", answers={})[0], "monitor bind=0.0.0.0 login=admins collect=true way=plan")
+        self.assertEqual(self.choose(typed="\n\n\nno\n", answers={})[0], "monitor bind=0.0.0.0 login=admins collect=false way=")
+        self.assertEqual(self.choose(answers={})[0], "monitor bind=0.0.0.0 login=admins collect=false way=")  # Nobody was there to say yes.
 
     def test_the_prometheus_of_an_earlier_installation_is_looked_after(self):
         listening = "true --config.file=/etc/prometheus/prometheus.yml --web.listen-address=0.0.0.0:{} --web.enable-lifecycle"
@@ -289,7 +325,7 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY="{way}"
         """An update leaves it alone. Another mode starts it again, and then only this server reaches it, or every computer again."""
         def bundled(before: str, **settings: str) -> str:
             own = "true --web.listen-address=0.0.0.0:9090"
-            commands = f'docker() {{ echo "{own}"; }}; id() {{ echo wheel; }}; REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus > /dev/null; NOTES=(); echo "$BUNDLED_PROMETHEUS"'
+            commands = f'{ADDRESSES}docker() {{ echo "{own}"; }}; id() {{ echo wheel; }}; REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus > /dev/null; NOTES=(); echo "$BUNDLED_PROMETHEUS"'
             return self.run_part(commands, answers=self.RUNNING, before=before, **settings).splitlines()[-1]
 
         self.assertEqual(bundled(self.FULL), "false")
@@ -301,7 +337,9 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY="{way}"
         for settings, reason in (
             ({"D_AQUILA_MODE": "both"}, "must be monitor or full, not both"),
             ({"D_AQUILA_LOGIN": "nobody"}, "must be admins or everyone, not nobody"),
-            ({"D_AQUILA_BIND": "hub.example.org"}, "must be an IP address of this server"),
+            ({"D_AQUILA_BIND": "hub.example.org"}, "an IP address of this server (10.0.0.5, 192.168.7.9), not hub.example.org"),
+            ({"D_AQUILA_BIND": "10.0.0.6"}, "an IP address of this server (10.0.0.5, 192.168.7.9), not 10.0.0.6"),
+            ({"D_AQUILA_OPEN_FIREWALL": "maybe"}, "must be true or false"),
             ({"D_AQUILA_BIND": "0.0.0.0", "D_AQUILA_AUTH_MODE": "disabled"}, "may only listen on 127.0.0.1"),
             ({"way": "deploy"}, "installs nothing on the nodes (deploy)"),
             ({"way": "everything"}, "Unknown way to set up the exporters"),
@@ -315,7 +353,7 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY="{way}"
         self.assertEqual(self.choose(typed="1\n", D_AQUILA_AUTH_MODE="disabled")[0], "monitor bind=127.0.0.1 login=admins collect=false way=")
 
     def test_whoever_installs_it_can_sign_in(self):
-        ask = f'id() {{ echo "$GROUPS_OF_HANA"; }}; REPO_ROOT="{SCRIPTS.parent}"; choose_mode; choose_access; check_admin; tell_notes; echo "admins=$D_AQUILA_ADMIN_USERS"'
+        ask = f'{ADDRESSES}id() {{ echo "$GROUPS_OF_HANA"; }}; REPO_ROOT="{SCRIPTS.parent}"; choose_mode; choose_access; check_admin; tell_notes; echo "admins=$D_AQUILA_ADMIN_USERS"'
 
         def admins(groups: str, **settings: str) -> str:
             return self.run_part(ask, **{"SUDO_USER": "hana", "GROUPS_OF_HANA": groups, "D_AQUILA_ADMIN_USERS": "", **settings}).splitlines()[-1]
@@ -332,7 +370,7 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY="{way}"
 
     def written(self, before: str = "", counts: bool = False, **settings: str) -> dict[str, str]:
         """The settings file that comes out, on a server that counts wrong passwords or does not."""
-        commands = f'''docker() {{ return 1; }}; id() {{ echo wheel; }}; findmnt() {{ echo shared; }}
+        commands = f'''{ADDRESSES}docker() {{ return 1; }}; id() {{ echo wheel; }}; findmnt() {{ echo shared; }}
 grep() {{ if [[ "$*" == *pam_faillock* ]]; then {"true" if counts else "false"}; else command grep "$@"; fi; }}
 REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write_env > /dev/null; echo ----; cat "$INSTALL_DIR/.env"; echo ----'''
         text = self.run_part(commands, answers=self.RUNNING, before=before, **settings).split("----\n")[1]
@@ -343,7 +381,7 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
     def test_the_settings_file_of_monitoring(self):
         written = self.written(D_AQUILA_ONDEMAND_URL="https://ondemand.example.org")
         self.assertEqual(written, {
-            "COMPOSE_FILE": "docker-compose.monitor.yml", "D_AQUILA_MODE": "monitor", "D_AQUILA_BIND": "127.0.0.1", "D_AQUILA_LOGIN": "admins",
+            "COMPOSE_FILE": "docker-compose.monitor.yml", "D_AQUILA_MODE": "monitor", "D_AQUILA_BIND": "0.0.0.0", "D_AQUILA_LOGIN": "admins",
             "D_AQUILA_COLLECT": "false", "D_AQUILA_PROMETHEUS_URL": "http://localhost:9090", "D_AQUILA_PROMETHEUS_PORT": "9090", "D_AQUILA_PROMETHEUS_BIND": "127.0.0.1",
             "D_AQUILA_BUNDLED_PROMETHEUS": "false", "D_AQUILA_COMMAND_TIMEOUT": "10", "D_AQUILA_AUTH_MODE": "pam", "D_AQUILA_AUTH_SESSION_SECONDS": "28800",
             "D_AQUILA_COOKIE_SECURE": "false", "D_AQUILA_ONDEMAND_URL": "'https://ondemand.example.org'",
@@ -359,10 +397,10 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
             return "".join(f"{name}={value}\n" for name, value in settings.items())
 
         full = self.written(before=self.FULL)
-        self.assertEqual((full["D_AQUILA_MODE"], full["D_AQUILA_HOME_DIR"], full["D_AQUILA_ENABLE_SUBMIT"]), ("full", "/data/home", "true"))
-        self.assertFalse({"COMPOSE_FILE", "D_AQUILA_BIND", "D_AQUILA_LOGIN", "D_AQUILA_COLLECT", "D_AQUILA_PROMETHEUS_BIND"} & set(full))
+        self.assertEqual((full["D_AQUILA_MODE"], full["D_AQUILA_HOME_DIR"], full["D_AQUILA_ENABLE_SUBMIT"], full["D_AQUILA_BIND"]), ("full", "/data/home", "true", "0.0.0.0"))
+        self.assertFalse({"COMPOSE_FILE", "D_AQUILA_LOGIN", "D_AQUILA_COLLECT", "D_AQUILA_PROMETHEUS_BIND"} & set(full))
         monitor = self.written(before=text(full), D_AQUILA_MODE="monitor")
-        self.assertEqual((monitor["D_AQUILA_MODE"], monitor["D_AQUILA_BIND"], monitor["D_AQUILA_HOME_DIR"]), ("monitor", "127.0.0.1", "/data/home"))
+        self.assertEqual((monitor["D_AQUILA_MODE"], monitor["D_AQUILA_BIND"], monitor["D_AQUILA_HOME_DIR"]), ("monitor", "0.0.0.0", "/data/home"))
         self.assertEqual(self.written(before=text(monitor)), monitor)
         self.assertEqual(self.written(before=text(monitor), D_AQUILA_MODE="full"), full)
 
@@ -373,12 +411,15 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
 
     def test_how_to_open_it(self):
         def words(bind: str) -> str:
-            return self.run_part(f'BIND="{bind}"; say_how_to_open')
+            return self.run_part(f'{ADDRESSES}BIND="{bind}"; say_how_to_open')
 
         self.assertIn("ssh -L 8000:127.0.0.1:8000 <account>@<this server>", words("127.0.0.1"))
         self.assertIn("ssh -L 8000:[::1]:8000", words("::1"))
-        self.assertIn("Open http://<login-node>:8000", words(""))
-        self.assertIn("Open http://10.0.0.5:8000", words("10.0.0.5"))
+        self.assertRegex(words("0.0.0.0"), r"Open http://10\.0\.0\.5:8000 \(eth0\)\n.*Open http://192\.168\.7\.9:8000 \(eth1\)\n.*gets another address")
+        self.assertNotIn("172.17", words("0.0.0.0"))
+        self.assertIn("Open http://192.168.7.9:8000 (eth1)", words("192.168.7.9"))
+        self.assertNotIn("10.0.0.5", words("192.168.7.9"))
+        self.assertIn("Open http://10.8.0.1:8000", words("10.8.0.1"))
         self.assertIn("Open http://[2001:db8::5]:8000", words("2001:db8::5"))
 
     def test_who_may_sign_in(self):
@@ -388,6 +429,96 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
         self.assertTrue(words("MODE=monitor").endswith(": root, group wheel, group sudo"))
         self.assertTrue(words("MODE=monitor D_AQUILA_ADMIN_GROUPS=hpc,ops D_AQUILA_ADMIN_USERS=hana").endswith(": root, group wheel, group hpc, group ops, hana"))
         self.assertTrue(words("MODE=full").endswith(": root, group wheel"))
+
+
+# The network card eth0 is in the zone "public" and eth1 in "trusted", which lets everything in.
+FIREWALLD = """firewall-cmd() { case "$*" in
+  --state) echo running ;; --get-default-zone) echo public ;; --get-zone-of-interface=eth0) echo public ;; --get-zone-of-interface=eth1) echo trusted ;;
+  "--permanent --zone=trusted --get-target") echo ACCEPT ;; "--permanent --zone="*" --get-target") echo default ;;
+  --list-all-zones) printf '%s\n' "$RULES" ;; *add-port*) echo "$*" >> "$STEPS"; [ -z "$REFUSES" ] ;; *) return 2 ;; esac; }
+"""
+UFW = """ufw() { case "$1" in status) printf 'Status: active\n\nTo         Action      From\n--         ------      ----\n%s\n' "$RULES" ;; *) echo "$*" >> "$STEPS" ;; esac; }
+"""
+OWN_RULES = """nft() { printf '%s\n' "table inet filter {" " chain input {" "  type filter hook input priority filter; policy drop;" "  tcp dport { 22, 443$RULES } accept" " }" "}"; }
+"""
+
+
+@unittest.skipUnless(shutil.which("bash"), "needs bash")
+class Firewalls(Parts):
+    """Whether other computers get through to D-aquila. The commands are replaced, so the firewall of this computer is left alone."""
+
+    def reach(self, firewall: str = "", rules: str = "", **settings: str) -> tuple[list[str], str]:
+        """What was changed in the firewall, and all that was said."""
+        absent = "".join(f"{name}() {{ return 1; }}; " for name in ("firewall-cmd", "ufw", "nft", "iptables"))
+        commands = f'''{absent}
+{ADDRESSES}{firewall}
+STEPS="$D_AQUILA_INSTALL_DIR/steps"; : > "$STEPS"; choose_mode > /dev/null; choose_access; open_firewall; check_public_address; tell_notes; echo ----; cat "$STEPS"'''
+        said, steps = self.run_part(commands, RULES=rules, **{"REFUSES": "", "D_AQUILA_MODE": "monitor", **settings}).split("----\n")
+        return steps.splitlines(), said
+
+    OPENED = ["--permanent --zone=public --add-port=8000/tcp", "--zone=public --add-port=8000/tcp"]
+    BEFORE = "D_AQUILA_MODE=monitor\nD_AQUILA_BIND=0.0.0.0\n"
+
+    def test_a_new_installation_opens_the_port(self):
+        steps, said = self.reach(FIREWALLD, FIREWALL.format("(default, active)", "eth0", "443/tcp"))
+        self.assertEqual(steps, self.OPENED)
+        self.assertIn("(firewalld, zone public), so that other computers", said)
+        self.assertIn("sudo firewall-cmd --permanent --zone=public --remove-port=8000/tcp", said)
+        self.assertEqual((said.count("NOTE:"), said.count("참고:")), (1, 1))
+        steps, said = self.reach(UFW, "22/tcp     ALLOW       Anywhere")
+        self.assertEqual(steps, ["allow 8000/tcp"])
+        self.assertIn("sudo ufw delete allow 8000/tcp", said)
+
+    def test_only_what_is_needed_is_opened(self):
+        nothing = ([], "")
+        self.assertEqual(self.reach(), nothing)
+        self.assertEqual(self.reach(FIREWALLD, D_AQUILA_BIND="192.168.7.9"), nothing)  # Its zone lets everything in.
+        self.assertEqual(self.reach(FIREWALLD, D_AQUILA_BIND="10.0.0.5")[0], self.OPENED)
+        for firewall in (FIREWALLD, UFW, OWN_RULES):
+            self.assertEqual(self.reach(firewall, D_AQUILA_BIND="tunnel"), nothing)
+            self.assertEqual(self.reach(firewall, D_AQUILA_COOKIE_SECURE="true"), nothing)  # A proxy is in front of it.
+        self.assertEqual(self.reach(FIREWALLD, FIREWALL.format("(active)", "eth0", "443/tcp 8000/tcp")), nothing)
+        only_some = FIREWALL.format("(active)", "eth0", "") + '\n\trule family="ipv4" source address="192.0.2.0/24" port port="8000" protocol="tcp" accept'
+        self.assertEqual(self.reach(FIREWALLD, only_some), nothing)
+        self.assertEqual(self.reach(UFW, "8000/tcp   ALLOW       192.0.2.0/24"), nothing)
+        self.assertEqual(self.reach(FIREWALLD, FIREWALL.format("(active)", "eth0", "18000/tcp 80/tcp"))[0], self.OPENED)
+
+    def test_an_update_opens_nothing_and_says_how(self):
+        for firewall, command in ((FIREWALLD, "sudo firewall-cmd --permanent --zone=public --add-port=8000/tcp"), (UFW, "sudo ufw allow 8000/tcp")):
+            steps, said = self.reach(firewall, before=self.BEFORE)
+            self.assertEqual(steps, [])
+            self.assertIn(command, said)
+            self.assertIn("keeps other computers away", said)
+            self.assertEqual(self.reach(firewall, before=self.BEFORE, D_AQUILA_OPEN_FIREWALL="true")[0], self.OPENED if firewall == FIREWALLD else ["allow 8000/tcp"])
+        # The installation before this one was cut off, for example because an image could not be loaded.
+        cut_off = 'mkdir -p "$INSTALL_DIR/generated"; : > "$INSTALL_DIR/generated/new-address"'
+        self.assertEqual(self.reach(f"{FIREWALLD}{cut_off}", before=self.BEFORE)[0], self.OPENED)
+        # From now on with an address. That was chosen in this run.
+        self.assertEqual(self.reach(FIREWALLD, before="D_AQUILA_MODE=monitor\nD_AQUILA_BIND=127.0.0.1\n", D_AQUILA_BIND="all")[0], self.OPENED)
+
+    def test_somebody_else_looks_after_the_firewall(self):
+        steps, said = self.reach(FIREWALLD, D_AQUILA_OPEN_FIREWALL="false")
+        self.assertEqual(steps, [])
+        self.assertIn("sudo firewall-cmd --permanent --zone=public --add-port=8000/tcp", said)
+        steps, said = self.reach(OWN_RULES)
+        self.assertEqual(steps, [])
+        self.assertIn("open TCP port 8000", said)
+        self.assertEqual(self.reach(OWN_RULES, ", 8000"), ([], ""))
+
+    def test_without_a_login_the_port_stays_closed(self):
+        steps, said = self.reach(FIREWALLD, D_AQUILA_MODE="full", D_AQUILA_AUTH_MODE="disabled")
+        self.assertEqual(steps, [])
+        self.assertIn("keeps other computers away", said)
+
+    def test_a_firewall_that_refuses_is_told(self):
+        said = self.reach(FIREWALLD, REFUSES="yes")[1]
+        self.assertIn("keeps other computers away", said)
+        self.assertNotIn("was opened", said)
+
+    def test_an_address_on_the_internet_is_pointed_out_once(self):
+        self.assertIn("a public address: 203.0.113.5. If", self.reach(OUTER="203.0.113.5")[1])
+        self.assertEqual(self.reach(OUTER="203.0.113.5", D_AQUILA_BIND="192.168.7.9")[1], "")
+        self.assertEqual(self.reach(OUTER="203.0.113.5", before=self.BEFORE)[1], "")
 
 
 # ssh passes on whatever it can read, unless it is told not to.
