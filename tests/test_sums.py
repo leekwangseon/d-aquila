@@ -414,6 +414,23 @@ class PlaceTests(Cluster):
         again.recall(d_aquila.WATCHER.problems.seen)
         self.assertEqual([again.in_lists(name) for name in ("compute01", "compute02", OWN)], ["n01", "n02", OWN])
 
+    def test_there_is_never_less_memory_than_was_measured(self):
+        """RealMemory in slurm.conf is often a little less than the server has."""
+        self.show(HEAD, Machine("n01", 32, 71.0, 256, 50.0, node="n01"))
+        for told, whole in ((250, 256), (512, 512)):
+            with mock.patch.object(d_aquila, "whole_cluster", lambda told=told: {"cores": 32, "gpus": 0, "memory": told * GB}):
+                answer = d_aquila.summary()
+            self.assertEqual((answer["cluster_memory_measured_bytes"] // GB, answer["cluster_memory_total_bytes"] // GB), (256, whole))
+
+    def test_a_node_of_slurm_that_only_d_aquila_measures(self):
+        """A server alone, with Slurm and without a program for Prometheus."""
+        for known, right in ((None, (7.5, 40.0)), (12.0, (12.0, None))):
+            rows = [{"name": "box", "hostname": OWN, "cpu_usage_percent": known, "memory_usage_percent": None}, {"name": "n02", "cpu_usage_percent": None, "memory_usage_percent": None}]
+            with mock.patch.object(d_aquila, "own_server_row", lambda: {"cpu_usage_percent": 7.5, "memory_usage_percent": 40.0, "state": "MONITORED"}):
+                d_aquila.add_own_use(rows)
+            self.assertEqual([(row["cpu_usage_percent"], row["memory_usage_percent"]) for row in rows], [right, (None, None)])
+            self.assertNotIn("state", rows[0])
+
     def test_one_prometheus_for_two_clusters(self):
         own, other = (Machine(f"node01.{cluster}.example.org", 32, busy, 256, used, address=f"node01.{cluster}.example.org", node=node) for cluster, busy, used, node in (("alpha", 10.0, 20.0, "node01"), ("beta", 90.0, 80.0, "")))
         for machines in ((own, other), (other, own)):

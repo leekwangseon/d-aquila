@@ -471,7 +471,7 @@ function currentNumbers() {
     memory: whole(clusterMemory > 0, summary?.cluster_memory_usage_percent, "memory", own.memory),
     memoryUsed: clusterMemory ? summary.cluster_memory_used_bytes : alone ? memoryInUse(system?.memory) : undefined,
     memoryTotal: clusterMemory || (alone ? system?.memory?.total_bytes : undefined),
-    memoryWhole: Number(summary?.cluster_memory_total_bytes || 0) || (alone ? system?.memory?.total_bytes : undefined), // Those that are off included.
+    memoryWhole: Math.max(Number(summary?.cluster_memory_total_bytes || 0), alone ? Number(system?.memory?.total_bytes || 0) : 0), // Those that are off included.
     disk: measured(system?.disk?.usage_percent),
     wire: summary?.network || system?.network,
     running: jobs.filter(isRunning).length,

@@ -2632,7 +2632,8 @@ def summary() -> dict[str, Any]:
         # What there is, servers that are off included. What is used of it is known only of those that answer, so "measured" says how much of the memory these have.
         "cluster_core_total": whole["cores"] or cpu_total,
         "cluster_gpu_total": whole["gpus"],
-        "cluster_memory_total_bytes": whole["memory"] or now["memory_measured"] or 0,
+        # Slurm is often told a little less than there is.
+        "cluster_memory_total_bytes": max(whole["memory"], now["memory_measured"] or 0),
         "cluster_memory_measured_bytes": now["memory_measured"] or 0,
         "cluster_memory_used_bytes": now["memory_used"] or 0,
         # None: nobody measured it. That is something else than 0.
@@ -5531,11 +5532,21 @@ def every_server() -> dict[str, Any]:
     storage, names = storage_view(), hardware_names()
     answers = answers_of(names)
     others = beside_slurm(rows, names, usage, storage, answers)
+    add_own_use(rows)
     add_uptime(rows + others, names, usage, answers)
     add_sizes(rows, others)
     add_card_use(rows + others, names)
     add_spaces(rows + others)
     return {"nodes": rows, "others": others, "storage": storage, "error": error}
+
+
+def add_own_use(rows: list[dict[str, Any]]) -> None:
+    """This server can be a node of Slurm that no program for Prometheus measures. D-aquila does it itself."""
+    own = socket.gethostname().split(".")[0]
+    row = next((row for row in rows if own in names_of(row)), None)
+    if row and row.get("cpu_usage_percent") is None and row.get("memory_usage_percent") is None:
+        here = own_server_row()
+        row.update({key: here[key] for key in ("cpu_usage_percent", "memory_usage_percent")})
 
 
 def add_card_use(rows: list[dict[str, Any]], names: dict[str, str] | None) -> None:
