@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
-from backend import alerts, inventory, language, ledger, upkeep
+from backend import alerts, gear, gear_days, inventory, language, ledger, upkeep
 from backend.hardware import BOX, has_disk, natural
 
 
@@ -755,8 +755,20 @@ def urgent_time(report: dict[str, Any]) -> list[str]:
 
 
 def still(kind: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
-    """The servers with a trouble of this kind that was not over yet. A mere sign of one is not among them."""
-    return lambda report: one_line([row["server"] for row in report["troubles"]["rows"] if row["kind"] == kind and row["open"] and row["server"] and (kind == "link.down" or not row["place"].endswith(" weak"))])
+    """The servers with a trouble of this kind that was not over yet. A mere sign of one is not among them. The switches and power devices are asked themselves, see devices_that()."""
+    return lambda report: one_line([
+        row["server"] for row in report["troubles"]["rows"] if row["kind"] == kind and row["open"] and row["server"] and not gear.is_gear(row["server"]) and (kind == "link.down" or not row["place"].endswith(" weak"))
+    ])
+
+
+def devices_that(are: Callable[[dict[str, Any]], Any]) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
+    """The switches, UPS and power units of which this is true."""
+    return lambda report: one_line([row["label"] for row in report["devices"]["rows"] if are(row)], most=max((row["load_max"] or 0 for row in report["devices"]["rows"] if are(row)), default=0))
+
+
+def is_full(row: dict[str, Any]) -> bool:
+    """Somebody has to plan before it is too much. A phase may also be loaded more than the others."""
+    return (row["load_max"] or 0) >= gear.BUSY
 
 
 def hot_rooms(report: dict[str, Any]) -> list[dict[str, Any]]:
@@ -766,6 +778,8 @@ def hot_rooms(report: dict[str, Any]) -> list[dict[str, Any]]:
 
 # The most urgent first. What is not in here is not advised.
 RULES = (
+    Rule("gear.down", "now", devices_that(lambda row: row["wrong"] == [gear_days.SILENT]), "응답하지 않는 스위치나 전원 장치를 확인하세요.", "{names}: 리포트를 만든 때에 응답하지 않는 장비가 {count}대 있습니다. 그동안은 정전이나 고장이 나도 알 수 없습니다."),
+    Rule("gear.bad", "now", devices_that(lambda row: row["level"] == "bad" and row["wrong"] != [gear_days.SILENT]), "고장을 알린 스위치나 전원 장치를 점검하세요.", "{names}: 리포트를 만든 때에 고장이나 전원 이상을 알리는 장비가 {count}대 있습니다."),
     Rule("disk.failed", "now", bays_that("failed"), "고장 난 디스크를 교체하세요.", "{names}: 고장 난 디스크가 {count}개 있습니다. 하나가 더 고장 나면 데이터를 잃을 수 있습니다."),
     Rule("part.bad", "now", parts_that("bad"), "고장 난 부품을 교체하세요.", "{names}: 서버의 관리 보드가 고장으로 알린 부품이 {count}개 있습니다."),
     Rule("gpu.failed", "now", still("gpu.failed"), "고장 난 GPU를 점검하세요.", "{names}: 리포트를 만든 때에 GPU가 고장을 알리거나 보이지 않는 서버가 {count}대 있습니다. 서버를 다시 켜 보고, 그대로이면 제조사에 문의하세요."),
@@ -781,6 +795,11 @@ RULES = (
     Rule("storage.back", "soon", storage_that("back"), "저장소가 다시 연결될 때까지 지켜보세요.", "{names}: 다시 켜져서 연결을 되찾고 있는 저장소 서버가 {count}대 있습니다. 오래 걸리면 서버의 로그를 확인하세요."),
     Rule("gpu.hot", "soon", lambda report: one_line([row["server"] for row in report["power"]["servers"] if row["hot_hours"]], limit=report["power"]["heat"]["limit"]), "뜨거워지는 GPU의 냉각을 확인하세요.", "{names}: GPU 온도가 {limit}°C를 넘은 때가 있습니다. 흡기 필터, 팬, 서버실 온도를 확인하세요.", of_now=False),
     Rule("room.hot", "soon", hot_rooms, "서버실의 냉방을 점검하세요.", "이 기간에 서버실이 너무 더웠던 때가 {count}번 있습니다. 더운 곳에서는 부품이 빨리 고장 나고 서버가 스스로 꺼질 수 있습니다.", of_now=False),
+    Rule("ups.old", "soon", devices_that(lambda row: row["kind"] == gear.UPS and row["old"] and row["level"] != "bad"), "UPS의 배터리를 교체하세요.", "{names}: 배터리를 교체할 때가 되었거나 거의 비어 있는 UPS가 {count}대 있습니다. 정전이 나면 버티지 못할 수 있습니다."),
+    Rule("ups.cuts", "soon", devices_that(lambda row: row["cuts"] >= OFTEN), "정전이 잦은 이유를 확인하세요.", "{names}: 이 기간에 배터리로 여러 번 바뀐 UPS가 {count}대 있습니다. 건물의 전기 설비와 UPS의 입력 전원을 점검하세요.", of_now=False),
+    Rule("ups.full", "soon", devices_that(lambda row: row["kind"] == gear.UPS and is_full(row)), "UPS에 연결한 장비를 줄이거나 용량을 늘리세요.", "{names}: 부하가 {most}%까지 올랐습니다. 100%를 넘으면 정전 때 서버가 바로 꺼질 수 있습니다.", of_now=False),
+    Rule("pdu.full", "soon", devices_that(lambda row: row["kind"] in {gear.PDU, gear.ATS} and is_full(row)), "한쪽으로 몰린 전원을 나누어 꽂으세요.", "{names}: 가장 많이 쓴 곳이 한계의 {most}%까지 올랐습니다. 차단기가 내려가면 연결된 서버가 모두 꺼집니다.", of_now=False),
+    Rule("gear.warn", "soon", devices_that(lambda row: row["level"] == "warn" and not row["old"]), "이상을 알린 스위치나 전원 장치를 확인하세요.", "{names}: 주의가 필요한 장비가 {count}대 있습니다. 하드웨어 화면의 스위치·전원에서 이유를 볼 수 있습니다."),
     Rule("link.down", "soon", still("link.down"), "끊기거나 느려진 네트워크 연결을 확인하세요.", "{names}: 전에 연결되어 있던 포트가 끊기거나 느려진 서버가 {count}대 있습니다. 케이블과 스위치를 확인하세요."),
     Rule("warranty.over", "soon", lambda report: warranties(report, True), "보증이 끝난 장비의 연장 견적을 받으세요.", "{names}: 보증이 끝난 장비가 {count}대 있습니다. 고장 나면 부품을 따로 사야 합니다."),
     Rule("warranty.ends", "plan", lambda report: warranties(report, False), "보증이 곧 끝나는 장비의 연장 견적을 받으세요.", "{names}: 90일 안에 보증이 끝나는 장비가 {count}대 있습니다. 가장 빠른 날은 {until}입니다."),
@@ -921,6 +940,7 @@ def make(book: ledger.Ledger, graphs: Callable[[float, float], list[tuple[int, d
         "equipment": inventory.with_sums(equipment(facts.get("servers") or [], facts.get("warranty") or {}), facts.get("disks")),
         "changes": changes(book, facts["audit"], first, last, now),
     }
+    report["devices"] = gear_days.chapter(book, (begin, end), (first, last), facts.get("gear") or [], had["rows"], (facts.get("warranty") or {}).get("servers") or [], now, report["facts"]["now"])
     del of_days  # Before the other half of a long time comes into memory.
     if not report["facts"]["now"]:
         # What is broken today says nothing about a time long ago.
@@ -977,6 +997,7 @@ def glance(report: dict[str, Any], before: Measured, troubles_before: dict[str, 
         "storage_growth": pair(growth(places), growth(old_places), over and same_places and all((date.fromisoformat(row["first_day"]) - before.begin).days <= length * (1 - NEARLY_ALL) for row in old_places)),
         "disks_failed": pair(sum(row["what"].startswith("failed") for row in events) if bays else None, None, False),
         "disks_replaced": pair(sum(row["what"] == "replaced" for row in events) if bays else None, None, False),
+        "cuts": pair(len(report["devices"]["cuts"]) if any(row["kind"] == gear.UPS for row in report["devices"]["rows"]) else None, None, False),
         "parts_bad": pair(None if report["hardware"]["health"] is None else sum(row["level"] == "bad" for row in report["hardware"]["health"]), None, False),
         "warranties": pair(len(report["equipment"]["ending"]) if report["facts"]["now"] else None, None, False),
     }
@@ -989,7 +1010,7 @@ def known_since(book: ledger.Ledger, measured: Measured) -> dict[str, Any]:
     return {
         "servers": book.first_day(), "storage": first("SELECT MIN(day) FROM storage"), "jobs": first("SELECT MIN(day) FROM jobs"),
         "troubles": moment(min(filter(None, (first("SELECT MIN(since) FROM troubles"), first("SELECT MIN(since) FROM slurm"))), default=None)),
-        "disks": moment(book.disks_since()), "share": measured.known_share(), "every": ledger.LOOK_EVERY,
+        "disks": moment(book.disks_since()), "devices": first("SELECT MIN(day) FROM gear"), "share": measured.known_share(), "every": ledger.LOOK_EVERY,
     }
 
 
@@ -1063,6 +1084,8 @@ def missing(book: ledger.Ledger, report: dict[str, Any], measured: Measured) -> 
         tell("hardware", "long-ago")
     elif report["hardware"]["health"] is None:
         tell("hardware", "no-parts")
+    if report["devices"]["rows"] and (report["known"]["devices"] or report["range"]["end"]) > report["range"]["begin"]:
+        tell("devices", "devices-later", since=report["known"]["devices"] or report["range"]["end"])
     if not report["facts"]["now"]:
         tell("equipment", "as-of-today")
     sums = report["equipment"]["sums"]
@@ -1266,12 +1289,13 @@ DISK_WORDS = {
 }
 STATUS_WORDS = {"ok": "됨", "denied": "거절됨"}
 LEVEL_WORDS = {"bad": "고장", "warn": "주의", "info": "알림"}
+DEVICE_WORDS = {"bad": "고장", "warn": "주의", "ok": "정상", "note": "정상", "unknown": "알 수 없음"}
 CHANGED_WORDS = {"cores": "CPU 코어 수", "memory_mb": "메모리 (MB)", "gpus": "GPU 수", "kernel": "커널", "os": "운영체제", "nvidia_driver": "GPU 드라이버", "slurm": "Slurm", "bios": "BIOS", "bmc": "BMC"}
 WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
 GLANCE_WORDS = (
     ("availability", "가동률 (%)"), ("troubles", "장애 건수"), ("trouble_seconds", "장애 시간의 합 (시간)"), ("cpu", "평균 CPU 사용률 (%)"), ("memory", "평균 메모리 사용률 (%)"), ("gpu", "평균 GPU 사용률 (%)"),
     ("cpu_given", "작업에 준 CPU (%)"), ("gpu_given", "작업에 준 GPU (%)"), ("jobs", "끝난 작업"), ("cpu_hours", "CPU 사용 시간 (코어·시간)"), ("gpu_hours", "GPU 사용 시간 (장·시간)"), ("kwh", "전력량 (kWh)"), ("money", "전기 요금 (원)"),
-    ("storage_percent", "저장 공간 사용률 (%)"), ("storage_growth", "늘어난 저장 공간 (TB)"), ("disks_failed", "이 기간에 고장 난 디스크"), ("disks_replaced", "교체한 디스크"), ("parts_bad", "고장 난 부품"), ("warranties", "보증이 끝났거나 90일 안에 끝나는 장비"),
+    ("storage_percent", "저장 공간 사용률 (%)"), ("storage_growth", "늘어난 저장 공간 (TB)"), ("disks_failed", "이 기간에 고장 난 디스크"), ("disks_replaced", "교체한 디스크"), ("cuts", "정전 횟수"), ("parts_bad", "고장 난 부품"), ("warranties", "보증이 끝났거나 90일 안에 끝나는 장비"),
 )
 TERABYTE = 1024**4
 # Why something is not in the report, for the file and the mail. The page has the same sentences, see REPORT_MISSING in report.js.
@@ -1300,6 +1324,7 @@ MISSING_WORDS = {
     "some-meters-gpus": "전력을 재는 서버는 {of}대 가운데 {known}대뿐이라서, 모든 GPU가 쓴 전력이 그보다 많은 시간에는 GPU의 전력을 더했습니다. 실제로는 더 많이 씁니다.",
     "some-hours": "{of}시간 가운데 {known}시간만 전력을 쟀습니다. 재지 못한 시간은 더하지 않았습니다.",
     "no-parts": "팬, 전원 장치, 메모리 같은 부품의 상태를 알 수 없습니다. 서버의 관리 보드(BMC)의 계정이 있어야 합니다.",
+    "devices-later": "스위치와 전원 장치의 기록은 {since}부터 있습니다.",
     "long-ago": "디스크와 부품의 상태는 지금 것만 알 수 있어서, 오래전 기간의 리포트에는 적지 않습니다.",
     "as-of-today": "장비 목록은 리포트를 만든 날의 것입니다.",
     "no-sizes": "서버의 CPU 코어 수나 메모리 크기를 알 수 없습니다.",
@@ -1310,7 +1335,7 @@ MISSING_WORDS = {
 def why_missing(report: dict[str, Any], say: Callable[[str], str], which: str = "whole") -> list[str]:
     """Each reason once: two chapters can lack something for the same one. which: one of SHEETS, or the whole report."""
     about = {
-        "devices": lambda row: row["chapter"] in {"equipment", "hardware"} or row["code"] == "no-disks",
+        "devices": lambda row: row["chapter"] in {"equipment", "hardware", "devices"} or row["code"] == "no-disks",
         "usage": lambda row: row["chapter"] in {"use", "jobs", "storage"} and row["code"] not in {"no-disks", "disks-later"},
     }.get(which, lambda row: True)
     rows = [say(MISSING_WORDS[row["code"]].format(**{name: say(value) if isinstance(value, str) else value for name, value in row.items()})) for row in report["missing"] if about(row)]
@@ -1338,7 +1363,7 @@ def names_of_actions() -> dict[str, str]:
 
 # The other kinds of reports are made of the same tables. Each has only its own, and says only what could not be known of these.
 SHEETS = {
-    "devices": frozenset({"장비", "모델별 합", "디스크 모델별", "확인할 디스크", "부품 상태", "펌웨어"}),
+    "devices": frozenset({"장비", "모델별 합", "스위치와 전원 장치", "디스크 모델별", "확인할 디스크", "부품 상태", "펌웨어"}),
     "usage": frozenset({"날짜별 사용률", "바쁜 시간 CPU", "바쁜 시간 GPU", "서버별 사용률", "작업 사용자별", "작업 계정별", "작업 파티션별", "작업 날짜별", "저장 공간", "저장 공간 날짜별"}),
 }
 
@@ -1355,13 +1380,14 @@ def sheets_of(report: dict[str, Any], reader: str, which: str = "whole") -> list
     found: list[Sheet] = []
     only, unknown = SHEETS.get(which), "알 수 없었던 것"
 
-    def sheet(title: str, columns: list[tuple[str, str]], rows: Iterable[list[Any]]) -> None:
+    def sheet(title: str, columns: list[tuple[str, str]], rows: Iterable[list[Any]], sparse: bool = False) -> None:
+        """sparse: no two rows have the same, so every column that is empty is left out."""
         rows = [[say(value) if isinstance(value, str) else value for value in row] for row in rows]
         if rows and (only is None or title in only or title == unknown):
             # Not every cluster has Slurm, graphics cards or board managements.
             empty = {
                 place for place, (heading, _) in enumerate(columns)
-                if OF_SLURM.search(heading) and not report["slurm"] or OF_SOME.search(heading) and all(row[place] in (None, "") for row in rows)
+                if OF_SLURM.search(heading) and not report["slurm"] or (sparse or OF_SOME.search(heading)) and all(row[place] in (None, "") for row in rows)
             }
             keep = lambda line: [value for place, value in enumerate(line) if place not in empty]
             found.append(Sheet(say(title), keep([(say(heading), kind) for heading, kind in columns]), list(map(keep, rows))))
@@ -1386,7 +1412,7 @@ def sheets_of(report: dict[str, Any], reader: str, which: str = "whole") -> list
     sheet("날짜별 가동률", [("서버", "text"), *((day, "percent") for day in there["days"])], [[row["server"], *row["days"]] for row in there["servers"]])
     latest = any(row.get("latest") for row in report["troubles"]["rows"])  # D-aquila was off when it ended.
     sheet("장애 목록", [("시작", "time"), ("끝", "time"), *([("늦어도 이때는 끝남", "time")] if latest else []), ("이 기간의 길이 (시간)", "number"), ("서버", "text"), ("종류", "text"), ("내용", "text"), ("자세히", "text"), ("Slurm에 적힌 이유", "text")], [
-        [row["since"], row["ended"], *([row.get("latest")] if latest else []), hours(row["seconds"]), row["server"], alerts.PROBLEMS.get(row["kind"], row["kind"]), row["title"], row["detail"], row["reason"]] for row in report["troubles"]["rows"]
+        [row["since"], row["ended"], *([row.get("latest")] if latest else []), hours(row["seconds"]), row["server"].removeprefix(gear.PREFIX), alerts.PROBLEMS.get(row["kind"], row["kind"]), row["title"], row["detail"], row["reason"]] for row in report["troubles"]["rows"]
     ])
     sheet("계획된 점검", [("서버", "text"), ("시작", "time"), ("끝", "time"), ("Slurm에 적힌 이유", "text")], [[row["server"], row["since"], row["ended"], row["reason"]] for row in report["troubles"]["planned"]])
     used = report["use"]
@@ -1421,6 +1447,17 @@ def sheets_of(report: dict[str, Any], reader: str, which: str = "whole") -> list
     sheet("전력과 온도 서버별", [("서버", "text"), ("전력량 (kWh)", "number"), ("평균 (W)", "whole"), ("최고 (W)", "whole"), ("GPU 최고 (°C)", "whole"), ("CPU 최고 (°C)", "whole"), ("흡기 최고 (°C)", "whole"), (f"GPU가 {energy['heat']['limit']}°C를 넘은 적이 있는 시간 수", "whole")], [
         [row["server"], row["kwh"], row["mean"], row["peak"], row["gpu_heat"], row["cpu_heat"], row["air"], row["hot_hours"]] for row in energy["servers"]
     ])
+    named = lambda name: gear.KINDS.get(name, "")
+    sheet("스위치와 전원 장치", [
+        ("이름", "text"), ("종류", "text"), ("랙과 자리", "text"), ("제조사", "text"), ("모델", "text"), ("서비스 태그", "text"), ("일련번호", "text"), ("펌웨어", "text"), ("보증 끝", "date"), ("응답한 시간 (%)", "percent"), ("응답이 없던 시간 (분)", "whole"),
+        ("장애", "whole"), ("끊긴 연결", "whole"), ("다시 시작한 횟수", "whole"), ("평균 부하 (%)", "percent"), ("최고 부하 (%)", "percent"), ("가장 많이 쓴 곳", "text"), ("평균 (W)", "whole"), ("최고 (W)", "whole"), ("전력량 (kWh)", "number"),
+        ("정전 횟수", "whole"), ("배터리로 버틴 시간 (분)", "number"), ("배터리 최저 (%)", "whole"), ("배터리 최고 온도 (°C)", "whole"), ("쓰는 포트", "whole"), ("전체 포트", "whole"), ("지금 상태", "text"), ("이유", "text"),
+    ], [
+        [row["label"], named(row["kind"]), row["place"], row["maker"], row["model"], row["tag"], row["serial"], row["firmware"], row["until"] or None, row["share"], row["silent_minutes"], row["troubles"],
+         row["links"] if row["sockets"] else None, row["restarts"], row["load"], row["load_max"], row["load_at"], row["watts"], row["watts_max"], row["kwh"], row["cuts"] if row["kind"] == gear.UPS else None, round(row["cut_seconds"] / 60, 1) if row["kind"] == gear.UPS else None,
+         row["charge"], row["heat"], row["used"], row["sockets"], DEVICE_WORDS.get(row["level"] or "", ""), ", ".join(map(say, row["wrong"]))] for row in report["devices"]["rows"]
+    ], sparse=True)
+    sheet("정전 기록", [("시작", "time"), ("끝", "time"), ("길이 (분)", "number"), ("UPS", "text")], [[row["since"], row["ended"], round(row["seconds"] / 60, 1), ", ".join(row["labels"])] for row in report["devices"]["cuts"]])
     hardware = report["hardware"]
     sheet("부품 상태", [("서버", "text"), ("부품", "text"), ("상태", "text"), ("이유", "text")], [[row["server"], row["name"], LEVEL_WORDS.get(row["level"], ""), row["why"]] for row in hardware["health"] or []])
     sheet("하드웨어 기록", [("시각", "time"), ("서버", "text"), ("정도", "text"), ("내용", "text")], [[row["time"], row["server"], LEVEL_WORDS.get(row["level"], ""), row["text"]] for row in hardware["events"] or []])
@@ -1430,7 +1467,7 @@ def sheets_of(report: dict[str, Any], reader: str, which: str = "whole") -> list
     ] + [[row["label"], "", "", "", "", row["tag"], "", row["until"] or None, *[None] * 10] for row in report["equipment"]["others"]])
     sheet("모델별 합", [("종류", "text"), ("제조사", "text"), ("모델", "text"), ("대수", "whole"), ("CPU 코어", "whole"), ("메모리 (GB)", "whole"), ("GPU 수", "whole"), ("GPU 모델", "text")], [
         ["디스크 상자" if row["box"] else "서버", row["vendor"], row["model"], row["number"], row["cores"], row["memory_gb"], row["gpus"] or None, row["gpu_model"]] for row in report["equipment"]["models"]
-    ])
+    ] + [[named(row["kind"]), row["maker"], row["model"], row["number"], None, None, None, ""] for row in gear_days.models_of(report["devices"]["rows"])])
     sheet("디스크 모델별", [("모델", "text"), ("크기 (TB)", "number"), ("개수", "whole"), ("고장", "whole"), ("이상 징후", "whole"), ("있는 곳", "text")], [
         [row["model"], None if row["size"] is None else round(row["size"] / 1000**4, 2), row["number"], row["failed"], row["warn"], ", ".join(row["places"])] for row in report["equipment"]["disks"]
     ])

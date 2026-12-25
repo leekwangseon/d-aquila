@@ -14,7 +14,7 @@ const INCIDENT_FIELDS = {
   prevent: [t("다시 생기지 않게 할 일"), t("예: 무정전 전원 장치(UPS) 점검, 전원 장치 교체 일정 잡기"), true],
   confirmed: [t("확인한 사람"), t("결과를 확인한 사람의 이름"), false]
 };
-const INCIDENT_METRICS = { cpu: t("CPU 사용률"), memory: t("메모리 사용률"), gpu: t("GPU 사용률"), gpu_temp: t("GPU 온도"), power: t("전력"), network: t("네트워크"), air: t("서버로 들어가는 공기의 온도"), storage: t("저장 공간 사용률") };
+const INCIDENT_METRICS = { cpu: t("CPU 사용률"), memory: t("메모리 사용률"), gpu: t("GPU 사용률"), gpu_temp: t("GPU 온도"), power: t("전력"), network: t("네트워크"), air: t("서버로 들어가는 공기의 온도"), storage: t("저장 공간 사용률"), charge: t("UPS 배터리"), load: t("UPS 부하"), traffic: t("스위치로 들어온 양") };
 const INCIDENT_LINES = [[TONE.plain, ""], [TONE.heat, "6 3"], [TONE.cpu, "2 2"], [TONE.memory, "9 3 2 3"]];
 const INCIDENT_DISKS = { "disk-replaced": t("디스크 교체됨"), "disk-taken-out": t("디스크를 빼냄"), "disk-well": t("디스크가 다시 정상") };
 
@@ -524,8 +524,9 @@ function incidentShort({ rows, now }) {
   const left = rows.filter(({ ended }) => !ended).length;
   const kinds = [...new Set(rows.map(({ kind }) => kind))].map((kind) => rows.find((row) => row.kind === kind));
   const means = kinds.map(({ title, detail }) => aboutProblem({ title, detail }).means).filter(Boolean);
+  const behind = [...new Set(rows.map((row) => row.behind).filter(Boolean))]; // Who lost the connection.
   const lines = [
-    [t("무엇"), incidentTogether(rows, 4)], [t("어디"), places.length ? incidentNames(places) : ""], [t("언제"), `${incidentFull(begin)} ~ ${!end ? t("지금도 이어짐") : incidentDay(begin) === incidentDay(end) ? incidentHour(end) : incidentFull(end)}`],
+    [t("무엇"), incidentTogether(rows, 4)], [t("어디"), places.length ? incidentNames(places) : ""], [t("연결된 장비"), behind.length ? incidentNames(behind) : ""], [t("언제"), `${incidentFull(begin)} ~ ${!end ? t("지금도 이어짐") : incidentDay(begin) === incidentDay(end) ? incidentHour(end) : incidentFull(end)}`],
     [t("얼마나"), end ? incidentLasted(end - begin) : t`${incidentLasted(now - begin)} (${incidentFull(now)}까지)`]
   ];
   return incidentChapter(t("요약"), `
@@ -799,10 +800,11 @@ function incidentServers(_, facts) {
   const gone = (row) => (row.gone ? ` <small>${t("지금은 이 클러스터에 없음")}</small>` : "");
   const known = facts.servers.filter((row) => row.model || row.serial || row.until || versions(row) || row.gone);
   if (!known.length) return "";
+  const title = facts.servers.every(({ name }) => isGearName(name)) ? t("장비 정보") : t("서버 정보");
   if (facts.servers.length === 1) {
     const [row] = known;
     const lines = [[t("이름"), reportServer(row.name) + gone(row)], [t("모델"), escapeHtml(row.model)], [t("시리얼 번호"), escapeHtml(row.serial)], [t("보증"), until(row)], [t("버전"), escapeHtml(versions(row))]];
-    return incidentChapter(t("서버 정보"), `<dl class="report-words">${lines.filter(([, value]) => value).map(([name, value]) => `<div><dt>${name}</dt><dd>${value}</dd></div>`).join("")}</dl>`);
+    return incidentChapter(title, `<dl class="report-words">${lines.filter(([, value]) => value).map(([name, value]) => `<div><dt>${name}</dt><dd>${value}</dd></div>`).join("")}</dl>`);
   }
   const columns = [[t("이름"), (row) => reportServer(row.name) + gone(row)], [t("모델"), (row) => escapeHtml(row.model)], [t("시리얼 번호"), (row) => escapeHtml(row.serial)], [t("보증"), until]];
   const used = columns.filter(([, cell]) => known.some((row) => cell(row)));
@@ -810,14 +812,14 @@ function incidentServers(_, facts) {
   const same = new Map();
   facts.servers.slice(0, 16).forEach((row) => { if (versions(row)) same.set(versions(row), [...(same.get(versions(row)) || []), row.name]); });
   const running = [...same].slice(0, 6).map(([text, names]) => `<div><dt>${escapeHtml(incidentNames(names))}</dt><dd>${escapeHtml(text)}</dd></div>`).join("");
-  return incidentChapter(t("서버 정보"), reportTable(used.map(([title, cell]) => [title, (row) => cell(row) || "–"]), facts.servers.slice(0, 16), { most: Infinity })
+  return incidentChapter(title, reportTable(used.map(([title, cell]) => [title, (row) => cell(row) || "–"]), facts.servers.slice(0, 16), { most: Infinity })
     + (running ? reportPart(t("버전"), `<dl class="report-words">${running}</dl>`) : "") + (facts.server_count > 16 ? `<p class="report-note">${t`모두 ${facts.server_count}대 가운데 16대만 적었습니다.`}</p>` : ""));
 }
 
 function incidentFoot({ rows, version }, facts) {
   if (!facts) return "";
   const missing = [
-    !facts.logs && t("로그"), !facts.graphs.length && t("그래프"), !facts.jobs && rows.some(({ kind }) => /^(node|slurm|server|storage|gpu)\./.test(kind)) && t("작업 기록")
+    !facts.logs && !rows.every(({ server }) => isGearName(server)) && t("로그"), !facts.graphs.length && t("그래프"), !facts.jobs && rows.some(({ kind }) => /^(node|slurm|server|storage|gpu)\./.test(kind)) && t("작업 기록")
   ].filter(Boolean);
   const settled = incidentEnd(rows) && facts.made - incidentEnd(rows) > 60;
   return `<p class="report-note incident-foot">${missing.length ? `${escapeHtml(t`그때의 기록이 없어 적지 못한 것: ${missing.join(", ")}.`)} ` : ""}${escapeHtml(settled ? t`${incidentFull(facts.made)}에 모은 기록입니다.` : "")} ${escapeHtml(["D-aquila", version].filter(Boolean).join(" "))}</p>`;

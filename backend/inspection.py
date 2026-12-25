@@ -13,7 +13,7 @@ from datetime import datetime, tzinfo
 from statistics import median
 from typing import Any
 
-from backend import alerts, language, upkeep
+from backend import alerts, gear, language, upkeep
 from backend.hardware import natural
 
 
@@ -37,6 +37,7 @@ AREAS = {
     "storage": ("storage", "저장소 서버", "파일을 나누어 주는 서버가 답하는지"),
     "disks": ("storage", "디스크", "고장 났거나 고장의 징후가 있는 디스크가 없는지"),
     "parts": ("room", "서버 부품", "팬, 전원 장치, 메모리 같은 부품에 고장이 없는지"),
+    "gear": ("room", "스위치와 전원 장치", "스위치, UPS, 랙 전원 장치가 답하고 고장이나 정전이 없는지"),
     "room": ("room", "서버실 온도와 전력", "서버에 들어가는 공기가 너무 덥지 않은지"),
     "warranty": ("room", "보증 기간", "보증이 끝났거나 곧 끝나는 장비가 없는지"),
     "watching": ("aquila", "살펴보기", "D-aquila가 쉬지 않고 살펴보고 있는지"),
@@ -50,6 +51,7 @@ NO_ANSWER = "Prometheus가 답하지 않아 물어보지 못했습니다. Promet
 NEEDS_EXPORTER = "그 서버에서 node_exporter가 돌고 있고 Prometheus가 그 값을 모아야 볼 수 있습니다."
 BOARD_SILENT = "서버 관리 포트가 답하지 않습니다. 그 포트의 주소, 계정, 네트워크를 확인하세요."
 IN_A_MOMENT = "2분 뒤에 이 보고서를 다시 만드세요."
+DEVICE_REFUSES = "관리/설정의 연결에서 그 장비의 계정을 다시 적으세요."
 NEEDS_BOARD = "서버 관리 포트(BMC: iDRAC, iLO 등)의 계정을 D-aquila 서버의 파일에 적으면 볼 수 있습니다. 적는 방법은 설명서(README)의 '전력'에 있습니다."
 
 
@@ -76,6 +78,7 @@ class Facts:
     storage: list[Row] | None = None  # name, state
     disks: list[Row] | None = None  # place, box, name, state, why, server, looked
     parts: list[Row] | None = None  # name, label, count, old, bad and warn (lists of names)
+    gear: list[Row] | None = field(default_factory=list)  # server, label, kind, reach, load, wrong (titles and levels). Nothing where nobody asks such a device.
     air: dict[str, float] | None = None
     watts: float | None = None
     limits: alerts.Limits = field(default_factory=alerts.Limits)
@@ -265,7 +268,7 @@ class Sheet:
 
     def links(self) -> None:
         facts = self.facts
-        wrong = [trouble(problem) for problem in self.of("link.down")]
+        wrong = [trouble(problem) for problem in self.take(lambda problem: problem["kind"] == "link.down" and not gear.is_gear(problem.get("server")))]
         if facts.links or wrong:
             self.judged("links", f"네트워크 연결 {facts.links}개가 모두 이어져 있고 속도도 그대로입니다.", f"네트워크 연결 {facts.links or len(wrong)}개를 봤습니다.", wrong)
         if not facts.links and self.real and not facts.windows:
@@ -379,6 +382,25 @@ class Sheet:
             self.unseen("parts", f"서버 {len(lost)}대의 부품이 지금 어떤지 알 수 없습니다: {in_order(lost)}", BOARD_SILENT, lost=True)
         if never:
             self.unseen("parts", f"서버 {len(never)}대의 부품에 고장이 있는지 볼 수 없습니다: {in_order(never)}", NEEDS_BOARD)
+
+    def gear(self) -> None:
+        """The switches, UPS and power units, with the ports of the switches."""
+        told = self.take(lambda problem: gear.is_gear(problem.get("server")))
+        wrong, named = [trouble(problem) for problem in told], {problem["server"] for problem in told}
+        if self.facts.gear is None:
+            self.unseen("gear", *NOT_READ, lost=True)
+            return
+        of = lambda reach: [device for device in self.facts.gear or () if device["reach"] == reach]
+        for device in self.facts.gear:
+            if device["server"] not in named:  # The alarms wait a little before they speak of it.
+                wrong += [found_here(f"{device['label']} {title}", state=level) for title, level in device["wrong"]]
+        seen, loads = of("ok"), [device["load"] for device in of("ok") if device["kind"] == gear.UPS and device.get("load") is not None]
+        if seen or wrong:
+            count = len(seen) + len(of("silent"))
+            self.judged("gear", f"장비 {count}대가 모두 답하고 고장이나 정전이 없습니다.", f"장비 {count or len(wrong)}대를 봤습니다.", wrong, [f"UPS의 부하는 가장 높은 곳이 {max(loads):.0f}%입니다."] if loads else [])
+        for reach, says, needs in (("refused", "계정을 거절하는 장비가 {}대 있습니다: {}", DEVICE_REFUSES), ("new", "아직 읽지 못한 장비가 {}대 있습니다: {}", IN_A_MOMENT)):
+            if names := [device["label"] for device in of(reach)]:
+                self.unseen("gear", says.format(len(names), in_order(names)), needs, lost=True)
 
     def room(self) -> None:
         facts = self.facts

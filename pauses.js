@@ -94,7 +94,7 @@ const dayOf = (date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()
 const pauseUntil = () => element("pauseForm").querySelector('input[name="pause-until"]:checked').value;
 
 function openPause(server = "") {
-  const names = new Map([...allServers().map(({ name }) => name), ...(careData.problems?.problems || []).map((row) => row.server), server].filter(Boolean).map((name) => [oneName(name), name]));
+  const names = new Map([...allServers().map(({ name }) => name), ...typedGear().map(({ name }) => `gear:${name}`), ...(careData.problems?.problems || []).map((row) => row.server), server].filter(Boolean).map((name) => [oneName(name), name]));
   const list = [...names.values()].sort((a, b) => shownName(a).localeCompare(shownName(b), LOCALE, { numeric: true }));
   element("pauseForm").reset();
   element("pauseServer").innerHTML = `<option value="">${t("모든 서버와 장비")}</option>${list.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(shownName(name))}</option>`).join("")}`;

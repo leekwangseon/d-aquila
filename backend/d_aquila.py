@@ -45,7 +45,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from backend import accounts, alerts, care, certificates, clusters, devices, disk_words, disks, file_transfer, filling, forms, gpu_makers, happened, hardware, host_mounts, incident, inspection, jupyter, keeping, language, ledger, live, login_guard, lustre, messages, metrics_history, naming, network, own_files, parts, patience, power, reach, report, report_mail, request_origin, shorter, sight, slurm_jobs, spaces, sums, upkeep, version, watched
+from backend import accounts, alerts, care, certificates, clusters, devices, disk_words, disks, file_transfer, filling, forms, gear, gear_days, gpu_makers, happened, hardware, host_mounts, incident, inspection, jupyter, keeping, language, ledger, live, login_guard, lustre, messages, metrics_history, naming, network, own_files, parts, patience, power, reach, report, report_mail, request_origin, shorter, sight, slurm_jobs, snmp, spaces, sums, upkeep, version, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 from backend.own_files import keep_private, write_whole
@@ -105,6 +105,7 @@ OPS_PATHS = {
     "/api/clusters/settings",
     "/api/clusters/summary",
     "/api/discovery",
+    "/api/gear",
     "/api/history/nodes",
     "/api/incidents",
     "/api/incidents/{name}",
@@ -631,7 +632,7 @@ def default_report() -> dict[str, Any]:
 
 
 # What can be told on Windows, which has neither Slurm nor Prometheus.
-ON_WINDOWS = ("gpu.failed", "gpu.hot", "disk.full", "aquila.trouble", "cluster.silent", "cluster.problem", "warranty.ends")
+ON_WINDOWS = ("gpu.failed", "gpu.hot", "disk.full", "ups.power", "gear.failed", "gear.down", "link.down", "aquila.trouble", "cluster.silent", "cluster.problem", "warranty.ends")
 
 
 def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
@@ -680,6 +681,7 @@ def load_runtime_config() -> dict[str, Any]:
             "prometheus_read_url": "",
             "site": {},
             "storage_arrays": [],
+            "gear": [],
             "report": default_report(),
             "clusters": [],
             "centers": [],
@@ -710,6 +712,7 @@ def complete_settings(data: dict[str, Any]) -> dict[str, Any]:
         "prometheus_read_url": data.get("prometheus_read_url") or "",
         "site": data.get("site") or {},
         "storage_arrays": data.get("storage_arrays") or [],
+        "gear": data.get("gear") or [],
         "report": {**default_report(), **(data.get("report") or {})},
         "clusters": clusters.kept_rows(data.get("clusters")),
         "centers": clusters.kept_rows(data.get("centers")),
@@ -2471,6 +2474,7 @@ def discovery() -> dict[str, Any]:
         gpu = read_nvidia_smi()
         return {
             "edition": "windows",
+            "gear": gear_sources(),
             "commands": {
                 "powershell": shutil.which("powershell"),
                 "nvidia-smi": shutil.which("nvidia-smi"),
@@ -2525,6 +2529,7 @@ def discovery() -> dict[str, Any]:
 
     return {
         "disks": disk_sources(),
+        "gear": gear_sources(),
         "commands": commands,
         "slurm_config_paths": slurm_config_paths,
         "munge_sockets": munge_sockets,
@@ -2852,6 +2857,7 @@ def collect_metrics() -> dict[str, float]:
     values = {f"server_{key}": value for key, value in SERVER_SAMPLER.read().items()}
     values["server_disk"] = psutil.disk_usage(os.getenv("D_AQUILA_DISK_PATH") or ((Path.home().anchor or "C:\\") if IS_WINDOWS else "/")).percent
     values["server_temp"] = read_temperature().get("max_celsius") or NO_VALUE
+    values.update(dict(list(gear.for_the_graphs(gear_view()).items())[:4 * MOST_LINES]))
     if IS_WINDOWS:
         values.update(own_cards())
         return values
@@ -3435,6 +3441,10 @@ def judge_devices(now: float) -> alerts.Findings:
     return found
 
 
+# The network cards of all servers. The address of one that is only made up, such as that of a container, stands in no switch.
+CARDS_OF_SERVERS = f'node_network_info{{address!~"|00:00:00:00:00:00",device!~"{network.NOT_REAL}|{devices.COME_AND_GO}"}}'
+
+
 def judge_exporters(up: list[dict[str, Any]], memory: devices.Memory, now: float) -> alerts.Findings:
     """What Prometheus knows of the devices in the servers. `up`: which exporters it asks, and whether they answer."""
     found, own = alerts.Findings(), socket.gethostname().split(".")[0]
@@ -3449,6 +3459,10 @@ def judge_exporters(up: list[dict[str, Any]], memory: devices.Memory, now: float
         name = server_of(labels, names)
         return called.get(name) or called.get(host_of_instance(labels)) or name
 
+    # Once also without a switch, or the first one would show for half an hour no server at its ports.
+    if (typed_gear() or not ADDRESSES_OF_SERVERS) and (cards := prom_vector(CARDS_OF_SERVERS)):
+        addresses = {re.sub(r"[^0-9a-f]", "", str(row["metric"].get("address")).lower()): named(row["metric"]) for row in cards}
+        ADDRESSES_OF_SERVERS.update({address: name for address, name in addresses.items() if len(address) == 12})
     clocks = asked_strictly("node_time_seconds - timestamp(node_time_seconds)")
     started = {named(row["metric"]): now - row["value"] for row in prom_series_value("node_time_seconds - node_boot_time_seconds") if row["value"] is not None}
     states = asked_strictly(CARDS.states())
@@ -3476,7 +3490,7 @@ def judge_exporters(up: list[dict[str, Any]], memory: devices.Memory, now: float
     if not unknown and (nodes or "slurm" not in WATCHER.problems.seen):
         there = {own} | {named(row["metric"]) for row in up} | {row["name"] for row in [*nodes, *storage]}
         devices.forget_others(memory, there)
-        found.gone |= {key for key, item in list(WATCHER.problems.items.items()) if item["kind"] in devices.KINDS and item.get("server") and item["server"] not in there}
+        found.gone |= {key for key, item in list(WATCHER.problems.items.items()) if item["kind"] in devices.KINDS and item.get("server") and item["server"] not in there and not gear.is_gear(item["server"])}
         # The exporters of GPUs may call a server otherwise. One that still says how hot it is has not left.
         found.gone |= {key for key, item in list(WATCHER.problems.items.items()) if item["kind"] == "gpu.hot" and item.get("server") and item["server"] not in there | LOOKED["heat"].keys()}
     return found
@@ -3559,6 +3573,15 @@ def parts_that_left(servers: list[dict[str, Any]]) -> set[str]:
     return found
 
 
+def look_at_gear() -> alerts.Findings:
+    """Switches, UPS and the power units of the racks. They are asked in threads of their own, so this never waits."""
+    ask_gear()
+    problems = list(WATCHER.problems.items.items())
+    # Whose cable is pulled says so itself, and for one that is down, asleep or in maintenance every port that leads to it is dark.
+    heard = DEVICES["measured"] | LOOKED["quiet"] | {item["server"] for _key, item in problems if item["kind"] in {"node.down", "server.down", "storage.down"} and item.get("server") and not item.get("ended")}
+    return gear.findings(gear_view(), heard.__contains__, {key: item["server"] for key, item in problems if item["kind"] in gear.ALL_KINDS and gear.is_gear(item.get("server"))})
+
+
 def look_at_own_files() -> alerts.Findings:
     """D-aquila itself. The graphs are written every 15 seconds, so they know first when nothing can be written any more, and when it works again."""
     AUDIT.again(AUDIT_LOG_PATH)
@@ -3594,7 +3617,7 @@ def message_writer() -> alerts.Writer:
 # By the names in sight.py.
 LOOKS = {
     "servers": alerts.Look(look_at_cluster), "space": alerts.Look(look_at_disks, alerts.DISKS_SILENT), "spaces": alerts.Look(look_at_spaces), "disks": alerts.Look(look_at_bays),
-    "parts": alerts.Look(look_at_parts), "devices": alerts.Look(look_at_devices), "clusters": alerts.Look(look_at_clusters),
+    "parts": alerts.Look(look_at_parts), "devices": alerts.Look(look_at_devices), "clusters": alerts.Look(look_at_clusters), "gear": alerts.Look(look_at_gear),
 }
 
 
@@ -5303,7 +5326,7 @@ def parts_in_short() -> dict[str, Any]:
         levels = {level: sum(one["level"] == level for one in several) for level in parts.TROUBLES}
         found += [{"name": server["name"], "label": server["label"], **levels, "parts": several[:parts.MOST_NAMED]}] if several else []
     unseen = bool(servers) and not PARTS.is_new(ANSWER_OLD)
-    return {"count": count, "troubles": found, **({"unseen": True} if unseen else {})}
+    return {"count": count, "troubles": found, "gear": gear.counted(gear_view()), **({"unseen": True} if unseen else {})}
 
 
 @app.get("/api/parts")
@@ -5654,19 +5677,38 @@ def rack_layout() -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, 
     return layout, saved_racks(layout), devices, hardware.clean_labels(layout.get("labels"))
 
 
+def in_the_racks() -> list[dict[str, Any]]:
+    return [*hardware_servers(), *devices_in_racks()]
+
+
+def devices_in_racks() -> list[dict[str, Any]]:
+    """The switches and power devices as things in a rack. A power unit stands upright behind the servers and takes the place of none."""
+    devices = []
+    for row in gear_view():
+        if row["kind"] == gear.PDU or not (row["reach"] == "ok" or row.get("model") or row["kind"] != gear.OTHER):  # Of a new one nobody knows what it is.
+            continue
+        by_name, power = hardware.rack_of_name(row["name"]), row["kind"] in {gear.UPS, gear.ATS}
+        units, units_from = hardware.device_units(row.get("model") or "", 2 if row["kind"] == gear.UPS else 1, row["sockets"], len(row.get("serials") or []) + 1)
+        devices.append({
+            **hardware.NO_SERVER, "kind": hardware.GEAR, "name": row["id"], "called": row["name"], "host": "", "vendor": row.get("maker") or "", "model": row.get("model") or "", "units": units, "units_from": units_from, "disks": 0, "boxes": [],
+            "group": {"name": by_name[0], "from": "name"} if by_name else None, "seat": by_name[1] if by_name else None, "near": row["near"], "high": not power, "condition": gear.condition(row), "gear": gear.for_the_racks(row),
+        })
+    return devices
+
+
 def hardware_view(servers: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    servers = hardware_servers() if servers is None else servers  # First, because a server can get its name here.
+    servers = in_the_racks() if servers is None else servers  # First, because a server can get its name here.
     _layout, racks, devices, labels = rack_layout()
     shown = hardware.arrange(servers, racks, devices)
     for rack in shown:
-        inside = [server for server in servers if server["rack"] == rack["id"]]
+        inside = [server for server in servers if server["rack"] == rack["id"] and server["kind"] != hardware.GEAR]
         measured = [server for server in inside if server["watts"]]
         rack["watts"] = sum(server["watts"] for server in measured) or None
         rack["watts_from"] = "server" if measured and len(measured) == len(inside) and all(server["watts_from"] == "server" for server in inside) else "part" if measured else ""
     for server in servers:
         server["label"] = labels.get(server["name"]) or server.get("called") or server["name"]
     # Everybody may see the racks. Serial numbers and versions are for those who look after the servers.
-    hidden = {"group", "seat", "serial", "versions", "known_as"}
+    hidden = {"group", "seat", "serial", "versions", "known_as", "near", "high"}
     return {
         "servers": [{**{key: value for key, value in server.items() if key not in hidden}, "boxes": [short_box(box) for box in server.get("boxes") or []]} for server in servers],
         "racks": shown,
@@ -5750,7 +5792,7 @@ def set_hardware_layout(request: RackLayoutRequest, username: str = Cookie(defau
         raise HTTPException(status_code=403, detail="랙 배치와 서버 이름은 관리자만 바꿀 수 있습니다.")
     if request.before is not None:
         request = layout_after_others(request)
-    servers = hardware_servers()
+    servers = in_the_racks()
     with changing_settings("facility_layout"):
         done = keep_layout(request, servers)
     forget_shared_racks()
@@ -5845,7 +5887,9 @@ def alert_events() -> dict[str, str]:
     else:
         events = alerts.PROBLEMS if MODE.monitor else alerts.EVENTS
     others = connected_clusters()
-    asked_for = {"cluster.silent": bool(others), "cluster.problem": any(row.get("tell") for row in others)}
+    # Of the last switch that somebody takes out of the list, people still hear that its problem is over.
+    devices_there = bool(typed_gear()) or any(gear.is_gear(item.get("server")) for item in list(WATCHER.problems.items.values()))
+    asked_for = {"cluster.silent": bool(others), "cluster.problem": any(row.get("tell") for row in others), **dict.fromkeys((gear.POWER_KIND, gear.FAILED_KIND, gear.DOWN_KIND), devices_there)}
     return {kind: words for kind, words in events.items() if asked_for.get(kind, True)}
 
 
@@ -5939,7 +5983,7 @@ def name_to_pause(wanted: str) -> str:
     known = {care.one_name(row["server"]): row["server"] for row in WATCHER.problems.now() if row["server"]}
     if name not in known:
         everything = nodes()
-        known = {care.one_name(box["id"]): box["id"] for box in disks_view() or [] if not box["inside"]}
+        known = {care.one_name(box["id"]): box["id"] for box in [*(box for box in disks_view() or [] if not box["inside"]), *gear_view()]}
         known |= {care.one_name(other): row["name"] for row in everything["nodes"] + (everything.get("others") or []) for other in names_of(row)}
     if not name or name not in known:
         raise HTTPException(status_code=404, detail="지금은 이 서버를 찾을 수 없습니다. 잠시 뒤에 다시 하세요.")
@@ -6185,6 +6229,262 @@ def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(de
     return {"sent": not failed, "results": results}
 
 
+# --- switches, UPS and the power units of the racks. See gear.py -------------------------------
+
+GEAR_PATH = GENERATED_DIR / "gear.json"
+ADDRESSES_OF_SERVERS: dict[str, str] = {}  # The address of every network card, and whose it is. A switch knows only the address.
+GEAR = gear.Devices(lambda: ADDRESSES_OF_SERVERS)
+GEAR_SAVED: dict[str, Any] = {"at": -math.inf, "read": False}
+GEAR_LOCK = threading.Lock()
+
+
+def typed_gear() -> list[dict[str, str]]:
+    return [row for row in RUNTIME_CONFIG.get("gear") or [] if isinstance(row, dict)]
+
+
+def asked_gear(row: dict[str, str]) -> gear.Asked:
+    return gear.Asked(row["name"], row["address"], snmp.Account(**{key: str(row.get(key) or "") for key in snmp.Account._fields}))
+
+
+def ask_gear() -> None:
+    """Asks the devices that are due, and writes down what is usual for each, so that a restart of D-aquila forgets nothing."""
+    with GEAR_LOCK:
+        if not GEAR_SAVED["read"]:
+            GEAR_SAVED["read"] = True
+            try:
+                GEAR.load(json.loads(GEAR_PATH.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                pass
+        rows = typed_gear()
+        GEAR.look(map(asked_gear, rows))
+        if GEAR.changed or rows and time.monotonic() - GEAR_SAVED["at"] > gear.Devices.SAVE_AGAIN:
+            changed, text = GEAR.changed, json.dumps(GEAR.as_data(), ensure_ascii=False)
+            if keep_on_disk(GEAR_PATH, text):
+                GEAR_SAVED["at"] = time.monotonic()
+            else:
+                GEAR.changed = changed
+
+
+def gear_view() -> list[dict[str, Any]]:
+    """Every switch, UPS and power unit as it was at the last look, with the name that somebody gave it in the racks."""
+    typed = sorted(typed_gear(), key=lambda row: hardware.natural(row["name"]))
+    labels = rack_layout()[3] if typed else {}
+    return [{**row, "id": gear.id_of(row["name"]), "label": labels.get(gear.id_of(row["name"])) or row["name"]} for row in GEAR.rows(map(asked_gear, typed))]
+
+
+def gear_sources() -> list[dict[str, Any]]:
+    """For the settings screen: which devices are asked, and whether they answer. A community or a password goes in, but never out again."""
+    typed = sorted(typed_gear(), key=lambda row: hardware.natural(row["name"]))
+    now = {row["name"]: row for row in GEAR.rows(map(asked_gear, typed))}
+    return [
+        {**{key: row[key] for key in ("name", "address")}, "username": str(row.get("user") or ""), "secret": bool(row.get("cipher")), **{key: now.get(row["name"], {}).get(key) for key in ("reach", "kind", "maker", "model", "since")}}
+        for row in typed
+    ]
+
+
+@app.get("/api/gear")
+def get_gear(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    require_permission(session_user(username), "ops.view")
+    return {"devices": [gear.in_short(row) for row in gear_view()]}
+
+
+@app.get("/api/gear/{name:path}")
+def get_one_gear(name: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    require_permission(session_user(username), "ops.view")
+    found = next((row for row in gear_view() if row["name"] == name), None)
+    if not found:
+        raise HTTPException(status_code=404, detail="이 이름의 장비를 찾지 못했습니다.")
+    return {**gear.for_the_page(found), "history": gear_history(found["id"])}
+
+
+def gear_history(device: str) -> dict[str, Any]:
+    """The last day of a device for its graphs, five minutes a point."""
+    step, now = metrics_history.COARSE_STEP, time.time()
+    start = int(now - 86400) // step * step
+    count, series = int(now - start) // step, {}
+    for when, values in HISTORY.of_servers(start, now):
+        for key, value in values.items():
+            if key.rsplit(":", 1)[0] == device and 0 <= (place := (when - start) // step) < count:
+                series.setdefault(key.rsplit(":", 1)[1], [None] * count)[place] = value
+    return {"start": start, "step": step, "count": count, "series": series}
+
+
+class GearAccount(BaseModel):
+    community: str = Field(default="", max_length=64)
+    username: str = Field(default="", max_length=64)
+    password: str = Field(default="", max_length=256)
+    secret: str = Field(default="", max_length=256)
+
+
+class GearRequest(GearAccount):
+    was: str = Field(default="", max_length=60)  # The device that somebody changes, by the name that it has until now.
+    name: str = Field(default="", max_length=40)
+    address: str = Field(min_length=1, max_length=255)
+
+
+class GearSearch(GearAccount):
+    addresses: str = Field(min_length=1, max_length=400)
+
+
+class GearName(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+class GearPart(GearName):
+    kind: str = Field(min_length=1, max_length=20)
+    part: str = Field(min_length=1, max_length=200)
+
+
+def why_not_gear(exc: snmp.Trouble) -> str:
+    """What somebody has to change, in the words of the form."""
+    if isinstance(exc, snmp.Closed):
+        return "장비는 켜져 있지만 SNMP가 꺼져 있습니다. 장비의 관리 화면에서 SNMP를 켠 뒤 다시 시도하세요."
+    if isinstance(exc, snmp.Refused):
+        return {
+            "user": "장비에 이 사용자가 없습니다. 장비의 SNMP 설정에 있는 사용자 이름을 그대로 적으세요.", "password": "비밀번호가 맞지 않습니다. 장비의 SNMP 사용자에 정한 인증 비밀번호를 적으세요.",
+            "privacy": "암호화 비밀번호가 맞지 않습니다. 장비의 SNMP 사용자에 정한 암호화 비밀번호를 적으세요. 비밀번호가 맞다면 장비의 암호화 방식을 DES에서 AES로 바꾸세요.",
+        }.get(str(exc), "장비가 이 계정으로는 보여 주지 않습니다. 비밀번호와 암호화 비밀번호를 모두 적었는지, 장비에서 읽기를 허용했는지 확인하세요.")
+    if isinstance(exc, snmp.Broken):
+        return "장비가 답했지만 읽을 수 없습니다. 스위치나 UPS의 관리 주소가 맞는지 확인하세요."
+    return "답이 없습니다. 주소와 커뮤니티 이름이 맞는지, 장비의 SNMP 설정에서 이 서버의 접속을 허용했는지 확인하세요."
+
+
+def account_for(address: str, request: GearAccount) -> snmp.Account:
+    return snmp.find_account(address, request.community.strip(), request.username.strip(), request.password, request.secret)
+
+
+def meet_gear(address: str, request: GearAccount, account: snmp.Account | None = None, servers: dict[str, str] | None = None) -> tuple[snmp.Account, dict[str, Any], dict[str, Any]]:
+    """The account that works, what the device is, and how it is. Raises snmp.Trouble."""
+    try:
+        account = account or account_for(address, request)
+        return account, *gear.first_look(address, account, servers or {})
+    except snmp.Trouble:
+        raise
+    except Exception as exc:  # noqa: BLE001 - one strange device must not end the search for all the others. The text may hold a secret, so it is not told.
+        log.error("Could not understand what the device at %s says (%s)", address, type(exc).__name__)
+        raise snmp.Broken("strange") from None
+
+
+def needs_an_account(request: GearAccount) -> None:
+    if not request.username.strip() and not request.community.strip():
+        raise HTTPException(status_code=422, detail="커뮤니티 이름이나 사용자 이름을 적으세요. 장비의 SNMP 설정에 있습니다.")
+
+
+def name_for_gear(typed: str, address: str, about: dict[str, Any], others: list[dict[str, str]]) -> str:
+    """What a device is called: as somebody typed it, or as it calls itself. Two with one name would be one for the alarms."""
+    taken, wanted = {row["name"]: row["address"] for row in others}, " ".join(typed.split())
+    if wanted in taken:
+        raise HTTPException(status_code=409, detail=f"같은 이름의 장비가 이미 있습니다: {wanted} ({taken[wanted]}). 다른 이름을 적으세요.")
+    own, count = wanted or (about.get("called") or about.get("model") or address)[:34], 1
+    name = own
+    while name in taken:
+        count += 1
+        name = f"{own} ({count})"
+    return name
+
+
+@app.post("/api/gear")
+def add_gear(request: GearRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """A switch, a UPS or a power unit, or another name, address or account for one that is here. It is asked first, so a wrong address or password is told right away."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    address = request.address.strip()
+    if not power.ADDRESS.fullmatch(snmp.where(address)[0]):
+        raise HTTPException(status_code=422, detail="관리 주소는 IP 주소나 장비 이름만 적으세요. 예: 192.0.2.21")
+    before = next((row for row in typed_gear() if (row["name"] == request.was if request.was else row["address"] == address)), None)
+    if request.was and not before:
+        raise HTTPException(status_code=404, detail="목록에 없는 장비입니다.")
+    if request.was and (other := next((row["name"] for row in typed_gear() if row["address"] == address and row is not before), "")):
+        raise HTTPException(status_code=409, detail=f"이 주소의 장비가 이미 있습니다: {other} ({address}). 주소를 다시 확인하세요.")
+    same = before is not None and not any((request.community, request.username, request.password, request.secret))
+    if same and address != before["address"]:
+        raise HTTPException(status_code=422, detail="주소를 바꿀 때는 계정을 다시 적으세요. 저장된 계정은 다른 주소로 보내지 않습니다.")
+    account, learned, report = asked_gear(before).account if same else snmp.Account(), {}, {}
+    if not same:  # Another name needs no answer of the device.
+        needs_an_account(request)
+        try:
+            account, learned, report = meet_gear(address, request, None, ADDRESSES_OF_SERVERS)
+        except snmp.Trouble as exc:
+            raise HTTPException(status_code=400, detail=why_not_gear(exc)) from exc
+    old = before["name"] if before else ""
+    with GEAR_LOCK, changing_settings("gear"):  # Whoever asks the devices between the new list and the new name would forget what is usual for this one.
+        others = [row for row in typed_gear() if row["name"] != old and row["address"] != address]
+        name = name_for_gear(request.name or old, address, learned.get("about") or {}, others)
+        row = {"name": name, "address": address, **{key: value for key, value in account._asdict().items() if value}}
+        RUNTIME_CONFIG["gear"] = [*others, row]
+        save_runtime_config()
+        if old and old != name:
+            GEAR.rename(old, name)
+            for book in (WATCHER.problems, WATCHER.pauses):
+                book.rename(gear.id_of(old), gear.id_of(name))
+    if old and old != name:
+        gear_days.rename(LEDGER, gear.id_of(old), gear.id_of(name))
+        rename_servers({gear.id_of(old): gear.id_of(name)})
+    dates_of_gear(name, True)
+    audit("gear.change" if before else "gear.add", user, {"name": name, "address": address, **({"before": old} if old not in {"", name} else {})}, "ok")
+    if learned:
+        GEAR.take(asked_gear(row), learned, report)
+    ask_gear()
+    forget_shared_racks()
+    # A device whose way to encrypt is too old for D-aquila is asked without it. Whoever typed a password for it has to know.
+    return {"added": gear.in_short(next(row for row in gear_view() if row["name"] == name)), "plain": bool(request.secret and not account.cipher), "gear": gear_sources()}
+
+
+@app.post("/api/gear/remove")
+def remove_gear(request: GearName, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    with changing_settings("gear"):
+        if request.name not in {row["name"] for row in typed_gear()}:
+            raise HTTPException(status_code=404, detail="목록에 없는 장비입니다.")
+        RUNTIME_CONFIG["gear"] = [row for row in typed_gear() if row["name"] != request.name]
+        save_runtime_config()
+    dates_of_gear(request.name, False)
+    audit("gear.remove", user, {"name": request.name}, "ok")
+    ask_gear()
+    forget_shared_racks()
+    return {"gear": gear_sources()}
+
+
+@app.post("/api/gear/accept")
+def accept_gear(request: GearPart, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Somebody pulled out a cable or a power supply on purpose. Without this the alarm would stay for a week."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    if not GEAR.accept(request.name, request.kind, request.part):
+        raise HTTPException(status_code=404, detail="지금은 여기에 문제가 없습니다. 화면을 새로 고쳐 보세요.")
+    audit("gear.accept", user, {"name": request.name, "part": request.part}, "ok")
+    ask_gear()
+    return get_one_gear(request.name, username)
+
+
+@app.post("/api/gear/search")
+def search_gear(request: GearSearch, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Which addresses answer, and what is there. Nothing is added yet."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    needs_an_account(request)
+    try:
+        addresses = gear.addresses_in(request.addresses)
+    except ValueError as exc:
+        many = "too many" in str(exc)
+        raise HTTPException(status_code=422, detail=f"한 번에 {gear.MOST_ADDRESSES}개 주소까지 찾을 수 있습니다. 범위를 나누어 적으세요." if many else "주소 범위를 읽지 못했습니다. 예: 192.0.2.10-192.0.2.40 또는 192.0.2.0/24") from exc
+    names = {row["address"]: row["name"] for row in typed_gear()}
+
+    def about(address: str) -> dict[str, Any]:
+        try:
+            _account, learned, _report = meet_gear(address, request)
+        except snmp.Trouble as exc:
+            return {"address": address, "known": names.get(address, ""), "why": why_not_gear(exc)}
+        return {"address": address, "known": names.get(address, ""), "why": "", "kind": learned["kind"], **{key: learned["about"].get(key, "") for key in ("maker", "model", "called")}}
+
+    answering = snmp.who_answers(addresses, "" if request.username.strip() else request.community.strip())
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        found = list(pool.map(about, answering))
+    audit("gear.search", user, {"addresses": request.addresses, "found": len(found)}, "ok")
+    return {"asked": len(addresses), "found": found}
+
+
 # ---------------------------------------------------------------------------
 # Looking after the cluster: checks, versions and warranties. See upkeep.py.
 # ---------------------------------------------------------------------------
@@ -6197,6 +6497,28 @@ def upkeep_settings() -> dict[str, Any]:
 def upkeep_servers() -> list[dict[str, Any]]:
     labels = rack_layout()[3]
     return [{**server, "label": labels.get(server["name"]) or server.get("called") or server["name"]} for server in hardware_servers()]
+
+
+def with_devices(servers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Everything that can have a warranty: the servers and boxes, and the switches, UPS and power units."""
+    return [*servers, *(
+        {"name": row["id"], "label": row["label"], "kind": hardware.GEAR, "virtual": False, "vendor": row.get("maker") or "", "model": row.get("model") or "", "serial": row.get("serial") or "", "versions": {"firmware": row["firmware"]} if row.get("firmware") else {}}
+        for row in gear_view()
+    )]
+
+
+def dates_of_gear(name: str, watched: bool) -> None:
+    """Somebody may have written down the warranty of a switch before D-aquila watched it. It stays, now and also when it is not watched any more."""
+    old, new = (("asset", name), ("node", gear.id_of(name)))[::1 if watched else -1]
+    with SETTINGS_LOCK:
+        now = upkeep_settings()
+        rows = [row for row in now["warranty_inventory"] if isinstance(row, dict)]
+        there = {(key, row.get(key)) for row in rows for key in ("asset", "node")}
+        if old not in there or new in there:
+            return
+        moved = [{**{key: value for key, value in row.items() if key != old[0]}, new[0]: new[1]} if row.get(old[0]) == old[1] else row for row in rows]
+        RUNTIME_CONFIG["admin_lifecycle"] = {**now, "warranty_inventory": moved}
+        save_runtime_config()
 
 
 def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]], warranty: dict[str, Any]) -> list[dict[str, Any]]:
@@ -6273,7 +6595,7 @@ def upkeep_view(fresh: bool = False) -> dict[str, Any]:
     servers = upkeep_servers()  # First, because this may give a server its name, also in the settings.
     settings = upkeep_settings()
     versions = [] if IS_WINDOWS else upkeep.compare(servers, settings["firmware_baseline"])
-    warranty = upkeep.warranties(servers, settings["warranty_inventory"], server_day())
+    warranty = upkeep.warranties(with_devices(servers), settings["warranty_inventory"], server_day())
     return {"checks": upkeep_checks(servers, versions, warranty), "versions": versions, "warranty": {**warranty, "soon": upkeep.SOON}, "site": written_site(), "version": version.shown(OWN_VERSION)}
 
 
@@ -6309,7 +6631,7 @@ def dated_devices(today: date) -> list[dict[str, Any]]:
     if not any(isinstance(row, dict) and row.get("expires") for row in upkeep_settings()["warranty_inventory"]):
         return []
     servers = upkeep_servers()  # First, because this may give a server its name, also in the settings.
-    return upkeep.ending(upkeep.warranties(servers, upkeep_settings()["warranty_inventory"], today))
+    return upkeep.ending(upkeep.warranties(with_devices(servers), upkeep_settings()["warranty_inventory"], today))
 
 
 WATCHER.warranties = alerts.Warranties(GENERATED_DIR / "warranties-told.json", dated_devices)
@@ -6354,7 +6676,7 @@ def set_warranties(request: WarrantyRequest, username: str = Cookie(default=None
     [(name, times)] = Counter(row["name"] for rows in typed.values() for row in rows).most_common(1) or [("", 0)]
     if times > 1:
         raise HTTPException(status_code=400, detail=f"이름이 같은 장비가 있습니다. 서로 다른 이름을 적으세요: {name}")
-    found = upkeep_servers()
+    found = with_devices(upkeep_servers())
     boxes = [server for server in found if server["kind"] == hardware.BOX]
 
     def change(now: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -6623,8 +6945,9 @@ NO_SLURM_HERE = "D-aquila Windows Edition에서는 Slurm을 쓰지 않습니다.
 KEEPER = ledger.Keeper(LEDGER, ledger.Sources(
     servers=lambda: ledger_servers(), troubles=lambda: own_troubles(), storage=lambda: storage_now(), disks=lambda: ledger_disks(), graphs=lambda day: past_of_graphs(day),
     prometheus=lambda day: {} if IS_WINDOWS else past_of_prometheus(day), old_storage=lambda begin, end: past_of_storage(begin, end), slurm=lambda command, timeout: ask_accounting(command, timeout),
-    stories=lambda: WATCHER.problems.stories(),
+    stories=lambda: WATCHER.problems.stories(), beside={"gear": lambda now: GEAR_DAYS.look(gear_view(), now) if typed_gear() else None},
 ))
+GEAR_DAYS = gear_days.Days(LEDGER)
 
 
 def report_settings() -> dict[str, Any]:
@@ -6642,10 +6965,13 @@ def hardware_for_report(begin: float, end: float) -> dict[str, Any]:
 def report_facts(begin: float, end: float) -> dict[str, Any]:
     """What is there now, beside the numbers of the ledger."""
     servers, view = upkeep_servers(), upkeep_view()
-    add_places(servers)
+    devices = devices_in_racks()
+    add_places([*servers, *devices])
+    places = {device["name"]: device.get("place") or "" for device in devices}
     return {
         "cluster": message_writer().place, "servers": servers, "warranty": view["warranty"], "different": upkeep.different(view["versions"]),
         "disks": ledger_disks(), "alarms": bool(alarms_in_use()), "audit": AUDIT_LOG_PATH, "price": report_settings()["price"], "hardware": hardware_for_report(begin, end),
+        "gear": [{**row, "rack": places.get(row["id"], "")} for row in gear_view()],
     }
 
 
@@ -6828,6 +7154,9 @@ def test_report_mail(request: ReportTestRequest, username: str = Cookie(default=
 
 
 def lines_by_name(metric: str, first: int, step: int, count: int) -> dict[str, list[float | None]]:
+    if metric in incident.OF_A_DEVICE:
+        end = f":{'in' if metric == 'traffic' else metric}"
+        return {key.removesuffix(end): cells for key, cells in HISTORY.at(first, step, count, of_servers=True).items() if gear.is_gear(key) and key.endswith(end)}
     lines, _ = lines_of_servers(metric, first, step, count)
     renamed = name_in_ledger()
     return {renamed(name): cells for name, cells in lines.items()}
@@ -6841,7 +7170,7 @@ def fill_of_place(place: str, first: int, step: int, count: int) -> list[float |
 
 
 def servers_with_warranty() -> list[dict[str, Any]]:
-    servers = upkeep_servers()
+    servers = with_devices(upkeep_servers())
     until = {row["name"]: row["until"] for row in upkeep.warranties(servers, upkeep_settings()["warranty_inventory"], server_day())["servers"]}
     return [
         {"name": server["name"], "model": " ".join(filter(None, (server["vendor"], server["model"]))), "serial": server["serial"], "until": until.get(server["name"], ""), "versions": server["versions"]}
@@ -6947,6 +7276,16 @@ def bays_to_inspect() -> list[dict[str, Any]] | None:
     ]
 
 
+def gear_to_inspect() -> list[dict[str, Any]]:
+    return [
+        {
+            "server": row["id"], "label": row["label"], "kind": row["kind"], "reach": row["reach"], "load": row.get("load"),
+            "wrong": [(gear.in_a_title(row["kind"], one), one["level"]) for one in row["parts"] if one["level"] in gear.TROUBLES] + [(gear.of_a_port(port), port["level"]) for port in row["ports"].values() if port["level"] in gear.TROUBLES],
+        }
+        for row in gear_view()
+    ]
+
+
 def parts_to_inspect() -> list[dict[str, Any]] | None:
     servers = parts_view()
     if servers is None:
@@ -7006,7 +7345,7 @@ def inspection_facts() -> inspection.Facts:
         facts.nodes = [{"name": server["name"], "condition": server["condition"], "planned": bool(re.search("MAINT|REBOOT_ISSUED", server["state"].upper()))} for server in nodes_here if server["condition"] != "watched"]  # A login server that Slurm lists takes no jobs.
         there = {name for server in servers for name in (server["name"], server["name"].split(".")[0])}
         facts.noted = [name for name, about in LEDGER.servers().items() if about["last"] > now - 86400 and not {name, name.split(".")[0]} & there]
-        warranty = asked("warranty", lambda: upkeep.warranties(everything, upkeep_settings()["warranty_inventory"], server_day()))
+        warranty = asked("warranty", lambda: upkeep.warranties(with_devices(everything), upkeep_settings()["warranty_inventory"], server_day()))
         if warranty is not None:
             facts.warranty = upkeep.ending(warranty)
             facts.undated = sum(row["days"] is None for several in warranty.values() for row in several)
@@ -7023,6 +7362,7 @@ def inspection_facts() -> inspection.Facts:
     facts.storage = asked("storage", lambda: [] if IS_WINDOWS else [{"name": server["name"], "state": server["state"]} for server in storage_view()["servers"]])
     facts.disks = asked("disks", bays_to_inspect)
     facts.parts = asked("parts", parts_to_inspect)
+    facts.gear = asked("devices", gear_to_inspect)
     facts.air = asked("air", lambda: {server["label"]: server["inlet"] for server in parts_view() or [] if server.get("inlet") is not None and now - (server.get("looked") or 0) < parts.Servers.GOOD_FOR})
     recent = asked("power", lambda: HISTORY.rows(now - 120))
     facts.watts = recent[-1][1].get("power") if recent else None
@@ -7531,7 +7871,7 @@ def disconnect_center(request: ClusterRequest, username: str = Cookie(default=No
     return cluster_settings()
 
 
-PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "hardware3d.js", "incident.js", "index.html", "inspection.js", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "pauses.js", "racks.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css", "troubles.js"}
+PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "hardware3d.js", "incident.js", "index.html", "inspection.js", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "pauses.js", "racks.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css", "troubles.js"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -7568,7 +7908,7 @@ WATCHING = {
     "GET": {
         "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/accounts", "/api/accounts/check", "/api/admin",
         "/api/alert-channels", "/api/audit", "/api/backups", "/api/backups/{name}", "/api/clusters", "/api/clusters/curves", "/api/clusters/settings", "/api/clusters/summary", "/api/discovery",
-        "/api/hardware", "/api/history", "/api/history/nodes", "/api/incidents", "/api/incidents/{name}", "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs",
+        "/api/gear", "/api/gear/{name:path}", "/api/hardware", "/api/history", "/api/history/nodes", "/api/incidents", "/api/incidents/{name}", "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs",
         "/api/nodes", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/problems", "/api/report", "/api/report.xlsx", "/api/report/settings",
         "/api/summary", "/api/system", "/api/targets", "/api/tls", "/api/tls/authority",
     },
@@ -7576,7 +7916,7 @@ WATCHING = {
     "POST": {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
         "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/backups/make", "/api/clusters/add", "/api/clusters/change", "/api/clusters/code",
-        "/api/clusters/connect", "/api/clusters/disconnect", "/api/clusters/news", "/api/clusters/page", "/api/clusters/remove", "/api/hardware/layout",
+        "/api/clusters/connect", "/api/clusters/disconnect", "/api/clusters/news", "/api/clusters/page", "/api/clusters/remove", "/api/gear", "/api/gear/accept", "/api/gear/remove", "/api/gear/search", "/api/hardware/layout",
         "/api/incidents/{name}", "/api/ondemand", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/programs/forget", "/api/prometheus/address", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/site",
         "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/empty", "/api/storage/forget",
     },

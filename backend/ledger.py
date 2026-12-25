@@ -22,8 +22,8 @@ import time
 import zlib
 from array import array
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, tzinfo
 from datetime import time as clock
 from pathlib import Path
@@ -83,6 +83,7 @@ CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY, since REAL, data TEXT
 CREATE TABLE IF NOT EXISTS incident_facts (id TEXT PRIMARY KEY, since REAL, time REAL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS slurm (server TEXT, since REAL, ended REAL, state TEXT, reason TEXT, PRIMARY KEY (server, since));
 CREATE TABLE IF NOT EXISTS storage (day TEXT, place TEXT, label TEXT, kind TEXT, total REAL, used REAL, PRIMARY KEY (day, place));
+CREATE TABLE IF NOT EXISTS gear (day TEXT, name TEXT, data TEXT, PRIMARY KEY (day, name));
 CREATE TABLE IF NOT EXISTS bays (box TEXT, slot INTEGER, serial TEXT, state TEXT, model TEXT, PRIMARY KEY (box, slot));
 CREATE TABLE IF NOT EXISTS disks (time REAL, box TEXT, name TEXT, slot INTEGER, what TEXT, model TEXT, serial TEXT, before TEXT, why TEXT);
 CREATE TABLE IF NOT EXISTS jobs (day TEXT PRIMARY KEY, data BLOB NOT NULL);
@@ -669,7 +670,7 @@ class Ledger:
         day, moment = (day_of(now, self.zone) - timedelta(days=KEEP_DAYS)).isoformat(), now - KEEP_DAYS * 86400
 
         def work(db: sqlite3.Connection) -> None:
-            for table in ("hours", "storage", "jobs", "filled"):
+            for table in ("hours", "storage", "gear", "jobs", "filled"):
                 db.execute(f"DELETE FROM {table} WHERE day < ?", (day,))
             for table in ("troubles", "slurm"):
                 db.execute(f"DELETE FROM {table} WHERE ended < ?", (moment,))
@@ -703,7 +704,7 @@ def server_in_trouble(row: dict[str, Any]) -> str:
     if row.get("server"):
         return str(row["server"])
     kind, place, title = row["kind"], str(row["place"]), str(row["title"])
-    if kind in {"gpu.failed", "link.down", "clock.wrong"}:
+    if kind in {"gpu.failed", "link.down", "clock.wrong", "gear.down", "gear.failed", "ups.power"}:
         return str(row.get("server") or "")
     if kind in {"node.down", "node.drain", "gpu.hot"}:
         return re.sub(" (weak|severe)$", "", place)
@@ -893,6 +894,8 @@ class Sources:
     slurm: Callable[[list[str], int], str]
     # What people did about the problems, see alerts.ProblemBook.stories().
     stories: Callable[[], list[dict[str, Any]]] = list
+    # Who writes something into the ledger beside this, at every look. See gear_days.py.
+    beside: Mapping[str, Callable[[float], None]] = field(default_factory=dict)
 
 
 class Keeper:
@@ -925,6 +928,8 @@ class Keeper:
         self._try("servers", lambda: self.ledger.add(self.sources.servers(), now))
         self._try("troubles", lambda: self.ledger.keep_troubles(self.sources.troubles(), now))
         self._try("stories", lambda: self.ledger.keep_stories(self.sources.stories()))
+        for name, write in self.sources.beside.items():
+            self._try(name, lambda write=write: write(now))
         if self._now_and_then("disks", now, DISKS_EVERY):
             self._try("disks", lambda: self.ledger.keep_disks(self.sources.disks(), now))
         if self._now_and_then("storage", now, STORAGE_EVERY):

@@ -17,7 +17,7 @@ from backend import d_aquila, hardware  # noqa: E402
 
 
 def server(name, units=2, group=None, seat=None):
-    return {"name": name, "units": units, "units_from": "guess", "group": group, "seat": seat}
+    return {"kind": "server", "name": name, "units": units, "units_from": "guess", "group": group, "seat": seat}
 
 
 def standing(servers):
@@ -209,6 +209,84 @@ class Looking(unittest.TestCase):
         d_aquila.RACKS_SHARED["at"] -= d_aquila.RACKS_SHARED_SECONDS + 1
         self.ask("user")
         self.assertEqual(self.looks, 2)
+
+
+def device(name, units=1, high=True, near=(), group=None, seat=None):
+    return {**server(f"gear:{name}", units, group, seat), "kind": hardware.GEAR, "high": high, "near": list(near)}
+
+
+class SwitchesAndPower(unittest.TestCase):
+    """What is asked over the network stands in the racks as well, but it comes after the servers."""
+
+    def place(self, servers, devices, racks=(), pins=()):
+        rows = [*(dict(row) for row in servers), *(dict(row) for row in devices)]
+        self.racks = hardware.arrange(rows, racks, pins)
+        return standing(rows)
+
+    def test_a_new_device_moves_no_server(self):
+        servers = [server(f"n{number:02d}") for number in range(1, 31)]
+        before = self.place(servers, [])
+        after = self.place(servers, [device("leaf01", near=["n01"]), device("ups01", 6, high=False), device("spine01", 2)])
+        self.assertEqual({name: after[name] for name in before}, before)
+        self.assertEqual(len(after), 33)
+
+    def test_a_switch_hangs_at_the_top_of_the_rack_where_most_of_its_servers_stand(self):
+        servers = [server(f"n{number:02d}") for number in range(1, 31)]
+        where = {name: rack for name, (rack, _start) in self.place(servers, []).items()}
+        first, second = where["n01"], where["n30"]
+        self.assertNotEqual(first, second)
+        behind = [name for name, rack in where.items() if rack == second]
+        found = self.place(servers, [device("leaf02", near=[*behind[:5], "n01"]), device("leaf03", near=behind[:3])])
+        self.assertEqual((found["gear:leaf02"], found["gear:leaf03"]), ((second, 42), (second, 41)))
+
+    def test_what_gives_power_goes_as_low_as_it_can(self):
+        found = self.place([server("a"), server("b")], [device("ups01", 6, high=False), device("ats01", 1, high=False)])
+        taken = sorted(unit for name, (_rack, start) in found.items() for unit in range(start, start + {"gear:ups01": 6, "gear:ats01": 1}.get(name, 2)))
+        self.assertEqual(taken, sorted(set(taken)), "two in one place")
+        self.assertLessEqual(max(taken), 13, "with room below, nothing hangs higher")
+
+    def test_a_name_can_say_the_rack(self):
+        racks = [{"id": "west", "name": "Rack 1", "units": 42}, {"id": "east", "name": "Rack 2", "units": 42}]
+        found = self.place([server("a")], [device("sw-r02", group={"name": "02", "from": "name"}), device("sw-r02-u10", group={"name": "02", "from": "name"}, seat=10)], racks)
+        self.assertEqual(found["gear:sw-r02"][0], "east")
+        self.assertEqual(found["gear:sw-r02-u10"], ("east", 10))
+
+    def test_without_room_there_is_one_more_rack(self):
+        servers = [server(f"n{number:02d}") for number in range(1, 22)]
+        found = self.place(servers, [device("ups01", 6, high=False)])
+        self.assertEqual(len(self.racks), 2)
+        self.assertNotIn(found["gear:ups01"][0], {rack for name, (rack, _start) in found.items() if name != "gear:ups01"})
+
+    def test_one_that_somebody_moved_stays_there_and_knows_its_automatic_place(self):
+        servers = [server("a"), server("b")]
+        usual = self.place(servers, [device("leaf01", near=["a"])])["gear:leaf01"]
+        rows = [*map(dict, servers), device("leaf01", near=["a"])]
+        hardware.arrange(rows, (), [{"name": "gear:leaf01", "rack": usual[0], "start_u": 30, "units": 1}])
+        moved = next(row for row in rows if row["name"] == "gear:leaf01")
+        self.assertEqual((moved["rack"], moved["start_u"], moved["pinned"]), (usual[0], 30, True))
+        self.assertEqual((moved["auto"]["rack"], moved["auto"]["start_u"]), usual)
+
+    def test_how_high_a_device_is(self):
+        for model, usual, sockets, stacked, units in (
+            ("Smart-UPS SRT 10000 RM 6U", 2, 0, 1, (6, "model")), ("SMT1500RMI2U", 2, 0, 1, (2, "model")), ("5PX 3000i RT2U", 2, 0, 1, (2, "model")), ("Galaxy VS", 2, 0, 1, (2, "guess")),
+            ("S5248F-ON", 1, 56, 1, (1, "model")), ("QM9790", 1, 64, 1, (1, "model")), ("DCS-7508", 1, 288, 1, (4, "guess")), ("C9300-48P", 1, 56, 3, (3, "model")), ("", 1, 0, 1, (1, "model")),
+        ):
+            with self.subTest(model=model):
+                self.assertEqual(hardware.device_units(model, usual, sockets, stacked), units)
+
+    def test_nobody_reads_the_inner_name_of_a_device(self):
+        names = ["node01", "gear:leaf01", "gear:ups01"]
+        for labels in ({"node01": "leaf01"}, {"node01": "LEAF01"}, {"gear:ups01": "leaf01"}, {"gear:leaf01": "ups01"}):
+            with self.subTest(labels=labels), self.assertRaises(ValueError) as told:
+                hardware.check_labels(labels, names)
+            self.assertNotIn("gear:", str(told.exception))
+        self.assertEqual(hardware.check_labels({"gear:leaf01": "core switch"}, names), {"gear:leaf01": "core switch"})
+        rack = [{"id": "r1", "name": "Rack 1", "units": 10}]
+        for rows in ([("gear:ups01", 8, 6)], [("gear:ups01", 1, 6), ("node01", 5, 2)]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError) as told:
+                hardware.check_layout(rack, [{"name": name, "rack": "r1", "start_u": start, "units": units} for name, start, units in rows])
+            self.assertIn("ups01", str(told.exception))
+            self.assertNotIn("gear:", str(told.exception))
 
 
 class Saving(unittest.TestCase):

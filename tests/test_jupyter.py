@@ -12,8 +12,6 @@ from unittest import mock
 import uvicorn
 from fastapi import HTTPException, WebSocket
 from websockets.asyncio.client import connect
-from websockets.exceptions import InvalidMessage
-from websockets.legacy.server import WebSocketServerProtocol
 
 from backend import jupyter
 from backend.accounts import Account
@@ -220,16 +218,10 @@ class LiveConnection(unittest.IsolatedAsyncioTestCase):
             async with connect(self.address, **options) as page:
                 yield page
 
-    async def test_a_kernel_may_need_longer_than_the_web_server_waits(self):
-        limits = WebSocketServerProtocol.__init__.__kwdefaults__
-        self.assertGreater(limits["open_timeout"], jupyter.SOCKET_SECONDS)
-        with mock.patch.dict(limits, open_timeout=0.2):
-            with self.assertRaises(InvalidMessage):
-                async with self.page(kernel_needs=0.6):
-                    pass
-            jupyter.wait_for_slow_kernels()
-            async with self.page(kernel_needs=0.6) as page:
-                self.assertEqual(len(await page.recv()), 10_000)
+    async def test_a_kernel_may_need_longer_than_a_web_server_likes_to_wait(self):
+        """An older uvicorn dropped a browser that was not let in within 10 seconds. Only a real wait shows that no limit came back."""
+        async with self.page(kernel_needs=10.5, open_timeout=20) as page:
+            self.assertEqual(len(await page.recv()), 10_000)
 
     async def test_a_page_closed_while_the_kernel_comes_up_is_no_error(self):
         with self.assertNoLogs("uvicorn.error", level="ERROR"):

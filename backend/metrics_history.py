@@ -32,7 +32,7 @@ COARSE_STEP = 300
 COARSE_SECONDS = 92 * 86400
 HOUR = 3600
 HOUR_SECONDS = 3 * 366 * 86400
-OF_ONE_SERVER = "watts:"  # The ledger keeps the single servers. Here they would make every hour large.
+OF_ONE_SERVER = ("watts:", "gear:")  # The ledger keeps the single servers and devices. Here they would make every hour large.
 RANGES = {"15m": 900, "1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
 
 log = logging.getLogger("uvicorn.error")

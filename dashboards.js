@@ -897,6 +897,7 @@ function drawHealth(now) {
     ["D-aquila", connected], ...(usesSlurm() ? [["Slurm", slurm, ...slurmInstead]] : []), ...(can("ops.view") ? [["Prometheus", prometheus, isLate("targets") && !lateAnswers.get("targets").told ? t("확인 안 됨") : ""]] : []),
     ...(filesystems.length ? [[t("저장소 (Lustre)"), !cutOff().length && !away && !unseen, unseen && !cutOff().length ? t("확인 안 됨") : away && !cutOff().length ? t`서버 ${away}대 응답 없음` : "", unseen && !cutOff().length ? "" : "bad"]] : []),
     ...(latestDisks.count ? [[t`디스크 ${latestDisks.count}개`, !broken && !strange && !latestDisks.unseen, broken ? t`${broken}개 고장` : strange ? t("확인 필요") : t("확인 안 됨"), broken || strange ? "bad" : "", latestDisks.troubles.length ? t("고장 없음") : t("정상")]] : []),
+    ...(latestGear.count ? [[t`스위치·전원 장치 ${latestGear.count}대`, !latestGear.bad && !latestGear.unknown, latestGear.bad ? t`문제 ${latestGear.bad}대` : t("확인 안 됨"), latestGear.bad ? "bad" : "", latestGear.warn ? t("고장 없음") : t("정상")]] : []),
     ...(latestParts.count ? [[t`서버 부품 ${latestParts.count}개`, !partsThat("bad") && !latestParts.unseen, partsThat("bad") ? t`${partsThat("bad")}개 고장` : t("확인 안 됨"), partsThat("bad") ? "bad" : "", partsThat("warn") ? t("고장 없음") : t("정상")]] : [])
   ];
   document.querySelector("#healthSignals").innerHTML = signals.map(([name, on, instead, tone = "", fine = t("연결됨")]) => `<div class="${on ? "on" : tone}"><i></i><span>${name}</span><strong>${on ? fine : instead || t("연결 안 됨")}</strong></div>`).join("");

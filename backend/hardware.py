@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -412,6 +413,52 @@ def name_boxes(boxes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows
 
 
+# A switch, a UPS or another device that is asked over the network, in the form of a server as well. See gear.py.
+GEAR = "gear"
+UNITS_IN_MODEL = re.compile(r"(?<!\d)(\d{1,2}) ?U(?![a-z0-9])", re.I)  # "SRT 10000 RM 6U", "SMT1500RMI2U", "5PX 3000i RT2U"
+SOCKETS_OF_ONE_UNIT = 72
+
+
+def device_units(model: str, usual: int, sockets: int = 0, stacked: int = 1) -> tuple[int, str]:
+    """How high a device is. usual: what most of its kind have. stacked: how many switches work as one."""
+    said = UNITS_IN_MODEL.search(model)
+    if said and 0 < int(said.group(1)) <= 20:
+        return int(said.group(1)), "model"
+    if stacked > 1:
+        return min(stacked, 20), "model"
+    units = max(usual, min(-(-sockets // SOCKETS_OF_ONE_UNIT), 20))
+    return units, "model" if units == 1 else "guess"
+
+
+RACK_WORD = re.compile(r"^(?:랙|rack)[\s_-]*", re.I)
+
+
+def rack_number(name: str) -> str:
+    """"랙 01", "Rack 1" and "01" are the same rack."""
+    return RACK_WORD.sub("", name.strip()).lstrip("0").lower()
+
+
+def hang(devices: Iterable[dict[str, Any]], room: Room, where: dict[str, str]) -> dict[str, tuple[str, int]]:
+    """Devices take what the servers leave free, so that a new one moves no server. A switch goes as high as it can, in the rack where most of its servers
+    stand, and what gives power as low as it can. where: the rack of every server, by all names that it has."""
+    places = {}
+    for device in devices:
+        units, group, top = device["units"], device.get("group"), device.get("high", True)
+        said = next((key for key, rack in room.racks.items() if group and rack_number(rack["name"]) == rack_number(group["name"])), None)
+        near = Counter(where[name] for name in device.get("near", ()) if name in where)
+        for key in dict.fromkeys([*filter(None, [said]), *(key for key, _count in near.most_common()), *room.racks]):
+            seat = device.get("seat") if key == said else None
+            start = seat if seat and room.fits(key, seat, units) else room.free(key, units, room.racks[key]["units"] if top else 1)
+            if start:
+                break
+        else:
+            key = room.one_more(max(RACK_UNITS, units))
+            start = room.racks[key]["units"] - units + 1 if top else 1
+        room.put(device["name"], key, start, units)
+        places[device["name"]] = key, start
+    return places
+
+
 def has_disk(bay: dict[str, Any]) -> bool:
     """Of a server that is silent nobody knows which bays are empty. Only one with a model or a number surely has a disk."""
     return bool(bay.get("model") or bay.get("serial")) if bay["state"] == "unknown" else bay["state"] != "empty"
@@ -435,17 +482,19 @@ def arrange(servers: list[dict[str, Any]], saved_racks: Iterable[Any] = (), save
     """Give every server its place and return the racks.
 
     A server that somebody moved leaves a gap behind. The others stay where they were, so that moving one
-    of them does not shift the rest.
+    of them does not shift the rest. Switches and other devices come last.
     """
     servers.sort(key=beside)
+    devices = [dict(server) for server in servers if server.get("kind") == GEAR]
     racks = clean_racks(saved_racks)
     pins = clean_pins(saved_devices, racks)
-    room, places = line_up(servers, racks)
+    room, places = line_up([server for server in servers if server.get("kind") != GEAR], racks)
     final = room.copy_empty()
     waiting = []
     for server in servers:
-        rack, start = places[server["name"]]
-        server["auto"] = {"rack": rack, "start_u": start, "units": server["units"], "units_from": server["units_from"]}
+        if server["name"] in places:
+            rack, start = places[server["name"]]
+            server["auto"] = {"rack": rack, "start_u": start, "units": server["units"], "units_from": server["units_from"]}
         pin = pins.get(server["name"])
         units = (pin or {}).get("units") or server["units"]
         if pin and re.fullmatch(r"auto-\d{1,3}", pin["rack"]):
@@ -464,6 +513,8 @@ def arrange(servers: list[dict[str, Any]], saved_racks: Iterable[Any] = (), save
             waiting.append(server)
     moved = []
     for server in waiting:
+        if server["name"] not in places:
+            continue
         rack, start = places[server["name"]]
         if final.fits(rack, start, server["units"]):
             final.put(server["name"], rack, start, server["units"])
@@ -481,10 +532,33 @@ def arrange(servers: list[dict[str, Any]], saved_racks: Iterable[Any] = (), save
             key, spot = final.one_more(max(RACK_UNITS, units)), 1
         final.put(server["name"], key, spot, units)
         server.update(rack=key, start_u=spot, pinned=False)
+    if devices:
+        hang_all(devices, servers, final)
     order = {"saved": 0, "name": 1, "switch": 1, "auto": 2}
     rows = [rack for key, rack in final.racks.items() if final.taken[key] or rack["from"] == "saved"]
     saved = {rack["id"]: index for index, rack in enumerate(racks)}
     return sorted(rows, key=lambda rack: (order[rack["from"]], saved.get(rack["id"], 0), natural(rack["name"])))
+
+
+def hang_all(devices: list[dict[str, Any]], servers: list[dict[str, Any]], final: Room) -> None:
+    """The places of the devices, now that every server has its own. devices: how they were before somebody moved them."""
+    alone, where = final.copy_empty(), {}
+    for server in servers:
+        if server.get("kind") != GEAR:
+            alone.put(server["name"], server["rack"], server["start_u"], server["units"])
+            where.update(dict.fromkeys((server["name"], *server.get("known_as", ())), server["rack"]))
+    free, own = hang(devices, alone, where), {device["name"]: device for device in devices}
+    for server in servers:
+        if server["name"] not in own:
+            continue
+        (rack, start), device = free[server["name"]], own[server["name"]]
+        server["auto"] = {"rack": rack, "start_u": start, "units": device["units"], "units_from": device["units_from"]}
+        if "rack" not in server:  # Nobody moved this one.
+            if final.fits(rack, start, server["units"]):
+                final.put(server["name"], rack, start, server["units"])
+            else:
+                rack, start = hang([device], final, where)[server["name"]]
+            server.update(rack=rack, start_u=start, pinned=False)
 
 
 def clean_labels(labels: Any) -> dict[str, str]:
@@ -499,14 +573,19 @@ def clean_labels(labels: Any) -> dict[str, str]:
     return rows
 
 
+def spoken(name: str) -> str:
+    """A switch or a UPS is "gear:leaf01" in the lists, and leaf01 for everybody who reads about it."""
+    return name.removeprefix(f"{GEAR}:")
+
+
 def check_labels(labels: dict[str, str], names: Iterable[str]) -> dict[str, str]:
     """Two servers with the same name would be mixed up sooner or later."""
     rows = clean_labels(labels)
-    owners = {name.lower(): name for name in names}
+    owners = {spoken(name).lower(): name for name in names}
     for name, label in rows.items():
         other = owners.setdefault(label.lower(), name)
         if other != name:
-            raise ValueError(f"{label}: 이미 다른 서버({other})가 쓰는 이름입니다.")
+            raise ValueError(f"{label}: 이미 다른 장비({spoken(other)})가 쓰는 이름입니다.")
     return rows
 
 
@@ -533,10 +612,10 @@ def check_layout(racks: list[dict[str, Any]], devices: list[dict[str, Any]]) -> 
         if not name or not rack or not start or not units:
             raise ValueError("서버 위치가 올바르지 않습니다. 화면을 새로 고친 뒤 다시 하세요.")
         if start + units - 1 > (sizes[rack]["units"] if rack in sizes else MOST_UNITS):
-            raise ValueError(f"{name} 서버가 랙 위로 벗어납니다.")
+            raise ValueError(f"{spoken(name)}: 랙 위로 벗어납니다.")
         for unit in range(start, start + units):
             other = taken.setdefault((rack, unit), name)
             if other != name:
-                raise ValueError(f"{name} 서버와 {other} 서버의 자리가 겹칩니다.")
+                raise ValueError(f"자리가 겹칩니다: {spoken(name)}, {spoken(other)}.")
         rows.append({"name": name, "rack": rack, "start_u": start, "units": units})
     return kept, rows

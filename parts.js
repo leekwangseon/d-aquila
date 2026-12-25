@@ -35,7 +35,7 @@ const partLevel = (level) => (PART_LEVELS[level] ? level : "unknown");
 const partMark = (level) => `<svg class="part-mark ${partLevel(level)}" viewBox="0 0 24 24" aria-hidden="true">${PART_LEVELS[partLevel(level)][2]}</svg>`;
 const partWord = (level) => PART_LEVELS[partLevel(level)][0];
 
-const HARD_TABS = ["racks", "parts", "log", "stock"];
+const HARD_TABS = ["racks", "parts", "gear", "log", "stock"];
 const PART_LOG_LEVELS = { bad: ["bad", t("심각")], warn: ["warn", t("주의")], info: ["todo", t("정보")] };
 const PART_LOG_SPANS = { 7: t("7일"), 30: t("30일"), 90: t("90일"), 400: t("모두") };
 const BMC_LIST = "/etc/d-aquila/bmc.conf";
@@ -80,6 +80,7 @@ function chooseHardTab(tab) {
   if (!HARD_TABS.includes(tab)) return;
   // Pressed again, the tab leads back from one server to all of them.
   if (tab === hardTab && tab === "parts") [partServer, partKind] = [null, null];
+  if (tab === hardTab && tab === "gear") gearOne = null;
   hardTab = tab;
   partTrouble = "";
   openHardware();
@@ -93,11 +94,13 @@ function resetParts() {
   Object.assign(partLogChoice, { level: "trouble", kind: "", server: "", days: 30, words: "", most: 60 });
   ["partSearch", "partLogSearch", "storeSearch"].forEach((id) => { element(id).value = ""; });
   partOpened.clear();
+  resetGear();
 }
 
 function partAddress() {
   if (hardTab === "log") return `/api/parts-log?days=${partLogChoice.days}&server=${encodeURIComponent(partLogChoice.server)}`;
   if (hardTab === "stock") return "/api/parts?inventory=true";
+  if (hardTab === "gear") return gearOne ? `/api/gear/${encodeURIComponent(gearOne.name)}` : "/api/gear";
   return partServer ? `/api/parts/${encodeURIComponent(partServer.name)}` : "/api/parts";
 }
 
@@ -108,7 +111,7 @@ async function loadParts() {
   // Versions change once in a month, and all of them together are a long answer.
   if (hardTab === "stock" && partStore?.ready && Date.now() - storeAsked < 120000) return;
   clearTimeout(partSoon);
-  const question = { address, tab: hardTab, server: partServer };
+  const question = { address, tab: hardTab, server: hardTab === "gear" ? gearOne : partServer };
   partQuestion = question;
   try {
     const answer = await apiGet(address, 20000);
@@ -116,6 +119,7 @@ async function loadParts() {
     if (question.tab === "log") partLog = { ...answer, address };
     else if (question.tab === "stock") [partStore, storeAsked] = [answer, Date.now()];
     else if (question.server) question.server.data = answer;
+    else if (question.tab === "gear") gearData = answer;
     else partData = answer;
     partTrouble = "";
   } catch (error) {
@@ -134,7 +138,8 @@ document.addEventListener("visibilitychange", () => {
 
 function drawParts() {
   if (!inParts()) return;
-  if (hardTab === "log") drawPartLog();
+  if (hardTab === "gear") drawGear();
+  else if (hardTab === "log") drawPartLog();
   else if (hardTab === "stock") drawStore();
   else {
     element("partAll").hidden = !!partServer;

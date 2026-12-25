@@ -26,6 +26,7 @@ PLACES = {
     "parts": ("서버 부품", BUSY),
     "devices": ("GPU와 네트워크 연결", BUSY),
     "clusters": ("다른 클러스터", BUSY),
+    "gear": ("스위치와 전원 장치", BUSY),
 }
 
 

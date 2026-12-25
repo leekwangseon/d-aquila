@@ -323,7 +323,10 @@ class Screen(unittest.TestCase):
             view, alarms = self.ask(), self.ask(path="/api/alert-channels")
         self.assertEqual([row["id"] for row in view["checks"]], ["warranty-valid", "alerts-ready", "audit-enabled"])
         self.assertEqual(view["versions"], [])
-        self.assertEqual((alarms["problem_events"], sorted(alarms["events"])), (["gpu.failed", "gpu.hot", "disk.full", "aquila.trouble", "warranty.ends"], ["aquila.trouble", "disk.full", "gpu.failed", "gpu.hot", "warranty.ends"]))
+        self.assertEqual((alarms["problem_events"], sorted(alarms["events"])), (["gpu.failed", "gpu.hot", "disk.full", "link.down", "aquila.trouble", "warranty.ends"], sorted(alarms["problem_events"])))
+        with mock.patch.object(d_aquila, "IS_WINDOWS", True), mock.patch.dict(d_aquila.RUNTIME_CONFIG, {"gear": [{"name": "ups-a", "address": "192.0.2.5", "community": "public"}]}):
+            alarms = self.ask(path="/api/alert-channels")  # Whoever added a switch or a UPS can choose what of it is told.
+        self.assertEqual([event for event in alarms["problem_events"] if event.startswith(("ups.", "gear."))], ["ups.power", "gear.failed", "gear.down"])
 
     def test_only_administrators_change_something(self):
         for role in ("operator", "viewer"):

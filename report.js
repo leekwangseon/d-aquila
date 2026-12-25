@@ -13,19 +13,21 @@ const REPORT_LIGHTS = {
 const REPORT_REASONS = {
   "disk.failed": t("고장 난 디스크", "reason"), "part.bad": t("고장 난 부품"), "node.down": t("꺼져 있는 서버"), "storage.full": t("거의 다 찬 저장 공간"), "storage.soon": t("많이 찬 저장 공간"), "storage.grows": t("빨리 차는 저장 공간"), "storage.part": t("일부가 끊긴 저장소"), "storage.back": t("연결을 되찾고 있는 저장소"),
   "disk.warn": t("이상 징후가 있는 디스크"), "part.warn": t("주의가 필요한 부품"), "node.often": t("자주 멈추는 서버"), "node.drained": t("점검 상태로 남은 노드"), "gpu.hot": t("뜨거워지는 GPU"), "gpu.failed": t("고장 난 GPU"), "room.hot": t("더웠던 서버실"), "link.down": t("끊긴 네트워크 연결"),
+  "gear.down": t("응답이 없는 스위치·전원 장치"), "gear.bad": t("고장을 알린 스위치·전원 장치"), "gear.warn": t("주의가 필요한 스위치·전원 장치"), "ups.old": t("교체할 때가 된 UPS 배터리"), "ups.cuts": t("잦은 정전"), "ups.full": t("부하가 높은 UPS"), "pdu.full": t("한계에 가까운 랙 전원"),
   "warranty.over": t("보증이 끝난 장비"), "alarms.none": t("받는 사람이 없는 장애 알림"), availability: t("낮은 가동률")
 };
 const REPORT_URGENT = { now: ["bad", t("바로")], soon: ["warn", t("곧")], plan: ["todo", t("계획")] };
 const REPORT_TROUBLES = {
   "node.down": t("서버 꺼짐"), "node.drain": t("점검 상태"), "slurm.down": t("Slurm 응답 없음"), "gpu.hot": t("GPU 과열"), "disk.full": t("저장 공간 부족"),
   "disk.failed": t("디스크 고장과 이상 징후"), "part.failed": t("부품 고장"), "storage.down": t("저장소 끊김"), "target.down": t("측정 중단"), "aquila.off": t("D-aquila 서버 꺼짐"),
-  "server.down": t("서버 응답 없음"), "gpu.failed": t("GPU 고장"), "room.hot": t("더운 서버실"), "link.down": t("네트워크 연결 끊김"), "clock.wrong": t("틀린 서버 시계"), "aquila.trouble": t("D-aquila 자신의 문제")
+  "server.down": t("서버 응답 없음"), "gpu.failed": t("GPU 고장"), "room.hot": t("더운 서버실"), "link.down": t("네트워크 연결 끊김"), "ups.power": t("정전과 UPS 이상"), "gear.failed": t("스위치·전원 장치 고장"), "gear.down": t("스위치·전원 장치 응답 없음"), "clock.wrong": t("틀린 서버 시계"), "aquila.trouble": t("D-aquila 자신의 문제")
 };
 const REPORT_OUTCOMES = [["done", t("성공"), TONE.completed], ["failed", t("실패"), TONE.failed], ["timeout", t("제한 시간 초과"), "#f0a30a"], ["memory", t("메모리 부족"), "#7a55d6"], ["cancelled", t("취소", "state"), "#a3adb8"]];
 const REPORT_DISKS = {
   failed: ["bad", t("고장")], "failed-already": ["bad", t("처음 볼 때 이미 고장")], warn: ["warn", t("이상 징후")], "warn-already": ["warn", t("처음 볼 때 이미 이상 징후")],
   replaced: ["ok", t("교체됨")], "taken-out": ["off", t("빼냄")], well: ["ok", t("다시 정상")], rebuild: ["warn", t("복구 중")]
 };
+const REPORT_DEVICES = { bad: ["bad", t("고장")], warn: ["warn", t("주의")], ok: ["ok", t("정상")], note: ["ok", t("정상")] };
 const REPORT_LEVELS = { bad: ["bad", t("고장")], warn: ["warn", t("주의")], info: ["off", t("정보")] };
 const REPORT_PARTS = {
   fan: t("팬", "one"), power: t("전원 장치", "one"), memory: t("메모리"), processor: "CPU", disk: t("디스크"), temperature: t("온도"), battery: t("배터리", "one"), network: t("네트워크"), card: t("확장 카드"), other: t("그 밖의 부품")
@@ -56,6 +58,7 @@ const REPORT_MISSING = {
   "some-meters": ({ known, of }) => t`전력을 재는 서버는 ${of}대 가운데 ${known}대뿐입니다. 실제로는 더 많이 씁니다.`,
   "some-meters-gpus": ({ known, of }) => t`전력을 재는 서버는 ${of}대 가운데 ${known}대뿐이라서, 모든 GPU가 쓴 전력이 그보다 많은 시간에는 GPU의 전력을 더했습니다. 실제로는 더 많이 씁니다.`,
   "some-hours": ({ known, of }) => t`${of}시간 가운데 ${known}시간만 전력을 쟀습니다. 재지 못한 시간은 더하지 않았습니다.`,
+  "devices-later": ({ since }) => t`스위치와 전원 장치의 기록은 ${reportDate(since)}부터 있습니다.`,
   "no-parts": () => t("팬, 전원 장치, 메모리 같은 부품의 상태를 알 수 없습니다. 서버의 관리 보드(BMC)의 계정이 있어야 합니다."),
   "long-ago": () => t("디스크와 부품의 상태는 지금 것만 알 수 있어서, 오래전 기간의 리포트에는 적지 않습니다."),
   "as-of-today": () => t("장비 목록은 리포트를 만든 날의 것입니다."),
@@ -349,7 +352,7 @@ function reportSpread(title, rows, say) {
 const REPORT_CHAPTERS = {
   glance: [t("한눈에 보기"), reportGlance], note: [t("담당자 의견"), reportOpinion], advice: [t("할 일"), reportAdvice], availability: [t("가동률"), reportAvailability],
   troubles: [t("장애"), reportTroubles], use: [t("사용률"), reportUse], jobs: [t("작업"), reportJobs], storage: [t("저장 공간과 디스크"), reportStorage], power: [t("전력과 온도"), reportPower],
-  hardware: [t("하드웨어 상태"), reportHardware], equipment: [t("장비 목록"), reportEquipment], changes: [t("바뀐 것"), reportChanges], measured: [t("어떻게 쟀나요"), reportMeasured]
+  hardware: [t("하드웨어 상태"), reportHardware], devices: [t("스위치와 전원 장치"), reportDevices], equipment: [t("장비 목록"), reportEquipment], changes: [t("바뀐 것"), reportChanges], measured: [t("어떻게 쟀나요"), reportMeasured]
 };
 
 function reportCover({ range, cover, made, cluster }) {
@@ -402,6 +405,7 @@ function reportGlance({ glance, range, power }) {
     ["kwh", power.from === "gpu" ? t("GPU 전력량") : t("전력량"), (value) => `${reportNumber(value)} kWh`, { sums: true }, isKnown(glance.money.value) ? (power.from === "gpu" ? t`GPU 전기 요금 ${reportNumber(glance.money.value)}원` : t`전기 요금 ${reportNumber(glance.money.value)}원`) : ""],
     ["storage_percent", t("저장 공간 사용률"), percent, { points: true }, glance.storage_growth.value > 0 ? t`${reportBytes(glance.storage_growth.value)} 늘어남` : glance.storage_growth.value < 0 ? t`${reportBytes(-glance.storage_growth.value)} 줄어듦` : ""],
     ["disks_failed", t("이 기간에 고장 난 디스크"), (value) => t`${reportNumber(value)}개`, {}, glance.disks_replaced.value ? t`교체한 디스크 ${glance.disks_replaced.value}개` : ""],
+    ["cuts", t("정전"), (value) => t`${reportNumber(value)}번`, {}, glance.cuts.value ? t`배터리로 ${reportLasted(sumOf(reportData.devices.cuts, "seconds"))}` : ""],
     ["parts_bad", t("고장 난 부품", "count"), (value) => t`${reportNumber(value)}개`, {}, ""],
     ["warranties", t("보증이 끝났거나 90일 안에 끝남"), (value) => t`${reportNumber(value)}대`, {}, ""]
   ].filter(([name]) => isKnown(glance[name].value) && name !== (glance.gpu_hours.value ? "cpu_hours" : "gpu_hours") && !(name === "disks_failed" && !reportData.storage.disks.count && !reportData.storage.events.length));
@@ -621,8 +625,31 @@ function reportHardware({ hardware: { health, events, inventory, looked, unknown
   ], [...models].sort((a, b) => b[1].length - a[1].length)), t("같은 모델에 버전이 여럿이면 맞추는 것이 좋습니다."))}`;
 }
 
-function reportEquipment({ equipment: { servers, others, ending, sums } }) {
-  if (!servers.length && !others.length) return reportSay(t("아직 찾은 장비가 없습니다."));
+// Three tables, because nobody asks the same of a UPS and of a switch.
+function reportDevices({ devices: { rows, cuts } }) {
+  if (!rows.length) return "";
+  const of = (...kinds) => rows.filter(({ kind }) => kinds.includes(kind));
+  const has = (key) => (row) => isKnown(row[key]);
+  const watts = (key) => (row) => (isKnown(row[key]) ? `${reportNumber(row[key])} W` : "");
+  const name = [t("이름"), (row) => `${escapeHtml(row.label)}<small>${escapeHtml([row.maker, row.model].filter(Boolean).join(" "))}</small>`, "wide"];
+  const answered = (some) => (some.some((row) => isKnown(row.share) || !row.watched) ? [[t("응답한 시간"), (row) => `${isKnown(row.share) ? reportPercent(row.share, 2) : ""}${row.watched ? "" : `<small>${t("지금은 지켜보지 않음")}</small>`}`, "number"]] : []);
+  const now = rows.some(({ level }) => level) ? [[t("지금 상태"), (row) => (row.level ? `${reportSign(REPORT_DEVICES[row.level] || ["off", t("모름")])}${row.wrong.length ? `<small>${escapeHtml(row.wrong.slice(0, 3).map(fromServer).join(", "))}${row.wrong.length > 3 ? " …" : ""}</small>` : ""}` : ""), "wide"]] : [];
+  const used = (some) => (some.some(has("kwh")) ? [[t("평균 전력"), watts("watts"), "number"], [t("전력량"), (row) => (isKnown(row.kwh) ? `${reportNumber(row.kwh)} kWh` : ""), "number"]] : []);
+  const [ups, units, switches] = [of("ups"), of("pdu", "ats"), of("switch", "other")];
+  const lasted = (seconds) => (seconds < 90 ? t`${seconds}초` : reportLasted(seconds));
+  const power = ups.length ? (cuts.length ? t`정전이 ${cuts.length}번 있었고, UPS가 배터리로 모두 ${lasted(sumOf(cuts, "seconds"))} 버텼습니다.` : t("UPS가 본 정전은 없었습니다.")) : "";
+  return `
+    ${reportSay(t`스위치와 전원 장치 ${rows.filter(({ watched }) => watched).length}대를 지켜봅니다.`, power)}
+    ${reportPart("UPS", ups.length && reportTable([name, ...answered(ups), [t("부하"), (row) => (isKnown(row.load_max) ? `${reportPercent(row.load, 0)}<small>${t`최고 ${reportPercent(row.load_max, 0)}`}</small>` : ""), "number"], ...used(ups),
+    [t("정전", "count"), (row) => (row.cuts ? `${t`${row.cuts}번`}<small>${lasted(row.cut_seconds)}</small>` : t("없음")), "number"], ...(ups.some(has("charge")) ? [[t("배터리 최저"), (row) => reportPercent(row.charge, 0), "number"]] : []), ...now], ups))}
+    ${reportPart(t("정전 기록"), cuts.length && reportTable([[t("시작"), (row) => reportTime(row.since)], [t("끝"), (row) => (row.ended ? reportTime(row.ended) : t("계속됨"))], [t("길이"), (row) => lasted(row.seconds), "number"], ["UPS", (row) => escapeHtml(reportNames(row.labels)), "wide"]], cuts), t("아주 짧은 정전도 들어 있습니다. 그런 것은 알림을 보내지 않습니다."))}
+    ${reportPart(t("랙 전원"), units.length && reportTable([name, ...answered(units), [t("가장 많이 쓴 곳"), (row) => (isKnown(row.load_max) ? `${reportPercent(row.load_max, 0)}<small>${escapeHtml(fromServer(row.load_at))}</small>` : ""), "number"], ...used(units), ...now], units), t("가장 많이 쓴 곳은 이 기간에 한계 전류에 가장 가까웠던 곳입니다. 80%를 넘으면 나누어 꽂는 것이 좋습니다."))}
+    ${reportPart(t("스위치", "many"), switches.length && reportTable([name, ...answered(switches), [t("쓰는 포트"), (row) => (isKnown(row.used) ? `${row.used} / ${row.sockets}` : ""), "number"], [t("끊긴 연결"), (row) => (row.links ? t`${row.links}번` : t("없음")), "number"], [t("다시 시작"), (row) => (row.restarts ? t`${row.restarts}번` : t("없음")), "number"], ...now], switches))}`;
+}
+
+function reportEquipment({ equipment: { servers, others, ending, sums }, devices }) {
+  const watched = devices.rows.filter(({ watched: here }) => here).map((row) => ({ ...row, vendor: row.maker }));
+  if (!servers.length && !others.length && !watched.length) return reportSay(t("아직 찾은 장비가 없습니다."));
   const until = (row) => (row.until ? `${row.days < 0 ? '<b class="report-hot">' : ""}${escapeHtml(row.until)}${row.days < 0 ? "</b>" : ""}` : "");
   // Servers with the same versions stand in one line.
   const alike = new Map();
@@ -639,7 +666,7 @@ function reportEquipment({ equipment: { servers, others, ending, sums } }) {
     ${reportPart(t("모든 장비"), reportTable([
     [t("이름"), (row) => escapeHtml(row.label)], [t("모델"), (row) => escapeHtml(reportModel(row)), "wide"], ...(servers.some((row) => row.place) ? [[t("랙과 자리"), (row) => escapeHtml(row.place)]] : []), [t("서비스 태그"), (row) => escapeHtml(row.tag || row.serial)], [t("보증 끝"), until, "number"],
     [t("CPU 코어"), (row) => (row.cores ? reportNumber(row.cores) : ""), "number"], [t("메모리"), (row) => (row.memory_gb ? `${reportNumber(row.memory_gb)} GB` : ""), "number"], ...(sums.gpus ? [["GPU", gpus, "wide"]] : [])
-  ], [...servers, ...others.map((row) => ({ ...row, vendor: "", model: "" }))], { most: 60 }))}
+  ], [...servers, ...watched, ...others.map((row) => ({ ...row, vendor: "", model: "" }))], { most: 60 }))}
     ${reportPart(t("설치된 버전"), reportTable([
     [t("서버"), (row) => reportGroup(row.labels), "wide"], [t("운영체제"), (row) => escapeHtml(row.os || "–"), "wide"], [t("커널"), (row) => escapeHtml(row.kernel), "wide"], ...(servers.some((row) => row.nvidia_driver) ? [[t("GPU 드라이버"), (row) => escapeHtml(row.nvidia_driver)]] : []), ...(servers.some((row) => row.slurm) ? [["Slurm", (row) => escapeHtml(row.slurm)]] : [])
   ], [...alike.values()].sort((a, b) => b.labels.length - a.labels.length)), t("버전이 같은 서버끼리 묶었습니다."))}`;
@@ -675,7 +702,7 @@ function reportChanges({ changes, glance }) {
 }
 
 function reportMeasured({ known, power, missing, range, made, storage, slurm }) {
-  const names = { servers: t("서버", "count"), jobs: t("작업"), storage: t("저장 공간"), troubles: t("장애"), disks: t("디스크", "count") };
+  const names = { servers: t("서버", "count"), jobs: t("작업"), storage: t("저장 공간"), troubles: t("장애"), disks: t("디스크", "count"), devices: t("스위치와 전원 장치") };
   const since = Object.entries(names).filter(([key]) => known[key]).map(([key, name]) => `${name} ${reportDate(known[key])}`).join(", ");
   const watts = { server: t("전력은 서버의 관리 보드나 전력계가 알려 준 값을 한 시간씩 더했습니다."), gpu: t("전력은 GPU가 알려 준 값만 더했습니다."), mixed: t("전력은 서버가 알려 준 값과 GPU가 알려 준 값 가운데 큰 것을 한 시간씩 더했습니다.") }[power.from];
   const gaps = [...new Set(missing.filter((row) => REPORT_MISSING[row.code] && row.code !== "as-of-today").map((row) => REPORT_MISSING[row.code](row)))];
@@ -697,9 +724,11 @@ function reportMeasured({ known, power, missing, range, made, storage, slurm }) 
 }
 
 // For readers who never worked with a cluster.
-const reportWords = ({ use, jobs, hardware, equipment }) => [
+const reportWords = ({ use, jobs, hardware, equipment, devices }) => [
   [t("노드", "word"), t("클러스터를 이루는 서버 한 대입니다.")],
   use.of === "nodes" && ["Slurm", t("사용자의 작업을 차례대로 빈 서버에 보내는 프로그램입니다.")],
+  devices.rows.some(({ kind }) => kind === "ups") && ["UPS", t("정전이 나면 배터리로 전기를 잠깐 대신 주는 장치입니다. 그동안 서버를 안전하게 끌 수 있습니다.")],
+  devices.rows.some(({ kind }) => kind === "pdu") && [t("랙 전원 장치"), t("랙 안의 서버에 전기를 나누어 주는 긴 멀티탭입니다. 전류를 재고, 너무 많이 쓰면 차단기가 내려갑니다.")],
   use.of === "nodes" && [t("점검 상태"), t("관리자나 Slurm이 새 작업을 받지 않게 해 둔 서버입니다. 켜져 있을 수도 있습니다.")],
   jobs && [t("작업", "word"), t("사용자가 클러스터에 맡긴 계산 하나입니다.")],
   jobs && [t("파티션"), t("작업을 줄 세우는 곳입니다. 서버의 종류나 제한 시간에 따라 나눕니다.")],
@@ -726,7 +755,7 @@ function drawReport(wide = element("reportPaper").clientWidth >= 600) {
       body = `<p class="report-gap">${t("이 장은 만들지 못했습니다.")}</p>`;
     }
     const gaps = name === "measured" ? "" : reportGaps(name);
-    const nothing = (name === "note" && !can("admin.manage") && !body) || (name === "jobs" && !reportData.slurm);
+    const nothing = (name === "note" && !can("admin.manage") && !body) || (name === "jobs" && !reportData.slurm) || (name === "devices" && !reportData.devices.rows.length);
     // An opinion that nobody wrote is only there for the one who can write it.
     const quiet = name === "note" && !(reportDrafts.get(reportDays.join()) ?? reportData.note?.text ?? "").trim();
     return nothing ? "" : `<section class="report-chapter${quiet ? " screen-only" : ""}" id="report-${name}" data-chapter="${name}"><h2>${title}</h2>${body}${gaps || (body.trim() ? "" : `<p class="report-gap">${t("이 기간의 기록이 없습니다.")}</p>`)}</section>`;

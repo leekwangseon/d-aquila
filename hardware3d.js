@@ -353,7 +353,8 @@ const SERVER_FRAGMENT = `
 `;
 
 // The bays for disks, where somebody tells how each disk is. Every bay is a small thing of its own in the front of its server.
-const BAY_LOOKS = ["ok", "warn", "failed", "rebuild", "spare", "empty", "unknown"];
+// A switch has its sockets there instead, and a UPS the cells that show how full its battery is.
+const BAY_LOOKS = ["ok", "warn", "failed", "rebuild", "spare", "empty", "unknown", "link", "socket", "lit"];
 
 const BAY_VERTEX = `
   ${RISE}
@@ -447,8 +448,20 @@ const BAY_FRAGMENT = `
     } else if (state < 5.5) {
       // A hole: dark, with a little light on its lower edge.
       color = vec3(0.0010, 0.0014, 0.0026) + vec3(0.010, 0.014, 0.024) * (1.0 - smoothstep(0.0, 0.04 + soft, min(edge.x, edge.y))) * (1.0 - 0.7 * vAt.y);
-    } else {
+    } else if (state < 6.5) {
       color = vec3(0.045, 0.047, 0.052) * (0.7 + 0.5 * vAt.y + 0.5 * panel * ribs) * body * mix(0.25, 1.0, on);
+    } else if (state < 8.5) {
+      // A socket: a rim of metal around a dark hole. With a cable in it a green light says so, and it flickers with what goes through.
+      vec2 at = vAt * vSize;
+      vec2 wall = min(at, vSize - at);
+      float hole = smoothstep(0.02, 0.02 + soft, min(wall.x, wall.y));
+      color = vec3(0.050, 0.060, 0.085) * (1.0 - hole) + vec3(0.002, 0.003, 0.005) * hole;
+      if (state < 7.5) {
+        float shine = box(vAt, vec2(0.16, 0.60), vec2(0.84, 0.90), 0.05);
+        color += GREEN * (shine * (0.55 + 0.75 * flicker(vLook.y, 0.45)) + 0.10 * hole) * on * mix(0.45, 1.0, smoothstep(1.5, 7.0, vDots));
+      }
+    } else {
+      color = GREEN * (0.22 + 0.45 * smoothstep(0.0, 0.10 + soft, min(edge.x, edge.y))) * body * mix(0.12, 1.0, on);
     }
     if (side < 0.0) color *= 0.20 * exp(vPlace.x * 1.5);
     gl_FragColor = vec4(color * exp(-max(vPlace.y / away - 1.0, 0.0) * 0.55), 1.0);
@@ -1006,7 +1019,7 @@ function paintBays(fields) {
     bays.places.forEach(([x, y, wide, tall], bay) => {
       const look = BAY_LOOKS.indexOf(bays.states[bay]);
       places.push((left + x * (right - left)) * across - FACE / 2, (top - (y + tall) * (top - ground)) * up, wide * (right - left) * across, tall * (top - ground) * up);
-      looks.push(look < 0 ? BAY_LOOKS.length - 1 : look, bay + index * 101, work);
+      looks.push(look < 0 ? BAY_LOOKS.indexOf("unknown") : look, bay + index * 101, work);
       parts.owners.push(index);
     });
   });

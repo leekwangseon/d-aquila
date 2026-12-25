@@ -9,18 +9,22 @@ scrape_configs:
           - localhost:9090
 
   - job_name: d-aquila-node
+    # Version 3 refuses an answer without the right label. Older programs, and those that somebody wrote, may give none.
+    fallback_scrape_protocol: PrometheusText0.0.4
     file_sd_configs:
       - files:
           - /etc/prometheus/file_sd/node-exporter.json
         refresh_interval: 30s
 
   - job_name: d-aquila-dcgm
+    fallback_scrape_protocol: PrometheusText0.0.4
     file_sd_configs:
       - files:
           - /etc/prometheus/file_sd/dcgm-exporter.json
         refresh_interval: 30s
 
   - job_name: d-aquila-ipmi
+    fallback_scrape_protocol: PrometheusText0.0.4
     file_sd_configs:
       - files:
           - /etc/prometheus/file_sd/ipmi-exporter.json

@@ -8366,6 +8366,565 @@ tr.warn .part-what b { color: var(--warn); }
   cursor: pointer;
 }
 
+/* --- switches, UPS and the power units of the racks --- */
+
+.gear-group {
+  display: grid;
+  gap: 10px;
+}
+
+.gear-group h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 17px;
+}
+
+.gear-group h2 .icon {
+  color: var(--accent);
+}
+
+.gear-group h2 small {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.gear-group > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 12px;
+}
+
+.gear-group:is(.switch, .other) > div {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+}
+
+.panel.gear-card {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  padding: 0 16px 14px;
+  border-top: 3px solid var(--good-fill);
+  cursor: pointer;
+}
+
+.panel.gear-card.bad { border-top-color: var(--bad-fill); }
+.panel.gear-card.warn { border-top-color: var(--warn-fill); }
+.panel.gear-card.unknown { border-top-color: var(--line-strong); }
+
+.gear-card .part-quiet {
+  margin: 0;
+}
+
+.gear-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 52px;
+  margin: 0 -16px;
+  padding: 8px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  text-align: left;
+}
+
+.gear-head > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.gear-head strong {
+  display: block;
+  color: var(--accent);
+  font-size: 15px;
+}
+
+.gear-head small {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gear-head em {
+  flex: none;
+  color: var(--good);
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.gear-card.bad .gear-head em { color: var(--bad); }
+.gear-card.warn .gear-head em { color: var(--warn); }
+.gear-card.unknown .gear-head em { color: var(--muted); }
+
+.gear-head .part-mark {
+  width: 22px;
+  height: 22px;
+}
+
+.gear-card:hover .gear-head strong,
+.gear-head:focus-visible strong {
+  text-decoration: underline;
+}
+
+/* The front of a switch: its sockets in two rows, as on the device. */
+.gear-front {
+  --socket: 11px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 9px;
+  padding: 9px 11px;
+  border-radius: var(--round);
+  background: #2a333d;
+}
+
+.gear-front > div {
+  display: grid;
+  grid-template-rows: repeat(2, auto);
+  grid-auto-flow: column;
+  gap: 3px;
+}
+
+.gear-front > .own {
+  margin-left: auto;
+  padding-left: 9px;
+  border-left: 1px solid #56636f;
+}
+
+.gear-port {
+  display: inline-block;
+  width: var(--socket, 11px);
+  height: calc(var(--socket, 11px) * 0.82);
+  padding: 0;
+  border: 1px solid #66727e;
+  border-radius: 1.5px;
+  background: #161c22;
+}
+
+.gear-port.wide {
+  width: calc(var(--socket, 11px) * 1.5);
+}
+
+.gear-port.up { border-color: #57cf6f; background: #34b04c; }
+.gear-port.bad { border-color: #ff8f99; background: var(--bad-fill); }
+.gear-port.warn { border-color: #ffd27a; background: var(--warn-fill); }
+.gear-port.off { background: repeating-linear-gradient(135deg, #161c22 0 2px, #56636f 2px 3px); }
+.gear-port.unknown { border-style: dashed; background: none; }
+
+.gear-front button.gear-port:hover {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.45);
+}
+
+.gear-front button.gear-port[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px #ffffff;
+}
+
+.gear-whole .gear-front {
+  --socket: 21px;
+  gap: 10px 14px;
+  padding: 14px 16px;
+}
+
+.gear-whole .gear-front > div {
+  gap: 5px;
+}
+
+.gear-says {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 18px;
+  margin: -4px 0 0;
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.gear-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 15px;
+  color: var(--muted);
+}
+
+.gear-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* A UPS: how full its battery is, and where the power comes from now. */
+.gear-battery {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.gear-battery .cell {
+  position: relative;
+  flex: none;
+  width: 78px;
+  height: 38px;
+  padding: 3px;
+  border: 2px solid var(--line-strong);
+  border-radius: 5px;
+}
+
+.gear-battery .cell::after {
+  position: absolute;
+  top: 9px;
+  right: -7px;
+  width: 5px;
+  height: 16px;
+  border-radius: 0 3px 3px 0;
+  background: var(--line-strong);
+  content: "";
+}
+
+.gear-battery .cell i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: rgba(var(--good-rgb), 0.55);
+  transition: width 0.4s;
+}
+
+.gear-battery .cell.low i {
+  background: rgba(var(--warn-rgb), 0.75);
+}
+
+.gear-battery .cell b {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gear-battery > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.gear-battery strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.gear-battery.ok strong { color: var(--good); }
+.gear-battery.bad strong { color: var(--bad); }
+.gear-battery.warn strong { color: var(--warn); }
+
+.gear-battery dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin: 0;
+}
+
+.gear-battery dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.gear-battery dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The two cords of a transfer switch. */
+.gear-sources {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.gear-sources > span {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+}
+
+.gear-sources small {
+  color: var(--muted);
+}
+
+.gear-sources .using { border-color: var(--good-fill); background: rgba(var(--good-rgb), 0.09); }
+.gear-sources .using small { color: var(--good); }
+.gear-sources .bad { border-color: var(--bad-fill); background: rgba(var(--bad-rgb), 0.07); }
+.gear-sources .bad small { color: var(--bad); font-weight: 700; }
+
+/* How much goes through, against what the breaker allows. */
+.gear-loads {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+.gear-loads > div {
+  display: grid;
+  flex: 1;
+  grid-template-columns: fit-content(130px) minmax(24px, 1fr) max-content;
+  align-items: center;
+  gap: 5px 8px;
+  min-width: 0;
+}
+
+.gear-loads > div > * { grid-column: 1 / -1; }
+
+.gear-watts {
+  flex: none;
+  min-width: 78px;
+}
+
+.gear-watts strong {
+  display: block;
+  font-size: 21px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.gear-watts small {
+  color: var(--muted);
+}
+
+/* Its three pieces stand in the columns of all of them, so the bars begin and end below each other. */
+.gear-load {
+  display: contents;
+  font-size: 13px;
+}
+
+.gear-load > span {
+  overflow: hidden;
+  color: var(--soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gear-load > i {
+  height: 7px;
+  border-radius: 4px;
+  background: var(--line);
+}
+
+.gear-load > i b {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+}
+
+.gear-load.bad > i b { background: var(--bad-fill); }
+.gear-load.warn > i b { background: var(--warn-fill); }
+
+.gear-load strong {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.gear-load.bad strong { color: var(--bad); }
+.gear-load.warn strong { color: var(--warn); }
+
+.gear-load strong small {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.gear-loads .part-quiet {
+  margin: 2px 0 0;
+}
+
+/* One device. */
+.gear-whole {
+  display: grid;
+  gap: 16px;
+}
+
+#gearPortsPanel .panel-header {
+  align-items: center;
+}
+
+#gearPortChoices {
+  flex-wrap: wrap;
+}
+
+.gear-ports td .gear-port {
+  margin-right: 9px;
+  vertical-align: -1px;
+}
+
+.gear-ports td small {
+  color: var(--muted);
+}
+
+.gear-ports tr.bad { background: rgba(var(--bad-rgb), 0.06); }
+.gear-ports tr.warn { background: rgba(var(--warn-rgb), 0.09); }
+
+.gear-graphs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 16px 24px;
+}
+
+.gear-part-lists {
+  columns: 330px auto;
+  column-gap: 32px;
+}
+
+.gear-part-lists .part-list {
+  break-inside: avoid;
+  margin: 0;
+  padding-bottom: 12px;
+}
+
+/* A margin at the top of a column is left out, but not in the first one. */
+.gear-part-lists .part-list h3 {
+  margin-top: 0;
+  padding-top: 4px;
+}
+
+.gear-parts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gear-parts li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 5px 2px;
+  border-top: 1px solid var(--line);
+}
+
+.gear-parts li > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.gear-parts li strong {
+  font-weight: 500;
+}
+
+.gear-parts li small {
+  display: block;
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.gear-parts li > b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.gear-parts li.bad :is(small, b) { color: var(--bad); }
+.gear-parts li.warn :is(small, b) { color: var(--warn); }
+
+/* The front of a device beside the racks. */
+.rack-gear {
+  display: grid;
+  gap: 12px;
+}
+
+.rack-gear:not(:empty) {
+  margin-top: 14px;
+}
+
+/* The card in the settings. */
+.gear-buttons {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+}
+
+.gear-found {
+  display: grid;
+  gap: 8px;
+  max-height: 420px;
+  margin: 12px 0;
+  overflow-y: auto;
+}
+
+.gear-found label.care-row {
+  cursor: pointer;
+}
+
+#gearForm .care-buttons {
+  margin-top: 14px;
+}
+
+@media (max-width: 700px) {
+  .gear-group > div,
+  .gear-group:is(.switch, .other) > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gear-whole .gear-front {
+    --socket: 19px;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  /* A row for each port is a card here: its name, and below it only what is known. */
+  .gear-ports,
+  .gear-ports tbody {
+    display: block;
+  }
+
+  .gear-ports thead {
+    display: none;
+  }
+
+  .gear-ports tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    padding: 9px 6px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .gear-ports td {
+    padding: 0;
+    border: 0;
+    white-space: normal;
+  }
+
+  .gear-ports td:first-child {
+    flex-basis: 100%;
+    font-weight: 600;
+  }
+
+  .gear-ports td:not(:first-child) {
+    color: var(--soft);
+    font-size: 13px;
+  }
+
+  .gear-ports td:not(:first-child):empty {
+    display: none;
+  }
+
+  .gear-ports td[data-name]:not(:nth-child(2))::before {
+    margin-right: 5px;
+    color: var(--muted);
+    content: attr(data-name);
+  }
+}
+
 /* --- login --- */
 
 .login-screen {

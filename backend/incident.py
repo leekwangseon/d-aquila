@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
-from backend import alerts, care, ledger, report
+from backend import alerts, care, gear, ledger, report
 from backend.hardware import expand_hosts, natural
 
 
@@ -34,9 +34,9 @@ MOST_ROWS, MOST_TOGETHER = 3000, 500
 TOGETHER, NEAR = 300, 1800
 # One cause, like a power failure, can bring all of these at once. A weak disk or a full storage of the same minute is mostly another matter:
 # on its first day D-aquila finds all of them within a minute.
-AT_ONCE = {"node.down", "server.down", "target.down", "storage.down", "link.down", "slurm.down", "aquila.off", "room.hot", "gpu.hot"}
+AT_ONCE = {"node.down", "server.down", "target.down", "storage.down", "link.down", "slurm.down", "aquila.off", "room.hot", "gpu.hot", "ups.power", "gear.down"}
 # Each of these is a matter of its own, unless it is about the same server.
-ALONE = {"disk.failed", "part.failed", "gpu.failed", "disk.full", "clock.wrong"}
+ALONE = {"disk.failed", "part.failed", "gpu.failed", "disk.full", "clock.wrong", "gear.failed"}
 # After a trouble the logs still arrive, and the graphs show how it went on.
 SETTLED = 900
 # So long after its end a trouble gets its facts kept without being asked. The logs reach back seven days.
@@ -51,11 +51,13 @@ GRAPHS = {
     "gpu.hot": ("gpu_temp", "gpu"), "gpu.failed": ("gpu_temp", "gpu"), "room.hot": ("air", "power"), "disk.full": ("storage",), "slurm.down": ("cpu", "gpu"),
     "storage.down": ("network", "cpu"), "link.down": ("network", "cpu"), "part.failed": ("power", "gpu_temp", "cpu"),
     "node.down": ("cpu", "gpu_temp", "power", "memory"), "node.drain": ("cpu", "gpu_temp", "memory"), "server.down": ("cpu", "power", "memory"), "target.down": ("cpu", "memory"),
+    "ups.power": ("charge", "load"), "gear.failed": ("load", "traffic"), "gear.down": ("traffic", "load"),
 }
-UNITS = {"cpu": "%", "memory": "%", "gpu": "%", "storage": "%", "gpu_temp": "°C", "air": "°C", "power": "W", "network": "B/s"}
+OF_A_DEVICE = {"charge", "load", "traffic"}  # Only switches, UPS and power units have these. See gear.py.
+UNITS = {"charge": "%", "load": "%", "traffic": "B/s", "cpu": "%", "memory": "%", "gpu": "%", "storage": "%", "gpu_temp": "°C", "air": "°C", "power": "W", "network": "B/s"}
 # The ledger has the hours of three years.
 HOURLY = {"cpu": "cpu", "memory": "memory", "gpu": "gpu", "gpu_temp": "gpu_heat", "air": "air", "power": "watts"}
-OF_JOBS = {"node.down", "node.drain", "server.down", "slurm.down", "storage.down", "gpu.failed", "gpu.hot", "room.hot", "link.down", "disk.full"}
+OF_JOBS = {"node.down", "node.drain", "server.down", "slurm.down", "storage.down", "gpu.failed", "gpu.hot", "room.hot", "link.down", "disk.full", "ups.power", "gear.down"}
 ENDED_BADLY = {"failed", "node_fail", "boot_fail", "timeout", "out_of_memory", "deadline"}
 JOB_FIELDS = "JobID,User,Partition,State,Eligible,Start,End,NodeList"
 STEPS = ("began", "noticed", "told", "taken", "released", "paused", "over", "told-over")
@@ -118,11 +120,16 @@ def clean_text(text: str, most: int, lines: bool = True) -> str:
     return "".join(letter for letter in text if letter == "\n" or letter.isprintable())[:most].strip()
 
 
+# What stands in the detail about the port of a switch, see gear.findings().
+BEHIND = re.compile(r"(?:^| · )연결된 장비: (.+?)(?= · |$)")
+
+
 def shown_row(row: Row) -> Row:
+    behind = BEHIND.search(str(row.get("detail") or ""))
     return {
         "id": id_of(row), "kind": row["kind"], "place": str(row["place"])[:300], "server": str(row.get("server") or "")[:200], "title": str(row["title"])[:200],
         "detail": str(row.get("detail") or "")[:300], "since": row["since"], "ended": row["ended"],
-        "urgent": alerts.is_urgent(f"{row['kind']}:{row['place']}"),
+        "urgent": alerts.is_urgent(f"{row['kind']}:{row['place']}"), "behind": behind[1][:200] if behind else "",
     }
 
 
@@ -375,13 +382,15 @@ class Incidents:
         begin, end = min(row["since"] for row in rows), max(row["ended"] or now for row in rows)
         servers = list(dict.fromkeys(row["server"] for row in rows if row["server"]))
         whole = any(not row["server"] and row["kind"] != "aquila.off" for row in rows)
-        with_jobs = any(row["kind"] in OF_JOBS for row in rows)
+        # Nobody wrote down which servers hang on a UPS or a switch, so it is the whole cluster. One port of a switch says nothing about any job.
+        everywhere = whole or any(row["kind"] in {"ups.power", "gear.down"} for row in rows)
+        with_jobs = any(row["kind"] in OF_JOBS and not (row["kind"] == "link.down" and gear.is_gear(row["server"])) for row in rows)
         return {
             "made": now, "of": [id_of(row) for row in rows], "servers": self._servers(servers, {row["server"] for row in rows if not row["ended"]}, now), "server_count": len(servers),
             # What is about no server in particular is written into the logs of this one, and concerns every job.
             "logs": self._try(lambda: self._logs(begin, end, now, [*servers, *([""] if whole else [])])),
             "graphs": self._try(lambda: self._graphs(rows, servers, begin, end, now)) or [],
-            "jobs": self._try(lambda: self._jobs([] if whole else servers, begin, end, now)) if with_jobs else None,
+            "jobs": self._try(lambda: self._jobs([] if everywhere else servers, begin, end, now)) if with_jobs else None,
             **(self._try(lambda: self._before(rows, begin)) or {"before": [], "before_count": 0, "known_since": None}),
         }
 

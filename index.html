@@ -8,9 +8,9 @@
     <link rel="icon" type="image/png" sizes="180x180" href="./assets/d-aquila-180.png" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="./assets/d-aquila.svg" />
     <link rel="apple-touch-icon" href="./assets/d-aquila-180.png" />
-    <link rel="stylesheet" href="./styles.css?v=20261225-light" />
-    <script src="./english.js?v=20261225-light"></script>
-    <script src="./lang.js?v=20261225-light"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261225-gear" />
+    <script src="./english.js?v=20261225-gear"></script>
+    <script src="./lang.js?v=20261225-gear"></script>
   </head>
   <body>
     <div class="update-notice" id="updateNotice" role="status" hidden>
@@ -501,6 +501,7 @@
           <div class="tab-row slurm-only" role="tablist" aria-label="하드웨어 보기" data-permission="ops.view">
             <button type="button" role="tab" class="active" aria-selected="true" data-hard-tab="racks">3D 랙</button>
             <button type="button" role="tab" aria-selected="false" data-hard-tab="parts">부품 상태</button>
+            <button type="button" role="tab" aria-selected="false" data-hard-tab="gear" id="gearTab" hidden>스위치·전원</button>
             <button type="button" role="tab" aria-selected="false" data-hard-tab="log">하드웨어 기록</button>
             <button type="button" role="tab" aria-selected="false" data-hard-tab="stock">부품과 펌웨어</button>
           </div>
@@ -558,6 +559,8 @@
                 <div><span>확인할 서버</span><strong id="rackTroubleCount">–</strong></div>
                 <div data-disks hidden><span>디스크</span><strong id="rackDiskCount">–</strong></div>
                 <div data-disks hidden><span>고장 난 디스크</span><strong id="rackBrokenCount">–</strong></div>
+                <div data-devices hidden><span>스위치·전원</span><strong id="rackDeviceCount">–</strong></div>
+                <div data-devices hidden><span>확인할 장비</span><strong id="rackDeviceTroubles">–</strong></div>
               </div>
               <section class="rack-card rack-disks" id="rackDisks" hidden>
                 <h3>확인할 디스크</h3>
@@ -586,6 +589,7 @@
                 </form>
                 <div id="rackRename"></div>
                 <div class="rack-detail" id="rackDetail" aria-live="polite"></div>
+                <div class="rack-gear" id="rackGear"></div>
                 <div class="rack-fronts" id="rackFronts"></div>
               </section>
               <form class="rack-card rack-form" id="rackForm" hidden>
@@ -652,6 +656,41 @@
                 <section class="panel" id="partFirmwarePanel">
                   <div class="panel-header"><h2>펌웨어 버전</h2></div>
                   <div class="table-wrap" id="partFirmware"></div>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <div class="part-page" data-hard-panel="gear" hidden>
+            <div class="part-page" id="gearAll">
+              <section class="panel part-top">
+                <div id="gearTop" aria-live="polite"></div>
+                <div class="part-troubles" id="gearTroubles"></div>
+              </section>
+              <div class="part-page" id="gearCards"></div>
+            </div>
+
+            <div class="part-page" id="gearOne" hidden>
+              <div class="part-title">
+                <button class="ghost-action" type="button" id="gearBack">← 모든 장비</button>
+                <h2 id="gearName"></h2>
+                <span id="gearModel"></span>
+              </div>
+              <section class="panel part-top" id="gearOneTop" aria-live="polite"></section>
+              <div class="part-page" id="gearBody" hidden>
+                <dl class="panel part-facts" id="gearFacts"></dl>
+                <section class="panel gear-whole" id="gearFace"></section>
+                <section class="panel part-panel" id="gearPartsPanel"><div class="gear-part-lists" id="gearParts"></div></section>
+                <section class="panel" id="gearGraphPanel" hidden>
+                  <div class="panel-header"><h2>지난 하루</h2></div>
+                  <div class="gear-graphs" id="gearGraphs"></div>
+                </section>
+                <section class="panel" id="gearPortsPanel">
+                  <div class="panel-header">
+                    <h2 data-hint="many">포트</h2>
+                    <div class="log-chips" id="gearPortChoices" role="group" aria-label="보여 줄 포트"></div>
+                  </div>
+                  <div class="table-wrap" id="gearPortRows"></div>
                 </section>
               </div>
             </div>
@@ -1165,10 +1204,10 @@
                   <fieldset data-manage="admin.manage">
                     <div class="asset-groups" id="warrantyServers"></div>
                     <h3>그 밖의 장비</h3>
-                    <p class="care-hint">스위치처럼 저절로 들어오지 않는 장비를 적습니다.</p>
+                    <p class="care-hint">저절로 들어오지 않는 장비를 적습니다. 스위치와 UPS는 '연결'에서 더하면 위에 저절로 들어옵니다.</p>
                     <div class="asset-others" id="warrantyOthers"></div>
                     <div class="add-row">
-                      <input id="warrantyNew" maxlength="120" placeholder="예: 스위치 1" aria-label="장비 이름" />
+                      <input id="warrantyNew" maxlength="120" placeholder="예: 항온항습기 1" aria-label="장비 이름" />
                       <button class="ghost-action" type="button" id="warrantyAdd">추가</button>
                     </div>
                   </fieldset>
@@ -1201,6 +1240,38 @@
                         </div>
                         <p class="care-hint" id="arrayResult" role="status"></p>
                         <button class="primary-action" type="submit">연결해서 더하기</button>
+                      </fieldset>
+                    </form>
+                  </details>
+                </section>
+                <section class="care-card">
+                  <div id="gearLink"></div>
+                  <details class="advanced-fields" id="gearMore">
+                    <summary>스위치·전원 장비 더하기</summary>
+                    <form id="gearForm" novalidate>
+                      <fieldset data-manage="admin.manage">
+                        <p class="care-hint">스위치, UPS, 랙 전원 장치(PDU)를 더할 수 있습니다. 장비의 관리 화면에서 SNMP를 켜고, D-aquila가 설치된 서버의 접속을 읽기 전용으로 허용하세요. 무슨 장비인지는 D-aquila가 스스로 알아냅니다.</p>
+                        <p class="care-hint" id="gearEdits" hidden></p>
+                        <div class="form-grid">
+                          <label class="care-field">관리 주소<input id="gearAddress" maxlength="400" spellcheck="false" placeholder="192.0.2.31" /></label>
+                          <label class="care-field">커뮤니티 이름<input id="gearCommunity" maxlength="64" autocomplete="off" spellcheck="false" placeholder="장비의 SNMP 설정에 있습니다" /></label>
+                          <label class="care-field" id="gearNameField">이름 (비우면 장비에 적힌 이름)<input id="gearNameInput" maxlength="40" autocomplete="off" placeholder="leaf-sw01" /></label>
+                        </div>
+                        <p class="care-hint">여러 대를 한꺼번에 찾으려면 주소에 범위를 적으세요. 예: 192.0.2.10-192.0.2.40</p>
+                        <details class="advanced-fields" id="gearUsers">
+                          <summary>커뮤니티 대신 사용자와 비밀번호로 연결하기 (SNMPv3)</summary>
+                          <div class="form-grid">
+                            <label class="care-field">사용자 이름<input id="gearUser" maxlength="64" autocomplete="off" spellcheck="false" /></label>
+                            <label class="care-field">인증 비밀번호<input id="gearPassword" type="password" maxlength="256" autocomplete="new-password" /></label>
+                            <label class="care-field">암호화 비밀번호 (있으면)<input id="gearSecret" type="password" maxlength="256" autocomplete="new-password" /></label>
+                          </div>
+                        </details>
+                        <div id="gearFound"></div>
+                        <p class="care-hint" id="gearResult" role="status"></p>
+                        <div class="care-buttons">
+                          <button class="primary-action" type="submit" id="gearSubmit">연결해서 더하기</button>
+                          <button class="ghost-action" type="button" id="gearCancel" hidden>취소</button>
+                        </div>
                       </fieldset>
                     </form>
                   </details>
@@ -1822,30 +1893,31 @@ date</textarea>
         </div>
       </form>
     </dialog>
-    <script type="module" src="./hardware3d.js?v=20261225-light"></script>
-    <script type="module" src="./cluster3d.js?v=20261225-light"></script>
-    <script src="./charts.js?v=20261225-light"></script>
-    <script src="./dashboards.js?v=20261225-light"></script>
-    <script src="./names.js?v=20261225-light"></script>
-    <script src="./bays.js?v=20261225-light"></script>
-    <script src="./racks.js?v=20261225-light"></script>
-    <script src="./clash.js?v=20261225-light"></script>
-    <script src="./settings.js?v=20261225-light"></script>
-    <script src="./pauses.js?v=20261225-light"></script>
-    <script src="./logs.js?v=20261225-light"></script>
-    <script src="./parts.js?v=20261225-light"></script>
-    <script src="./report_kinds.js?v=20261225-light"></script>
-    <script src="./report.js?v=20261225-light"></script>
-    <script src="./inspection.js?v=20261225-light"></script>
-    <script src="./incident.js?v=20261225-light"></script>
-    <script src="./report_more.js?v=20261225-light"></script>
-    <script src="./clusters.js?v=20261225-light"></script>
-    <script src="./answers.js?v=20261225-light"></script>
-    <script src="./troubles.js?v=20261225-light"></script>
-    <script src="./directives.js?v=20261225-light"></script>
-    <script src="./jobs.js?v=20261225-light"></script>
-    <script src="./files.js?v=20261225-light"></script>
-    <script src="./find.js?v=20261225-light"></script>
-    <script src="./app.js?v=20261225-light"></script>
+    <script type="module" src="./hardware3d.js?v=20261225-gear"></script>
+    <script type="module" src="./cluster3d.js?v=20261225-gear"></script>
+    <script src="./charts.js?v=20261225-gear"></script>
+    <script src="./dashboards.js?v=20261225-gear"></script>
+    <script src="./names.js?v=20261225-gear"></script>
+    <script src="./bays.js?v=20261225-gear"></script>
+    <script src="./racks.js?v=20261225-gear"></script>
+    <script src="./clash.js?v=20261225-gear"></script>
+    <script src="./settings.js?v=20261225-gear"></script>
+    <script src="./pauses.js?v=20261225-gear"></script>
+    <script src="./logs.js?v=20261225-gear"></script>
+    <script src="./parts.js?v=20261225-gear"></script>
+    <script src="./gear.js?v=20261225-gear"></script>
+    <script src="./report_kinds.js?v=20261225-gear"></script>
+    <script src="./report.js?v=20261225-gear"></script>
+    <script src="./inspection.js?v=20261225-gear"></script>
+    <script src="./incident.js?v=20261225-gear"></script>
+    <script src="./report_more.js?v=20261225-gear"></script>
+    <script src="./clusters.js?v=20261225-gear"></script>
+    <script src="./answers.js?v=20261225-gear"></script>
+    <script src="./troubles.js?v=20261225-gear"></script>
+    <script src="./directives.js?v=20261225-gear"></script>
+    <script src="./jobs.js?v=20261225-gear"></script>
+    <script src="./files.js?v=20261225-gear"></script>
+    <script src="./find.js?v=20261225-gear"></script>
+    <script src="./app.js?v=20261225-gear"></script>
   </body>
 </html>

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
-from backend import alerts, language, ledger, messages
+from backend import alerts, gear_days, language, ledger, messages
 from backend.hardware import BOX
 from backend.report import last_month
 
@@ -235,20 +235,20 @@ def short_devices(report: Mapping[str, Any], place: str, reader: str) -> tuple[s
     day, equipment = report["range"]["end"], report["equipment"]
     sums = equipment["sums"]
     lines = [say(f"{place}의 {day} 장비 현황입니다."), ""]
-    for words, value in (("서버", sums["servers"]), ("CPU 코어", sums["cores"]), ("메모리 (GB)", sums["memory_gb"]), ("GPU", sums["gpus"]), ("디스크", sum(row["number"] for row in equipment["disks"]))):
+    for words, value in (("서버 수", sums["servers"]), ("CPU 코어", sums["cores"]), ("메모리 (GB)", sums["memory_gb"]), ("GPU", sums["gpus"]), ("디스크", sum(row["number"] for row in equipment["disks"])), ("스위치와 전원 장치", sum(row["watched"] for row in report["devices"]["rows"]))):
         if value:
             lines.append(f"- {say(words)}: {value:,}")
     unknown = sum(row["kind"] != BOX and not row["cores"] for row in equipment["servers"])
     if unknown:
         lines.append(say(f"서버 {unknown}대는 CPU와 메모리를 알 수 없어서 합계에 들어 있지 않습니다."))
-    if equipment["models"]:
-        lines += ["", say("모델별"), *cut([f"- {row['number']} x {' '.join(filter(None, (row['vendor'], row['model']))) or say('모델을 모름')}" + (f" ({row['gpus']} x {row['gpu_model'] or 'GPU'})" if row["gpus"] else "") for row in equipment["models"]], say)]
+    if equipment["models"] or report["devices"]["rows"]:
+        lines += ["", say("모델별"), *cut([f"- {row['number']} x {' '.join(filter(None, (row['vendor'], row['model']))) or say('모델을 모름')}" + (f" ({row['gpus']} x {row['gpu_model'] or 'GPU'})" if row["gpus"] else "") for row in (*equipment["models"], *({**row, "vendor": row["maker"], "gpus": 0} for row in gear_days.models_of(report["devices"]["rows"])))], say)]
     if equipment["ending"]:
         together: dict[str, list[str]] = {}  # What was bought together ends together.
         for row in equipment["ending"]:
             together.setdefault(row["until"], []).append(row["label"])
-        lines += ["", say("보증이 끝났거나 90일 안에 끝나는 장비"), *cut([f"- {until}: {alerts.listed(labels)}" for until, labels in together.items()], say)]
-    elif not any(row["until"] for row in (*equipment["servers"], *equipment["others"])):
+        lines += ["", say("보증이 끝났거나 90일 안에 끝나는 장비"), *cut([f"- {until}: {say(alerts.listed(labels))}" for until, labels in together.items()], say)]
+    elif not any(row["until"] for row in (*equipment["servers"], *equipment["others"], *report["devices"]["rows"])):
         lines += ["", say("보증이 끝나는 날짜를 적은 장비가 없습니다.")]
     return say(f"{place} 장비 현황 {day}"), "\n".join([*lines, "", say(FOOT)])
 

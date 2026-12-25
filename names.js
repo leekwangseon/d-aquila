@@ -10,7 +10,9 @@ function learnNames(labels) {
   otherNames = new Map(allServers().flatMap((server) => [server.measured_as, shortName(server.name)].filter(Boolean).map((name) => [name, server.name])));
 }
 
-const shownName = (name) => givenNames.get(name) || givenNames.get(otherNames.get(name)) || name;
+// A switch or a UPS stands among the servers as "gear:NAME", because a server may have the same name.
+const isGearName = (name) => String(name ?? "").startsWith("gear:");
+const shownName = (name) => givenNames.get(name) || givenNames.get(otherNames.get(name)) || (isGearName(name) ? name.slice(5) : name);
 
 // Letters of Hangul take more room than those of the names that computers get, and some of these are narrow.
 const roomFor = (text) => [...text].reduce((sum, letter) => sum + (letter > "\u2e80" ? 1.7 : "fijlrt1.-".includes(letter) ? 0.6 : 1), 0);

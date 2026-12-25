@@ -365,18 +365,6 @@ async def pass_request(request: Request, target: Target) -> StreamingResponse:
     return response
 
 
-def wait_for_slow_kernels() -> None:
-    """uvicorn drops a browser that is not let in within 10 seconds, and has no setting for it. A kernel may need longer."""
-    try:
-        from websockets.legacy.server import WebSocketServerProtocol
-    except ImportError:  # Without it the web server has no live connections at all.
-        return
-    WebSocketServerProtocol.__init__.__kwdefaults__["open_timeout"] = 2 * SOCKET_SECONDS
-
-
-wait_for_slow_kernels()
-
-
 async def pass_websocket(browser: WebSocket, target: Target, still_allowed: Callable[[], bool]) -> None:
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed, WebSocketException

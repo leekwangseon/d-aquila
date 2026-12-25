@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import date
 from typing import Any
 
-from backend.hardware import BOX, natural
+from backend.hardware import BOX, GEAR, natural
 
 
 # In the order of the screen.
@@ -167,7 +167,7 @@ OF_A_BOX = ("box", "model")
 
 
 def warranties(servers: list[dict[str, Any]], saved: list[Any], today: date) -> dict[str, list[dict[str, Any]]]:
-    """Every server and every box with disks that D-aquila found, and whatever else somebody wrote down, such as a switch."""
+    """Every server, box with disks and other device that D-aquila watches, and whatever else somebody wrote down."""
     left = {name_of(item): item for item in saved if isinstance(item, dict) and name_of(item)}
 
     def dates(item: dict[str, Any]) -> dict[str, Any]:
@@ -176,7 +176,7 @@ def warranties(servers: list[dict[str, Any]], saved: list[Any], today: date) -> 
 
     rows = [
         {"name": server["name"], "label": server["label"], "model": " ".join(part for part in (server["vendor"], server["model"]) if part),
-         "serial": server["serial"], **{part: True for part in (STORAGE, BOX) if server.get("kind") in (part, BOX)}, **dates(left.pop(server["name"], {}))}
+         "serial": server["serial"], **{part: True for part in (STORAGE, BOX, GEAR) if server.get("kind") == part or part == STORAGE and server.get("kind") == BOX}, **dates(left.pop(server["name"], {}))}
         for server in servers if not server["virtual"]
     ]
     rows += [

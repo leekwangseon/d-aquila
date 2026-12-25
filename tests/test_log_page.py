@@ -67,6 +67,54 @@ EXPLAINED = {
     "소식 끊김": "소식을 보내지 않았습니다",
     "1 · 1": "다른 클러스터에서 생긴 일",
 }
+# What backend/gear.py says of a switch, a UPS or a power unit, behind its name.
+OF_DEVICES = {
+    "응답 없음": "5분 넘게 답하지 않았습니다",
+    "상태를 볼 수 없음": "계정을 받아 주지 않습니다",
+    "UPS 본체와 관리 카드의 통신이 끊김": "본체와 이야기하지 못합니다",
+    "통신이 끊김": "본체와 이야기하지 못합니다",
+    "정전, 배터리로 동작 중": "UPS의 배터리로 서버들이 돌고",
+    "배터리가 곧 바닥남": "배터리가 거의 남지 않았습니다",
+    "출력이 꺼져 있음": "전기를 제대로 내보내지 못하고",
+    "UPS가 꺼져 있음": "전기를 제대로 내보내지 못하고",
+    "UPS가 곧 꺼질 예정": "전기를 제대로 내보내지 못하고",
+    "UPS가 지금 꺼지는 중": "전기를 제대로 내보내지 못하고",
+    "나가는 전원이 허용 범위를 벗어남": "전기를 제대로 내보내지 못하고",
+    "바이패스로 동작 중": "UPS를 거치지 않고",
+    "바이패스 전원 이상": "UPS를 거치지 않고",
+    "배터리 고장": "배터리가 약해졌거나",
+    "배터리를 교체할 때가 됨": "배터리가 약해졌거나",
+    "배터리 충전기 고장": "배터리가 약해졌거나",
+    "자가 진단에 실패": "배터리가 약해졌거나",
+    "마지막 자가 진단에 실패": "배터리가 약해졌거나",
+    "배터리가 거의 비어 있음": "정전 바로 뒤라면",
+    "온도가 높음": "너무 뜨겁습니다",
+    "배터리 온도가 높음": "너무 뜨겁습니다",
+    "온도가 허용 범위를 벗어남": "너무 뜨겁습니다",
+    "과부하": "버틸 수 있는 양에 가깝거나",
+    "부하가 높음": "버틸 수 있는 양에 가깝거나",
+    "한계에 가까움": "버틸 수 있는 양에 가깝거나",
+    "부하가 한쪽으로 치우침": "버틸 수 있는 양에 가깝거나",
+    "들어오는 전원이 끊김": "들어오는 전기 하나가",
+    "들어오는 전원이 허용 범위를 벗어남": "들어오는 전기 하나가",
+    "한쪽 전원만 쓸 수 있음": "들어오는 전기 하나가",
+    "전환 장치 고장": "두 곳에서 받아",
+    "차단기가 내려감": "차단기가 내려갔거나",
+    "차단기 뒤의 전기가 끊김": "차단기가 내려갔거나",
+    "퓨즈가 끊어짐": "차단기가 내려갔거나",
+    "퓨즈 끊김": "차단기가 내려갔거나",
+    "연결 끊김": "스위치 포트에서 신호가",
+    "속도가 느려짐": "전보다 낮은 속도로",
+    "자꾸 끊겼다가 붙음": "신호가 자꾸 끊기거나",
+    "전송 오류가 늘고 있음": "신호가 자꾸 끊기거나",
+    "장비가 이상을 알림": "무엇이 문제인지까지는",
+    "UPS 본체 고장": "무엇이 문제인지까지는",
+    "팬 고장": "부품 하나가 고장 났거나",
+    "고장": "부품 하나가 고장 났거나",
+    "멈춤": "부품 하나가 고장 났거나",
+    "빠짐": "부품 하나가 고장 났거나",
+    "이상 징후": "부품 하나가 고장 났거나",
+}
 # What to do about a part hangs on the reason, which backend/parts.py writes behind its name. None: the words for any part.
 REASONS = {
     "PSU 2 · 전원이 들어오지 않음": "전기가 들어오지 않았습니다",
@@ -115,6 +163,8 @@ def problems() -> Iterator[tuple[str, list[str]]]:
     """Every place in the server that makes a Problem(kind, place, title, detail), and the titles that it can give. What is over when it is noticed is
     never a Problem, but written into the book as {"kind": ..., "title": ..., "since": ...} at once."""
     for file in sorted((ROOT / "backend").glob("*.py")):
+        if file.name == "gear.py":  # Its words come from lists as well. See test_every_trouble_of_a_device_has_the_explanation_that_fits.
+            continue
         tree = ast.parse(file.read_text(encoding="utf-8"))
         functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
         for part in functions + [node for node in tree.body if isinstance(node, (ast.Assign, ast.AnnAssign))]:
@@ -172,6 +222,42 @@ class LogPage(unittest.TestCase):
                 end = max((end for end in EXPLAINED if title.endswith(end)), key=len, default="")
                 self.assertTrue(end, "a new title: it needs words in LOG_PROBLEMS of logs.js, and a line in EXPLAINED")
                 self.assertIn(EXPLAINED[end], next((text for pattern, text in words if pattern.search(title)), "only the words for anything"))
+
+    def test_every_trouble_of_a_device_has_the_explanation_that_fits(self):
+        from backend import gear, gear_makers
+
+        def by_makers(thing):
+            if isinstance(thing, gear_makers.Either):
+                return [text for one in thing.several for text in by_makers(one)]
+            return [text for text in thing.why.values()] if isinstance(thing, gear_makers.State) else []
+
+        said = {text for maker in gear_makers.MAKERS for thing in maker.things for text in by_makers(thing)} | {text for _, _, text in gear.ALARMS.values()} | {text for _, text, _ in gear.OUTPUT.values()} | {gear.ON_ITS_BATTERY}
+        tree = ast.parse((ROOT / "backend" / "gear.py").read_text(encoding="utf-8"))
+        for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)):
+            for node in ast.walk(function):
+                if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "part" and len(node.args) > 3:
+                    said |= set(texts(node.args[3], {}))
+                if function.name == "judge_port" and isinstance(node, ast.Return):
+                    said |= set(texts(node.value.elts[1], {}))
+        self.assertGreater(len(said), 30)
+        self.assertEqual(said - {""} - set(OF_DEVICES), set(), "a new trouble: it needs words in LOG_PROBLEMS of logs.js, and a line in OF_DEVICES")
+        words, titles = explanations("LOG_PROBLEMS"), {}
+        for device in gear.KINDS:
+            row = {"name": "rack-1", "kind": device, "since": 1.0, "reach": "", "level": "bad", "parts": [], "ports": {}, "looked": 2.0}
+            for reach, what in (("silent", "응답 없음"), ("refused", "상태를 볼 수 없음")):
+                titles[gear.findings([{**row, "reach": reach}]).bad[0].title] = what
+            for kind, name in (("fan", "팬 1"), ("load", "L1"), ("breaker", "차단기 1"), ("fuse", "퓨즈 1"), ("temperature", "온도"), ("temperature", "온도 1"), ("other", "본체"), ("input", "전원 A")):
+                for what in set(OF_DEVICES) - {"응답 없음", "상태를 볼 수 없음", "고장", "이상 징후"}:
+                    if (what, kind) in {("연결 끊김", kind), ("속도가 느려짐", kind), ("자꾸 끊겼다가 붙음", kind), ("전송 오류가 늘고 있음", kind)}:
+                        port = {"name": "Eth1/1", "level": "warn", "what": what, "why": "", "state": "up"}
+                        titles[gear.findings([{**row, "reach": "ok", "ports": {"1": port}}]).bad[0].title] = what
+                    else:
+                        titles[gear.findings([{**row, "reach": "ok", "parts": [gear.part(kind, name, "warn", what)]}]).bad[0].title] = what
+                for level, what in (("bad", "고장"), ("warn", "이상 징후")):
+                    titles[gear.findings([{**row, "reach": "ok", "parts": [gear.part(kind, name, level)]}]).bad[0].title] = what
+        for title, what in sorted(titles.items()):
+            with self.subTest(title):
+                self.assertIn(OF_DEVICES[what], next((text for pattern, text in words if pattern.search(title)), "only the words for anything"))
 
     def test_the_reason_decides_what_to_do_about_a_part(self):
         words = explanations("LOG_PARTS")

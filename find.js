@@ -1,8 +1,8 @@
 // The field at the top: finds servers, jobs, users and screens from the first letters on, and leads there.
 // Loaded before app.js. It only looks through what the page already has, so it offers nothing that somebody may not see.
 
-const FIND_MOST = { servers: 6, jobs: 5, users: 4, screens: 3 };
-const FIND_NAMES = { servers: t("서버", "count"), jobs: t("작업"), users: t("사용자", "many"), screens: t("화면") };
+const FIND_MOST = { servers: 6, devices: 4, jobs: 5, users: 4, screens: 3 };
+const FIND_NAMES = { servers: t("서버", "count"), devices: t("스위치·전원"), jobs: t("작업"), users: t("사용자", "many"), screens: t("화면") };
 // What people call a screen that has another name here.
 const FIND_WORDS = {
   overview: t("처음 화면 요약 알림"), resources: t("CPU 메모리 디스크 네트워크"), graphs: t("추이 기록 사용률"), hardware: t("랙 부품 디스크 전원 일련번호"), power: t("전력 온도 발열 센서"),
@@ -54,6 +54,14 @@ function findServers(word) {
   });
 }
 
+// The switches and power devices, which have a screen of their own.
+function findDevices(word) {
+  const numbers = (device) => [device.address, device.serial, ...(device.serials || [])].filter(Boolean);
+  return findBest((latestGear.devices || []).map((device) => ({ rank: Math.min(findRank(word, [device.label, device.name, gearModel(device), device.model, ...numbers(device)]), findRank(word, [gearKindName(device)]) + 4), device }))).map(({ rank, device }) => ({
+    rank, icon: "hardware", title: device.label, note: [device.label !== device.name && device.name, gearKindName(device), device.model, numbers(device).find((text) => text.toLowerCase().includes(word))], go: () => { clearFind(); openGear(device.name); }
+  }));
+}
+
 // Whoever types the name of a user or of a server finds their jobs as well, but below what is called so itself.
 function findJobs(word) {
   return findBest(jobs.map((job) => ({ rank: Math.min(findRank(word, [job.id, job.name]), matchesSearch(job, word) ? 4 : 9), job }))).map(({ rank, job }) => ({
@@ -79,7 +87,7 @@ function findScreens(word) {
 }
 
 function findGroups(word) {
-  const groups = [["servers", findServers(word)], ["jobs", findJobs(word)], ["users", findUsers(word)], ["screens", findScreens(word)]].filter(([, rows]) => rows.length);
+  const groups = [["servers", findServers(word)], ["devices", findDevices(word)], ["jobs", findJobs(word)], ["users", findUsers(word)], ["screens", findScreens(word)]].filter(([, rows]) => rows.length);
   groups.sort(([, a], [, b]) => a[0].rank - b[0].rank);
   const all = { servers: [(count) => t`서버 ${count}대 모두 보기`, () => showFound("nodes")], jobs: [(count) => t`작업 ${count}개 모두 보기`, () => showFound("jobs")] };
   return groups.map(([kind, rows]) => {

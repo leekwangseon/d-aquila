@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import random
 import re
 import tempfile
@@ -46,6 +47,17 @@ def server(name, **more):
         "name": name, "label": name, "kind": "slurm", "condition": "ok", "vendor": "Dell", "model": "R760", "virtual": False, "serial": "", "versions": {"kernel": "5.14"},
         "cpu_total": 64, "mem_total_mb": 1024 * 512, "gpu_total": 0, "gpu_model": "", **more,
     }
+
+
+def device(name, kind="switch", **more):
+    """A switch or a power device that is well, as gear.Devices.rows() has it."""
+    return {
+        "id": f"gear:{name}", "name": name, "label": name, "kind": kind, "reach": "ok", "level": "ok", "maker": "Maker", "model": "M1", "serial": f"S-{name}", "firmware": "1.0", "parts": [], "ports": {}, "restarts": [], "cuts": [], **more,
+    }
+
+
+def of_a_device(kind, name, level="ok", what=""):
+    return {"kind": kind, "name": name, "level": level, "what": what, "why": "", "value": None}
 
 
 class Case(unittest.TestCase):
@@ -529,15 +541,21 @@ class Advice(Case):
         self.book.keep_troubles([
             trouble("gpu.failed", "n1", "n1"), trouble("gpu.failed", "n3:GPU-1 weak", "n3"), trouble("gpu.failed", "n2", "n2", ledger.start_of(END, SEOUL) + 900), trouble("room.hot", "room", "", ledger.start_of(END, SEOUL) + 900), trouble("link.down", "n2:eno1 weak", "n2"),
         ], NOW)
+        cut = ledger.start_of(END, SEOUL)
+        self.book.write(lambda db: db.executemany("INSERT INTO gear VALUES (?, ?, ?)", [(END.isoformat(), f"gear:{name}", json.dumps({"ok": 9.0, "load": [810.0, 9.0, most]})) for name, most in (("ups-full", 91), ("pdu-full", 85), ("ups-old", 40))]))
         self.facts |= {
+            "gear": [
+                device("silent", reach="silent", level="unknown"), device("broken", level="bad", parts=[of_a_device("fan", "팬 1", "bad")]), device("sick", level="warn", parts=[of_a_device("temperature", "온도", "warn", "온도가 높음")]), device("fine"),
+                device("ups-old", "ups", level="warn", parts=[of_a_device("battery", "배터리", "warn", "배터리를 교체할 때")]), device("ups-cuts", "ups", cuts=[[cut + hour * 3600, cut + hour * 3600 + 9] for hour in range(3)]), device("ups-full", "ups"), device("pdu-full", "pdu"),
+            ],
             "servers": [server("n1", condition="down"), server("n2", condition="warn"), server("n3"), server("oss01", kind="storage", condition="warn", state="part"), server("oss02", kind="storage", condition="warn", state="back")], "different": ["n3"], "alarms": False,
             "disks": [{"name": "oss01", "slots": [bay(1, "failed"), bay(2, "warn"), bay(3), bay(4, "empty")]}],
             "hardware": {"health": [{"server": "n1", "part": "fan", "name": "Fan 1", "level": "bad", "why": ""}, {"server": "n1", "part": "disk", "name": "Disk 1", "level": "bad", "why": ""}, {"server": "n2", "part": "memory", "name": "B3", "level": "warn", "why": ""}]},
             "warranty": {"servers": [{"name": "n1", "label": "n1", "tag": "ABC1234", "until": "2026-10-01", "days": -40}, {"name": "n2", "label": "n2", "tag": "", "until": "2026-12-01", "days": 20}, {"name": "n3", "label": "n3", "tag": "", "until": "2028-12-01", "days": 800}], "others": []},
         }
         self.assertEqual(self.codes(), [
-            ("disk.failed", "now", ["oss01 #1"]), ("part.bad", "now", ["n1 Fan 1"]), ("gpu.failed", "now", ["n1"]), ("node.down", "now", ["n1"]), ("storage.part", "now", ["oss01"]), ("storage.full", "now", ["/full"]),
-            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("part.warn", "soon", ["n2 B3"]), ("node.often", "soon", ["n1"]), ("node.drained", "soon", ["n2"]), ("storage.back", "soon", ["oss02"]), ("gpu.hot", "soon", ["n1"]), ("room.hot", "soon", []), ("link.down", "soon", ["n2"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
+            ("gear.down", "now", ["silent"]), ("gear.bad", "now", ["broken"]), ("disk.failed", "now", ["oss01 #1"]), ("part.bad", "now", ["n1 Fan 1"]), ("gpu.failed", "now", ["n1"]), ("node.down", "now", ["n1"]), ("storage.part", "now", ["oss01"]), ("storage.full", "now", ["/full"]),
+            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("part.warn", "soon", ["n2 B3"]), ("node.often", "soon", ["n1"]), ("node.drained", "soon", ["n2"]), ("storage.back", "soon", ["oss02"]), ("gpu.hot", "soon", ["n1"]), ("room.hot", "soon", []), ("ups.old", "soon", ["ups-old"]), ("ups.cuts", "soon", ["ups-cuts"]), ("ups.full", "soon", ["ups-full"]), ("pdu.full", "soon", ["pdu-full"]), ("gear.warn", "soon", ["sick"]), ("link.down", "soon", ["n2"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
             ("warranty.ends", "plan", ["n2"]), ("gpu.idle", "plan", ["n1"]), ("versions.differ", "plan", ["n3"]),
         ])
         # With other limits for the alarms, the report speaks of these. The kept numbers stay the same.
@@ -548,10 +566,10 @@ class Advice(Case):
         self.assertEqual(self.make(limits=alerts.Limits(gpu=50))["power"]["heat"]["hot_hours"], 72)
         made = self.make()
         self.assertEqual({rule.code for rule in report.RULES}, {row["code"] for row in made["advice"]})
-        self.assertEqual((made["glance"]["light"], made["glance"]["because"][0], made["storage"]["disks"]["count"]), ("bad", "disk.failed", 3))
+        self.assertEqual((made["glance"]["light"], made["glance"]["because"][0], made["storage"]["disks"]["count"]), ("bad", "gear.down", 3))
         self.assertFalse([row for row in made["advice"] if "{" in row["what"] + row["why"]])
         # Months later nobody can say what was broken then, only what the numbers of that time say.
-        self.assertEqual([code for code, *_ in self.codes(now=NOW + 60 * 86400)], ["storage.full", "storage.soon", "storage.grows", "node.often", "gpu.hot", "room.hot", "gpu.idle"])
+        self.assertEqual([code for code, *_ in self.codes(now=NOW + 60 * 86400)], ["storage.full", "storage.soon", "storage.grows", "node.often", "gpu.hot", "room.hot", "ups.cuts", "ups.full", "pdu.full", "gpu.idle"])
 
     def test_only_bays_with_a_disk_count(self):
         """Of a server that is off nobody knows which bays are empty."""

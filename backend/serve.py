@@ -20,7 +20,7 @@ from backend.request_origin import BehindAProxy, OnlyEncrypted  # noqa: E402
 # What an open page asks again and again: every second, every 15 seconds, or while a job, a report or a list is on the screen.
 REPEATED = (
     "/api/live", "/api/summary", "/api/system", "/api/nodes", "/api/jobs", "/api/targets", "/api/ipmi", "/api/job-policy", "/api/approvals", "/api/parts", "/api/problems",
-    "/api/history", "/api/hardware", "/api/clusters", "/api/logs", "/api/audit", "/api/report?", "/api/jupyter/", "/api/health", "/api/auth/me",
+    "/api/history", "/api/hardware", "/api/gear", "/api/clusters", "/api/logs", "/api/audit", "/api/report?", "/api/jupyter/", "/api/health", "/api/auth/me",
     "/api/admin", "/api/alert-channels", "/api/access-model", "/api/discovery", "/api/prometheus/config", "/api/partitions", "/api/job-templates", "/api/backups?",
 )
 

@@ -584,6 +584,8 @@ async function refreshData() {
   latestStorage = serversNow.storage || {};
   latestDisks = serversNow.disks || {};
   latestParts = keepAnswer("parts", partsData);
+  latestGear = latestParts.gear || {};
+  element("gearTab").hidden = !latestGear.count && !can("admin.manage"); // Whoever cannot add any has nothing to see there.
   latestNodeError = nodeData.error || "";
   learnNames(serversNow.labels);
   learnLimits(troubleAnswer?.limits);

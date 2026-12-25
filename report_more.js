@@ -5,7 +5,7 @@ const PICKED = {
   devices: {
     name: t("장비 현황"), about: t("무엇이 몇 대 있는지"), title: t("장비 현황"),
     icon: '<rect x="4" y="4" width="16" height="6"/><rect x="4" y="14" width="16" height="6"/><path d="M8 7h.010M8 17h.010M12 7h4M12 17h4"/>',
-    chapters: { models: [t("모델별"), devicesByModel], equipment: [t("장비 목록"), (data) => reportEquipment(data)], disks: [t("디스크", "count"), devicesDisks] }
+    chapters: { models: [t("모델별"), devicesByModel], equipment: [t("장비 목록"), (data) => reportEquipment(data)], gear: [t("스위치와 전원 장치"), (data) => reportDevices(data)], disks: [t("디스크", "count"), devicesDisks] }
   },
   usage: {
     name: t("사용량"), about: () => (usesSlurm() ? t("누가 얼마나 썼는지") : t("무엇을 얼마나 썼는지")), title: t("사용량"), spans: true,
@@ -20,8 +20,18 @@ const PICKED = {
 
 // --- chapters of their own ------------------------------------------------------------------------
 
-function devicesByModel({ equipment }) {
-  const models = equipment.models || [];
+// The switches and power devices of the same model as one line, like the servers.
+function devicesOfModel({ rows }) {
+  const found = new Map();
+  rows.filter(({ watched }) => watched).forEach((row) => {
+    const key = [row.kind, row.maker, row.model].join("\n");
+    found.set(key, { vendor: row.maker, model: row.model, labels: [...(found.get(key)?.labels || []), row.label] });
+  });
+  return [...found.values()].map((one) => ({ ...one, number: one.labels.length }));
+}
+
+function devicesByModel({ equipment, devices }) {
+  const models = [...(equipment.models || []), ...devicesOfModel(devices)];
   if (!models.length) return "";
   const unknown = equipment.servers.filter((row) => row.kind !== "box" && !row.cores).length;
   const name = (row) => escapeHtml(reportModel(row) || (row.virtual ? t("가상 서버") : t("모델을 모름")));
@@ -78,7 +88,7 @@ function drawPicked(key, wide) {
   try {
     const { range, cover, made, cluster } = my.data;
     const about = my.spans ? reportSpanText(range) : t`${reportDate(range.end)} 현재`;
-    const chapters = Object.entries(my.chapters).filter(([name]) => name !== "jobs" || my.data.slurm).map(([name, [title, draw]]) => {
+    const chapters = Object.entries(my.chapters).filter(([name]) => (name !== "jobs" || my.data.slurm) && (name !== "gear" || my.data.devices.rows.length)).map(([name, [title, draw]]) => {
       let body = "";
       try {
         body = draw(my.data);

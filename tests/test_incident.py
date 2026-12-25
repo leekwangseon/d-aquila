@@ -70,6 +70,12 @@ class Together(Case):
         self.assertEqual([row["place"] for row in shown["rows"]], ["n1", "n2"])
         self.assertEqual([(row["place"], row["on"]) for row in shown["near"]], [("n2", True), ("n3", False)])
 
+    def test_who_was_connected_to_the_port_that_went_dark(self):
+        """The name of a port says little to whoever reads the report."""
+        for detail, behind in (("광모듈이나 케이블이 빠졌습니다. · 연결된 장비: gpu01 · 스위치 · Acme X1", "gpu01"), ("연결된 장비: core 1", "core 1"), ("메모: 연결된 장비: x · 스위치", ""), ("스위치 · Acme X1", "")):
+            [name] = self.happen(trouble("sw1:port Eth1/1", T0 - len(detail) * HOUR, None, "link.down", server="gear:sw1", detail=detail))
+            self.assertEqual(self.reports.view(name, self.now)["rows"][0]["behind"], behind, detail)
+
     def test_people_decide_and_nothing_comes_in_by_itself_any_more(self):
         first, second, third = self.happen(trouble("n1"), trouble("n2", T0 + 60), trouble("n3", T0 + 20 * MINUTE))
         self.save(first, together={second: False, third: True, "somebody else": True})
@@ -300,6 +306,18 @@ class Facts(Case):
         self.save(whole, texts={"cause": ("x", 0)})
         self.assertEqual([row["id"] for row in self.reports.facts(whole, self.now)["jobs"]["bad"]], ["101", "103"])
         self.assertEqual(len(asked), 1)
+
+    def test_a_power_failure_concerns_the_jobs_of_every_server(self):
+        """Nobody wrote down which servers hang on which UPS. One cable of a switch says nothing about any job."""
+        self.sources.slurm = lambda command, timeout: JOBS
+        power, cable, switch = self.happen(
+            trouble("ups1:output:전원 공급", kind="ups.power", server="gear:ups1"), trouble("sw1:port Eth1/1", T0 - 9 * HOUR, T0 - 8 * HOUR, "link.down", server="gear:sw1"),
+            trouble("sw1", T0 - 20 * MINUTE, T0 + HOUR, "gear.down", server="gear:sw1"),
+        )
+        self.save(power, together={switch: False})
+        self.assertEqual([row["id"] for row in self.reports.facts(power, self.now)["jobs"]["bad"]], ["101", "103"])
+        self.assertEqual([row["id"] for row in self.reports.facts(switch, self.now)["jobs"]["bad"]], ["101", "103"])
+        self.assertIsNone(self.reports.facts(cable, self.now)["jobs"])
 
     def test_the_same_thing_before(self):
         name, *_ = self.happen(trouble(), trouble("n1", T0 - 100 * DAY, T0 - 100 * DAY + HOUR), trouble("n1", T0 - 50 * DAY, T0 - 49 * DAY, "gpu.hot"), trouble("n2", T0 - 90 * DAY, T0 - 89 * DAY), trouble("n1", T0 - 500 * DAY, T0 - 499 * DAY))

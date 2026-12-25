@@ -354,7 +354,7 @@ element("checkAgain").addEventListener("click", async ({ currentTarget: button }
 
 // --- versions ---------------------------------------------------------------------------------
 
-const VERSION_NAMES = { kernel: t("리눅스 커널"), os: t("운영체제"), nvidia_driver: t("GPU 드라이버"), slurm: "Slurm", bios: "BIOS", bmc: t("원격 관리(BMC) 펌웨어") };
+const VERSION_NAMES = { kernel: t("리눅스 커널"), os: t("운영체제"), nvidia_driver: t("GPU 드라이버"), slurm: "Slurm", bios: "BIOS", bmc: t("원격 관리(BMC) 펌웨어"), firmware: t("펌웨어") };
 const othersOf = (row) => row.versions.flatMap((found) => found.wrong);
 const groupOf = (row) => (row.kind === "kernel" || row.kind === "os" ? (row.model ? t("저장소 서버") : "") : row.model);
 
@@ -424,16 +424,16 @@ const otherAsset = (row) => assetRow(row, `><input data-name maxlength="120" val
 function warrantyGroups(rows, open) {
   const models = new Map();
   rows.forEach((row) => {
-    const key = `${row.box ? "box" : row.storage ? "storage" : "server"} ${row.model}`;
+    const key = `${row.gear ? "gear" : row.box ? "box" : row.storage ? "storage" : "server"} ${row.model}`;
     models.set(key, [...(models.get(key) || []), row]);
   });
   return [...models].map(([key, same]) => {
-    const [{ model, label, box, storage }] = same;
-    const count = box ? t`저장소 장비 ${same.length}대` : storage ? t`저장소 서버 ${same.length}대` : t`서버 ${same.length}대`;
+    const [{ model, label, box, storage, gear }] = same;
+    const count = gear ? t`장비 ${same.length}대` : box ? t`저장소 장비 ${same.length}대` : storage ? t`저장소 서버 ${same.length}대` : t`서버 ${same.length}대`;
     return `
     <section class="asset-group">
       <div class="asset-head">
-        <div><strong>${escapeHtml(model || (box ? t("모델을 모르는 장비") : t("모델을 모르는 서버")))}</strong><small>${escapeHtml(same.length > 1 ? count : label)}</small></div>
+        <div><strong>${escapeHtml(model || (box || gear ? t("모델을 모르는 장비") : t("모델을 모르는 서버")))}</strong><small>${escapeHtml(same.length > 1 ? count : label)}</small></div>
         <label>${t("보증이 끝나는 날")}<input data-all type="date" /></label>
         <span class="time-left"></span>
       </div>
@@ -470,8 +470,9 @@ function drawWarrantyNews() {
 
 function fillWarranty({ servers, others }) {
   const open = new Set([...document.querySelectorAll("#warrantyServers details[open]")].map((box) => box.dataset.model));
-  const [storage, rest] = [servers.filter((row) => row.storage), servers.filter((row) => !row.storage)];
-  element("warrantyServers").innerHTML = warrantyGroups(rest, open) + (storage.length ? `<h3>${t("저장소")}</h3>${warrantyGroups(storage, open)}` : "");
+  const [storage, devices, rest] = [(row) => row.storage, (row) => row.gear, (row) => !row.storage && !row.gear].map((wanted) => servers.filter(wanted));
+  const part = (title, rows) => (rows.length ? `<h3>${title}</h3>${warrantyGroups(rows, open)}` : "");
+  element("warrantyServers").innerHTML = warrantyGroups(rest, open) + part(t("저장소"), storage) + part(t("스위치와 전원 장치"), devices);
   element("warrantyOthers").innerHTML = others.map(otherAsset).join("");
   element("warrantyNew").value = "";
   showTimeLeft();
@@ -634,7 +635,7 @@ function drawDiskLink() {
   put("diskLink", careRow(diskLink()) + rows.join(""));
 }
 
-const allLinks = () => [slurmLink(), storageLink(), diskLink(), prometheusLink(), loginLink()].filter(Boolean);
+const allLinks = () => [slurmLink(), storageLink(), diskLink(), gearLink(), prometheusLink(), loginLink()].filter(Boolean);
 
 const TARGET_KINDS = [[/dcgm|gpu|nvidia|amd|xpu/i, "GPU"], [/ipmi|bmc|redfish/i, t("전원과 온도")], [/node/i, t("서버 상태")], [/^prometheus$/i, "Prometheus"]];
 
@@ -680,6 +681,7 @@ function drawLinks() {
     after: can("admin.manage") ? `<button class="ghost-action" type="button" data-forget="${escapeHtml(item.name)}">${t("목록에서 지우기")}</button>` : ""
   })).join("") : "");
   drawDiskLink();
+  drawGearLink();
   // The one of D-aquila itself is not taken away, it has to be mended.
   put("prometheusLink", careRow(prometheusLink()) + (careData.watched?.read === false ? letGo("prometheus", "Prometheus") : "") + targetTiles());
   put("loginLink", careRow(loginLink()));
@@ -914,6 +916,9 @@ const PROBLEM_NOTES = {
   "disk.failed": t("디스크가 고장 났거나 곧 고장 날 것 같을 때"),
   "part.failed": t("팬, 전원 장치, 메모리 같은 서버 부품이 고장 났거나 이상할 때"),
   "link.down": t("연결되어 있던 InfiniBand나 네트워크 포트가 끊기거나 느려졌을 때"),
+  "ups.power": t("정전으로 UPS가 배터리를 쓸 때, 배터리나 UPS에 이상이 있을 때, 전기를 한계까지 쓸 때"),
+  "gear.failed": t("스위치나 전원 장치의 팬, 전원, 온도 등에 이상이 있을 때"),
+  "gear.down": t("스위치, UPS, 랙 전원 장치가 답하지 않을 때"),
   "clock.wrong": t("서버의 시각이 30초 넘게 다를 때. 작업과 로그인이 안 될 수 있습니다."),
   "target.down": t("서버나 GPU의 값이 더 들어오지 않을 때"),
   "aquila.trouble": t("D-aquila가 기록이나 사본을 남기지 못할 때, 서버나 저장소를 확인하지 못하고 있을 때, 알림이나 리포트가 나가지 못할 때, 접속 암호화가 꺼지거나 인증서가 끝날 때"),

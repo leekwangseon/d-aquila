@@ -148,6 +148,11 @@ class DictionaryTests(unittest.TestCase):
     def test_every_text_of_a_script_goes_through_t(self):
         self.assertEqual([(name, text) for name, marked, text in script_texts() if not marked], [])
 
+    def test_a_hint_is_a_value_of_its_own(self):
+        """In the text itself, whoever reads Korean would read it as well."""
+        for name in SCRIPTS:
+            self.assertEqual(re.findall(r'\bt\("[^"\n]*\|[a-z ]+"\)', (ROOT / name).read_text(encoding="utf-8")), [], name)
+
     def test_the_page_has_english_for_everything_and_nothing_more(self):
         page = Page((ROOT / "index.html").read_text(encoding="utf-8"))
         used = {text for text in page.texts if language.KOREAN.search(text)} | {text for _, _, text in script_texts()}
@@ -156,7 +161,7 @@ class DictionaryTests(unittest.TestCase):
         self.assertEqual(sorted(known - used), [], "English that nothing uses")
 
     def test_the_server_has_english_for_everything_and_nothing_more(self):
-        used, known = set(server_texts()), set(english()["server"])
+        used, known = set(server_texts()), {text for part in ("server", "names", "states") for text in english()[part]}
         self.assertEqual(sorted(used - known), [], "texts without English")
         self.assertEqual(sorted(known - used), [], "English that nothing uses")
 
@@ -216,6 +221,24 @@ class SayTests(unittest.TestCase):
             self.assertEqual(language.say(text, "en"), said)
         # The page does it by the same rule.
         self.assertIn(f"const UNITS = /^(?:{language.UNITS.pattern})/;", (ROOT / "lang.js").read_text(encoding="utf-8"))
+
+    def test_a_part_of_a_device_and_what_is_wrong_with_it(self):
+        """There are far too many of these for a sentence each. Every piece is said by itself, and a name that somebody typed stays."""
+        for text, said in (
+            ("leaf01 팬 4 고장", "leaf01 fan 4: failed"), ("leaf01 전원 장치 2 빠짐", "leaf01 power supply 2: missing"), ("팬 4 고장", "Fan 4: failed"), ("ats01 전원 A 들어오는 전원이 끊김", "ats01 source A: no incoming power"),
+            ("pdu01 뱅크 2 과부하", "pdu01 bank 2: overloaded"), ("pdu01 L1 한계에 가까움", "pdu01 L1: close to its limit"), ("ups01 정전, 배터리로 동작 중", "ups01: power is out, running on battery"), ("ups01 UPS 본체 고장", "ups01: UPS itself failed"),
+            ("leaf01 포트 Gi 1/0/3 연결 끊김", "leaf01 port Gi 1/0/3 is not connected"), ("포트 7 속도가 느려짐", "Port 7: slower than before"), ("leaf01 차단기 3 내려감", "leaf01 breaker 3: tripped"), ("leaf01 PSU-2 Fan 고장", "leaf01 PSU-2 Fan: failed"),
+            ("뱅크 2", "Bank 2"), ("온도", "Temperature"), ("과부하", "Overloaded"), ("전산실 스위치 팬 1 고장", "전산실 스위치 fan 1: failed"), ("입력 서버", "입력 서버"), ("leaf01 스위치 응답 없음", "leaf01 (switch) does not answer"),
+            ("core switch 1 UPS 응답 없음", "core switch 1 (UPS) does not answer"), ("leaf01 상태를 볼 수 없음", "The state of leaf01 cannot be read"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(language.say(text, "en"), said)
+
+    def test_every_word_for_what_is_wrong_is_english_behind_a_name(self):
+        for korean in (*english()["states"], *english()["names"]):
+            with self.subTest(text=korean):
+                self.assertIsNone(language.KOREAN.search(language.say(f"leaf01 {korean}", "en")))
+                self.assertIsNone(language.KOREAN.search(language.say(korean, "en")))
 
     def test_the_longer_of_two_sentences_wins(self):
         self.assertEqual(language.say("Slurm 응답 없음 (시각 초과)", "en"), "Slurm does not answer (시각 초과)")

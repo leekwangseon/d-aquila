@@ -4,6 +4,7 @@
 const LANGUAGE = /(?:^|;\s*)d_aquila_language=ko(?:;|$)/.test(document.cookie) ? "ko" : "en";
 const LOCALE = LANGUAGE === "en" ? "en-US" : "ko-KR";
 const KOREAN = /[가-힣]/;
+const NUMBER = `[^${KOREAN.source.slice(1)}+`; // Or a letter, or what else a maker writes on a part.
 // What stands before one of these is a number: "{}일" are days, while a job can be called "매월 1일".
 const UNITS = /^(?:일|시간|분|개|건|대|장|번|GB|%|°C)/;
 
@@ -25,17 +26,40 @@ function t(text, ...values) {
 const SERVER_SENTENCES = Object.keys(LANGUAGE === "en" ? ENGLISH.server : {})
   .filter((key) => key.includes("{}"))
   .sort((a, b) => b.replaceAll("{}", "").length - a.replaceAll("{}", "").length)
-  .map((key) => [patternOf(key), ENGLISH.server[key]]);
+  .map((key) => [patternOf(key), ENGLISH.server[key]])
+  .concat(LANGUAGE === "en" ? sentencesOfDevices() : []);
+
+function escaped(text) {
+  return text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+}
 
 function patternOf(key) {
-  const parts = key.split("{}").map((part, index) => (index ? (UNITS.test(part) ? "([0-9.,]+)" : "(.*?)") : "") + part.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
+  const parts = key.split("{}").map((part, index) => (index ? (UNITS.test(part) ? "([0-9.,]+)" : "(.*?)") : "") + escaped(part));
   return new RegExp(`^${parts.join("")}$`, "s");
+}
+
+function capital(text) {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+// "leaf01 팬 4 고장": a switch or a UPS, one of its parts, and what is wrong with it. There are too many of these for a sentence each, so every piece is said by itself.
+function sentencesOfDevices() {
+  const first = (texts) => Object.keys(texts).sort((a, b) => b.length - a.length);
+  const { names, states } = ENGLISH;
+  return [
+    ...first(states).map((state) => [new RegExp(`^(.+?) ${escaped(state)}$`, "s"), `{0}: ${states[state]}`]),
+    ...first(names).flatMap((name) => [
+      [new RegExp(`^${escaped(name)} (${NUMBER})$`), `${capital(names[name])} {0}`],
+      [new RegExp(`^(.+?) ${escaped(name)} (${NUMBER})$`, "s"), `{0} ${names[name]} {1}`], [new RegExp(`^(.+?) ${escaped(name)}$`, "s"), `{0} ${names[name]}`]
+    ])
+  ];
 }
 
 function fromServer(text) {
   if (LANGUAGE !== "en" || !KOREAN.test(text ?? "")) return text;
   if (text.includes(" · ")) return text.split(" · ").map(fromServer).join(" · "); // Several texts in one line.
   if (ENGLISH.server[text]) return ENGLISH.server[text];
+  if (ENGLISH.names[text] || ENGLISH.states[text]) return capital(ENGLISH.names[text] || ENGLISH.states[text]);
   for (const [pattern, sentence] of SERVER_SENTENCES) {
     const match = pattern.exec(text);
     if (match) return fillIn(sentence, match.slice(1).map(fromServer));

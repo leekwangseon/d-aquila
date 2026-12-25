@@ -30,9 +30,9 @@ STEPS = {"noticed", "told", "told-over", "taken", "released", "paused"}
 
 
 def one_name(server: str) -> str:
-    """The same server is "gpu01" in one list and "gpu01.cluster" in another."""
+    """The same server is "gpu01" in one list and "gpu01.cluster" in another. A switch or a UPS ("gear:192.0.2.21") stays whole."""
     name = server.strip().lower()
-    return name if watched.is_address(name) else name.split(".")[0]
+    return name if ":" in name or watched.is_address(name) else name.split(".")[0]
 
 
 def _is_time(value: Any) -> bool:
@@ -94,6 +94,11 @@ class Pauses:
         with self._lock:
             self._keep([*(other for other in self.now(now) if one_name(other["server"]) != one_name(server)), row])
         return row
+
+    def rename(self, old: str, new: str) -> None:
+        with self._lock:
+            if any(row["server"] == old for row in self._rows):
+                self._keep([{**row, "server": new} if row["server"] == old else row for row in self._rows])
 
     def end(self, pause: str, now: float) -> dict[str, Any] | None:
         """Returns the one that was ended. None when it was over already."""

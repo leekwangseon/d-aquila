@@ -497,6 +497,25 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
         self.assertEqual(started("true", D_AQUILA_BIND="all", COMPOSE_FILE="b.yml"), ["bundled-prometheus up -d --build: .env .env .env", "all"])
         self.assertEqual(started("false", D_AQUILA_BIND="tunnel", D_AQUILA_SITE_NAME="Lab"), ["no up -d --build d-aquila: .env .env Lab", "tunnel"])
 
+    def test_an_older_prometheus_gets_a_file_that_it_knows(self):
+        """docker-compose.override.yml may name another image. Version 2 does not start with a setting that it does not know."""
+        def lines(image: str) -> int:
+            return int(self.run_part(
+                f'compose_cmd() {{ echo compose; }}; compose() {{ [ "$1" != config ] || printf "services:\n  prometheus:\n    image: {image}\n"; }}\n'
+                f'mkdir "$INSTALL_DIR/prometheus"; cp "{SCRIPTS.parent}/prometheus/prometheus.yml" "$INSTALL_DIR/prometheus/"; BUNDLED_PROMETHEUS=true; start_app\n'
+                'grep -c fallback_scrape_protocol "$INSTALL_DIR/prometheus/prometheus.yml" || true', before="D_AQUILA_MODE=full\n",
+            ).splitlines()[-1])
+
+        self.assertEqual([lines(image) for image in ("prom/prometheus:v3.17.0", "own.example/prometheus:latest")], [3, 3])
+        self.assertEqual([lines(image) for image in ("prom/prometheus:v2.55.1", "own.example:5000/prom/prometheus:2.53.0")], [0, 0])
+
+    def test_a_prometheus_that_does_not_come_up_is_told(self):
+        said = self.run_part("sleep() { :; }; BUNDLED_PROMETHEUS=true; check_prometheus; tell_notes; echo complete")
+        self.assertIn("sudo docker logs --tail 50 d-aquila-prometheus", said)
+        self.assertIn("complete", said)
+        for situation in ("BUNDLED_PROMETHEUS=false", 'BUNDLED_PROMETHEUS=true PROMETHEUS_URL="http://localhost:9090"'):
+            self.assertNotIn("does not answer", self.run_part(f"{situation}; check_prometheus; tell_notes", answers=self.RUNNING if "true" in situation else {}))
+
     def test_a_prometheus_that_was_open_is_closed_and_said(self):
         def said(address: str, **settings: str) -> str:
             commands = f'docker() {{ echo "true --web.listen-address={address}:9090"; }}; MODE=full; COLLECT=true; detect_prometheus; tell_notes'

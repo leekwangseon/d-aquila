@@ -267,10 +267,19 @@ class ShortTexts(unittest.TestCase):
     def test_equipment_whose_size_nobody_knows(self):
         row = {"kind": "slurm", "label": "n1", "vendor": "", "model": "", "virtual": False, "cores": 8, "memory_gb": 16, "gpus": 0, "gpu_model": "", "until": ""}
         equipment = inventory.with_sums({"servers": [row, {**row, "label": "n2", "cores": 0, "memory_gb": 0}], "others": [], "ending": [{"label": f"n{number}", "until": "2026-01-01", "days": -3} for number in (1, 2)], "sums": {"servers": 2, "cores": 8, "memory_gb": 16, "gpus": 0}}, None)
-        _, text = report_mail.short_devices({"range": {"end": "2026-12-25"}, "equipment": equipment}, "Demo", "ko")
+        _, text = report_mail.short_devices({"range": {"end": "2026-12-25"}, "equipment": equipment, "devices": {"rows": []}}, "Demo", "ko")
         self.assertIn("서버 1대는 CPU와 메모리를 알 수 없어서", text)
         self.assertIn("- 2026-01-01: n1, n2", text)
         self.assertNotIn("GPU", text)
+
+    def test_a_long_list_of_equipment_in_english(self):
+        row = {"kind": "slurm", "label": "n1", "vendor": "", "model": "", "virtual": False, "cores": 8, "memory_gb": 16, "gpus": 0, "gpu_model": "", "until": ""}
+        ending = [{"label": f"n{number}", "until": "2026-01-01", "days": -3} for number in range(1, 9)]
+        equipment = inventory.with_sums({"servers": [{**row, "label": f"n{number}", "model": f"M{number}"} for number in range(12)], "others": [], "ending": ending, "sums": {"servers": 12, "cores": 96, "memory_gb": 192, "gpus": 0}}, None)
+        subject, text = report_mail.short_devices({"range": {"end": "2026-12-25"}, "equipment": equipment, "devices": {"rows": []}}, "Demo", "en")
+        self.assertIsNone(language.KOREAN.search(subject + text), text)
+        self.assertIn("- Servers: 12", text)
+        self.assertIn("- 2026-01-01: n1, n2, n3, n4, n5, n6 and 2 more", text)
 
     def test_usage_without_slurm_says_what_is_missing(self):
         made = {"range": {"begin": "2026-11-01", "end": "2026-11-30"}, "use": {"cpu": None, "memory": None, "gpu": None}, "jobs": None, "storage": {"places": []}}

@@ -68,8 +68,8 @@ class Account:
 
 
 def host_root() -> str:
-    """Return where the server's file system is mounted, or "" when D-aquila runs on the server directly."""
-    if HOST_ROOT and os.geteuid() == 0 and Path(HOST_ROOT + "/etc/passwd").exists():
+    """Return where the server's file system is mounted, or "" when D-aquila runs on the server directly, as it always does on Windows."""
+    if HOST_ROOT and hasattr(os, "geteuid") and os.geteuid() == 0 and Path(HOST_ROOT + "/etc/passwd").exists():
         return HOST_ROOT
     return ""
 

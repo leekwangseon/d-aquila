@@ -354,7 +354,7 @@ class Watching(unittest.TestCase):
             from backend import alerts
             client.post("/api/auth/login", json={"username": "root", "password": "right"})
             shown = client.get("/api/alert-channels").json()
-            answer["kinds"] = sorted(shown["events"]) == sorted(kind for kind in alerts.PROBLEMS if not kind.startswith("cluster."))
+            answer["kinds"] = sorted(shown["events"]) == sorted(kind for kind in alerts.PROBLEMS if not kind.startswith(("cluster.", "gear.", "ups.")))
             form = {key: value for key, value in shown["alert_channels"].items() if key in d_aquila.AlertChannelsRequest.model_fields}
             answer["saved"] = client.post("/api/alert-channels", json=form).status_code
             answer["jobs"] = d_aquila.WATCHER.job_queue is None

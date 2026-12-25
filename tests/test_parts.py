@@ -1039,7 +1039,7 @@ class Addresses(unittest.TestCase):
         self.assertEqual([(server["name"], [one["name"] for one in server["parts"]]) for server in answer["troubles"]], [("node01", ["Fan 3A", "DIMM A2"])])
         self.assertEqual(answer["count"], sum(cell["count"] for kind, cell in self.server["kinds"].items() if kind != "disk"))
         with mock.patch.object(self.api, "PARTS", mock.Mock(take=lambda wait: None)):
-            self.assertEqual(self.api.get_parts(short=True), {"count": 0, "troubles": []})
+            self.assertEqual(self.api.get_parts(short=True), {"count": 0, "troubles": [], "gear": {"count": 0, "bad": 0, "warn": 0, "unknown": False, "devices": []}})
 
     def test_a_new_name_counts_at_once(self):
         layout = ({}, [], [], {"node01": "Big one"})

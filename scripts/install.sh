@@ -1126,11 +1126,21 @@ run_compose() {
   )
 }
 
+# Prometheus 2 does not start with a setting that only 3 knows. Somebody may have named one in docker-compose.override.yml.
+fit_prometheus() {
+  local image
+  image="$(COMPOSE_PROFILES=bundled-prometheus run_compose config 2>/dev/null | awk '$1 == "image:" && $2 ~ /prometheus/ { print $2 }' || true)"
+  case "$image" in
+    *:v2.*|*:2.*) sed -i '/fallback_scrape_protocol:/d' "$INSTALL_DIR/prometheus/prometheus.yml" ;;
+  esac
+}
+
 start_app() {
   local build="--build"
   [ -z "$OFFLINE" ] || build="--no-build"
   log "Building and starting d-aquila."
   if [ "$BUNDLED_PROMETHEUS" = "true" ]; then
+    fit_prometheus
     COMPOSE_PROFILES=bundled-prometheus run_compose up -d "$build"
   else
     run_compose up -d "$build" d-aquila
@@ -1209,6 +1219,22 @@ except HTTPException as exc:
         "이 서버에 Slurm 명령이 없고, 컨테이너에 든 명령은 클러스터보다 오래된 버전일 수 있습니다. 클러스터와 같은 버전의 Slurm 클라이언트 패키지를 이 서버에 설치하면 D-aquila가 그것을 씁니다."
       ;;
   esac
+}
+
+# Without its Prometheus the graphs would stay empty without a word here.
+check_prometheus() {
+  local tries=30
+  [ "$BUNDLED_PROMETHEUS" = "true" ] || return 0
+  until is_prometheus "$PROMETHEUS_URL"; do
+    tries=$((tries - 1))
+    if [ "$tries" -eq 0 ]; then
+      note "the Prometheus of D-aquila does not answer yet. After an update it may need some minutes to read its records. The graphs stay empty until then. Its log says more:" \
+        "D-aquila의 Prometheus가 아직 응답하지 않습니다. 업데이트한 뒤에는 기록을 읽느라 몇 분 걸릴 수 있습니다. 그때까지 그래프가 비어 있습니다. 자세한 내용은 로그에 있습니다." \
+        "sudo docker logs --tail 50 d-aquila-prometheus"
+      return 0
+    fi
+    sleep 2
+  done
 }
 
 # Permissions saved by an older version stay as they were, so say it when that shuts people out.
@@ -1421,6 +1447,7 @@ main() {
   start_app
   check_answers
   update_worked
+  check_prometheus
   check_encryption
   check_user_permission
   open_firewall

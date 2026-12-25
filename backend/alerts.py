@@ -34,6 +34,8 @@ START_AFTER_KIND = {
     "target.down": 330, "server.down": 330, "cluster.problem": 0,  # The other D-aquila waited already.
     # A server that starts again needs some minutes until every card, cable and clock is ready, and a room does not get hot in two.
     "gpu.failed": 300, "link.down": 300, "room.hot": 300, "clock.wrong": 600,
+    # A switch needs some minutes to start as well. When the power is gone, the battery of a UPS may last for only five.
+    "gear.down": 330, "ups.power": 60,
 }
 END_AFTER = 120
 # A problem that comes back within an hour is unsteady. Its end is told only after a longer quiet time.
@@ -125,6 +127,9 @@ PROBLEMS = {
     "part.failed": "서버 부품 고장과 이상 징후",
     "storage.down": "저장소 서버 응답 없음",
     "link.down": "네트워크 연결이 끊기거나 느려짐",
+    "ups.power": "정전과 UPS 이상",
+    "gear.failed": "스위치와 전원 장치의 고장",
+    "gear.down": "스위치와 전원 장치 응답 없음",
     "clock.wrong": "서버 시계가 틀림",
     "target.down": "수집 프로그램 중단",
     "aquila.trouble": "D-aquila 자신의 문제",
@@ -136,7 +141,7 @@ PROBLEMS = {
     "warranty.ends": "장비 보증이 곧 끝남",
 }
 # Something does not work right now, and somebody has to know at night as well. A disk that may fail one day can wait, see is_urgent.
-URGENT = {"node.down", "slurm.down", "server.down", "gpu.failed", "room.hot", "storage.down", "disk.failed", "part.failed", "link.down", "aquila.trouble", "aquila.off", "cluster.silent"}
+URGENT = {"node.down", "slurm.down", "server.down", "gpu.failed", "room.hot", "storage.down", "disk.failed", "part.failed", "link.down", "ups.power", "gear.failed", "gear.down", "aquila.trouble", "aquila.off", "cluster.silent"}
 EVENTS = {
     **PROBLEMS,
     "approval.request": "승인 요청",
@@ -777,6 +782,19 @@ class ProblemBook:
             item.pop("taken", None)
             self._ended[key] = now
             self.past = [*self.past, {**self._row(key, item, item["ended"]), "story": item.get("story") or []}]
+
+    def rename(self, old: str, new: str) -> None:
+        """A switch or a UPS is called differently from now on. What people know of its problems stays, and so does whoever takes care of them. old, new: like "gear:sw1"; the place of a problem begins with the name."""
+        was, called = old.partition(":")[2], new.partition(":")[2]
+        with self._lock:
+            for key in [key for key, item in self.items.items() if item.get("server") == old]:
+                item, (kind, _, place) = self.items.pop(key), key.partition(":")
+                for one in (item, *item.get("before", ())):
+                    one["server"] = new
+                self.items[f"{kind}:{called}{place.removeprefix(was)}"] = item
+            for row in self.past:
+                if row.get("server") == old:
+                    row.update(server=new, place=f"{called}{row['place'].removeprefix(was)}")
 
     def newest(self) -> float:
         """The latest time that is written down here."""

@@ -20,6 +20,7 @@ Language = Literal["ko", "en"]
 COOKIE = "d_aquila_language"
 ENGLISH = Path(__file__).resolve().parents[1] / "english.js"
 KOREAN = re.compile("[가-힣]")
+NUMBER = "[^" + KOREAN.pattern[1:] + "+"  # Or a letter, or what else a maker writes on a part.
 # What stands before one of these is a number: "{}일" are days, while a job can be called "매월 1일".
 UNITS = re.compile("일|시간|분|개|건|대|장|번|GB|%|°C")
 
@@ -36,10 +37,27 @@ def _parts() -> dict[str, dict[str, str]]:
 
 @lru_cache(maxsize=1)
 def _english() -> tuple[dict[str, str], list[tuple[re.Pattern[str], str]]]:
-    texts = _parts()["server"]
+    parts = _parts()
+    texts, alone = parts["server"], {key: capital(text) for key, text in (*parts["names"].items(), *parts["states"].items())}
     # A text can fit two keys, such as "{} 응답 없음" and "{} 응답 없음 ({})". The one with more of its own letters is right.
     keys = sorted((key for key in texts if "{}" in key), key=lambda key: -len(key.replace("{}", "")))
-    return texts, [(_pattern(key), texts[key]) for key in keys]
+    return {**alone, **texts}, [*((_pattern(key), texts[key]) for key in keys), *_of_devices(parts["names"], parts["states"])]
+
+
+def capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _of_devices(names: Mapping[str, str], states: Mapping[str, str]) -> list[tuple[re.Pattern[str], str]]:
+    """"leaf01 팬 4 고장": a switch or a UPS, one of its parts, and what is wrong with it. There are too many of these for a sentence each, so every piece is said by itself."""
+    first = lambda texts: sorted(texts, key=lambda text: -len(text))
+    found = [(re.compile(f"(.+?) {re.escape(state)}", re.S), f"{{0}}: {states[state]}") for state in first(states)]
+    for name in first(names):
+        found += [
+            (re.compile(f"{re.escape(name)} ({NUMBER})"), f"{capital(names[name])} {{0}}"),
+            (re.compile(f"(.+?) {re.escape(name)} ({NUMBER})", re.S), f"{{0}} {names[name]} {{1}}"), (re.compile(f"(.+?) {re.escape(name)}", re.S), f"{{0}} {names[name]}"),
+        ]
+    return found
 
 
 def _pattern(key: str) -> re.Pattern[str]:

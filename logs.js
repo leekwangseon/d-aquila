@@ -84,6 +84,98 @@ const LOG_PROBLEMS = [
     advice: t("그 클러스터의 D-aquila 화면이 열리는지 먼저 확인하세요. 열리지 않으면 그곳의 담당자에게 서버와 네트워크를 확인해 달라고 하세요."),
     later: t("지금은 다시 소식이 옵니다. 끊겨 있던 동안에 생긴 일은 그곳의 D-aquila에서 확인하세요.")
   }],
+  // Switches, UPS and the power units of the racks.
+  [/(스위치|UPS|전원 장치|전환 장치|네트워크 장비) 응답 없음$/, {
+    icon: "away",
+    means: t("이 장비가 5분 넘게 답하지 않았습니다. 장비가 꺼졌거나, 관리용 네트워크가 끊겼거나, 장비에서 SNMP가 꺼졌을 때 생깁니다. 그동안 이 장비에 고장이나 정전이 나도 알 수 없습니다."),
+    advice: t("장비에 불이 들어와 있는지, 관리용 포트의 선이 빠지지 않았는지 확인하세요. 여러 장비가 함께 답하지 않으면 그 장비들이 함께 거치는 스위치부터 보세요."),
+    later: t("지금은 다시 답합니다. 일부러 껐다 켠 것이 아니라면, 하드웨어 화면의 '스위치·전원'에서 이 장비가 다시 시작한 적이 있는지 보세요.")
+  }],
+  [/상태를 볼 수 없음$/, {
+    icon: "key",
+    means: t("장비는 켜져 있지만 D-aquila가 쓰는 계정을 받아 주지 않습니다. 장비에서 커뮤니티 이름이나 비밀번호를 바꿨을 때 많이 생깁니다. 그동안 이 장비에 고장이 나도 알 수 없습니다."),
+    advice: t("'관리/설정'의 '연결'에서 이 장비의 '바꾸기'를 누르고 계정을 다시 적으세요.")
+  }],
+  [/통신이 끊김$/, {
+    icon: "away",
+    means: t("장비의 관리 카드는 답하지만, 그 카드가 장비 본체와 이야기하지 못합니다. 그동안 정전이나 고장이 나도 알 수 없습니다."),
+    advice: t("관리 카드가 끝까지 꽂혀 있는지 확인하고, 카드의 관리 화면에서 카드만 다시 시작해 보세요. 장비의 전원은 끄지 마세요. 그대로이면 장비 제조사에 문의하세요.")
+  }],
+  [/정전, 배터리로 동작 중$/, {
+    icon: "power",
+    means: t("UPS로 들어오는 전기가 끊겨, 지금은 UPS의 배터리로 서버들이 돌고 있습니다. 배터리가 바닥나면 서버들이 한꺼번에 꺼집니다."),
+    advice: t("정전인지, 분전반의 차단기가 내려갔는지 먼저 확인하세요. 남은 시간 안에 전기가 돌아올 것 같지 않으면 작업을 멈추고 서버를 차례로 끄세요. 저장소는 마지막에 끄세요."),
+    later: t("전기가 다시 들어왔습니다. 배터리가 다시 찰 때까지 몇 시간은 정전에 오래 버티지 못합니다.")
+  }],
+  [/배터리가 곧 바닥남$/, {
+    icon: "power",
+    means: t("정전이 이어져 UPS의 배터리가 거의 남지 않았습니다. 이대로 두면 몇 분 안에 서버들이 갑자기 꺼지고, 저장하던 파일이 망가질 수 있습니다."),
+    advice: t("지금 서버를 안전하게 끄세요. 계산 서버부터 끄고, 저장소는 마지막에 끄세요."),
+    later: t("고비는 지났습니다. 그 사이에 꺼진 서버가 없는지 확인하세요.")
+  }],
+  [/출력이 꺼져 있음$|UPS가 (꺼져 있음|곧 꺼질 예정|지금 꺼지는 중)$|나가는 전원이 허용 범위를 벗어남$/, {
+    icon: "power",
+    means: t("이 장비가 서버로 전기를 제대로 내보내지 못하고 있거나, 곧 멈춥니다. 이 장비에서만 전기를 받는 서버는 꺼집니다."),
+    advice: t("이 장비에 연결된 서버들이 켜져 있는지 확인하세요. 누가 일부러 껐는지 알아보고, 아니라면 장비 앞면의 표시를 확인한 뒤 제조사에 연락하세요."),
+    later: t("지금은 다시 전기를 내보냅니다. 그때 꺼진 서버가 없는지 확인하세요.")
+  }],
+  [/바이패스로 동작 중$|바이패스 전원 이상$/, {
+    icon: "power",
+    means: t("바이패스는 UPS를 거치지 않고 바깥 전기를 그대로 서버에 보내는 길입니다. UPS를 점검할 때나 UPS에 이상이 있을 때 이 길을 쓰고, 그동안 정전이 나면 서버가 바로 꺼집니다."),
+    advice: t("점검하려고 바꿔 둔 것이면 끝난 뒤 되돌려 놓으세요. 아무도 바꾸지 않았다면 UPS가 과부하이거나 고장일 수 있으니 UPS 앞면의 표시를 확인하고 제조사에 문의하세요.")
+  }],
+  [/배터리 고장$|배터리를 교체할 때가 됨$|자가 진단에 실패$|배터리 충전기 고장$/, {
+    icon: "power",
+    means: t("UPS의 배터리가 약해졌거나 충전되지 않습니다. 평소에는 아무 문제가 없어 보이지만, 정전이 나면 서버가 바로 꺼질 수 있습니다."),
+    advice: t("UPS 제조사나 구입한 곳에 점검과 배터리 교체를 문의하세요. 배터리는 보통 3~5년마다 바꿉니다. 바꾸기 전에 서버를 꺼야 하는지도 함께 물어보세요.")
+  }],
+  [/배터리가 거의 비어 있음$/, {
+    icon: "power",
+    means: t("UPS의 배터리가 거의 비어 있습니다. 정전 바로 뒤라면 자연스러운 일이고, 다시 찰 때까지는 정전에 버티지 못합니다."),
+    advice: t("몇 시간 뒤에도 차지 않으면 배터리나 충전기가 고장 난 것일 수 있으니 UPS 제조사에 문의하세요.")
+  }],
+  [/온도(가| [\d-]+) (높음|허용 범위를 벗어남)$/, { icon: "heat", means: t("장비나 그 안의 배터리가 너무 뜨겁습니다. 오래가면 장비가 스스로 꺼지거나, 배터리의 수명이 빨리 줄어듭니다."), advice: COOL_DOWN }],
+  [/과부하$|부하가 높음$|한계에 가까움$|부하가 한쪽으로 치우침$/, {
+    icon: "power",
+    means: t("이 장비에 연결된 서버들이 쓰는 전기가 장비가 버틸 수 있는 양에 가깝거나 넘었습니다. 더 늘면 차단기가 내려가 연결된 서버가 한꺼번에 꺼질 수 있습니다."),
+    advice: t("새 서버를 여기에 더 꽂지 마세요. 서버 몇 대의 전원선을 여유가 있는 다른 전원 장치로 옮기세요. 전원선이 두 개인 서버는 하나씩 옮기면 끄지 않아도 됩니다.")
+  }],
+  [/들어오는 전원이 (끊김|허용 범위를 벗어남)$|한쪽 전원만 쓸 수 있음$/, {
+    icon: "plug",
+    means: t("장비로 들어오는 전기 하나가 끊겼거나 고르지 않습니다. 지금은 다른 쪽 전기나 배터리로 버티고 있어서, 그것마저 끊기면 연결된 서버가 꺼집니다."),
+    advice: t("장비의 전원선이 꽂혀 있는지, 그 선이 이어진 분전반의 차단기가 올라가 있는지 확인하세요. 둘 다 괜찮으면 건물의 전기를 맡은 곳에 문의하세요.")
+  }],
+  [/전환 장치 고장$/, {
+    icon: "power",
+    means: t("전기를 두 곳에서 받아 끊기지 않은 쪽을 골라 쓰는 장비가 고장을 알렸습니다. 지금 쓰는 쪽이 끊기면 다른 쪽으로 바꾸지 못해 서버가 꺼질 수 있습니다."),
+    advice: t("장비 앞면의 표시를 확인하고 제조사에 점검이나 교체를 문의하세요. 바꾸기 전에 이 장비에서 전기를 받는 서버가 무엇인지 적어 두세요.")
+  }],
+  [/차단기.* 내려감$|퓨즈.* (끊어짐|끊김)$|차단기.* 뒤의 전기가 끊김$/, {
+    icon: "power",
+    means: t("랙 전원 장치의 차단기가 내려갔거나 퓨즈가 끊어졌습니다. 그 뒤에 꽂힌 서버에는 전기가 들어가지 않습니다. 전원선이 두 개인 서버는 다른 쪽으로 버티고 있습니다."),
+    advice: t("그 콘센트에 꽂힌 서버를 확인하세요. 바로 다시 올리기 전에, 전기를 많이 쓰는 장비나 고장 난 전원 장치가 꽂혀 있지 않은지 먼저 보세요. 다시 내려가면 그대로 두고 전기를 맡은 사람을 부르세요.")
+  }],
+  [/ 포트 .+ 연결 끊김$/, {
+    icon: "plug",
+    means: t("늘 연결되어 있던 스위치 포트에서 신호가 사라졌습니다. 선이 빠졌거나, 상했거나, 맞은편 장비가 꺼졌을 때 생깁니다."),
+    advice: t("선의 양쪽 끝이 꽂혀 있는지, 맞은편 장비가 켜져 있는지 확인하세요. 일부러 뺐다면 하드웨어 화면의 '스위치·전원'에서 이 장비를 열고 '일부러 뺐음'을 누르세요."),
+    later: t("지금은 다시 연결되어 있습니다. 되풀이되면 선이나 꽂는 부품(광모듈)을 바꿔 보세요.")
+  }],
+  [/ 포트 .+ 속도가 느려짐$/, {
+    icon: "plug",
+    means: t("스위치 포트가 전보다 낮은 속도로 연결되어 있습니다. 선이나 꽂는 부품(광모듈)이 상했거나, 맞은편 장비를 바꿨을 때 생깁니다. 끊기지는 않지만 파일을 주고받는 일이 느려집니다."),
+    advice: t("선을 다시 꽂아 보고, 그대로이면 선이나 광모듈을 바꾸세요. 일부러 바꾼 속도라면 하드웨어 화면의 '스위치·전원'에서 이 장비를 열고 '지금 속도가 맞음'을 누르세요.")
+  }],
+  [/ 포트 .+ (자꾸 끊겼다가 붙음|전송 오류가 늘고 있음)$/, {
+    icon: "plug",
+    means: t("이 포트에서 신호가 자꾸 끊기거나, 보낸 것이 깨져서 도착합니다. 깨진 것은 다시 보내므로 바로 멈추지는 않지만 느려지고, 여러 서버를 함께 쓰는 작업이 실패할 수 있습니다."),
+    advice: t("선을 뺐다가 다시 꽂아 보세요. 되풀이되면 선, 광모듈, 맞은편 장비의 포트 순서로 하나씩 바꿔 보세요.")
+  }],
+  [/장비가 이상을 알림$|UPS 본체 고장$/, {
+    icon: "chip",
+    means: t("장비가 스스로 이상을 알렸지만, 무엇이 문제인지까지는 알려 주지 않았습니다."),
+    advice: t("장비의 앞면이나 관리 화면에서 어떤 경고인지 확인하세요. 까닭을 알 수 없으면 장비 제조사에 문의하세요.")
+  }],
   [/Slurm에서만 꺼짐$/, { icon: "power", means: t("서버는 켜져 있는데 Slurm이 이 서버를 쓸 수 없다고 알렸습니다. 서버를 다시 켠 뒤나 그 서버의 slurmd 서비스가 멈췄을 때 많이 생기고, 그동안 그곳에서는 작업이 돌지 않습니다."), advice: t("그 서버에서 slurmd 서비스가 돌고 있는지 확인하세요. 돌고 있는데도 그대로이면 Slurm을 관리하는 사람에게 이 서버를 다시 쓰게 해 달라고 하세요.") }],
   [/꺼짐$/, { icon: "power", means: t("Slurm이 이 서버를 쓸 수 없다고 알렸습니다. 서버가 꺼졌거나 네트워크가 끊겼을 때 가장 많이 생기고, 그동안 그곳에서는 작업이 돌지 않습니다."), advice: WAKE_NODE }],
   [/점검 상태$/, { icon: "tool", means: t("이 서버는 새 작업을 받지 않고 쉬고 있습니다. 관리자가 점검하려고 쉬게 했거나, Slurm이 문제를 찾아 스스로 뺐을 때 생깁니다."), advice: t("일부러 쉬게 했다면 할 일이 없습니다. 아니라면 사유에 적힌 문제를 고친 뒤 다시 작업을 받게 하세요.") }],
@@ -194,6 +286,12 @@ const LOG_PROBLEMS = [
     means: t("접속을 암호화하는 인증서에는 끝나는 날이 있습니다. 끝나면 브라우저가 위험하다고 경고하고 화면을 열지 않을 수 있습니다."),
     advice: t("새 인증서를 받아 지금 쓰는 파일과 같은 곳에 두세요. 10분 안에 바꿔 씁니다. D-aquila가 스스로 만든 인증서라면 저장 공간이 가득 차지 않았는지 확인하세요."),
     later: t("새 인증서로 바뀌었습니다.")
+  }],
+  // A fan or a power supply of a switch, by its own name. This has to come after everything that has better words.
+  [/ (고장|멈춤|빠짐|이상 징후)$/, {
+    icon: "chip",
+    means: t("장비 안의 부품 하나가 고장 났거나, 멈췄거나, 빠져 있습니다. 팬이나 전원 장치가 여럿인 장비는 나머지로 버티지만, 하나 더 고장 나면 장비가 꺼질 수 있습니다."),
+    advice: t("장비에서 그 부품에 불이 어떻게 들어와 있는지 보세요. 전원 장치라면 전원선부터 확인하세요. 그대로이면 제조사에 교체를 문의하세요. 일부러 뺐다면 하드웨어 화면의 '스위치·전원'에서 알려 주세요.")
   }],
   // These two are over when D-aquila can tell them.
   [/^D-aquila 서버가 꺼졌다/, { icon: "power", means: t("D-aquila가 설치된 서버가 꺼졌다가 다시 켜졌습니다. 꺼져 있던 동안에는 다른 서버들을 살피지 못했고, 알림도 보내지 못했습니다."), later: t("일부러 껐다면 할 일이 없습니다. 아니라면 이 서버의 전원을 확인하고, 그동안 다른 서버에 문제가 없었는지 살펴보세요.") }],
@@ -974,7 +1072,7 @@ function drawLogTop() {
 // The alarms know more than the logs: a server that is off writes nothing. What stands in the list below is not said twice.
 function drawLogNow() {
   const told = new Set((logData?.events || []).map(({ facts }) => facts?.title));
-  const problems = !logData || isLogOld() ? [] : logProblems.filter((row) => !told.has(row.title));
+  const problems = !logData || isLogOld() ? [] : logProblems.filter((row) => !told.has(row.title)).sort((one, other) => !!other.urgent - !!one.urgent);
   const count = problems.length;
   const names = problems.map((row) => fromServer(row.title)).filter(Boolean);
   put("logNow", !count ? "" : careRow({
@@ -1472,13 +1570,14 @@ const AUDIT_NAMES = {
   "ondemand.update": t("Open OnDemand 주소 바꾸기"), "site.update": t("클러스터 이름과 위치 바꾸기"), "facility.update": t("전산실 배치 바꾸기"), "racks.arrange": t("랙 배치와 서버 이름 바꾸기"), "servers.name": t("서버 이름 바꾸기"),
   "clusters.add": t("클러스터 추가"), "clusters.code": t("클러스터의 새 코드 만들기"), "clusters.change": t("클러스터의 이름과 알림 바꾸기"), "clusters.remove": t("클러스터 지우기"),
   "clusters.connect": t("중앙에 연결"), "clusters.page": t("중앙에 알리는 화면 주소 바꾸기"), "clusters.disconnect": t("중앙과 연결 끊기"),
+  "gear.add": t("스위치·전원 장비 더하기"), "gear.change": t("스위치·전원 장비 바꾸기"), "gear.remove": t("스위치·전원 장비 빼기"), "gear.search": t("스위치·전원 장비 찾기"), "gear.accept": t("장비의 문제를 일부러 한 일로 표시"),
   "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.test": t("시험 알림 보내기"),
   "alerts.take": t("장애를 맡음"), "alerts.release": t("장애 맡기를 취소함"), "alerts.pause": t("알림 잠시 멈추기"), "alerts.resume": t("알림 다시 보내기"),
   "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기"),
   "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.incident": t("장애 보고서 쓰기"), "report.test": t("리포트를 시험으로 보내기"),
   "backup.make": t("사본 만들기"), "backup.download": t("사본 내려받기"), "backup.restore": t("사본으로 되살리기")
 };
-const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage|backup)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters)/, "server"], [/^access/, "key"], [/^alerts/, "alarm"]];
+const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage|backup)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters|gear)/, "server"], [/^access/, "key"], [/^alerts/, "alarm"]];
 
 function takeLogChanges({ audit }) {
   const entries = audit.filter((entry) => Date.parse(entry.time)).map((entry) => ({ ...entry, key: JSON.stringify([entry.time, entry.user, entry.action, entry.status]) }));
@@ -1490,7 +1589,8 @@ function auditRow({ key, action, user, status, time, detail }) {
   const refused = status === "ok" ? "" : status === "denied" ? t("거절됨") : t("실패");
   // The server does not write down a name that it does not know, because people type their password there by mistake.
   // What the alarms are about has the words of the server, and "" is everything.
-  const about = /^alerts\.(take|release|pause|resume)$/.test(action) ? [fromServer(String(detail?.name || "")) || (/(pause|resume)$/.test(action) ? t("모든 서버와 장비") : ""), detail?.until && t`${formatWhen(detail.until)}까지 멈춤`, detail?.why] : [detail?.name];
+  const about = /^alerts\.(take|release|pause|resume)$/.test(action) ? [fromServer(String(detail?.name || "")) || (/(pause|resume)$/.test(action) ? t("모든 서버와 장비") : ""), detail?.until && t`${formatWhen(detail.until)}까지 멈춤`, detail?.why] :
+    /^gear\./.test(action) ? [detail?.name || detail?.addresses, fromServer(String(detail?.part || ""))] : [detail?.name];
   const who = user === "(unknown)" ? t("모르는 이름") : user === "system" ? "D-aquila" : user;
   return {
     key,

@@ -120,6 +120,7 @@ function troubleWay({ kind, place, server }) {
   if (kind === "disk.failed") return toDisk(place) || toServer(server);
   if (kind === "part.failed" && !can("ops.view")) return null;
   if (kind === "part.failed") return toView("hardware", t("부품 상태 보기"), () => openPartServer(first, second || null));
+  if (isGearName(server)) return toView("hardware", t("장비 보기"), () => openGear(server.slice(5)));
   if (kind === "target.down") return toSettings("links");
   if (kind === "aquila.trouble" && place.startsWith("sight ")) return toSettings("links");
   if (kind === "aquila.trouble") return toSettings({ certificate: "checks", copy: "backup" }[mildestKey(place)] || "alarms");
@@ -131,7 +132,7 @@ function troubleWay({ kind, place, server }) {
 }
 
 // What to do next, for people who look after the servers. Left out where the problem itself says it.
-function troubleNext({ kind, title, place, detail }) {
+function troubleNext({ kind, title, place, detail, server }) {
   const cooler = t("냉방 장치와 서버의 팬, 바람길이 막히지 않았는지 확인하세요.");
   return {
     "node.down": /Slurm에서만/.test(title) ? t("그 서버에서 slurmd 서비스가 돌고 있는지 확인하세요.") : t("서버의 전원과 네트워크부터 확인하세요."),
@@ -145,7 +146,9 @@ function troubleNext({ kind, title, place, detail }) {
     "gpu.hot": cooler,
     "room.hot": cooler,
     "gpu.failed": t("서버 제조사에 점검이나 교체를 문의하세요."),
-    "link.down": t("케이블과 스위치 쪽 연결을 확인하세요."),
+    "link.down": isGearName(server) ? t("케이블 양쪽과 맞은편 장비가 켜져 있는지 확인하세요.") : t("케이블과 스위치 쪽 연결을 확인하세요."),
+    "ups.power": /배터리로 동작 중$/.test(title) ? t("정전인지, 차단기가 내려갔는지 바로 확인하세요. 전기가 곧 돌아오지 않으면 서버를 안전하게 끄세요.") : /과부하$|부하가 높음$|한계에 가까움$/.test(title) ? t("서버 몇 대의 전원선을 여유가 있는 다른 전원으로 옮기세요.") : t("UPS 화면에서 까닭을 확인하고, 그대로이면 제조사에 문의하세요."),
+    "gear.failed": /온도/.test(title) ? cooler : t("장비를 확인하고, 그대로이면 제조사에 점검이나 교체를 문의하세요."),
     "target.down": t("서버는 켜져 있는지, 그 서버의 수집 프로그램이 돌고 있는지 확인하세요."),
     "cluster.problem": t("그 클러스터의 D-aquila에서 자세히 확인하세요.")
   }[kind] || "";
@@ -176,8 +179,8 @@ function whoseTrouble({ key, kind, place, server }) {
 
 // The server writes the name that a machine has by itself. People know it by the one that they gave it.
 function troubleTitle({ title, server }) {
-  const shown = server ? shownName(server) : "";
-  return fromServer(shown && shown !== server && title.startsWith(`${server} `) ? shown + title.slice(server.length) : title);
+  const [own, shown] = server ? [isGearName(server) ? server.slice(5) : server, shownName(server)] : ["", ""];
+  return fromServer(shown && shown !== own && title.startsWith(`${own} `) ? shown + title.slice(own.length) : title);
 }
 
 // One after the other. What people typed often ends without a full stop.
@@ -216,6 +219,7 @@ function toldTroubles() {
       id, level: first.bad ? "bad" : "warn", title: others.length ? t`${title} 외 ${others.length}건` : title,
       short: title, detail: inSentences([troubleDetail(first.detail), fillsUp(first), together].filter(Boolean)),
       next, raw: `${first.title}\n${first.detail}`, since: first.since, sure: first.sure, paused: all.every(({ paused }) => paused), server: first.server,
+      hurry: all.some(({ key, kind, bad }) => bad && kind === "ups.power" && /:output:| severe$/.test(key)),
       takenBy: all.every(({ takenBy }) => takenBy) ? first.takenBy : "", keys: all.map(({ key }) => key), report: first.sure ? first.report : "", way: troubleWay(first)
     };
   });
@@ -364,7 +368,8 @@ function troubleRows() {
   const honest = lookRow(look);
   const first = honest ? [{ id: "look", ...honest }] : [];
   if (look === "asking" || (look === "away" && isUnknown("nodes"))) return first;
-  const place = (row) => (row.paused ? 2 : { unknown: 0, bad: 0, warn: 1 }[row.level] ?? 3);
+  // Nobody has time while a UPS runs on its battery.
+  const place = (row) => (row.paused ? 2 : row.hurry ? -1 : { unknown: 0, bad: 0, warn: 1 }[row.level] ?? 3);
   const rows = [...toldTroubles(), ...ownTroubles(look === "fresh")].sort((a, b) => place(a) - place(b) || (b.since || 0) - (a.since || 0));
   return [...first, ...rows];
 }

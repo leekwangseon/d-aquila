@@ -121,6 +121,8 @@ class PauseTests(CareCase):
         [thread.join() for thread in threads]
         self.assertEqual(len(pauses.now(now)), 30)
         self.assertEqual(len(care.Pauses(pauses.path).now(now)), 30)
+        pauses.rename("n3", "gear:leaf-1")  # A switch may get another name while somebody works on it.
+        self.assertEqual([row["server"] for row in care.Pauses(pauses.path).now(now) if row["server"] in {"n3", "gear:leaf-1"}], ["gear:leaf-1"])
 
     def test_a_file_that_somebody_wrote_into(self):
         path = Path(tempfile.mkdtemp(dir=self.folder)) / "pauses.json"
