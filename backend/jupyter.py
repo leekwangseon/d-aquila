@@ -18,7 +18,7 @@ import socket
 import ssl
 import time
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Callable, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
@@ -334,6 +334,20 @@ def _raw_path(scope: Mapping[str, Any]) -> str:
     return f"{path}?{query}" if query else path
 
 
+class Passed(StreamingResponse):
+    """An answer of the notebook server on its way to the browser. However that ends, the connection behind it is free again."""
+
+    def __init__(self, answer: Any) -> None:
+        super().__init__(answer.aiter_raw(), status_code=answer.status_code)
+        self.answer = answer
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self.answer.aclose()
+
+
 async def pass_request(request: Request, target: Target) -> StreamingResponse:
     import httpx
 
@@ -351,14 +365,7 @@ async def pass_request(request: Request, target: Target) -> StreamingResponse:
         target.checked_at = 0.0
         raise _explain(exc) from exc
 
-    async def body() -> AsyncIterator[bytes]:
-        try:
-            async for chunk in answer.aiter_raw():
-                yield chunk
-        finally:
-            await answer.aclose()
-
-    response = StreamingResponse(body(), status_code=answer.status_code)
+    response = Passed(answer)
     response.raw_headers = [
         (name.lower(), value) for name, value in answer.headers.raw if name.decode("latin-1").lower() not in DROPPED_RESPONSE
     ]
@@ -402,9 +409,10 @@ async def pass_websocket(browser: WebSocket, target: Target, still_allowed: Call
         while still_allowed():
             await asyncio.sleep(SESSION_CHECK_SECONDS)
 
-    await browser.accept(subprotocol=server.subprotocol)
-    tasks = [asyncio.create_task(work()) for work in (to_server, to_browser, watch_session)]
+    tasks: list[asyncio.Task] = []
     try:
+        await browser.accept(subprotocol=server.subprotocol)
+        tasks += [asyncio.create_task(work()) for work in (to_server, to_browser, watch_session)]
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             # A page or a kernel that went away is how these connections usually end.
@@ -416,5 +424,5 @@ async def pass_websocket(browser: WebSocket, target: Target, still_allowed: Call
         await asyncio.gather(*tasks, return_exceptions=True)
         await server.close()
         if browser.client_state is WebSocketState.CONNECTED:
-            with contextlib.suppress(RuntimeError):  # The browser was first.
+            with contextlib.suppress(RuntimeError, WebSocketDisconnect):  # The browser was first.
                 await browser.close()

@@ -919,7 +919,7 @@ element("reportChapters").addEventListener("change", ({ target }) => {
   if (target.checked) reportLeftOut.delete(target.value);
   else reportLeftOut.add(target.value);
   chooseReportChapters();
-  element("reportChapters").querySelector(`[value="${target.value}"]`).focus();
+  element("reportChapters").querySelector(`[value="${target.value}"]`)?.focus();
 });
 
 // The address stays as it is: a link only brings its chapter into sight.

@@ -9,8 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import httpx
 import uvicorn
-from fastapi import HTTPException, WebSocket
+from fastapi import HTTPException, Request, WebSocket
 from websockets.asyncio.client import connect
 
 from backend import jupyter
@@ -212,7 +213,8 @@ class LiveConnection(unittest.IsolatedAsyncioTestCase):
 
         async def kernel(*_, **__):
             await asyncio.sleep(kernel_needs)
-            return mock.MagicMock(subprotocol=None, close=mock.AsyncMock(), send=mock.AsyncMock(), __aiter__=talk)
+            self.kernel = mock.MagicMock(subprotocol=None, close=mock.AsyncMock(), send=mock.AsyncMock(), __aiter__=talk)
+            return self.kernel
 
         with mock.patch("websockets.asyncio.client.connect", kernel):
             async with connect(self.address, **options) as page:
@@ -229,6 +231,7 @@ class LiveConnection(unittest.IsolatedAsyncioTestCase):
                 async with self.page(kernel_needs=0.4, open_timeout=0.1):
                     pass
             await asyncio.sleep(0.6)
+        self.kernel.close.assert_awaited_once()  # Nobody else would ever hang up on it.
 
     async def test_a_page_closed_while_the_kernel_talks_is_no_error(self):
         with self.assertNoLogs("uvicorn.error", level="ERROR"):
@@ -237,6 +240,56 @@ class LiveConnection(unittest.IsolatedAsyncioTestCase):
                     await page.recv()
                     page.transport.abort()
                 await asyncio.sleep(0.05)
+
+
+class LeftPage(unittest.IsolatedAsyncioTestCase):
+    """A page that is closed while it still comes from the notebook server. The connection behind it must be free for the next one: there are only so many."""
+
+    class Plain(httpx.AsyncHTTPTransport):
+        async def handle_async_request(self, request):
+            request.url = request.url.copy_with(scheme="http")
+            return await super().handle_async_request(request)
+
+    async def test_the_connection_is_given_back(self):
+        async def endless(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"set-cookie", b"a=b"), (b"x-kept", b"yes")]})
+            for _ in range(5000):
+                await send({"type": "http.response.body", "body": b"x" * 10_000, "more_body": True})
+
+        async def stop():
+            notebook.should_exit = True
+            await running
+
+        notebook = uvicorn.Server(uvicorn.Config(endless, host="127.0.0.1", port=0, lifespan="off", log_config=None))
+        running = asyncio.create_task(notebook.serve())
+        self.addAsyncCleanup(stop)
+        while not notebook.started:
+            await asyncio.sleep(0.01)
+        transport, port = self.Plain(trust_env=False), notebook.servers[0].sockets[0].getsockname()[1]
+        async with httpx.AsyncClient(transport=transport) as client:
+            for parts in (0, 1, 3):  # How much of it had come when nobody was there any more.
+                with self.subTest(parts=parts):
+                    await self.leave(jupyter.Target("127.0.0.1", port, TOKEN, None, "secret", client=client), parts)
+                    self.assertEqual(transport._pool.connections, [])
+
+    async def leave(self, target, parts: int) -> None:
+        gone, seen = asyncio.Event(), []
+
+        async def receive():
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            seen.append(message)
+            if len(seen) > parts:
+                gone.set()
+                await asyncio.sleep(5)
+
+        scope = {"type": "http", "asgi": {"spec_version": "2.3"}, "method": "GET", "path": "/jupyter/7/lab", "query_string": b"", "headers": []}
+        answer = await jupyter.pass_request(Request(scope, receive), target)
+        self.assertEqual(answer.raw_headers, [(b"x-kept", b"yes")])
+        await asyncio.wait_for(answer(scope, receive, send), 4)
+        self.assertEqual(len(seen), parts + 1)
 
 
 if __name__ == "__main__":

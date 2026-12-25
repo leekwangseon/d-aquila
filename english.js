@@ -2893,7 +2893,7 @@ const ENGLISH = {
     "일요일": "Sunday",
     "자세히": "Details",
     "자주 멈추는 서버": "servers that stop often",
-    "작성": "Made by",
+    "작성": "Prepared by",
     "작업 {}개가 끝났고, 그 가운데 {}가 성공했습니다.": "{0} {0:job|jobs} finished, and {1} of them succeeded.",
     "작업에 준 것": "Given to jobs",
     "작업은 Slurm의 기록에서 가져왔고, 끝난 날에 셉니다.": "The jobs come from the records of Slurm and count on the day on which they ended.",

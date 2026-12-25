@@ -6,6 +6,7 @@ Contents are passed on piece by piece, so a large file never has to fit in memor
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import subprocess
@@ -102,12 +103,10 @@ class Download(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            # A cancelled download never reaches the end of contents().
-            if self.process.returncode is None:
-                try:
-                    self.process.kill()
-                except ProcessLookupError:
-                    pass
+            # A cancelled download never reaches the end of contents(). This ends the helper and closes what it was writing to:
+            # an output that nobody reads to its end stays open otherwise.
+            with contextlib.suppress(ProcessLookupError):
+                self.process._transport.close()
 
 
 async def send(account: Account, path: str) -> Download:

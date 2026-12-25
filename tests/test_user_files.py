@@ -1,5 +1,7 @@
 """Checks of the file helper in a temporary folder. They need Linux, but neither root nor Slurm."""
 
+import asyncio
+import gc
 import io
 import os
 import sys
@@ -10,7 +12,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend import user_files as files  # noqa: E402
+from backend import file_transfer, user_files as files  # noqa: E402
+from backend.accounts import Account  # noqa: E402
 
 
 @unittest.skipIf(os.name == "nt", "the helper runs on Linux")
@@ -99,6 +102,46 @@ class FileHelper(unittest.TestCase):
         request = {"path": str(self.home / "a"), "target": str(self.home / "b"), "home": str(self.home)}
         self.refused("exists", files.move, request)
         self.assertEqual((self.home / "b").read_text(), "b")
+
+
+@unittest.skipIf(os.name == "nt", "the helper runs on Linux")
+class LeftDownload(unittest.IsolatedAsyncioTestCase):
+    """Somebody presses "cancel" in the browser. The helper that reads the file has to end, and nothing may stay open behind it."""
+
+    HELPER = """read -r request; printf '{"size": 60000000}\\n'; head -c 60000000 /dev/zero"""
+
+    async def leave(self, after: int) -> None:
+        seen, gone = 0, asyncio.Event()
+
+        async def receive():
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            nonlocal seen
+            seen += len(message.get("body", b""))
+            if seen >= after:
+                gone.set()
+                await asyncio.sleep(0.02)  # Meanwhile the helper goes on, until nobody takes any more from it.
+
+        with mock.patch.object(file_transfer, "file_helper_command", return_value=["sh", "-c", self.HELPER]):
+            download = await file_transfer.send(Account("alice", 1000, 1000, (1000,), "/home/alice", "/bin/bash"), "/home/alice/big.bin")
+        await download({"type": "http", "asgi": {"spec_version": "2.3"}, "method": "GET", "headers": []}, receive, send)
+        self.assertLess(seen, 60_000_000)
+        await asyncio.wait_for(download.process.wait(), 10)
+
+    async def test_nothing_stays_open(self):
+        asyncio.get_running_loop().set_debug(False)  # It would tell of every helper that it ends.
+        await self.leave(1)  # The first one opens what the program keeps.
+        await asyncio.sleep(0.1)
+        gc.collect()
+        gc.disable()  # It would close what was forgotten, some time.
+        self.addCleanup(gc.enable)
+        before = len(os.listdir("/proc/self/fd"))
+        for after in (1, 1, 300_000, 3_000_000):
+            await self.leave(after)
+        await asyncio.sleep(0.1)
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
 
 
 if __name__ == "__main__":

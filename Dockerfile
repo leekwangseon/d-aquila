@@ -20,6 +20,9 @@ RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY . /app
 
+# Many questions at once are answered by many threads. Without this each of them keeps memory of its own, which grows for weeks.
+ENV MALLOC_ARENA_MAX=2
+
 EXPOSE 8000
 
 CMD ["python", "-m", "backend.serve"]
