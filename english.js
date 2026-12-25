@@ -2937,6 +2937,7 @@ const ENGLISH = {
     "종류별": "By kind",
     "주의가 필요한 부품": "parts to watch",
     "지금 권할 일이 없습니다.": "There is nothing to advise.",
+    "따로 권할 일은 없습니다. 위에서 살펴보라고 한 것은 가동률과 장애에 자세히 있습니다.": "There is nothing more to advise. More about what is named above is under Availability and Problems.",
     "지금 속도로는 3년 안에 가득 차는 곳이 없습니다.": "At this speed nothing will be full within three years.",
     "지금 시험으로 보내기": "Send one now to try it",
     "지금까지의 기록으로 리포트를 다시 만듭니다.": "Makes the report again with the records up to now.",

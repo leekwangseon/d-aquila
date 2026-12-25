@@ -427,7 +427,8 @@ function reportOpinion({ note }) {
 }
 
 function reportAdvice({ advice }) {
-  if (!advice.length) return reportData.glance.light ? reportSay(t("지금 권할 일이 없습니다.")) : reportSay(t("기록이 없어서 권할 일도 알 수 없습니다."));
+  const none = { good: t("지금 권할 일이 없습니다."), warn: t("따로 권할 일은 없습니다. 위에서 살펴보라고 한 것은 가동률과 장애에 자세히 있습니다.") };
+  if (!advice.length) return reportSay(reportData.glance.light ? none[reportData.glance.light] || none.warn : t("기록이 없어서 권할 일도 알 수 없습니다."));
   const counts = Object.entries(REPORT_URGENT).map(([name, [, word]]) => [word, advice.filter((row) => row.urgent === name).length]).filter(([, count]) => count).map(([word, count]) => `${word} ${count}`).join(", ");
   return `${reportSay(t`할 일이 ${advice.length}가지 있습니다 (${counts}). 급한 것부터 적었습니다.`)}
     <ol class="report-advice">${advice.map((row) => `<li>${reportSign(REPORT_URGENT[row.urgent] || REPORT_URGENT.plan)}<div><strong>${escapeHtml(fromServer(row.what))}</strong><p>${escapeHtml(fromServer(row.why))}</p></div></li>`).join("")}</ol>`;
