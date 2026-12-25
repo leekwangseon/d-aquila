@@ -56,15 +56,20 @@ class Shorter:
             if message["type"] == "http.response.start":
                 headers = {name.lower(): value for name, value in message["headers"]}
                 if is_worth_it(message["status"], headers):
-                    held = {**message, "mark": headers.get(b"etag")}
+                    held = {**message, "mark": headers.get(b"etag"), "length": int(headers[b"content-length"])}
                     return
             elif held and message["type"] == "http.response.body":
                 parts.append(message.get("body", b""))
                 if message.get("more_body"):
                     return
                 start, held = held, None
-                mark = start.pop("mark")
-                body = await self._short(scope["path"], mark, b"".join(parts))
+                mark, length, whole = start.pop("mark"), start.pop("length"), b"".join(parts)
+                if len(whole) != length:
+                    # The browser went away in the middle, and the rest was never read. Kept for the others, it would be a broken page for everybody.
+                    await send(start)
+                    await send({"type": "http.response.body", "body": whole})
+                    return
+                body = await self._short(scope["path"], mark, whole)
                 headers = [(name, value) for name, value in start["headers"] if name.lower() not in {b"content-length", b"etag"}]
                 headers += [(b"content-encoding", b"gzip"), (b"content-length", str(len(body)).encode()), (b"vary", b"Accept-Encoding")]
                 if mark:  # It is the same file, but not the same bytes.

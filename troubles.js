@@ -219,7 +219,7 @@ function toldTroubles() {
       id, level: first.bad ? "bad" : "warn", title: others.length ? t`${title} 외 ${others.length}건` : title,
       short: title, detail: inSentences([troubleDetail(first.detail), fillsUp(first), together].filter(Boolean)),
       next, raw: `${first.title}\n${first.detail}`, since: first.since, sure: first.sure, paused: all.every(({ paused }) => paused), server: first.server,
-      hurry: all.some(({ key, kind, bad }) => bad && kind === "ups.power" && /:output:| severe$/.test(key)),
+      hurry: all.some(({ key, kind, bad }) => bad && kind === "ups.power" && /:output:| severe$/.test(key)), names: all.map(({ title: name }) => name),
       takenBy: all.every(({ takenBy }) => takenBy) ? first.takenBy : "", keys: all.map(({ key }) => key), report: first.sure ? first.report : "", way: troubleWay(first)
     };
   });
@@ -376,8 +376,10 @@ function troubleRows() {
 
 // --- the state of the whole ----------------------------------------------------------------------
 
+const isOpen = (row) => !row.paused && ["bad", "warn"].includes(row.level);
+
 function sumTroubles(rows) {
-  const open = rows.filter((row) => !row.paused && ["bad", "warn"].includes(row.level));
+  const open = rows.filter(isOpen);
   const unknown = rows.find((row) => row.level === "unknown");
   const level = open.some((row) => row.level === "bad") ? "bad" : open.length ? "warn" : unknown ? "unknown" : rows.some((row) => row.paused) ? "quiet" : "ok";
   const looksAfter = can("ops.view"); // The others are not told of everything, so the page must not promise them that all is well.

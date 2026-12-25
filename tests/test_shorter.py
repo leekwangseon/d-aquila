@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import anyio
 from fastapi.testclient import TestClient
 
 from backend import d_aquila, shorter
@@ -93,12 +94,57 @@ class ShorterTests(unittest.TestCase):
         self.assertEqual((first, len(calls)), (second, 1))
         self.assertEqual(dict(first[0]["headers"])[b"etag"], b'W/"one"')
 
+    def test_less_than_was_announced_is_kept_for_nobody(self):
+        headers = [*JSON, (b"etag", b'"one"')]
+        packer = shorter.Shorter(answers(LONG[:700], headers=headers, parts=2))
+        self.assertEqual(ask(None, path="/app.js", packer=packer), [{"type": "http.response.start", "status": 200, "headers": headers}, {"type": "http.response.body", "body": LONG[:700]}])
+        packer.app = answers(headers=headers)
+        self.assertEqual(gzip.decompress(ask(None, path="/app.js", packer=packer)[1]["body"]), LONG)
+
     def test_an_answer_that_breaks_off_is_no_whole_one(self):
         async def program(scope, receive, send):
             await send({"type": "http.response.start", "status": 200, "headers": JSON})
             raise RuntimeError("the list broke")
         with self.assertRaises(RuntimeError):
             ask(program)
+
+    def test_a_browser_that_goes_away_spoils_the_page_for_nobody(self):
+        """Somebody presses F5 while the page loads, or a phone loses its connection. What was read until then is no whole file."""
+        client = TestClient(d_aquila.app)
+        layer = client.get("/api/health") and d_aquila.app.middleware_stack
+        while not isinstance(layer, shorter.Shorter):
+            layer = layer.app
+        for path in ("/english.js", "/dashboards.js", "/names.js", "/styles.css", "/"):
+            for reads in range(3):  # how much of it was on its way when nobody was there any more
+                with self.subTest(path, reads=reads):
+                    layer._files.clear()
+                    asyncio.run(self.go_away(path, reads))
+                    self.assertEqual(client.get(path).content, client.get(path, headers={"Accept-Encoding": "identity"}).content)
+
+    @staticmethod
+    async def go_away(path: str, reads: int) -> None:
+        gone, left, read = asyncio.Event(), [reads], anyio.AsyncFile.read
+
+        async def slow_read(file, size=-1):
+            left[0] -= 1
+            if left[0] < 0:
+                gone.set()
+                await asyncio.sleep(0.05)
+            return await read(file, size)
+
+        async def receive():
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(_message):
+            return None
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1", "method": "GET", "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+            "root_path": "", "headers": [(b"host", b"testserver"), (b"accept-encoding", b"gzip")], "client": ("127.0.0.1", 50000), "server": ("testserver", 80),
+        }
+        with mock.patch.object(anyio.AsyncFile, "read", slow_read):
+            await asyncio.wait_for(d_aquila.app(scope, receive, send), 10)
 
     def test_the_page_itself(self):
         client = TestClient(d_aquila.app)

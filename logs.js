@@ -778,7 +778,6 @@ let logData = null; // the last answer
 let logChanges = null; // the change log, on the second tab, and when it came
 let logQuestion = null; // the one that is on its way
 let logTrouble = ""; // why the last one had no answer
-let logProblems = []; // what the alarms say is wrong now, whether the logs speak of it or not
 let logRetries = false; // somebody pressed "try again", and waits for it
 let logSoon = 0;
 let logTab = "happened";
@@ -811,7 +810,7 @@ function resetLogs() {
 // Whoever signs out leaves no line of the logs behind, also not where nobody sees it. What was chosen waits for the same person.
 function hideLogs() {
   clearTimeout(logSoon);
-  [logData, logChanges, logQuestion, logTrouble, logRetries, logGrip, logProblems] = [null, null, null, "", false, null, []];
+  [logData, logChanges, logQuestion, logTrouble, logRetries, logGrip] = [null, null, null, "", false, null];
   ["logVerdict", "logNow", "logWhose", "logBoxes", "logTicks", "logSince", "logTopics", "logHost", "logResult", "logSources", "logNotes", "logOrdinaryLines", "logChangesNote"].forEach((id) => put(id, ""));
   ["logStrip", "logList", "logChanges", "logOrdinaryCount"].forEach((id) => element(id).replaceChildren());
   element("logStrip").removeAttribute("aria-valuetext");
@@ -837,11 +836,8 @@ async function loadLogs() {
   const question = { hours };
   logQuestion = question;
   try {
-    const [answer, now] = await Promise.all([
-      apiGet(hours ? `/api/logs?hours=${hours}` : "/api/audit?limit=120", 20000), hours ? apiGet("/api/problems").catch(() => null) : null
-    ]);
+    const answer = await apiGet(hours ? `/api/logs?hours=${hours}` : "/api/audit?limit=120", 20000);
     if (question !== logQuestion) return;
-    if (hours) logProblems = Array.isArray(now?.problems) ? now.problems : [];
     if (hours) takeLogs(answer);
     else takeLogChanges(answer);
     logTrouble = "";
@@ -1024,7 +1020,7 @@ function logVerdict() {
   if (logUnread(logData).length) return { tone: "todo", icon: "note", title: say(t("읽은 기록에는 확인할 일이 없습니다")), detail: found };
   const calm = isLogShort() ? t`${logClock(logData.since)}부터 지금까지 기록에서 찾은 확인할 일이 없습니다` : t`${LOG_SPANS[logData.hours]} 동안 기록에서 찾은 확인할 일이 없습니다`;
   // Nor is it for a cluster in which something is wrong now that no log speaks of.
-  const [tone, icon] = logProblems.length ? ["todo", "note"] : ["ok", "check"];
+  const [tone, icon] = troubleRows().some(isOpen) ? ["todo", "note"] : ["ok", "check"];
   return { tone, icon, title: say(watch.length ? t("기록에서 찾은 확인할 일이 지금은 없습니다") : calm), detail: found || t("서버의 기록에 알릴 만한 일이 없었습니다.") };
 }
 
@@ -1070,11 +1066,12 @@ function drawLogTop() {
 }
 
 // The alarms know more than the logs: a server that is off writes nothing. What stands in the list below is not said twice.
+// Counted as on the overview, where the button leads.
 function drawLogNow() {
   const told = new Set((logData?.events || []).map(({ facts }) => facts?.title));
-  const problems = !logData || isLogOld() ? [] : logProblems.filter((row) => !told.has(row.title)).sort((one, other) => !!other.urgent - !!one.urgent);
+  const problems = !logData || isLogOld() ? [] : troubleRows().filter((row) => isOpen(row) && !(row.names || [row.title]).every((name) => told.has(name)));
   const count = problems.length;
-  const names = problems.map((row) => fromServer(row.title)).filter(Boolean);
+  const names = problems.map((row) => row.short || row.title);
   put("logNow", !count ? "" : careRow({
     tone: "bad", title: t`지금 해결되지 않은 문제가 ${count}가지 더 있습니다`, go: ["view:overview:alerts", t("문제 보기")],
     detail: names.length > 3 ? t`${names.slice(0, 3).join(", ").slice(0, 240)} 외 ${names.length - 3}가지` : names.join(", ").slice(0, 240)
