@@ -47,13 +47,73 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(data["step"], 1800)
         self.assertEqual((cpu[0], cpu[-1]), (10.0, 80.0))
 
+    def whole_days(self, start, days):
+        """As fill() does, only at once."""
+        db = self.history._open()
+        db.executemany("INSERT INTO fine VALUES (?, ?)", ((t, '{"cpu": 20.0}') for t in range(start, start + days * 86400, mh.INTERVAL)))
+        db.commit()
+
+    def kept(self, table):
+        return [t for (t,) in self.history._db.execute(f"SELECT t FROM {table} ORDER BY t")]
+
     def test_old_samples_go(self):
-        self.fill(NOW - 3 * 86400, 600)
+        self.fill(NOW - 5 * 86400, 600)
+        self.whole_days(NOW - 86400 - 3600, 1)
         self.history._cleaned = 0
-        self.history.add({"cpu": 1.0}, now=NOW)
-        fine = self.history._db.execute("SELECT COUNT(*) FROM fine").fetchone()[0]
-        coarse = self.history._db.execute("SELECT COUNT(*) FROM coarse").fetchone()[0]
-        self.assertEqual((fine, coarse), (1, 2))
+        self.history.add({"cpu": 1.0}, now=NOW - 3600)
+        self.assertEqual((self.kept("fine")[0], len(self.kept("coarse"))), (NOW - 86400 - 3600, 2))
+
+    def test_a_clock_that_was_ahead_for_a_moment_leaves_no_hole(self):
+        self.fill(NOW, 600)
+        self.fill(NOW + 9 * 3600, 60, lambda t: 99.0)
+        self.fill(NOW + 600, 7200)
+        self.assertEqual(self.kept("coarse"), list(range(NOW, NOW + 7800 - 300, 300)))
+        self.assertEqual(set(self.history.read(NOW, NOW + 7200, 60, now=NOW + 7200)["series"]["cpu"]), {10.0})
+
+    def test_a_clock_that_jumps_years_ahead_does_not_throw_everything_away(self):
+        self.whole_days(NOW - 2 * 86400, 2)
+        self.fill(NOW, 900)
+        much_later = NOW + 20 * 365 * 86400
+        for start in (much_later, much_later + 7200):  # The next look at what is too old comes after an hour.
+            self.history._cleaned = 0
+            self.fill(start, 60)
+        self.assertLess(self.kept("fine")[0], NOW - 86400)
+        self.assertIn(NOW + 300, self.kept("coarse"))
+        self.whole_days(much_later + 10800, 1)
+        self.history._cleaned = 0
+        self.fill(much_later + 10800 + 86400, 15)
+        self.assertGreater(self.kept("fine")[0], much_later - 1)  # Now it is believed.
+
+    def test_single_servers_stand_by_themselves(self):
+        """Some hundred of them would make every graph wait that does not show them."""
+        many = {f"watts:n{number}": float(number) for number in range(400)}
+        start = NOW - 600
+        for t in range(start, NOW + 15, 15):
+            self.history.add({"cpu": 10.0, **many}, now=t)
+        self.assertEqual(set(self.history.read(start, NOW, now=NOW)["series"]), {"cpu"})
+        self.assertEqual({key for _, row in self.history.rows(start) for key in row}, {"cpu"})
+        self.assertEqual(set(self.history.at(start, 15, 10, now=NOW)), {"cpu"})
+        found = self.history.at(start, 15, 10, now=NOW, of_servers=True)
+        self.assertEqual((len(found), found["watts:n399"][1:], found["cpu"][1:]), (401, [399.0] * 9, [10.0] * 9))
+        # The five minutes as well, for the graph of a month and for the report.
+        month = self.history.at(NOW - 20 * 86400, 86400, 21, now=NOW, of_servers=True)
+        self.assertEqual((month["watts:n7"][-1], month["cpu"][-1]), (7.0, 10.0))
+        self.assertEqual([(t, len(row), row["watts:n7"]) for t, row in self.history.of_servers(start, NOW)], [(start, 401, 7.0), (start + 300, 401, 7.0)])
+
+    def test_what_an_earlier_version_wrote_stays(self):
+        """It had the single servers beside all the rest."""
+        self.history.add({"cpu": 1.0}, now=NOW - 60)
+        self.history._db.execute("INSERT INTO fine VALUES (?, ?)", (NOW - 30, '{"cpu": 3.0, "watts:n1": 200.0}'))
+        self.history._db.commit()
+        found = self.history.at(NOW - 45, 15, 4, now=NOW, of_servers=True)
+        self.assertEqual((found["watts:n1"][1], found["cpu"][1]), (200.0, 3.0))
+
+    def test_old_single_servers_go(self):
+        self.history.add({"watts:n1": 5.0}, now=NOW - 5 * 86400)
+        self.whole_days(NOW - 86400 - 3600, 1)
+        self.history._cleaned = 0
+        self.history.add({"watts:n1": 5.0}, now=NOW)
+        self.assertEqual(self.history._db.execute("SELECT COUNT(*) FROM fine_servers").fetchone()[0], 1)
 
     def test_hours_are_kept_for_the_report(self):
         start = NOW // 3600 * 3600 - 7200

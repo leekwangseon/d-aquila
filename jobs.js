@@ -180,6 +180,9 @@ function renderQueue(query) {
   const rows = jobs.filter((job) => matchesSearch(job, query)
     && (user === "all" || job.user === user)
     && (state === "all" || job.status === state));
+  // Whoever types a whole number means this job, also where hundreds have it somewhere inside.
+  const exact = rows.findIndex((job) => String(job.id) === query.trim());
+  if (exact > 0) rows.unshift(...rows.splice(exact, 1));
   const table = document.querySelector("#jobTable");
   if (latestJobError) {
     table.innerHTML = emptyRow(7, t("작업 목록을 가져오지 못했습니다"), latestJobError);

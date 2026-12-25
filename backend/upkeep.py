@@ -13,8 +13,8 @@ from backend.hardware import BOX, natural
 
 
 # In the order of the screen.
-# "storage-up" is only there where the server uses Lustre, "disks-fine" and "parts-fine" where somebody tells how the disks and the other parts are.
-CHECKS = ("nodes-up", "storage-up", "disks-fine", "parts-fine", "prometheus-targets-up", "ipmi-visible", "versions-match", "warranty-valid", "alerts-ready", "audit-enabled")
+# "storage-up" is only there where the server uses Lustre, "disks-fine" and "parts-fine" where somebody tells how the disks and the other parts are. "login-private" is not there without a login.
+CHECKS = ("nodes-up", "storage-up", "disks-fine", "parts-fine", "prometheus-targets-up", "ipmi-visible", "versions-match", "warranty-valid", "alerts-ready", "login-private", "audit-enabled")
 # A Windows server is watched on its own, without Slurm and Prometheus.
 WINDOWS_CHECKS = ("warranty-valid", "alerts-ready", "audit-enabled")
 

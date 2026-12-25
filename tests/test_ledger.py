@@ -103,10 +103,20 @@ class Hours(Book):
         self.assertEqual([(change["what"], change["before"], change["after"]) for change in self.book.changes(T0, T0 + 9999)], [("gpus", "8", "7"), ("kernel", "a", "b")])
 
     def test_old_days_go(self):
-        self.book.fill(DAY - timedelta(days=1200), {"n1": {"up": [60.0] * 24}})
-        self.book.fill(DAY, {"n1": {"up": [60.0] * 24}})
+        for ago in (1200, 2, 1, 0):
+            self.book.fill(DAY - timedelta(days=ago), {"n1": {"up": [60.0] * 24}})
         self.book.clean(T0)
-        self.assertEqual(self.book.first_day(), DAY.isoformat())
+        self.assertEqual(self.book.first_day(), (DAY - timedelta(days=2)).isoformat())
+
+    def test_a_clock_that_jumps_years_ahead_does_not_throw_everything_away(self):
+        for ago in range(60):
+            self.book.fill(DAY - timedelta(days=ago), {"n1": {"up": [60.0] * 24}})
+        for later in range(3):
+            wrong = DAY + timedelta(days=20 * 365 + later)
+            self.book.fill(wrong, {"n1": {"up": [60.0] * 24}})
+            self.assertEqual(self.book.first_day(), (DAY - timedelta(days=59)).isoformat(), later)
+            self.book.clean(ledger.start_of(wrong, SEOUL) + 60)
+        self.assertEqual(self.book.first_day(), (DAY + timedelta(days=20 * 365)).isoformat())  # Two whole days went on like that. Now it is believed.
 
 
 class BrokenDisks(Book):
@@ -182,8 +192,10 @@ class Troubles(Book):
         for kind, place, title, server in (
             ("gpu.hot", "gpu01", "gpu01 GPU 90°C", "gpu01"), ("target.down", "10.0.0.3", "node03 수집 중단", "node03"), ("disk.failed", "0x5:3", "oss01 3번 디스크 고장", "oss01"),
             ("disk.full", "/home", "/home 저장 공간 91% 사용", ""), ("storage.down", "/scratch", "/scratch 연결 끊김", ""), ("slurm.down", "slurm", "Slurm 응답 없음", ""),
+            ("server.down", "10.0.0.5", "nas01 서버 응답 없음", "nas01"), ("storage.down", "share nas01:/home", "nas01:/home 저장소 응답 없음", ""),
         ):
             self.assertEqual(ledger.server_in_trouble({"kind": kind, "place": place, "title": title}), server)
+        self.assertEqual(ledger.server_in_trouble({"kind": "disk.full", "place": "gpu02:/var", "title": "gpu02 /var 저장 공간 93% 사용", "server": "gpu02"}), "gpu02")
 
 
 class Disks(Book):

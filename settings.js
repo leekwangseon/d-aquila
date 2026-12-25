@@ -120,11 +120,19 @@ function showChange(entry, note = "", tone = "") {
 
 // A field with a button next to it, for a list. Enter adds as well, and does not save yet.
 function addField(input, button, add) {
-  element(button).addEventListener("click", add);
-  element(input).addEventListener("keydown", (event) => {
+  const field = element(input);
+  const addWhatIsThere = () => {
+    if (field.value.trim()) return add();
+    // The browser shows this at the field itself. It must not be in the way when the form is saved.
+    field.setCustomValidity(t("먼저 이 칸에 적으세요."));
+    return field.reportValidity();
+  };
+  ["input", "blur"].forEach((event) => field.addEventListener(event, () => field.setCustomValidity("")));
+  element(button).addEventListener("click", addWhatIsThere);
+  field.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
     event.preventDefault();
-    add();
+    addWhatIsThere();
   });
 }
 
@@ -189,6 +197,12 @@ const CHECKS = {
     ok: ({ people }) => (people ? t`장애가 나면 ${people}명에게 메일을 보냅니다.` : t("장애가 나면 알려 줍니다.")),
     warn: () => t("마지막 알림을 보내지 못했습니다."),
     todo: () => t("장애가 나도 아직 아무에게도 알리지 않습니다.")
+  },
+  "login-private": {
+    name: t("접속 암호화"), go: ["care:private", t("암호화 보기")],
+    ok: ({ by }) => (by === "tunnel" ? t("SSH 터널로만 열리고, 터널이 비밀번호를 암호화합니다.") : by === "proxy" ? t("앞에 둔 프록시가 비밀번호를 암호화합니다.") : t("로그인 비밀번호가 암호화되어 오갑니다.")),
+    warn: () => t("암호화를 켜지 못해 로그인 비밀번호가 암호화되지 않은 채 오갑니다."),
+    todo: () => t("로그인 비밀번호가 암호화되지 않은 채 오갑니다.")
   },
   "audit-enabled": {
     name: t("변경 기록"), go: ["view:logs:changes", t("로그 보기")],
@@ -512,7 +526,7 @@ function drawDiskLink() {
 
 const allLinks = () => [slurmLink(), storageLink(), diskLink(), prometheusLink(), loginLink()].filter(Boolean);
 
-const TARGET_KINDS = [[/dcgm|gpu|nvidia/i, "GPU"], [/ipmi|bmc|redfish/i, t("전원과 온도")], [/node/i, t("서버 상태")], [/^prometheus$/i, "Prometheus"]];
+const TARGET_KINDS = [[/dcgm|gpu|nvidia|amd|xpu/i, "GPU"], [/ipmi|bmc|redfish/i, t("전원과 온도")], [/node/i, t("서버 상태")], [/^prometheus$/i, "Prometheus"]];
 
 const SILENT_REASONS = [
   [/deadline|time(?:d )?out/i, t("시간 안에 답하지 않습니다")], [/refused/i, t("꺼져 있거나 막혀 있습니다")],
@@ -677,7 +691,7 @@ careForm("ondemandForm", "links", {
 
 const WATCHED = [
   ["node_targets", t("서버 상태"), t("CPU, 메모리, 디스크, 네트워크를 봅니다. 서버에 node_exporter가 켜져 있어야 합니다."), () => true],
-  ["dcgm_targets", "GPU", t("GPU 사용률, 온도, 전력을 봅니다. 서버에 dcgm-exporter가 켜져 있어야 합니다."), (node) => Number(node.gpu_total) > 0],
+  ["dcgm_targets", "GPU", t("GPU 사용률, 온도, 전력을 봅니다. 서버에 GPU를 재는 프로그램이 켜져 있어야 합니다. NVIDIA는 dcgm-exporter, AMD는 device-metrics-exporter(gpu01:5000처럼 포트까지), Intel은 XPU Manager입니다."), (node) => Number(node.gpu_total) > 0],
   ["ipmi_targets", t("전원과 온도"), t("서버 전체의 전력과 흡기 온도를 봅니다. 이미 ipmi_exporter를 쓰고 있을 때만 적으세요."), null]
 ];
 let watched = {};
@@ -756,12 +770,18 @@ const PROBLEM_NOTES = {
   "node.down": t("Slurm이 꺼졌다고 하거나, 노드가 답하지 않을 때"),
   "node.drain": t("관리자나 Slurm이 노드를 쉬게 했을 때"),
   "slurm.down": t("작업을 나눠 주는 Slurm이 답하지 않을 때"),
+  "server.down": t("Slurm을 쓰지 않는 서버가 꺼졌거나 네트워크가 끊겼을 때"),
+  "gpu.failed": t("GPU가 하드웨어 오류를 알리거나, 있던 GPU가 보이지 않을 때"),
   "gpu.hot": t("냉각이나 먼지를 의심할 만큼 뜨거울 때"),
-  "disk.full": t("D-aquila가 설치된 서버의 디스크나 함께 쓰는 저장소가 거의 찼을 때"),
-  "storage.down": t("작업이 쓰는 저장소(Lustre)의 연결이 끊기거나 서버가 답하지 않을 때"),
+  "room.hot": t("서버로 들어가는 공기가 여러 서버에서 뜨거울 때. 에어컨을 확인해야 합니다."),
+  "disk.full": t("서버의 디스크나 함께 쓰는 저장소가 거의 찼을 때"),
+  "storage.down": t("저장소(Lustre, NFS 등)의 연결이 끊기거나 서버가 답하지 않을 때, 디스크가 읽기 전용으로 바뀌었을 때"),
   "disk.failed": t("디스크가 고장 났거나 곧 고장 날 것 같을 때"),
   "part.failed": t("팬, 전원 장치, 메모리 같은 서버 부품이 고장 났거나 이상할 때"),
+  "link.down": t("연결되어 있던 InfiniBand나 네트워크 포트가 끊기거나 느려졌을 때"),
+  "clock.wrong": t("서버의 시각이 30초 넘게 다를 때. 작업과 로그인이 안 될 수 있습니다."),
   "target.down": t("서버나 GPU의 값이 더 들어오지 않을 때"),
+  "aquila.trouble": t("D-aquila가 기록이나 사본을 남기지 못할 때, 알림이나 리포트가 나가지 못할 때, 접속 암호화가 꺼지거나 인증서가 끝날 때"),
   "cluster.silent": t("연결된 클러스터에서 5분 동안 소식이 없을 때"),
   "cluster.problem": t("연결된 클러스터가 장애를 전해 올 때. 전할 클러스터는 클러스터 목록에서 고릅니다."),
   "aquila.off": t("다시 켜지면 언제부터 꺼져 있었는지 알려 줍니다"),
@@ -817,7 +837,9 @@ alarmWays.forEach((name) => {
     <p class="care-hint bad"></p>`);
 });
 
-function fillAlarms({ alert_channels: channels, in_use: used, events, problem_events: problems, urgent_events: urgent }) {
+const ALARM_LIMITS = { gpu: ["limitGpu", "°C"], storage: ["limitStorage", "%"], room: ["limitRoom", "°C"] };
+
+function fillAlarms({ alert_channels: channels, in_use: used, events, problem_events: problems, urgent_events: urgent, limits }) {
   alarmPeople = [...channels.email_recipients];
   drawAlarmPeople();
   element("alarmPerson").value = "";
@@ -834,6 +856,12 @@ function fillAlarms({ alert_channels: channels, in_use: used, events, problem_ev
   Object.entries(values).forEach(([id, value]) => { element(id).value = value; });
   element("alarmTls").checked = channels.smtp_tls;
   element("alarmVerify").checked = channels.smtp_verify;
+  Object.entries(ALARM_LIMITS).forEach(([name, [id, unit]]) => {
+    const { value, usual, least, most } = limits[name];
+    Object.assign(element(id), { value, min: least, max: most, placeholder: usual });
+    element(id).closest("label").querySelector("small").textContent = t`보통 ${usual}${unit}, ${least}부터 ${most}까지`;
+  });
+  element("alarmRemind").checked = channels.remind;
   if (channels.alive_url) element("aliveMore").open = true;
   telegramChats = channels.telegram_chats.map((chat) => ({ ...chat, on: true }));
   telegramForgotten = false;
@@ -936,6 +964,9 @@ function readAlarms() {
     page_url: value("alarmPage"),
     alive_url: value("alarmAlive"),
     language: value("alarmLanguage"),
+    // An empty field means the usual one, which stands in it in grey.
+    limits: Object.fromEntries(Object.entries(ALARM_LIMITS).map(([name, [id]]) => [name, Math.round(Number(value(id)) || Number(element(id).placeholder))])),
+    remind: element("alarmRemind").checked,
     // Kinds that this screen does not list stay as they were.
     enabled_events: [...boxes.filter((box) => box.checked).map((box) => box.value), ...(careData.alarms?.alert_channels.enabled_events || []).filter((name) => !shown.includes(name))]
   };
@@ -944,6 +975,7 @@ function readAlarms() {
 const brokenAlarms = ({ in_use: used, status }) => used.filter((name) => status.last[name] && !status.last[name].ok);
 
 function drawAlarms() {
+  drawOpenTroubles();
   const { alert_channels: channels, in_use: used, status, failed } = careData.alarms || {};
   if (!channels) {
     put("alarmVerdict", careVerdict("off", failed ? t("알림 설정을 불러오지 못했습니다") : t("확인하는 중"), failed || t("잠시만 기다리세요.")));
@@ -952,11 +984,10 @@ function drawAlarms() {
   const counted = { mail: () => t`메일 ${channels.email_recipients.length}명`, telegram: () => t`텔레그램 ${channels.telegram_chats.length}곳` };
   const ways = used.map((name) => `${counted[name]?.() || CHANNEL_NAMES[name]}${channels.urgent_only.includes(name) ? ` (${t("급한 장애만")})` : ""}`).join(" · ");
   const broken = brokenAlarms(careData.alarms);
-  const open = status.problems.map((item) => careRow({ tone: "bad", title: fromServer(item.title), detail: t`${formatWhen(item.since * 1000)}부터. ${fromServer(item.detail)}` })).join("");
   const verdict = !used.length ? careVerdict("todo", t("아직 아무에게도 알리지 않습니다"), t("아래 1번부터 차례로 채우고 저장하면 켜집니다."))
     : broken.length ? careVerdict("bad", t`${broken.map((name) => CHANNEL_NAMES[name]).join(", ")} 알림을 보내지 못했습니다`, fromServer(status.last[broken[0]].detail))
       : careVerdict("ok", t("장애 알림이 켜져 있습니다"), ways);
-  put("alarmVerdict", verdict + (open ? `<details class="advanced-fields"><summary>${t`지금 있는 장애 ${status.problems.length}건 보기`}</summary><div class="care-rows">${open}</div></details>` : ""));
+  put("alarmVerdict", verdict);
   const { alive } = status;
   put("aliveState", !alive || !channels.alive_url ? "" : careRow(alive.ok ? { tone: "ok", title: t("신호를 보내고 있습니다"), detail: t`마지막 신호: ${formatWhen(alive.time * 1000)}` }
     : { tone: "bad", title: t("신호를 보내지 못했습니다"), detail: fromServer(alive.detail) }));
@@ -1061,7 +1092,7 @@ const ABILITIES = {
   "ops.view": t("로그, 전력/온도, 관리/설정 보기"), "jobs.view": t("작업 목록 보기"), "racks.view": t("3D 랙 보기"), "jobs.submit": t("작업 제출하기"),
   "files.manage": t("파일 올리고 고치기"), "approvals.request": t("승인 요청하기"), "jobs.cancel": t("다른 사람의 작업 멈추기"), "approvals.decide": t("승인하고 반려하기"),
   "templates.manage": t("작업 템플릿 만들기"), "facility.manage": t("클러스터 이름과 위치 바꾸기"), "prometheus.manage": t("지켜볼 서버 바꾸기"),
-  "racks.arrange": t("랙 배치와 서버 이름 바꾸기"), "jobs.policy.manage": t("작업 규칙 바꾸기"), "alerts.manage": t("장애 알림 바꾸기"),
+  "racks.arrange": t("랙 배치와 서버 이름 바꾸기"), "jobs.policy.manage": t("작업 규칙 바꾸기"), "alerts.manage": t("장애 알림 바꾸기"), "alerts.care": t("장애 맡기와 알림 잠시 멈추기"),
   "access.manage": t("사람과 권한 바꾸기"), "admin.manage": t("점검, 버전, 보증 바꾸기")
 };
 let people = []; // { kind: "user" or "group", name, role, locked, listed, unknown }
@@ -1393,10 +1424,136 @@ element("templateForm").addEventListener("submit", async (event) => {
   return undefined;
 });
 
+// --- copies of everything, and which D-aquila this is ----------------------------------------
+
+const BACKUP_KINDS = { night: t("밤에 저절로 만든 사본"), hand: t("버튼으로 만든 사본"), before: t("되살리기 전의 상태") };
+const backupTime = (copy) => formatWhen(copy.time * 1000);
+const backupLink = (name) => `/api/backups/${encodeURIComponent(name)}`;
+
+function drawBackups() {
+  const { copies, trouble, folder, keeps, failed } = careData.backups || {};
+  if (!copies) return put("backupVerdict", failed ? careVerdict("off", t("확인할 수 없음"), failed) : "");
+  const [newest] = copies;
+  put("backupVerdict", trouble ? careVerdict("warn", t("밤에 사본을 만들지 못했습니다"), `${fromServer(trouble)} ${t("한 시간마다 다시 해 봅니다.")}`)
+    : newest ? careVerdict("ok", t`마지막 사본: ${backupTime(newest)}`, t`매일 밤 저절로 만들고, 마지막 ${keeps}개를 남깁니다.`)
+      : careVerdict("off", t("아직 사본이 없습니다"), t("오늘 밤부터 저절로 만듭니다. 지금 하나 만들려면 아래 버튼을 누르세요.")));
+  put("backupRows", copies.map((copy) => careRow({
+    tone: "ok", title: backupTime(copy), detail: `${BACKUP_KINDS[copy.kind] || copy.kind} · ${formatBytes(copy.size)}`,
+    after: `<a class="ghost-action" href="${backupLink(copy.name)}" download aria-label="${escapeHtml(t`${backupTime(copy)} 사본 내려받기`)}">${t("내려받기")}</a>`
+  })).join("") || `<p class="care-hint">${t("아직 없습니다.")}</p>`);
+  put("backupReturn", `
+    <h3>${t("사본으로 되살리기")}</h3>
+    <p class="care-hint">${!onWindows() ? t("서버를 바꿨거나 설정을 잘못 고쳤을 때 씁니다. 새 서버라면 먼저 D-aquila를 설치하세요. 사본 파일을 그 서버에 옮기고, D-aquila를 내려받은 폴더에서 다음 명령을 실행합니다. 지금 있는 내용도 사본으로 남깁니다.")
+    : t`서버를 바꿨거나 설정을 잘못 고쳤을 때 씁니다. D-aquila를 끄고, 다음 폴더의 내용을 다른 곳에 옮긴 뒤, 사본 파일을 그 폴더에 풀고 다시 켜세요: ${escapeHtml(folder)}`}</p>
+    ${!onWindows() ? `<div class="command"><code>sudo bash scripts/install.sh --restore ${escapeHtml(newest?.name || "FILE.tar.gz")}</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>
+    <p class="care-hint">${t`이 서버에 있는 사본의 위치: ${escapeHtml(folder)}`}</p>` : ""}`);
+}
+
+element("backupReturn").addEventListener("click", ({ target }) => {
+  if ("copy" in target.dataset) copyBeside(target);
+});
+
+element("backupNow").addEventListener("click", async ({ currentTarget: button }) => {
+  const say = (text, tone = "") => { element("backupSay").textContent = text; element("backupSay").className = `care-hint ${tone}`; };
+  button.disabled = true;
+  say(t("사본을 만들고 있습니다. 기록이 많으면 몇 분 걸립니다."));
+  careTurn += 1;
+  try {
+    const { made, ...answer } = await apiPost("/api/backups/make", {});
+    careData.backups = answer;
+    const link = document.createElement("a");
+    [link.href, link.download] = [backupLink(made), ""];
+    link.click();
+    say(t("사본을 만들었습니다. 브라우저가 내려받습니다."), "ok");
+    drawCare();
+  } catch (error) {
+    say(error.message, "bad");
+  }
+  button.disabled = false;
+});
+
+// Small, for whoever is asked on the telephone which one it is.
+function drawVersion() {
+  if (typeof careData.admin?.version !== "string") return;
+  const { version } = careData.admin;
+  const line = element("careVersion");
+  line.hidden = false;
+  line.textContent = version ? t`D-aquila 버전 ${version}` : t("D-aquila 버전을 알 수 없음");
+  line.title = !version ? t("설치 프로그램(install.sh)으로 다시 설치하면 버전이 나옵니다.") : version.endsWith("+") ? t("날짜와 번호입니다. +는 내려받은 뒤에 파일을 고쳤다는 뜻입니다.") : t("날짜와 번호입니다. 문의할 때 알려 주세요.");
+}
+
+// --- whether the way here is encrypted --------------------------------------------------------
+
+const INSTALL_WITH = (settings) => `<div class="command"><code>sudo ${escapeHtml(settings)} bash scripts/install.sh</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>`;
+const wayDay = (seconds) => new Date(seconds * 1000).toLocaleDateString(LOCALE, { year: "numeric", month: "long", day: "numeric" });
+
+// Is the name in the address bar one of those in the certificate? "*.example.org" stands for one word.
+function isNamed(names) {
+  const here = location.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return names.includes(here) || names.includes(here.replace(/^[^.]+/, "*"));
+}
+
+const switchOn = () => `
+  <section class="care-card">
+    <h3>${t("켜는 방법")}</h3>
+    <p class="care-hint">${t("이 서버에서, 설치할 때 받은 d-aquila 폴더로 가서 다음을 실행합니다. 지금 설정은 그대로 남습니다.")}</p>
+    ${INSTALL_WITH("D_AQUILA_TLS=self")}
+    <p class="care-hint">${t("인증서는 D-aquila가 만들고, 끝나기 전에 스스로 바꿉니다. 이 서버의 인증서를 이미 받아 두었다면 대신 다음처럼 실행하세요.")}</p>
+    ${INSTALL_WITH("D_AQUILA_TLS_CERT=/etc/ssl/d-aquila.crt D_AQUILA_TLS_KEY=/etc/ssl/d-aquila.key")}
+  </section>`;
+
+const makeKnown = (way) => `
+  <section class="care-card">
+    <h3>${t("브라우저의 경고 없애기")}</h3>
+    <p class="care-hint">${t("암호화는 이미 됩니다. 다만 브라우저는 이 서버가 스스로 만든 인증서를 모르므로 처음에 경고합니다. 아래 파일을 PC나 휴대전화에 한 번 등록하면 더 묻지 않습니다.")}</p>
+    <a class="primary-action way-file" href="/api/tls/authority" download="d-aquila-authority.crt">${t("인증 파일 내려받기")}</a>
+    <ul class="way-steps">
+      <li><strong>Windows</strong> ${t("파일을 두 번 눌러 인증서 설치를 고르고, 저장할 곳으로 신뢰할 수 있는 루트 인증 기관을 정합니다.")}</li>
+      <li><strong>macOS</strong> ${t("파일을 두 번 눌러 키체인 접근에 넣은 뒤, 그 안의 D-aquila 인증서를 열어 신뢰를 항상 신뢰로 바꿉니다.")}</li>
+      <li><strong>${t("휴대전화")}</strong> ${t("아이폰은 파일을 연 뒤 설정에서 프로파일을 설치하고, 일반, 정보, 인증서 신뢰 설정을 차례로 열어 켭니다. 안드로이드는 설정에서 CA 인증서를 찾아 이 파일을 고릅니다.")}</li>
+    </ul>
+    <details class="advanced-fields"><summary>${t("받은 파일이 맞는지 확인하기")}</summary><p class="care-hint">${t("파일을 열면 나오는 지문(SHA-256)이 다음과 같아야 합니다.")}</p><p class="way-mark">${escapeHtml(way.fingerprint)}</p></details>
+  </section>`;
+
+function wayRows(way) {
+  const port = way.port === 443 ? "" : `:${way.port}`;
+  // Those that lead to this server only from itself help nobody, unless a tunnel comes out there.
+  const others = way.names.filter((name) => !/^(localhost|127\..*|::1)$/.test(name));
+  const names = (way.local_only || !others.length ? way.names : others).map((name) => `https://${name.includes(":") ? `[${name}]` : name}${port}`);
+  const known = isNamed(way.names);
+  return `<section class="care-card"><h3>${t("인증서에 적힌 주소")}</h3>
+    <p class="care-hint">${t("브라우저는 이 가운데 하나로 열 때만 인증서를 받아들입니다.")}</p>
+    <p class="way-names">${names.map((name) => `<code>${escapeHtml(name)}</code>`).join(" ")}</p>
+    ${known || location.protocol !== "https:" ? "" : careRow({
+      tone: "warn", title: t`지금 연 주소가 인증서에 없습니다: ${location.hostname}`,
+      detail: way.wanted === "self" ? t("'장애 알림'의 '알림을 누르면 열릴 주소'에 이 주소를 적으면, 10분 안에 그 이름을 넣은 인증서를 새로 만듭니다.") : t("이 이름이 들어 있는 인증서를 새로 받으세요."),
+      go: way.wanted === "self" && can("alerts.manage") ? ["care:alarms", t("장애 알림 열기")] : null
+    })}</section>`;
+}
+
+function drawPrivate() {
+  const way = careData.way;
+  if (!way?.names) return put("privateState", careVerdict("off", way?.failed ? t("암호화를 확인하지 못했습니다") : t("확인하는 중"), way?.failed || t("잠시만 기다리세요.")));
+  if (way.on) {
+    const left = way.until - Date.now() / 1000;
+    const [tone, title] = left <= 0 ? ["bad", t("인증서가 끝났습니다")] : left < 14 * 86400 ? ["warn", t("인증서가 곧 끝납니다")] : ["ok", t("접속이 암호화됩니다")];
+    const until = way.wanted === "self" ? t`인증서는 ${wayDay(way.until)}까지입니다. 끝나기 전에 D-aquila가 스스로 새로 만듭니다.` : t`받아 둔 인증서는 ${wayDay(way.until)}까지입니다. 새 파일을 같은 곳에 두면 10분 안에 바꿔 씁니다.`;
+    return put("privateState", careVerdict(tone, title, until) + (way.trouble ? careRow({ tone: "warn", title: t("새 인증서를 쓰지 못했습니다"), detail: fromServer(way.trouble) }) : "") + (way.authority ? makeKnown(way) : "") + wayRows(way));
+  }
+  if (way.wanted) return put("privateState", careVerdict("bad", t("암호화를 켜지 못했습니다"), `${fromServer(way.trouble)} ${t("그래서 암호화 없이 켜졌습니다. 고친 뒤 서버에서 다음을 실행하세요.")}`) + `<div class="command"><code>sudo docker restart d-aquila</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>`);
+  if (way.proxy || location.protocol === "https:") return put("privateState", careVerdict("ok", t("접속이 암호화됩니다"), t("D-aquila 앞에 둔 프록시가 암호화합니다. 인증서도 그 프록시에서 관리합니다.")));
+  if (way.local_only) return put("privateState", careVerdict("ok", t("접속이 암호화됩니다"), t("SSH 터널로만 열리고, 터널이 암호화합니다. 따로 할 일이 없습니다.")));
+  return put("privateState", careVerdict("todo", t("로그인 비밀번호가 암호화되지 않은 채 오갑니다"), t("같은 네트워크를 엿볼 수 있는 사람이 비밀번호를 알아낼 수 있습니다. 이 비밀번호로는 서버에도 로그인할 수 있습니다.")) + switchOn());
+}
+
+element("privateState").addEventListener("click", ({ target }) => {
+  if ("copy" in target.dataset) copyBeside(target);
+});
+
 // --- the list on the left, and loading --------------------------------------------------------
 
 function careStates() {
-  const { admin, alarms, access, links, policy, clusterSetup } = careData;
+  const { admin, alarms, access, links, policy, clusterSetup, backups, way } = careData;
   const states = {};
   if (admin?.checks) {
     const [wrong, missing, unknown] = ["warn", "todo", "unknown"].map(checksIn);
@@ -1419,7 +1576,12 @@ function careStates() {
     const groups = new Set([...model.installed_admins.groups, ...Object.keys(ROLES).flatMap((role) => model[`${role}_groups`])]).size;
     states.people = links?.auth?.mode === "disabled" ? ["off", t("로그인 없음")] : ["ok", t`${users}명, 그룹 ${groups}개`];
   }
+  if (way?.names) states.private = way.on ? (way.trouble || way.until - Date.now() / 1000 < 14 * 86400 ? ["warn", t("인증서 확인")] : ["ok", t("켜짐")]) : way.wanted ? ["bad", t("켜지 못함")] : way.proxy || way.local_only || location.protocol === "https:" ? ["ok", t("암호화됨")] : ["todo", t("꺼져 있음")];
   if (clusterSetup?.clusters) states.clusters = clusterCareState(clusterSetup);
+  if (backups?.copies) {
+    const [newest] = backups.copies;
+    states.backup = backups.trouble ? ["warn", t("만들지 못함")] : newest ? ["ok", backupTime(newest)] : ["off", t("아직 없음")];
+  }
   if (policy?.policy) {
     const waiting = latestApprovals.filter((item) => item.status === "pending").length;
     states.jobs = waiting ? ["warn", t`승인 요청 ${waiting}개`] : policy.policy.enabled ? ["ok", t("제출할 수 있음")] : ["off", t("제출 꺼짐")];
@@ -1429,11 +1591,12 @@ function careStates() {
 
 const CARE_PAGES = {
   checks: drawChecks, versions: drawVersions, warranty: () => { drawWarrantyNews(); fillForm(careForms.warrantyForm); }, links: drawLinks, alarms: drawAlarms,
-  people: drawPeoplePage, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings
+  people: drawPeoplePage, private: drawPrivate, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings, backup: drawBackups
 };
 
 function drawCare() {
   const states = careStates();
+  drawVersion();
   document.querySelectorAll("[data-care]").forEach((item) => {
     const [tone, text] = states[item.dataset.care] || ["off", t("확인하는 중")];
     item.dataset.tone = tone;
@@ -1483,9 +1646,12 @@ function resetCare() {
   element("clusterAddForm").reset();
   element("clusterAddForm").hidden = true;
   element("centerForm").reset();
+  element("pauseForm").hidden = true;
+  setText("#troubleSays", "");
+  put("troubleRows", "");
   [alarmPeople, telegramChats] = [[], []];
   put("aliveState", "");
-  ["warrantyNews", "warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions", "clusterSentRows"].forEach((id) => { element(id).innerHTML = ""; });
+  ["warrantyNews", "warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions", "clusterSentRows", "privateState", "backupVerdict", "backupRows", "backupSay"].forEach((id) => { element(id).innerHTML = ""; });
   carePage = "checks";
 }
 
@@ -1502,7 +1668,7 @@ async function loadCare(again = false) {
     drawCare();
   };
   await Promise.all([
-    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("clusterSetup", "/api/clusters/settings"), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux),
+    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("problems", "/api/problems"), ask("clusterSetup", "/api/clusters/settings"), ask("backups", "/api/backups", can("admin.manage")), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux), ask("way", "/api/tls", linux),
     ask("watched", "/api/prometheus/config", linux && installed.collects), ask("policy", "/api/job-policy", jobsHere), ask("partitions", "/api/partitions", jobsHere), ask("templates", "/api/job-templates", jobsHere)
   ]);
 }
@@ -1521,6 +1687,8 @@ document.querySelector(".main").addEventListener("click", ({ target }) => {
   if (part && place === "logs") logTab = part;
   if (part && place === "hardware") [hardTab, partServer] = [part, null];
   if (kind === "view") openView(place);
+  // At once: the live picture above it would hold up a long movement.
+  if (part && place === "overview") element(part)?.scrollIntoView({ block: "center", behavior: "instant" });
 });
 element("careBack").addEventListener("click", () => {
   element("care").classList.remove("open");

@@ -14,13 +14,14 @@ import os
 import sqlite3
 import threading
 import time
+import zlib
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
 import psutil
 
-from backend import network
+from backend import network, own_files
 
 
 INTERVAL = 15
@@ -56,39 +57,83 @@ class History:
         self._lock = threading.Lock()
         self._db: sqlite3.Connection | None = None
         self._cleaned = 0.0
+        self.trouble = ""  # Why the last numbers could not be written.
 
     def _open(self) -> sqlite3.Connection:
         if self._db is None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            db = sqlite3.connect(self.path, check_same_thread=False, timeout=10)
+            own_files.private_database(self.path)
+            try:
+                self._db = self._connect()
+            except sqlite3.DatabaseError as exc:
+                if not own_files.broken_database(exc):
+                    raise  # Full, read-only or busy. The file itself is fine.
+                # The server went off while the disk was writing. The old file stays for whoever wants to save it.
+                log.warning("The numbers of the graphs cannot be read. A new file is started, the old one is %s", self.path.with_suffix(".broken"))
+                os.replace(self.path, self.path.with_suffix(".broken"))
+                for end in ("-wal", "-shm"):
+                    self.path.with_name(self.path.name + end).unlink(missing_ok=True)
+                own_files.private_database(self.path)
+                self._db = self._connect()
+        return self._db
+
+    def _connect(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, check_same_thread=False, timeout=10)
+        try:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=NORMAL")
             db.execute("CREATE TABLE IF NOT EXISTS fine (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS coarse (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS hours (t INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+            # The single servers stand by themselves: some hundred of them would make every other question wait, and only one graph needs them.
+            db.execute("CREATE TABLE IF NOT EXISTS fine_servers (t INTEGER PRIMARY KEY, data BLOB NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS coarse_servers (t INTEGER PRIMARY KEY, data BLOB NOT NULL)")
             self._missing_hours(db)
             db.commit()
-            self._db = db
-        return self._db
+        except BaseException:
+            db.close()
+            raise
+        return db
 
     def add(self, values: dict[str, float], now: float | None = None) -> None:
         now = time.time() if now is None else now
         clean = {key: round(float(value), 4) for key, value in values.items() if value is not None and math.isfinite(value)}
+        servers = {key: clean.pop(key) for key in [key for key in clean if key.startswith(OF_ONE_SERVER)]}
         with self._lock:
-            db = self._open()
-            last = db.execute("SELECT MAX(t) FROM fine").fetchone()[0]
-            db.execute("INSERT OR REPLACE INTO fine VALUES (?, ?)", (int(now), json.dumps(clean)))
-            bucket = int(now) // COARSE_STEP
-            if last is not None and last // COARSE_STEP < bucket:
-                self._summarise(db, last // COARSE_STEP * COARSE_STEP)
-            if last is not None and last // HOUR < int(now) // HOUR:
-                self._summarise_hour(db, last // HOUR * HOUR)
-            if now - self._cleaned > 3600:
-                db.execute("DELETE FROM fine WHERE t < ?", (int(now) - FINE_SECONDS - COARSE_STEP,))
-                db.execute("DELETE FROM coarse WHERE t < ?", (int(now) - COARSE_SECONDS,))
-                db.execute("DELETE FROM hours WHERE t < ?", (int(now) - HOUR_SECONDS,))
-                self._cleaned = now
-            db.commit()
+            try:
+                self._add(self._open(), clean, servers, now)
+            except (sqlite3.Error, OSError) as exc:
+                self.trouble = str(exc)[:200] or type(exc).__name__
+                if self._db is not None:
+                    self._db.rollback()
+                raise
+            self.trouble = ""
+
+    def _add(self, db: sqlite3.Connection, clean: dict[str, float], servers: dict[str, float], now: float) -> None:
+        # What was written while the clock was ahead does not count: until that time came, no averages would be made.
+        last = db.execute("SELECT MAX(t) FROM fine WHERE t <= ?", (int(now),)).fetchone()[0]
+        db.execute("INSERT OR REPLACE INTO fine VALUES (?, ?)", (int(now), json.dumps(clean)))
+        if servers:
+            db.execute("INSERT OR REPLACE INTO fine_servers VALUES (?, ?)", (int(now), _packed(servers)))
+        bucket = int(now) // COARSE_STEP
+        if last is not None and last // COARSE_STEP < bucket:
+            self._summarise(db, last // COARSE_STEP * COARSE_STEP)
+        if last is not None and last // HOUR < int(now) // HOUR:
+            self._summarise_hour(db, last // HOUR * HOUR)
+        if not 0 <= now - self._cleaned <= 3600:
+            today = self._sure(db, int(now))
+            for name in ("fine", "fine_servers"):
+                db.execute(f"DELETE FROM {name} WHERE t < ?", (today - FINE_SECONDS - COARSE_STEP,))
+            for name in ("coarse", "coarse_servers"):
+                db.execute(f"DELETE FROM {name} WHERE t < ?", (today - COARSE_SECONDS,))
+            db.execute("DELETE FROM hours WHERE t < ?", (today - HOUR_SECONDS,))
+            self._cleaned = now
+        db.commit()
+
+    @staticmethod
+    def _sure(db: sqlite3.Connection, now: int) -> int:
+        """The time that counts for throwing away. A clock that jumps years ahead must first have gone on like that for a day, or everything would be gone at once."""
+        row = db.execute("SELECT t FROM fine WHERE t <= ? ORDER BY t DESC LIMIT 1 OFFSET ?", (now, 86400 // INTERVAL)).fetchone()
+        return min(now, row[0] + 86400 + HOUR) if row else 0
 
     @staticmethod
     def _summarise(db: sqlite3.Connection, start: int) -> None:
@@ -96,6 +141,9 @@ class History:
         averages = _buckets(rows, start, COARSE_STEP, 1)
         if averages:
             db.execute("INSERT OR REPLACE INTO coarse VALUES (?, ?)", (start, json.dumps({key: row[0] for key, row in averages.items()})))
+        servers = _buckets(db.execute("SELECT t, data FROM fine_servers WHERE t >= ? AND t < ?", (start, start + COARSE_STEP)).fetchall(), start, COARSE_STEP, 1)
+        if servers:
+            db.execute("INSERT OR REPLACE INTO coarse_servers VALUES (?, ?)", (start, _packed({key: row[0] for key, row in servers.items()})))
 
     @staticmethod
     def _summarise_hour(db: sqlite3.Connection, start: int) -> None:
@@ -126,12 +174,13 @@ class History:
                 rows += db.execute("SELECT t, data FROM fine WHERE t >= ? AND t < ? ORDER BY t", (max(newest, start), limit)).fetchall()
         return {"start": start, "step": step, "count": count, "series": _buckets(rows, start, step, count)}
 
-    def at(self, start: int, step: int, count: int, now: float | None = None) -> dict[str, list[float | None]]:
-        """The numbers at the times of a graph from Prometheus, where a point speaks of the time before it."""
+    def at(self, start: int, step: int, count: int, now: float | None = None, of_servers: bool = False) -> dict[str, list[float | None]]:
+        """The numbers at the times of a graph from Prometheus, where a point speaks of the time before it. of_servers: those of single servers as well."""
         now = time.time() if now is None else now
         table = "fine" if start - step >= now - FINE_SECONDS - INTERVAL else "coarse"
+        span = (start - step - COARSE_STEP, start + (count - 1) * step)
         with self._lock:
-            rows = self._open().execute(f"SELECT t, data FROM {table} WHERE t > ? AND t <= ? ORDER BY t", (start - step - COARSE_STEP, start + (count - 1) * step)).fetchall()
+            rows = [row for name in (table, f"{table}_servers")[:2 if of_servers else 1] for row in self._open().execute(f"SELECT t, data FROM {name} WHERE t > ? AND t <= ? ORDER BY t", span)]
         if table == "coarse" and step < COARSE_STEP:
             rows = [(when + later, text) for when, text in rows for later in range(0, COARSE_STEP, step)]
         return _buckets(rows, start - step + 1, step, count)
@@ -151,8 +200,9 @@ class History:
     def of_servers(self, begin: float, end: float) -> list[tuple[int, dict[str, float]]]:
         """The averages of five minutes, as far back as they are kept."""
         with self._lock:
-            rows = self._open().execute("SELECT t, data FROM coarse WHERE t >= ? AND t < ? ORDER BY t", (begin, end)).fetchall()
-        return [(when, json.loads(text)) for when, text in rows]
+            rows, servers = (self._open().execute(f"SELECT t, data FROM {name} WHERE t >= ? AND t < ? ORDER BY t", (begin, end)).fetchall() for name in ("coarse", "coarse_servers"))
+        single = dict(servers)
+        return [(when, {**json.loads(text), **(_unpacked(single[when]) if when in single else {})}) for when, text in rows]
 
     def close(self) -> None:
         with self._lock:
@@ -161,13 +211,22 @@ class History:
                 self._db = None
 
 
-def _buckets(rows: list[tuple[int, str]], start: int, step: int, count: int) -> dict[str, list[float | None]]:
+def _packed(values: dict[str, float]) -> bytes:
+    """The names of the servers are the same every time, so this takes about a third."""
+    return zlib.compress(json.dumps(values).encode(), 1)
+
+
+def _unpacked(data: str | bytes) -> dict[str, float]:
+    return json.loads(zlib.decompress(data) if isinstance(data, bytes) else data)
+
+
+def _buckets(rows: list[tuple[int, str | bytes]], start: int, step: int, count: int) -> dict[str, list[float | None]]:
     totals: dict[str, list[list[float]]] = {}
     for when, text in rows:
         place = (when - start) // step
         if not 0 <= place < count:
             continue
-        for key, value in json.loads(text).items():
+        for key, value in _unpacked(text).items():
             if key not in totals:  # setdefault would build all these cells again for every single value.
                 totals[key] = [[0.0, 0] for _ in range(count)]
             cell = totals[key][place]

@@ -1187,11 +1187,13 @@ def one_server(others: Mapping[str, Any], report: Report | None, sensors: Report
     heat = [one for one in parts.get("temperature", []) if one["level"] != "unknown" or not (chosen or {}).get("old")]
     hottest = max((one for one in heat if "celsius" in one), key=lambda one: one["celsius"], default=None)
     inlet = next((one for one in heat if one.get("inlet") and "celsius" in one), None)
+    # "power" can also come from what the rest of D-aquila thinks. This is only what the board says, and when.
+    board = max((one for one in (report if fresh else None, sensors) if one and one.get("power")), key=lambda one: one["looked"], default=None)
     return {
         "name": others["name"], "label": others.get("label") or others["name"], "source": (chosen or {}).get("source", ""), "looked": (chosen or {}).get("looked"), "old": bool((chosen or {}).get("old")), "reach": reach, "why": WHY.get(reach, ""),
         **{key: "" if value is None and key not in {"started", "watts"} else value for key, value in who.items()},
         "level": next((level for level in WORST_FIRST if any(cell["level"] == level for cell in kinds.values())), "unknown"), **{level: sum(cell[level] for cell in kinds.values()) for level in ("bad", "warn", "note")},
-        "hottest": {"name": hottest["name"], "celsius": hottest["celsius"]} if hottest else None, "inlet": inlet["celsius"] if inlet else None,
+        "hottest": {"name": hottest["name"], "celsius": hottest["celsius"]} if hottest else None, "inlet": inlet["celsius"] if inlet else None, "board_power": {key: board[key] for key in ("power", "looked")} if board else None,
         "kinds": kinds, "troubles": troubled(parts), "parts": parts, "firmware": (report or {}).get("firmware") or [], "clock": (report or {}).get("clock") if fresh else None, "entries": (chosen or {}).get("entries"),
     }
 

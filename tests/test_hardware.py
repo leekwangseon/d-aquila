@@ -389,6 +389,8 @@ class Finding(unittest.TestCase):
         self.assertEqual(look("MIXED", boot_time="None"), (True, None))
         self.assertEqual([look(state, kind="storage")[0] for state in ("ok", "spare", "part", "away")], [True, True, True, None])
         self.assertEqual([look(state, names, {}, {"10.0.0.1": state != "DOWN"}, kind="watched")[0] for state in ("MONITORED", "DOWN")], [True, False])
+        with mock.patch.dict(d_aquila.LOOKED, at=time.monotonic(), reached={"10.0.0.1": True}):  # Only its exporter has stopped.
+            self.assertEqual(look("SILENT", names, {}, silent, kind="watched"), (True, None))
         own = {"name": "head", "state": "DOWN"}
         with mock.patch.object(d_aquila.socket, "gethostname", return_value="head.example.org"), mock.patch.object(d_aquila.psutil, "boot_time", return_value=time.time() - 60):
             d_aquila.add_uptime([own], None, {}, {})

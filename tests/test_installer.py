@@ -342,13 +342,14 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY="{way}"
                 self.assertIn(f"collect={collects}", self.choose(own=own)[0])
 
     def test_it_listens_where_the_mode_wants_it(self):
-        """An update leaves it alone. Another mode starts it again, and then only this server reaches it, or every computer again."""
+        """It goes through Docker Compose, which starts it again only where something changed. One of another program is left alone."""
         def bundled(before: str, **settings: str) -> str:
             own = "true --web.listen-address=0.0.0.0:9090"
             commands = f'{ADDRESSES}docker() {{ echo "{own}"; }}; id() {{ echo wheel; }}; REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus > /dev/null; NOTES=(); echo "$BUNDLED_PROMETHEUS"'
             return self.run_part(commands, answers=self.RUNNING, before=before, **settings).splitlines()[-1]
 
-        self.assertEqual(bundled(self.FULL), "false")
+        self.assertEqual(bundled(self.FULL), "true")
+        self.assertEqual(bundled(self.FULL, D_AQUILA_BUNDLED_PROMETHEUS="false"), "false")
         self.assertEqual(bundled(self.FULL, D_AQUILA_MODE="monitor"), "true")
         self.assertEqual(bundled("D_AQUILA_MODE=monitor\nD_AQUILA_COLLECT=true\n"), "true")
         self.assertEqual(bundled("D_AQUILA_MODE=monitor\nD_AQUILA_COLLECT=true\n", D_AQUILA_MODE="full"), "true")
@@ -424,6 +425,59 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
         self.assertEqual(self.written(before=text(monitor)), monitor)
         self.assertEqual(self.written(before=text(monitor), D_AQUILA_MODE="full"), full)
 
+    def encrypted(self, before: str = "", fails: bool = False, **settings: str) -> dict[str, str] | str:
+        """The lines about the encryption. The two files are there when their names begin with "/there"."""
+        text = self.run_part(
+            f'{ADDRESSES}docker() {{ return 1; }}; id() {{ return 1; }}; findmnt() {{ echo shared; }}\nREPO_ROOT="{SCRIPTS.parent}"; WAY=""; F="$INSTALL_DIR"; : > "$F/a.crt"; : > "$F/b key"\n'
+            '[ "${D_AQUILA_TLS_CERT:-}" != there ] || D_AQUILA_TLS_CERT="$F/a.crt" D_AQUILA_TLS_KEY="$F/b key"; OLD_ENV="${OLD_ENV//there/$F}"\n'
+            f'{self.QUESTIONS}; choose_encryption; detect_prometheus; write_env > /dev/null; echo ----; sed "s#$F#there#" "$F/.env"; echo ----',
+            answers=self.RUNNING, before=before, fails=fails, **settings)
+        if fails:
+            return text
+        rows = [line.split("=", 1) for line in text.split("----\n")[1].splitlines() if line.startswith("D_AQUILA_TLS")]
+        self.assertEqual(len(rows), len(dict(rows)), text)
+        return {name.removeprefix("D_AQUILA_TLS").strip("_"): value for name, value in rows}
+
+    def test_the_encryption_is_written_down_and_kept(self):
+        def text(settings: dict[str, str]) -> str:
+            return "D_AQUILA_MODE=monitor\nD_AQUILA_BIND=0.0.0.0\n" + "".join(f"D_AQUILA_TLS{name and '_' + name}={value}\n" for name, value in settings.items())
+
+        self.assertEqual(self.encrypted(), {})
+        nothing = {"CERT": "''", "KEY": "''"}
+        own = {"": "self", "PORT": "8443", **nothing}
+        self.assertEqual(self.encrypted(D_AQUILA_TLS="self"), own)
+        self.assertEqual(self.encrypted(before=text(own)), own)
+        self.assertEqual(self.encrypted(before=text(own), D_AQUILA_TLS_PORT="443"), {**own, "PORT": "443"})
+        theirs = self.encrypted(before=text(own), D_AQUILA_TLS_CERT="there")
+        self.assertEqual(theirs, {"": "own", "PORT": "8443", "CERT": "'there/a.crt'", "KEY": "'there/b key'"})
+        self.assertEqual(self.encrypted(before=text(theirs)), theirs)
+        gone = {**theirs, "CERT": "'/no/where'"}
+        self.assertEqual(self.encrypted(before=text(gone)), gone)  # D-aquila has a copy. This is no reason to stop an update.
+        # Whoever names one way leaves the other one, and off stays off.
+        self.assertEqual(self.encrypted(before=text(theirs), D_AQUILA_TLS="self"), own)
+        off = self.encrypted(before=text(theirs), D_AQUILA_TLS="off")
+        self.assertEqual(off, {**own, "": "off"})
+        self.assertEqual(self.encrypted(before=text(off)), off)
+
+    def test_an_encryption_that_cannot_work_stops_it_before_anything_is_changed(self):
+        for settings, words in (
+            ({"D_AQUILA_TLS": "maybe"}, "must be self or off, not maybe"), ({"D_AQUILA_TLS": "self", "D_AQUILA_TLS_PORT": "8000"}, "a port other than 8000"),
+            ({"D_AQUILA_TLS": "self", "D_AQUILA_TLS_PORT": "99999"}, "not 99999"), ({"D_AQUILA_TLS_CERT": "/no/where"}, "there is no file /no/where"),
+            ({"D_AQUILA_TLS": "own"}, "D_AQUILA_TLS_CERT must be the whole path"), ({"D_AQUILA_TLS_CERT": "/a'b"}, "without single quotes"),
+            ({"D_AQUILA_TLS_CERT": "/dev/null/../null"}, "there is no file"),
+        ):
+            self.assertIn(words, self.encrypted(fails=True, **settings), settings)
+
+    def test_the_encrypted_port_has_to_answer(self):
+        def told(answers: dict[str, str], log: str = "") -> str:
+            return self.run_part(f'docker() {{ echo "{log}" >&2; }}; BIND=0.0.0.0 TLS=self; check_encryption; echo "TLS=$TLS"; tell_notes', answers=answers)
+
+        self.assertEqual(told({"https://localhost:8443": "ok"}), "TLS=self\n")
+        said = told({}, "ERROR:    HTTPS is off: Port 8443 cannot be opened.")
+        self.assertIn("TLS=\n", said)
+        self.assertIn("passwords can be read on the way. Port 8443 cannot be opened.", said)
+        self.assertIn("docker logs --tail 50 d-aquila", told({}))
+
     def test_pages_that_stayed_open(self):
         def told(page: str) -> str:
             return self.run_part(f"{page}; tell_open_pages; tell_notes")
@@ -442,6 +496,21 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
 
         self.assertEqual(started("true", D_AQUILA_BIND="all", COMPOSE_FILE="b.yml"), ["bundled-prometheus up -d --build: .env .env .env", "all"])
         self.assertEqual(started("false", D_AQUILA_BIND="tunnel", D_AQUILA_SITE_NAME="Lab"), ["no up -d --build d-aquila: .env .env Lab", "tunnel"])
+
+    def test_a_prometheus_that_was_open_is_closed_and_said(self):
+        def said(address: str, **settings: str) -> str:
+            commands = f'docker() {{ echo "true --web.listen-address={address}:9090"; }}; MODE=full; COLLECT=true; detect_prometheus; tell_notes'
+            return self.run_part(commands, answers=self.RUNNING, **settings)
+
+        self.assertIn("sudo D_AQUILA_PROMETHEUS_BIND=0.0.0.0 bash scripts/install.sh", said("0.0.0.0"))
+        self.assertNotIn("D_AQUILA_PROMETHEUS_BIND", said("127.0.0.1"))
+        self.assertNotIn("D_AQUILA_PROMETHEUS_BIND", said("0.0.0.0", D_AQUILA_PROMETHEUS_BIND="0.0.0.0"))
+
+    def test_the_settings_file_is_whole_after_a_power_failure(self):
+        cut = 'printf "D_AQUILA_MODE=mon" > "$INSTALL_DIR/.env"; printf "D_AQUILA_MODE=full\nD_AQUILA_BIND=10.0.0.5\n" > "$INSTALL_DIR/.env.whole"; load_previous_settings; echo "$(previous D_AQUILA_BIND)"; ls -A "$INSTALL_DIR"'
+        said = self.run_part(cut)
+        self.assertIn("10.0.0.5", said)
+        self.assertNotIn(".env.whole", said)
 
     def test_it_is_not_complete_before_it_answers(self):
         said = self.run_part("sleep() { :; }; check_answers; echo complete", fails=True)
@@ -470,6 +539,20 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
         self.assertNotIn("10.0.0.5", words("192.168.7.9"))
         self.assertIn("Open http://10.8.0.1:8000", words("10.8.0.1"))
         self.assertIn("Open http://[2001:db8::5]:8000", words("2001:db8::5"))
+
+    def test_how_to_open_it_encrypted(self):
+        def words(settings: str) -> str:
+            return self.run_part(f'{ADDRESSES}{settings}; say_how_to_open')
+
+        said = words("BIND=0.0.0.0 TLS=self")
+        self.assertRegex(said, r"Open https://10\.0\.0\.5:8443 \(eth0\)\n.*Open https://192\.168\.7\.9:8443")
+        self.assertIn("The browser warns at first", said)
+        self.assertNotIn("The browser warns", words("BIND=0.0.0.0 TLS=own"))
+        self.assertIn("Open https://[2001:db8::5]:9443", words("BIND=2001:db8::5 TLS=own TLS_PORT=9443"))
+        self.assertIn("ssh -L 8443:127.0.0.1:8443 <account>@<this server>", words("BIND=127.0.0.1 TLS=self"))
+        self.assertIn("sudo D_AQUILA_TLS=self bash scripts/install.sh", words("BIND=0.0.0.0"))
+        for settings in ("BIND=0.0.0.0 TLS=self", "BIND=0.0.0.0 D_AQUILA_COOKIE_SECURE=true", "BIND=0.0.0.0 D_AQUILA_AUTH_MODE=disabled", "BIND=127.0.0.1"):
+            self.assertNotIn("D_AQUILA_TLS=self", words(settings), settings)
 
     def test_who_may_sign_in(self):
         def words(settings: str) -> str:
@@ -501,7 +584,7 @@ class Firewalls(Parts):
         absent = "".join(f"{name}() {{ return 1; }}; " for name in ("firewall-cmd", "ufw", "nft", "iptables"))
         commands = f'''{absent}
 {ADDRESSES}{firewall}
-STEPS="$D_AQUILA_INSTALL_DIR/steps"; : > "$STEPS"; choose_mode > /dev/null; choose_access; open_firewall; check_public_address; tell_notes; echo ----; cat "$STEPS"'''
+STEPS="$D_AQUILA_INSTALL_DIR/steps"; : > "$STEPS"; choose_mode > /dev/null; choose_access; choose_encryption; open_firewall; check_public_address; tell_notes; echo ----; cat "$STEPS"'''
         said, steps = self.run_part(commands, RULES=rules, **{"REFUSES": "", "D_AQUILA_MODE": "monitor", **settings}).split("----\n")
         return steps.splitlines(), said
 
@@ -544,6 +627,25 @@ STEPS="$D_AQUILA_INSTALL_DIR/steps"; : > "$STEPS"; choose_mode > /dev/null; choo
         self.assertEqual(self.reach(f"{FIREWALLD}{cut_off}", before=self.BEFORE)[0], self.OPENED)
         # From now on with an address. That was chosen in this run.
         self.assertEqual(self.reach(FIREWALLD, before="D_AQUILA_MODE=monitor\nD_AQUILA_BIND=127.0.0.1\n", D_AQUILA_BIND="all")[0], self.OPENED)
+
+    def test_the_second_port_for_the_encryption(self):
+        both = [*self.OPENED, *(step.replace("8000", "8443") for step in self.OPENED)]
+        steps, said = self.reach(FIREWALLD, D_AQUILA_TLS="self", OUTER="203.0.113.5")
+        self.assertEqual(steps, both)
+        self.assertIn("--zone=public --remove-port=8443/tcp", said)
+        self.assertNotIn("public address", said)
+        self.assertEqual(self.reach(UFW, D_AQUILA_TLS="self", D_AQUILA_TLS_PORT="443")[0], ["allow 8000/tcp", "allow 443/tcp"])
+        self.assertIn("open TCP port 8443", self.reach(OWN_RULES, ", 8000", D_AQUILA_TLS="self")[1])
+        # Switched on later: only its own port. An update after that opens nothing.
+        rules = FIREWALL.format("(active)", "eth0", "8000/tcp")
+        self.assertEqual(self.reach(FIREWALLD, rules, before=self.BEFORE, D_AQUILA_TLS="self")[0], both[2:])
+        self.assertEqual(self.reach(FIREWALLD, rules, before=self.BEFORE + "D_AQUILA_TLS=off\nD_AQUILA_TLS_PORT=8443\n", D_AQUILA_TLS="self")[0], both[2:])
+        before = self.BEFORE + "D_AQUILA_TLS=self\nD_AQUILA_TLS_PORT=8443\n"
+        steps, said = self.reach(FIREWALLD, rules, before=before)
+        self.assertEqual(steps, [])
+        self.assertIn("away from port 8443", said)
+        self.assertEqual(self.reach(FIREWALLD, rules, before=before, D_AQUILA_TLS_PORT="443")[0], [step.replace("8443", "443") for step in both[2:]])
+        self.assertEqual(self.reach(FIREWALLD, rules, D_AQUILA_TLS="self", D_AQUILA_BIND="tunnel"), ([], ""))
 
     def test_somebody_else_looks_after_the_firewall(self):
         steps, said = self.reach(FIREWALLD, D_AQUILA_OPEN_FIREWALL="false")
@@ -749,6 +851,134 @@ echo "ufw $*" >> "$(dirname "$0")/changed"
                 self.assertIn(command, self.run_mode("plan"))
                 self.assertIn(command, (self.reports / "install-report.txt").read_text(encoding="utf-8"))
                 self.assertTrue((self.reports / "scripts" / "install-node-exporter-remote.sh").exists())
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class WayBack(Parts):
+    """An update that fails ends with what ran before it. Docker is played: what runs is written into files."""
+
+    # new: the image that the update builds. "works" says which image answers.
+    DOCKER = r'''
+S="$INSTALL_DIR/../docker$$"; mkdir -p "$S"; trap 'leaving; rm -rf "$S"' EXIT
+echo old > "$S/running"; echo old > "$S/tag"
+docker() { case "$*" in
+  "inspect d-aquila") [ -f "$S/running" ] ;;
+  "inspect -f {{.Image}} d-aquila") cat "$S/running" 2>/dev/null ;;
+  "inspect -f {{.ImageManifestDescriptor.Digest}} d-aquila") echo "program of $(cat "$S/running")" | sed "s/ again//; s/ /-/g" ;;
+  "create --pull never d-aquila:before") [ -f "$S/before" ] && echo before ;;
+  "create --pull never d-aquila:0.1") echo tag ;;
+  "inspect -f {{.ImageManifestDescriptor.Digest}} {{.Image}} "*) echo "program-of-$(sed "s/-again//" "$S/$4") $(cat "$S/$4")" ;;
+  "rm before"|"rm tag") echo "$2" >> "$S/probes" ;;
+  "inspect -f {{.State.Running}} d-aquila-prometheus") echo false ;;
+  "image inspect -f {{.Id}} d-aquila:before") [ -f "$S/before" ] && cat "$S/before" ;;
+  "image inspect d-aquila:before") [ -f "$S/before" ] ;;
+  "image inspect "*) [[ " ${FORGOTTEN:-} " != *" $3 "* ]] ;;
+  "tag d-aquila:before d-aquila:0.1") cp "$S/before" "$S/tag" ;;
+  "tag "*" d-aquila:before") echo "$2" > "$S/before" ;;
+  "logs "*) echo "the new one said why" ;;
+  "rmi "*) echo "removed $2" > "$S/removed" ;;
+esac; }
+compose_cmd() { echo compose; }
+compose() { echo "compose $* in $(pwd -P | sed 's/.*tmp.*/there/')"; case "$*" in *--build*) [ -z "${BUILD_FAILS:-}" ] || return 1; echo new > "$S/tag" ;; esac; cp "$S/tag" "$S/running"; }
+curl() { [[ " $WORKS " == *" $(sed "s/-again//" "$S/running") "* ]] && echo '{"prometheus_url":"http://localhost:9090"}'; }
+sleep() { :; }
+mkdir -p "$INSTALL_DIR/generated" "$INSTALL_DIR/backend"
+echo 'image: old' > "$INSTALL_DIR/docker-compose.yml"; echo old > "$INSTALL_DIR/backend/a.py"; echo '2026-01-02 aaaaaaa1 1767300000' > "$INSTALL_DIR/VERSION"
+printf 'D_AQUILA_MODE=full\nD_AQUILA_BIND=0.0.0.0\n' > "$INSTALL_DIR/.env"
+echo '{"a": 1}' > "$INSTALL_DIR/generated/d-aquila-config.json"
+OLD_BIND=0.0.0.0
+update() { keep_running; echo 'image: new' > "$INSTALL_DIR/docker-compose.yml"; echo new > "$INSTALL_DIR/backend/a.py"; echo unknown > "$INSTALL_DIR/VERSION"; echo D_AQUILA_BIND=127.0.0.1 > "$INSTALL_DIR/.env"
+  BIND=127.0.0.1; start_app; echo '{"a": 2}' > "$INSTALL_DIR/generated/d-aquila-config.json"; check_answers; update_worked; }
+show() { cat "$S/removed" 2>/dev/null; echo "NOW $(cat "$S/running") $(cat "$INSTALL_DIR/backend/a.py") $(tail -n 1 "$INSTALL_DIR/.env") $(cat "$INSTALL_DIR/generated/d-aquila-config.json")"; }
+'''
+    BEFORE = 'NOW old old D_AQUILA_BIND=0.0.0.0 {"a": 1}'
+
+    def played(self, commands: str, fails: bool = False, **settings: str) -> str:
+        return self.run_part(f"{self.DOCKER}\ntrap 'leaving; show; ls \"$INSTALL_DIR/generated\"; rm -rf \"$S\"' EXIT\n{commands}", fails=fails, **settings)
+
+    def test_one_that_works(self):
+        said = self.played('echo older > "$S/before"; update', WORKS="old new")
+        self.assertIn('NOW new new D_AQUILA_BIND=127.0.0.1 {"a": 2}', said)
+        self.assertIn("removed older", said)
+        self.assertNotIn("Going back", said)
+
+    def test_one_that_does_not_answer(self):
+        said = self.played("update", fails=True, WORKS="old")
+        self.assertIn(self.BEFORE, said)
+        self.assertIn("the D-aquila from before runs again (2026-01-02 · aaaaaaa1)", said)
+        self.assertIn("전에 쓰던 D-aquila가 다시 돌고 있습니다", said)
+        self.assertIn("update-failed.log", said.split("NOW")[1])
+
+    def test_one_that_cannot_be_built(self):
+        said = self.played("update", fails=True, WORKS="old", BUILD_FAILS="yes")
+        self.assertIn(self.BEFORE, said)
+        self.assertNotIn("update-failed.log", said.split("NOW")[1])
+
+    def test_one_that_was_cut_off_is_no_way_back(self):
+        """The power failed after the files were exchanged. The next update must not keep the mixture."""
+        cut = 'keep_running; UPDATING=""; echo half > "$INSTALL_DIR/backend/a.py"; '
+        self.assertIn(self.BEFORE, self.played(f"{cut} update", fails=True, WORKS="old"))
+
+    def test_what_did_not_answer_before_is_not_brought_back(self):
+        said = self.played("update", fails=True, WORKS="nothing")
+        self.assertIn("NOW new new", said)
+        self.assertNotIn("Going back", said)
+
+    def test_neither_of_them(self):
+        said = self.played('update() { keep_running; WORKS=""; start_app; check_answers; }; update', fails=True, WORKS="old")
+        self.assertIn("could not be started either", said)
+        self.assertIn("sudo bash scripts/install.sh --back", said)
+
+    def test_back_by_hand(self):
+        said = self.played("update; go_back; go_back", WORKS="old new")
+        self.assertIn('NOW old old D_AQUILA_BIND=0.0.0.0 {"a": 2}', said)  # What was set meanwhile stays.
+        self.assertIn("runs again", said)
+        self.assertIn("There is nothing to go back to", self.played("go_back", fails=True, WORKS="old"))
+
+    def test_the_first_installation_keeps_nothing(self):
+        said = self.played('rm "$S/running"; keep_running; echo "[$UPDATING]"; ls "$INSTALL_DIR/generated"; touch "$S/running"', WORKS="new", fails=False)
+        self.assertIn("[]\nd-aquila-config.json\nNOW", said)
+
+    def test_an_update_after_going_back(self):
+        """What was kept is what runs then, so it must not be removed as the former one."""
+        said = self.played('update; go_back; update', WORKS="old new")
+        self.assertIn("NOW new new", said)
+        self.assertNotIn("removed", said)
+
+    def test_a_number_that_docker_forgot(self):
+        """The same program was built again while it ran. Docker knows it only by its name then."""
+        said = self.played('echo old-again > "$S/tag"; update', fails=True, WORKS="old", FORGOTTEN="old")
+        self.assertIn('NOW old-again old D_AQUILA_BIND=0.0.0.0 {"a": 1}', said)
+        self.assertIn("the D-aquila from before runs again", said)
+        # The power failed in the middle, when the name stood for the new one already. What was kept is still the same.
+        cut = 'echo old-again > "$S/tag"; keep_running; UPDATING=""; echo new > "$S/tag"; echo half > "$INSTALL_DIR/backend/a.py"; '
+        self.assertIn('NOW old-again old D_AQUILA_BIND=0.0.0.0 {"a": 1}', self.played(f"{cut} update", fails=True, WORKS="old", FORGOTTEN="old"))
+
+    def test_an_image_that_is_gone_does_not_stop_the_update(self):
+        said = self.played('echo other > "$S/tag"; update', WORKS="old new", FORGOTTEN="old")
+        self.assertIn("NOW new new", said)
+        self.assertIn("이번에는 이전 버전으로 되돌릴 수 없습니다", said)
+        said = self.played('echo other > "$S/tag"; update', fails=True, WORKS="old", FORGOTTEN="old")
+        self.assertIn("NOW new new", said)
+        self.assertNotIn("Going back", said)
+
+    def test_a_full_disk_stops_it_before_anything_changes(self):
+        said = self.played("copy_program() { return 1; }; update", fails=True, WORKS="old")
+        self.assertIn("Nothing was changed", said)
+        self.assertIn(self.BEFORE, said)
+        self.assertNotIn("compose", said)
+
+    def test_the_version(self):
+        said = self.run_part(r'''
+export HOME="$INSTALL_DIR"; REPO_ROOT="$INSTALL_DIR/repo"; mkdir -p "$REPO_ROOT" "$INSTALL_DIR/to"; cd "$REPO_ROOT"
+say() { write_version "$INSTALL_DIR/to"; echo "$1 [$(version_in "$INSTALL_DIR/to")]"; }
+echo '$Format:%cs %h %ct$' > VERSION; say archive-without
+echo '2026-01-02 aaaaaaa1 1767300000' > VERSION; say archive
+git init -q . ; git add VERSION; GIT_COMMITTER_DATE='2026-02-03T04:05:06Z' git -c user.name=a -c user.email=a@localhost commit -qm x; say git
+echo more > VERSION; say still
+echo x > file; git add file; say changed
+''')
+        self.assertRegex(said, r"archive-without \[\]\narchive \[2026-01-02 · aaaaaaa1\]\ngit \[2026-02-03 · [0-9a-f]{8}\]\nstill \[2026-02-03 · [0-9a-f]{8}\]\nchanged \[2026-02-03 · [0-9a-f]{8}\+\]")
 
 
 if __name__ == "__main__":

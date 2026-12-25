@@ -235,6 +235,7 @@ def checked(data: Any) -> dict[str, Any]:
         "time": number_in(data.get("time"), TIME),
         "zone": text_in(data.get("zone"), 40),
         "build": text_in(data.get("build"), 40),
+        "version": text_in(data.get("version"), 80),
         "page": web_address_in(data.get("page")),
     }
     for name, fields in GROUPS.items():
@@ -592,7 +593,7 @@ def card(summary: dict[str, Any], heard: float) -> dict[str, Any]:
     sent = summary.get("time") or heard
     problems = [{**problem, "level": level_of(problem), "since": round(heard - max(sent - (problem.get("since") or sent), 0), 1)} for problem in summary.get("problems") or []]
     return {
-        "own_name": summary.get("name", ""), "page": summary.get("page", ""), "build": summary.get("build", ""), "zone": summary.get("zone", ""),
+        "own_name": summary.get("name", ""), "page": summary.get("page", ""), "build": summary.get("build", ""), "version": summary.get("version", ""), "zone": summary.get("zone", ""),
         "values": {name: summary[name] for name in OF_THE_SCREEN if summary.get(name) not in (None, {}, [])},
         "problems": sorted(problems, key=lambda problem: (problem["level"] != "bad", problem["since"])),
         "problems_all": max(summary.get("problems_all") or 0, len(problems)),

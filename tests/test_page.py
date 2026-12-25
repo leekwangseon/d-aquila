@@ -70,6 +70,23 @@ class Scripts(unittest.TestCase):
         self.assertEqual({file for file in d_aquila.PAGE_FILES for script in windows if f'"{file};.' not in script}, set())
 
 
+class TheField(unittest.TestCase):
+    """The field at the top finds screens by the names that are in the menu."""
+
+    def test_every_word_for_a_screen_belongs_to_one_of_the_menu(self):
+        views = set(re.findall(r'class="nav-item[^"]*" type="button" data-view="(\w+)"', (ROOT / "index.html").read_text(encoding="utf-8")))
+        table = re.search(r"^const FIND_WORDS = \{\n(.*?)^\};", (ROOT / "find.js").read_text(encoding="utf-8"), re.M | re.S).group(1)
+        self.assertGreater(len(views), 8)
+        self.assertEqual(set(re.findall(r"(\w+): t\(", table)) - views, set())
+
+    def test_long_lists_get_more_time_than_the_rest(self):
+        """Slurm may take ten seconds (COMMAND_TIMEOUT), and the page asks again after fifteen."""
+        page = (ROOT / "app.js").read_text(encoding="utf-8")
+        for path in ("/api/nodes", "/api/jobs"):
+            limit = int(re.search(rf'loadOptional\("{path}", .*?, (\d+)\)', page).group(1))
+            self.assertTrue(10000 < limit < 15000, path)
+
+
 class CodesOfTheReport(unittest.TestCase):
     """The server sends codes and report.js has the words. A code without words would leave a gap on paper."""
 
@@ -93,6 +110,24 @@ class CodesOfTheReport(unittest.TestCase):
         actions = set(re.findall(r'\baudit\(\s*"([\w.]+)"', source)) | set(re.findall(r'save_upkeep\(user, "([\w.]+)"', source))
         self.assertGreater(len(actions), 20)
         self.assertEqual(actions - set(report.names_of_actions()), set())
+
+class Troubles(unittest.TestCase):
+    """troubles.js knows what to do about each kind of problem, and puts the words of Slurm into plain ones."""
+
+    script = (ROOT / "troubles.js").read_text(encoding="utf-8")
+
+    def test_only_kinds_that_there_are(self):
+        named = set(re.findall(r'"((?:node|slurm|server|gpu|room|disk|part|storage|link|clock|target|aquila|cluster)\.[a-z]+)"', self.script))
+        self.assertGreater(len(named), 10)
+        self.assertEqual(named - set(alerts.PROBLEMS), set())
+
+    def test_the_sentence_that_the_page_takes_apart(self):
+        pattern = re.search(r"const found = /(\^.*\$)/s\.exec\(detail\)", self.script)[1]
+        for state, reason in (("IDLE+DRAIN", "disk check"), ("DOWN*", "(null)"), ("DOWN+NOT_RESPONDING", "Not responding")):
+            found = alerts.judge_nodes([{"name": "node01", "state": state, "reason": reason}])
+            for problem in found.bad:
+                parts = re.match(pattern, problem.detail, re.S)
+                self.assertEqual((parts[2], parts[3]), (state, None if reason == "(null)" else reason), problem.detail)
 
 
 if __name__ == "__main__":

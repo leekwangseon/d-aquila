@@ -364,10 +364,16 @@ class Pages(unittest.TestCase):
             })
 
     def test_the_log_does_not_fill_up(self):
-        def told(path, status):
-            return serve.NotLive().filter(logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("10.0.0.9:5", "GET", path, "1.1", status), None))
+        def told(path, status=200, method="GET"):
+            return serve.NotLive().filter(logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("10.0.0.9:5", method, path, "1.1", status), None))
 
-        self.assertEqual([told("/api/live?every=1", 200), told("/api/live/nodes?metric=cpu", 200), told("/api/live?every=1", 500), told("/api/nodes", 200)], [False, False, True, True])
+        for path in ("/api/live?every=1", "/api/live/nodes?metric=cpu", "/api/nodes", "/api/summary?range=1h", "/api/health", "/api/jobs/7", "/api/backups", "/api/report?begin=2026-01-01"):
+            self.assertEqual((told(path), told(path, 500), told(path, 401)), (False, True, True), path)
+        self.assertFalse(told("/api/clusters/news", method="POST"))
+        # What somebody did or took away stays readable.
+        for path, method in (("/api/jobs", "POST"), ("/api/backups/d-aquila-20260101-030000-night.tar.gz", "GET"), ("/api/report.xlsx?begin=2026-01-01", "GET"), ("/api/auth/login", "POST"), ("/", "GET")):
+            self.assertTrue(told(path, method=method), path)
+        self.assertTrue(serve.NotLive().filter(logging.LogRecord("uvicorn.access", logging.INFO, "", 0, "something else", None, None)))
 
 
 if __name__ == "__main__":

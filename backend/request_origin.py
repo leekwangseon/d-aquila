@@ -6,16 +6,17 @@ node any user can put a page on another port, and that page must not act as its 
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import socket
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Any, Mapping
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, RedirectResponse
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 
@@ -32,6 +33,37 @@ def same_origin(headers: Mapping[str, str]) -> bool:
         return True  # Not a browser, or a plain visit.
     host = urlsplit(origin).netloc.lower()
     return bool(host) and host in {headers.get(name, "").lower() for name in ("host", "x-forwarded-host")}
+
+
+NOT_OURS = "이 주소로는 열 수 없습니다. 서버의 IP나 이름으로 여세요. 다른 이름을 쓰려면 D_AQUILA_ALLOWED_HOSTS에 그 이름을 적으세요."
+
+
+class KnownHosts:
+    """Where nobody has to sign in, a page on the internet could give its own name the address of this server, and would be let in by the browser of whoever reads it.
+
+    Such a request carries that name. An address in numbers and the names of this server are honest. What arrives at `signed` proves by itself who sent it.
+    """
+
+    def __init__(self, app: Any, names: Iterable[str], signed: str = "") -> None:
+        self.app, self.signed = app, signed
+        given = {name.strip().lower().rstrip(".") for name in names} - {""}
+        self.names = {"localhost", *given, *(name.split(".")[0] for name in given)}
+
+    def known(self, said: str) -> bool:
+        name = re.sub(r":\d*$", "", said.strip().lower()).strip("[]").rstrip(".")
+        try:
+            return bool(ipaddress.ip_address(name))
+        except ValueError:
+            return name in self.names or name.endswith(".localhost")
+
+    async def __call__(self, scope: dict[str, Any], receive: Callable, send: Callable) -> None:
+        said = [value.decode("latin-1") for name, value in scope.get("headers", ()) if name.lower() == b"host" and scope["path"] != self.signed]
+        if scope["type"] == "http" and not all(map(self.known, said)):
+            await JSONResponse({"detail": NOT_OURS, "message": NOT_OURS}, status_code=400)(scope, receive, send)
+        elif scope["type"] == "websocket" and not all(map(self.known, said)):
+            await send({"type": "websocket.close", "code": 1008})
+        else:
+            await self.app(scope, receive, send)
 
 
 NOT_THERE = "없는 주소입니다."
@@ -134,3 +166,45 @@ class BehindAProxy:
         # On a Windows PC everything belongs to the one who sits there.
         honest = forwarded and (os.name == "nt" or bool(server and server[1]) and await run_in_threadpool(is_a_service, client[1], server))
         await (self.behind if honest else self.app)(scope, receive, send)
+
+
+# These answer without encryption as well: whoever asks whether D-aquila is alive, and the clusters that send their news here. Both were set up with
+# that address, no password is in them, and the news is signed.
+AS_BEFORE = {("GET", "/api/health"), ("HEAD", "/api/health"), ("POST", "/api/clusters/news")}
+HOST = re.compile(r"(\[[0-9a-f:.]+\]|[\w.-]+)(:[0-9]*)?", re.A | re.I)
+
+
+class OnlyEncrypted:
+    """What came in without encryption is shown the way to the encrypted address. A password is never taken here: it was already readable on the way."""
+
+    def __init__(self, app: Any, port: int) -> None:
+        self.app, self.port = app, port
+
+    def address(self, scope: dict[str, Any]) -> str:
+        """The encrypted address, by the name that the browser used."""
+        said = next((value.decode("latin-1") for name, value in scope["headers"] if name.lower() == b"host"), "")
+        known, server = HOST.fullmatch(said), (scope.get("server") or ("localhost",))[0]
+        host = known[1] if known else f"[{server}]" if ":" in server else server
+        return f"https://{host}{'' if self.port == 443 else f':{self.port}'}"
+
+    def page(self, scope: dict[str, Any]) -> str:
+        path = quote(scope.get("raw_path") or scope["path"], safe="/%:@!$&'()*+,;=~[]")
+        asked = quote(scope.get("query_string", b""), safe="/%:@!$&'()*+,;=~[]?")
+        return f"{path}{'?' if asked else ''}{asked}"
+
+    async def __call__(self, scope: dict[str, Any], receive: Callable, send: Callable) -> None:
+        # A proxy of this server that encrypts by itself says so, and BehindAProxy looked whether it is one.
+        if scope["type"] == "lifespan" or scope.get("scheme") in {"https", "wss"} or scope["type"] == "http" and (scope["method"], scope["path"]) in AS_BEFORE:
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        # A page that was open before still asks here, with its cookie. The mark of another page makes it load itself again (checkPage in app.js), and that leads there.
+        stayed = scope["path"].startswith("/api/") and any(name == b"cookie" and b"d_aquila_session=" in value for name, value in scope["headers"])
+        if scope["method"] in {"GET", "HEAD"} and not stayed:
+            answer: Any = RedirectResponse(self.address(scope) + self.page(scope), status_code=307, headers={"Cache-Control": "no-store"})
+        else:
+            text = f"접속이 암호화되는 주소로 여세요: {self.address(scope)}"
+            answer = JSONResponse({"detail": text, "message": text}, status_code=401 if stayed else 403, headers={"Connection": "close", "X-Aquila-Page": "encrypted"})
+        await answer(scope, receive, send)

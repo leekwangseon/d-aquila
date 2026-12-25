@@ -284,7 +284,13 @@ function clusterPage(row) {
   return /^https?:\/\//.test(row.page) ? `<a class="ghost-action" href="${escapeHtml(row.page)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(t`${row.name}의 D-aquila를 새 탭에서 엽니다.`)}">${t("화면 열기")}${EXTERNAL}</a>` : "";
 }
 
-const otherBuild = (row) => (row.same_build || row.heard === null ? "" : `<span class="cluster-build" title="${t("이 D-aquila와 버전이 다릅니다. 되도록 모두 새 버전으로 업데이트하세요.")}">${t("다른 버전")}</span>`);
+function otherBuild(row) {
+  if (row.same_build || row.heard === null) return "";
+  const mark = (word, title) => `<span class="cluster-build" title="${escapeHtml(title)}">${escapeHtml(word)}</span>`;
+  if (row.age === "older") return mark(t`예전 버전: ${row.version}`, t("이 D-aquila보다 예전 버전입니다. 그 클러스터의 서버에서 업데이트하세요."));
+  if (row.age === "newer") return mark(t`더 새 버전: ${row.version}`, t("이 D-aquila보다 새 버전입니다. 여기의 D-aquila를 업데이트하세요."));
+  return mark(row.version ? t`다른 버전: ${row.version}` : t("다른 버전"), t("이 D-aquila와 버전이 다릅니다. 되도록 모두 새 버전으로 업데이트하세요."));
+}
 
 function clusterFoot(row) {
   const left = row.here ? t("지금 이 D-aquila가 보는 클러스터입니다.") : row.heard === null ? "" : t`마지막 소식: ${heardText(row)}`;
@@ -378,7 +384,7 @@ function showCluster(id) {
   }
   if (clustersAsTable()) clusterOpened.add(id);
   drawClusters();
-  [...element("clusterCards").children, ...element("clusterRows").children].find((item) => item.dataset.key === id)?.scrollIntoView(logScroll());
+  pointAt([...element("clusterCards").children, ...element("clusterRows").children].find((item) => item.dataset.key === id), "start");
 }
 
 element("clusterSearch").addEventListener("input", ({ target }) => {
@@ -412,6 +418,11 @@ const clusterDay = (seconds) => new Date(seconds * 1000).toLocaleDateString(LOCA
 const isLocalPage = () => /^(localhost|.*\.localhost|127\.[\d.]+|\[::1\])$/.test(location.hostname);
 // The address in the browser is the best guess, unless it only works on this computer.
 const ownAddress = () => (isLocalPage() ? careData.clusterSetup?.suggestion || "" : location.origin);
+// Where news arrives. No other cluster knows an authority that this D-aquila made itself, so its news goes on coming to the usual port.
+const newsAddress = () => {
+  const { news_port: port, suggestion } = careData.clusterSetup || {};
+  return port ? (isLocalPage() ? suggestion : `http://${location.hostname}:${port}`) || "" : ownAddress();
+};
 // Whatever somebody is typing stays when the next answer comes.
 const isTypingIn = (id) => [...element(id).querySelectorAll("input:not([type=checkbox]), textarea")].some((field) => field.value !== field.defaultValue);
 
@@ -541,7 +552,7 @@ function openClusterAdd(open) {
   if (!open) return;
   sayIn("clusterAddSay")("");
   element("clusterNewName").value = "";
-  element("clusterNewAddress").value = ownAddress();
+  element("clusterNewAddress").value = newsAddress();
   element("clusterNewName").focus();
 }
 

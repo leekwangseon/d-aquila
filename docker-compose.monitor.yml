@@ -12,6 +12,9 @@ services:
     image: d-aquila:0.1
     container_name: d-aquila
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
     network_mode: host
     environment:
       D_AQUILA_MODE: monitor
@@ -27,7 +30,12 @@ services:
       D_AQUILA_AUTH_MODE: ${D_AQUILA_AUTH_MODE:-pam}
       D_AQUILA_AUTH_SHADOW_FALLBACK: ${D_AQUILA_AUTH_SHADOW_FALLBACK:-true}
       D_AQUILA_AUTH_SESSION_SECONDS: ${D_AQUILA_AUTH_SESSION_SECONDS:-28800}
+      D_AQUILA_TLS: ${D_AQUILA_TLS:-}
+      D_AQUILA_TLS_CERT: ${D_AQUILA_TLS_CERT:-}
+      D_AQUILA_TLS_KEY: ${D_AQUILA_TLS_KEY:-}
+      D_AQUILA_TLS_PORT: ${D_AQUILA_TLS_PORT:-8443}
       D_AQUILA_COOKIE_SECURE: ${D_AQUILA_COOKIE_SECURE:-false}
+      D_AQUILA_ALLOWED_HOSTS: ${D_AQUILA_ALLOWED_HOSTS:-}
       D_AQUILA_LOGIN_MAX_FAILURES: ${D_AQUILA_LOGIN_MAX_FAILURES:-5}
       D_AQUILA_LOGIN_BLOCK_MINUTES: ${D_AQUILA_LOGIN_BLOCK_MINUTES:-10}
       D_AQUILA_SITE_AUTO: ${D_AQUILA_SITE_AUTO:-false}

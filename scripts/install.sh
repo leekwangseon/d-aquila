@@ -6,6 +6,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 INSTALL_DIR="${D_AQUILA_INSTALL_DIR:-/opt/d-aquila}"
 OLD_ENV=""
+# The way back from an update: the files and the settings of the installation that ran before it. Its image is d-aquila:before.
+KEPT="$INSTALL_DIR/generated/backups/before-update"
+UPDATING=""     # An update has begun, and what ran before it did answer.
+STARTED_NEW=""  # The new container was started.
+FORMER_IMAGE=""
+OFFLINE=""
+VERSION_LINE='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9a-f]{7,40}( [0-9]{9,11})?( changed)?$'
 
 # sudo looks in fewer places. Slurm built from source is usually in one of these.
 export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
@@ -33,6 +40,8 @@ previous() {
 load_previous_settings() {
   local name
   SUBMIT_NOW="${D_AQUILA_ENABLE_SUBMIT:-}"  # What this run asks for.
+  # The last run was cut off while it wrote the file, for example by a power failure.
+  [ ! -s "$INSTALL_DIR/.env.whole" ] || mv -f "$INSTALL_DIR/.env.whole" "$INSTALL_DIR/.env" || true
   [ -f "$INSTALL_DIR/.env" ] || return 0
   OLD_ENV="$(tr -d '\r' < "$INSTALL_DIR/.env")"
   for name in D_AQUILA_PROMETHEUS_URL D_AQUILA_ENABLE_SUBMIT D_AQUILA_COMMAND_TIMEOUT D_AQUILA_AUTH_MODE \
@@ -55,6 +64,8 @@ OLD_BIND=""
 LOGIN="${D_AQUILA_LOGIN:-}"
 COLLECT="${D_AQUILA_COLLECT:-}"
 CHOICE=""
+TLS=""  # self, own or nothing: whether the way to the browsers is encrypted, and with whose certificate.
+TLS_PORT="8443"
 
 log() {
   printf '[%s] %s\n' "$APP_NAME" "$*"
@@ -79,7 +90,18 @@ tell_notes() {
   done
   NOTES=()
 }
-trap tell_notes EXIT
+
+# However this script ends: an update that did not get to its end is taken back.
+leaving() {
+  set +e
+  if [ -n "$UPDATING" ]; then
+    UPDATING=""
+    trap '' INT HUP TERM PIPE
+    undo_update
+  fi
+  tell_notes
+}
+trap leaving EXIT
 
 die() {
   tell_notes
@@ -284,6 +306,40 @@ choose_access() {
   if [ "$MODE" = "monitor" ] && [ -n "$login_off" ] && ! local_only; then
     die "Without a login, D-aquila may only listen on 127.0.0.1. Leave D_AQUILA_BIND out, or set D_AQUILA_AUTH_MODE=pam."
   fi
+}
+
+# Whether the way to the browsers is encrypted. An update keeps what was chosen. Whoever names one of the two ways leaves the other one.
+choose_encryption() {
+  local name value
+  TLS="${D_AQUILA_TLS:-}"
+  TLS="${TLS,,}"
+  if [ -z "$TLS" ] && [ -n "${D_AQUILA_TLS_CERT:-}${D_AQUILA_TLS_KEY:-}" ]; then
+    TLS="own"
+  elif [ -z "$TLS" ]; then
+    TLS="$(previous D_AQUILA_TLS)"
+  fi
+  case "$TLS" in
+    ""|off) TLS="" D_AQUILA_TLS_CERT="" D_AQUILA_TLS_KEY=""; return 0 ;;
+    self) D_AQUILA_TLS_CERT="" D_AQUILA_TLS_KEY="" ;;
+    own) ;;
+    *) die "D_AQUILA_TLS must be self or off, not $TLS. For a certificate that you have: D_AQUILA_TLS_CERT and D_AQUILA_TLS_KEY." ;;
+  esac
+  TLS_PORT="${D_AQUILA_TLS_PORT:-$(previous D_AQUILA_TLS_PORT)}"
+  TLS_PORT="${TLS_PORT:-8443}"
+  if [[ ! "$TLS_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$TLS_PORT" -gt 65535 ] || [ "$TLS_PORT" = 8000 ]; then
+    die "D_AQUILA_TLS_PORT must be a port other than 8000, not $TLS_PORT."
+  fi
+  [ "$TLS" = "own" ] || return 0
+  for name in D_AQUILA_TLS_CERT D_AQUILA_TLS_KEY; do
+    value="${!name:-$(previous "$name")}"
+    case "$value" in
+      *\'*|*$'\n'*) die "$name must be one line without single quotes." ;;
+      # One that was written down before may be gone. D-aquila has a copy, and says it on the screen.
+      /*) [ -f "$value" ] || [ -z "${!name:-}" ] || die "$name: there is no file $value on this server. / 이 서버에 $value 파일이 없습니다." ;;
+      *) die "$name must be the whole path of a file on this server, beginning with /. Both are needed: D_AQUILA_TLS_CERT and D_AQUILA_TLS_KEY." ;;
+    esac
+    printf -v "$name" '%s' "$value"
+  done
 }
 
 # The groups whose members are administrators of D-aquila.
@@ -575,12 +631,22 @@ own_prometheus() {
     grep -qE -- "^true .*--web\.listen-address=[^ ]*:$(prometheus_port)( |\$)"
 }
 
+# It has no login, and earlier versions of the full installation let every computer in.
+tell_closed_prometheus() {
+  [ "$MODE" = "full" ] && [ -z "$PROMETHEUS_BIND" ] || return 0
+  docker inspect -f '{{join .Args " "}}' d-aquila-prometheus 2>/dev/null | grep -qE -- '--web\.listen-address=(0\.0\.0\.0|\[::\])?:' || return 0
+  note "the Prometheus of D-aquila has no login, so from now on only this server reaches it. D-aquila itself needs nothing else. If other programs on other computers ask it, open it again:" \
+    "D-aquila의 Prometheus에는 로그인이 없어서, 이제 이 서버 안에서만 접속할 수 있게 합니다. D-aquila는 그대로 동작합니다. 다른 컴퓨터의 프로그램이 이 Prometheus를 읽고 있었다면 다시 여세요." \
+    "sudo D_AQUILA_PROMETHEUS_BIND=0.0.0.0 bash scripts/install.sh"
+}
+
 detect_prometheus() {
   local port taken
   if find_prometheus; then
-    if [[ "$MODE $OLD_MODE" == *monitor* ]] && [ "$COLLECT" = "true" ] && [ "$BUNDLED_PROMETHEUS" != "false" ] && own_prometheus; then
-      # The two modes let it listen in different places. Docker Compose starts it again only where that has to change.
+    if [ "$COLLECT" = "true" ] && [ "$BUNDLED_PROMETHEUS" != "false" ] && own_prometheus; then
+      # Docker Compose starts it again only where something about it has to change.
       BUNDLED_PROMETHEUS="true"
+      tell_closed_prometheus
       log "The bundled Prometheus is running at $PROMETHEUS_URL."
       return
     fi
@@ -690,6 +756,242 @@ tell_open_pages() {
     "브라우저에 열어 둔 화면은 다시 로그인해도 예전 화면입니다. F5를 눌러 새로고침하세요."
 }
 
+# "2026-12-25 a304ab30 1766624000": day, number and time of the commit. From git, or from the file that GitHub filled in for an
+# archive. Without either nobody knows it, and D-aquila says so.
+write_version() {
+  local line="" code=0 to="$1"
+  if [ -e "$REPO_ROOT/.git" ] && command -v git >/dev/null 2>&1; then
+    # With the folder named, git does not mind that it belongs to somebody else than root.
+    line="$(git --git-dir="$REPO_ROOT/.git" log -1 --date=short --abbrev=8 --format='%cd %h %ct' 2>/dev/null || true)"
+    (cd "$REPO_ROOT" && git --git-dir=.git --work-tree=. -c core.fileMode=false diff --quiet HEAD -- . ':(exclude)VERSION' ':(exclude)prometheus/prometheus.yml') >/dev/null 2>&1 || code=$?
+    [ "$code" -ne 1 ] || line="$line changed"
+  elif [ -f "$REPO_ROOT/VERSION" ]; then
+    line="$(head -n 1 "$REPO_ROOT/VERSION" | tr -d '\r')"
+  fi
+  [[ "$line" =~ $VERSION_LINE ]] || line="unknown"
+  printf '%s\n' "$line" > "$to/VERSION"
+}
+
+# The version in a folder, as the screens show it.
+version_in() {
+  local line="" day number more
+  line="$(head -n 1 "$1/VERSION" 2>/dev/null || true)"
+  [[ "$line" =~ $VERSION_LINE ]] || return 0
+  read -r day number more <<< "$line"
+  case "$more" in *changed) number="$number+" ;; esac
+  printf '%s · %s' "$day" "$number"
+}
+
+# The image of what runs now, or nothing. Newer versions of Docker give the same program a new number whenever it is built again,
+# and forget the old number while it still runs. Then one of the names leads to it.
+running_image() {
+  local image program name probe same
+  image="$(docker inspect -f '{{.Image}}' d-aquila 2>/dev/null || true)"
+  if [ -z "$image" ] || docker image inspect "$image" >/dev/null 2>&1; then
+    printf '%s' "$image"
+    return 0
+  fi
+  program="$(docker inspect -f '{{.ImageManifestDescriptor.Digest}}' d-aquila 2>/dev/null || true)"
+  [ -n "$program" ] || return 0
+  for name in d-aquila:before d-aquila:0.1; do
+    # Only a container says which program an image has for this server. It is never started.
+    probe="$(docker create --pull never "$name" 2>/dev/null || true)"
+    [ -n "$probe" ] || continue
+    same="$(docker inspect -f '{{.ImageManifestDescriptor.Digest}} {{.Image}}' "$probe" 2>/dev/null || true)"
+    docker rm "$probe" >/dev/null 2>&1 || true
+    if [ "${same%% *}" = "$program" ]; then
+      printf '%s' "${same#* }"
+      return 0
+    fi
+  done
+}
+
+# Before anything is exchanged: keep what runs now.
+keep_running() {
+  local image fresh="$KEPT.new" tries=3
+  [ -f "$INSTALL_DIR/docker-compose.yml" ] && [ -f "$INSTALL_DIR/.env" ] && docker inspect d-aquila >/dev/null 2>&1 || return 0
+  image="$(running_image)"
+  if [ -z "$image" ]; then
+    log "Docker does not have the image of the D-aquila that runs now any more. The update goes on, but there is no way back from it."
+    log "지금 쓰는 D-aquila의 이미지가 Docker에 남아 있지 않습니다. 업데이트는 계속하지만, 이번에는 이전 버전으로 되돌릴 수 없습니다."
+    return 0
+  fi
+  if [ -e "$KEPT/unfinished" ] && [ "$(cat "$KEPT/image" 2>/dev/null || true)" = "$image" ]; then
+    # The last update was cut off. The files in the folder may be half new, but those that were kept then belong to what runs.
+    log "The last update did not get to its end. What was kept before it is still the way back."
+  else
+    log "Keeping the D-aquila that runs now, to go back to it if the new one does not work."
+    if ! (umask 077 && rm -rf "$fresh" && mkdir -p "$fresh/files" && copy_program "$INSTALL_DIR" "$fresh/files" && cp -p "$INSTALL_DIR/.env" "$fresh/files/.env" &&
+      { [ ! -f "$INSTALL_DIR/docker-compose.override.yml" ] || cp -p "$INSTALL_DIR/docker-compose.override.yml" "$fresh/files/"; } &&
+      { [ ! -f "$INSTALL_DIR/generated/d-aquila-config.json" ] || cp -p "$INSTALL_DIR/generated/d-aquila-config.json" "$fresh/"; } &&
+      printf '%s\n' "$image" > "$fresh/image" && : > "$fresh/unfinished"); then
+      rm -rf "$fresh"
+      note "there is not enough room in $INSTALL_DIR to keep the version that runs now. Free some space, then run this script again. To see what is full: df -h $INSTALL_DIR" \
+        "$INSTALL_DIR 에 지금 쓰는 버전을 보관할 자리가 없습니다. 공간을 비운 뒤 이 스크립트를 다시 실행하세요. 얼마나 찼는지 보려면: df -h $INSTALL_DIR"
+      die "Stopped before the update. Nothing was changed."
+    fi
+    chmod 700 "$INSTALL_DIR/generated/backups"
+    rm -rf "$KEPT"
+    mv "$fresh" "$KEPT"
+  fi
+  FORMER_IMAGE="$(docker image inspect -f '{{.Id}}' d-aquila:before 2>/dev/null || true)"
+  [ "$FORMER_IMAGE" != "$image" ] || FORMER_IMAGE=""  # After "--back" it is the one that runs.
+  docker tag "$image" d-aquila:before || die "Docker could not keep the image that runs now. Nothing was changed."
+  # Whatever was broken before gets no better by going back.
+  until (BIND="${OLD_BIND:-$BIND}"; answers); do
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || return 0
+    sleep 2
+  done
+  UPDATING="yes"
+}
+
+# The new one answers. What was kept stays for "--back".
+update_worked() {
+  UPDATING=""
+  rm -f "$KEPT/unfinished" "$INSTALL_DIR/generated/update-failed.log"
+  [ -z "$FORMER_IMAGE" ] || docker rmi "$FORMER_IMAGE" >/dev/null 2>&1 || true  # Docker refuses while something uses it.
+}
+
+# Puts the program from before the last update in place and starts it. The settings of the screens are left alone.
+start_before() {
+  local tries=60
+  copy_program "$KEPT/files" "$INSTALL_DIR" && cp -p "$KEPT/files/.env" "$INSTALL_DIR/.env.new" && mv -f "$INSTALL_DIR/.env.new" "$INSTALL_DIR/.env" || return 1
+  rm -f "$INSTALL_DIR/.env.whole"
+  docker tag d-aquila:before d-aquila:0.1 || return 1
+  OLD_ENV="$(tr -d '\r' < "$INSTALL_DIR/.env")"
+  BIND="$(previous D_AQUILA_BIND)"
+  BIND="${BIND:-127.0.0.1}"
+  [ -n "$(previous D_AQUILA_BIND)" ] || [ "$(previous D_AQUILA_MODE)" = "monitor" ] || BIND="0.0.0.0"
+  if [ "$(docker inspect -f '{{.State.Running}}' d-aquila-prometheus 2>/dev/null || true)" = "true" ]; then
+    COMPOSE_PROFILES=bundled-prometheus run_compose up -d --no-build || return 1
+  else
+    run_compose up -d --no-build d-aquila || return 1
+  fi
+  until answers; do
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || return 1
+    sleep 2
+  done
+  rm -f "$KEPT/unfinished"
+}
+
+# After an update that failed, or that somebody stopped.
+undo_update() {
+  local reason="$INSTALL_DIR/generated/update-failed.log" why why_ko
+  why="What Docker said about it stands above."
+  why_ko="이유는 위에 나온 Docker의 말에 있습니다."
+  log "The update did not work. Going back to the D-aquila that ran before."
+  log "업데이트가 되지 않아 전에 쓰던 D-aquila로 돌아갑니다."
+  if [ -n "$STARTED_NEW" ]; then
+    (umask 077; docker logs --tail 500 d-aquila > "$reason" 2>&1)
+    why="What the new one wrote before it was taken away: $reason"
+    why_ko="새 버전이 멈추기 전에 남긴 기록: $reason"
+    # Nobody could change a setting in it. But it may have written the file anew, in its own way.
+    [ ! -f "$KEPT/d-aquila-config.json" ] || { cp -p "$KEPT/d-aquila-config.json" "$INSTALL_DIR/generated/.config.back" && mv -f "$INSTALL_DIR/generated/.config.back" "$INSTALL_DIR/generated/d-aquila-config.json"; }
+  fi
+  if start_before; then
+    note "the update did not work, so the D-aquila from before runs again ($(version_in "$KEPT/files" | grep . || echo "version not known")). Settings and records are as they were. $why" \
+      "업데이트가 되지 않아서 전에 쓰던 D-aquila가 다시 돌고 있습니다($(version_in "$KEPT/files" | grep . || echo "버전을 알 수 없음")). 설정과 기록은 그대로입니다. $why_ko" \
+      ${STARTED_NEW:+"sudo tail -n 40 $reason"}
+  else
+    note "the update did not work, and the D-aquila from before could not be started either. $why To try again:" \
+      "업데이트가 되지 않았고, 전에 쓰던 D-aquila도 켜지 못했습니다. $why_ko 다시 해 보려면:" \
+      "sudo bash scripts/install.sh --back" "sudo docker logs --tail 50 d-aquila"
+  fi
+}
+
+# "--back": somebody does not want the new version after all.
+go_back() {
+  local now
+  if [ ! -f "$KEPT/image" ] || [ ! -f "$KEPT/files/docker-compose.yml" ] || ! docker image inspect d-aquila:before >/dev/null 2>&1; then
+    die "There is nothing to go back to. The version from before is kept at each update from now on. / 돌아갈 버전이 없습니다. 이제부터 업데이트할 때마다 전의 버전을 보관합니다."
+  fi
+  now="$(version_in "$INSTALL_DIR")"
+  # An older version drops the settings that it does not know as soon as somebody saves something.
+  [ ! -f "$INSTALL_DIR/generated/d-aquila-config.json" ] || cp -p "$INSTALL_DIR/generated/d-aquila-config.json" "$KEPT/config-of-the-newer.json"
+  start_before || {
+    note "the version from before was put in place, but it does not answer. Its log says why:" "전의 버전으로 바꿨지만 응답하지 않습니다. 이유는 로그에 있습니다." "docker logs --tail 50 d-aquila"
+    die "D-aquila does not answer at $(own_address)."
+  }
+  log "D-aquila $(version_in "$INSTALL_DIR" | grep . || echo "from before the last update") runs again${now:+ (it was $now)}. Settings and records are kept."
+  log "마지막 업데이트 전의 D-aquila가 다시 돌고 있습니다. 설정과 기록은 그대로입니다."
+  log "To update again / 다시 업데이트하려면: sudo bash scripts/install.sh"
+}
+
+# "--restore FILE": bring back a copy of everything that D-aquila knows. The program checks it and exchanges the files when it starts again.
+restore() {
+  local file="$1" said word made="" version="" before="" left_out="" tries=60
+  [ -n "$file" ] || die "Name the file: sudo bash scripts/install.sh --restore FILE.tar.gz"
+  [ -e "$file" ] || [[ "$file" == */* ]] || [ ! -f "$INSTALL_DIR/generated/backups/$file" ] || file="$INSTALL_DIR/generated/backups/$file"
+  [ -f "$file" ] && [ -r "$file" ] || die "There is no file $file. / 파일이 없습니다: $file"
+  if [ ! -f "$INSTALL_DIR/.env" ] || ! docker inspect d-aquila >/dev/null 2>&1; then
+    die "D-aquila is not installed on this server yet. Install it first, then bring back the copy. / 먼저 이 서버에 D-aquila를 설치한 뒤 되살리세요: sudo bash scripts/install.sh"
+  fi
+  docker run --rm --network none --entrypoint test d-aquila:0.1 -f backend/keeping.py ||
+    die "The D-aquila on this server is too old for this. Update it first. / 이 서버의 D-aquila가 오래되어 되살릴 수 없습니다. 먼저 업데이트하세요: sudo bash scripts/install.sh"
+  log "Checking the copy. Nothing is changed until it is known to be whole."
+  if ! said="$(docker run --rm -i --network none -v "$INSTALL_DIR/generated:/app/generated" -v /:/host:ro d-aquila:0.1 python -m backend.keeping take < "$file" 2>&1)"; then
+    printf '%s\n' "$said" | tail -n 2 | while read -r word; do log "$word"; done
+    die "The copy was not brought back. Nothing was changed. / 되살리지 않았습니다. 바뀐 것은 없습니다."
+  fi
+  while IFS='=' read -r word said; do
+    case "$word" in made|version|before|left_out) printf -v "$word" '%s' "$said" ;; esac
+  done <<< "$said"
+  made="${made:0:10} ${made:11:5}"
+  log "The copy is whole (made $made${version:+ by D-aquila $version}). Starting D-aquila with it."
+  BIND="$(previous D_AQUILA_BIND)"
+  BIND="${BIND:-127.0.0.1}"
+  docker restart d-aquila >/dev/null || run_compose up -d --no-build d-aquila
+  sleep 1
+  until [ ! -e "$INSTALL_DIR/generated/.restore/go" ] && answers; do
+    tries=$((tries - 1))
+    if [ "$tries" -eq 0 ]; then
+      note "D-aquila does not answer with this copy. Its log says why. What was there before is kept as a copy, too:" \
+        "이 사본으로는 D-aquila가 응답하지 않습니다. 이유는 로그에 있습니다. 되살리기 전의 내용도 사본으로 있습니다." \
+        "docker logs --tail 50 d-aquila" "sudo bash scripts/install.sh --restore $before"
+      die "D-aquila does not answer at $(own_address)."
+    fi
+    sleep 2
+  done
+  [ -z "$left_out" ] || log "Not in the copy, because it could not be read when the copy was made: $left_out"
+  log "D-aquila runs with the copy of $made. Everybody has to sign in again."
+  log "사본($made)으로 되살렸습니다. 모두 다시 로그인해야 합니다."
+  log "How it was before / 되살리기 전으로 돌아가려면: sudo bash scripts/install.sh --restore $before"
+}
+
+# The program without what belongs to this one installation.
+copy_program() {
+  (cd "$1" && tar --exclude ./.git --exclude ./.agents --exclude ./.venv --exclude ./generated --exclude ./docker-compose.override.yml --exclude './.env*' --exclude ./images.tar.gz -cf - .) | tar -C "$2" -xf -
+}
+
+# "--pack FILE", where there is internet: everything that an installation needs, for a server without.
+pack() {
+  local file="${1:-$PWD/d-aquila-offline.tar}" work prometheus
+  docker info >/dev/null 2>&1 || die "Docker has to run on this computer. / 이 컴퓨터에 Docker가 켜져 있어야 합니다."
+  work="$(mktemp -d)"
+  mkdir "$work/d-aquila"
+  copy_program "$REPO_ROOT" "$work/d-aquila"
+  write_version "$work/d-aquila"
+  docker build -t d-aquila:offline "$work/d-aquila"
+  prometheus="$(awk '$1 == "image:" && $2 ~ /^prom\// { print $2; exit }' "$REPO_ROOT/docker-compose.yml")"
+  docker pull "$prometheus"
+  docker save d-aquila:offline "$prometheus" | gzip > "$work/d-aquila/images.tar.gz"
+  tar -C "$work" -cf "$file" d-aquila
+  rm -rf "$work"
+  log "Ready / 다 만들었습니다: $file ($(du -h "$file" | cut -f1), $(uname -m))"
+  log "On the server without internet / 인터넷이 없는 서버에서:"
+  log "      tar -xf $(basename "$file") && cd d-aquila && sudo bash scripts/install.sh --offline"
+}
+
+# "--offline": the images come with the files.
+load_images() {
+  [ -n "$OFFLINE" ] || return 0
+  log "Loading the images that came with the files."
+  docker load -i "$REPO_ROOT/images.tar.gz"
+  docker tag d-aquila:offline d-aquila:0.1
+}
+
 install_files() {
   tell_open_pages
   log "Installing files from $REPO_ROOT to $INSTALL_DIR"
@@ -703,6 +1005,7 @@ install_files() {
       --exclude /generated \
       --exclude /docker-compose.override.yml \
       --exclude /.env \
+      --exclude /images.tar.gz \
       "$REPO_ROOT/" "$INSTALL_DIR/"
   else
     (cd "$REPO_ROOT" && tar \
@@ -712,9 +1015,11 @@ install_files() {
         --exclude ./generated \
         --exclude ./docker-compose.override.yml \
         --exclude ./.env \
+        --exclude ./images.tar.gz \
         -cf - .) | tar -C "$INSTALL_DIR" -xf -
   fi
   sed -i "s/localhost:9090/localhost:$(prometheus_port)/" "$INSTALL_DIR/prometheus/prometheus.yml"
+  write_version "$INSTALL_DIR"
 }
 
 # Older versions kept settings inside the container. Bring them along before it is replaced.
@@ -740,6 +1045,8 @@ write_env() {
   local line name value
   mkdir -p "$INSTALL_DIR/generated"
   ! address_is_new || : > "$INSTALL_DIR/generated/new-address"
+  # Whole until the new one is.
+  [ ! -s "$INSTALL_DIR/.env" ] || { cp -p "$INSTALL_DIR/.env" "$INSTALL_DIR/.env.part" && mv -f "$INSTALL_DIR/.env.part" "$INSTALL_DIR/.env.whole"; }
   cat > "$INSTALL_DIR/.env" <<EOF
 D_AQUILA_MODE=$MODE
 D_AQUILA_PROMETHEUS_URL=$PROMETHEUS_URL
@@ -765,6 +1072,9 @@ D_AQUILA_MAX_UPLOAD_GB=${D_AQUILA_MAX_UPLOAD_GB:-10}
 EOF
   fi
   [ -z "$BIND" ] || printf 'D_AQUILA_BIND=%s\n' "$BIND" >> "$INSTALL_DIR/.env"
+  # All four, or the lines of the way that was chosen before would come back below.
+  [ -z "$TLS$(previous D_AQUILA_TLS)" ] || printf "D_AQUILA_TLS=%s\nD_AQUILA_TLS_PORT=%s\nD_AQUILA_TLS_CERT='%s'\nD_AQUILA_TLS_KEY='%s'\n" \
+    "${TLS:-off}" "$TLS_PORT" "${D_AQUILA_TLS_CERT:-}" "${D_AQUILA_TLS_KEY:-}" >> "$INSTALL_DIR/.env"
   [ -z "$LOGIN" ] || printf 'D_AQUILA_LOGIN=%s\n' "$LOGIN" >> "$INSTALL_DIR/.env"
   [ -z "$PROMETHEUS_BIND" ] || printf 'D_AQUILA_PROMETHEUS_BIND=%s\n' "$PROMETHEUS_BIND" >> "$INSTALL_DIR/.env"
   [ -z "$EXPORTER_MODE" ] || printf 'D_AQUILA_EXPORTER_MODE=%s\n' "$EXPORTER_MODE" >> "$INSTALL_DIR/.env"
@@ -782,6 +1092,7 @@ EOF
     esac
     grep -q "^$name=" "$INSTALL_DIR/.env" || printf '%s\n' "$line" >> "$INSTALL_DIR/.env"
   done <<< "$OLD_ENV"
+  rm -f "$INSTALL_DIR/.env.whole"
 }
 
 setup_exporters() {
@@ -801,22 +1112,30 @@ watch_own_disks() {
     "이 서버의 디스크 상태는 볼 수 없습니다. 이유를 보려면: sudo bash $INSTALL_DIR/scripts/setup-exporters.sh disks"
 }
 
-start_app() {
+# Docker Compose for the installed D-aquila.
+run_compose() {
   local compose name
   compose="$(compose_cmd)"
-  log "Building and starting d-aquila."
-  cd "$INSTALL_DIR"
   (
+    cd "$INSTALL_DIR"
     # Docker Compose prefers what this run was started with to what .env says, and only there D_AQUILA_BIND=all has become an address.
     while IFS='=' read -r name _; do
       [[ ! "$name" =~ ^(COMPOSE_FILE|D_AQUILA_[A-Z_]+)$ ]] || unset "$name"
     done < .env
-    if [ "$BUNDLED_PROMETHEUS" = "true" ]; then
-      COMPOSE_PROFILES=bundled-prometheus $compose up -d --build
-    else
-      $compose up -d --build d-aquila
-    fi
+    $compose "$@"
   )
+}
+
+start_app() {
+  local build="--build"
+  [ -z "$OFFLINE" ] || build="--no-build"
+  log "Building and starting d-aquila."
+  if [ "$BUNDLED_PROMETHEUS" = "true" ]; then
+    COMPOSE_PROFILES=bundled-prometheus run_compose up -d "$build"
+  else
+    run_compose up -d "$build" d-aquila
+  fi
+  STARTED_NEW="yes"
 }
 
 # Where D-aquila listens. An IPv6 address needs brackets when a port follows.
@@ -833,6 +1152,27 @@ own_address() {
     ""|0.0.0.0|::|127.0.0.1|::1) echo "http://localhost:8000" ;;
     *) echo "http://$(bound_to)" ;;
   esac
+}
+
+answers() {
+  curl -fsS --noproxy '*' -m 5 "$(own_address)/api/health" >/dev/null 2>&1
+}
+
+# Does the encrypted port answer? D-aquila goes on without encryption when something is wrong with the certificate, and its log says what.
+check_encryption() {
+  local address reason
+  [ -n "$TLS" ] || return 0
+  address="$(own_address)"
+  address="https://${address#http://}"
+  # Nobody has made its authority known to this server.
+  if curl -kfsS --noproxy '*' -m 10 "${address%:8000}:$TLS_PORT/api/health" >/dev/null 2>&1; then
+    return 0
+  fi
+  reason="$(docker logs --tail 200 d-aquila 2>&1 | sed -n 's/.*HTTPS is off: //p' | tail -n 1 || true)"
+  TLS=""  # It is not said below that it opens there.
+  note "HTTPS could not be switched on, so D-aquila answers without encryption, and passwords can be read on the way. ${reason:-See: docker logs --tail 50 d-aquila}" \
+    "HTTPS를 켜지 못했습니다. D-aquila는 암호화 없이 켜졌고, 로그인 비밀번호가 암호화되지 않은 채 오갑니다. 이유는 관리/설정의 접속 암호화에 나옵니다. 고친 뒤 다시 켜세요." \
+    "sudo docker restart d-aquila"
 }
 
 # Do D-aquila and Slurm answer? Otherwise empty screens would be the first sign that something is wrong.
@@ -906,12 +1246,25 @@ firewall_zones() {
 }
 
 # Rocky Linux closes every port but SSH, and on Ubuntu somebody may have switched ufw on. The port is opened together with a new
-# address. An update opens nothing: somebody may have closed it on purpose since then.
+# address, the one for HTTPS together with the encryption. An update opens nothing: somebody may have closed it on purpose since then.
 open_firewall() {
-  local wanted="${D_AQUILA_OPEN_FIREWALL:-}" kind="" where="" zone rules opened=() closed=() undo=() todo=()
   # Behind an HTTPS proxy the port stays closed on purpose.
   [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ] && ! local_only || return 0
-  if [ -z "$wanted" ] && address_is_new && [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ]; then
+  open_port 8000
+  [ -z "$TLS" ] || open_port "$TLS_PORT"
+}
+
+port_is_new() {
+  address_is_new && return 0
+  [ "$1" != 8000 ] || return 1
+  case "$(previous D_AQUILA_TLS)" in
+    self|own) [ "$(previous D_AQUILA_TLS_PORT)" != "$1" ] ;;
+  esac
+}
+
+open_port() {
+  local port="$1" wanted="${D_AQUILA_OPEN_FIREWALL:-}" kind="" where="" zone rules opened=() closed=() undo=() todo=()
+  if [ -z "$wanted" ] && port_is_new "$port" && [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ]; then
     wanted="true"
   fi
 
@@ -920,55 +1273,56 @@ open_firewall() {
     rules="$(firewall_opens)"
     for zone in $(firewall_zones); do
       [ "$(firewall-cmd --permanent --zone="$zone" --get-target 2>/dev/null || true)" != "ACCEPT" ] || continue
-      ! grep -qE "^$zone: .*(^|[^0-9])8000([^0-9]|$)" <<< "$rules" || continue
+      ! grep -qE "^$zone: .*(^|[^0-9])$port([^0-9]|\$)" <<< "$rules" || continue
       # Both at once, because reading the files again would drop what others opened without saving it.
-      if [ "$wanted" = "true" ] && firewall-cmd --permanent --zone="$zone" --add-port=8000/tcp >/dev/null 2>&1 &&
-        firewall-cmd --zone="$zone" --add-port=8000/tcp >/dev/null 2>&1; then
+      if [ "$wanted" = "true" ] && firewall-cmd --permanent --zone="$zone" --add-port="$port/tcp" >/dev/null 2>&1 &&
+        firewall-cmd --zone="$zone" --add-port="$port/tcp" >/dev/null 2>&1; then
         opened+=("$zone")
-        undo+=("sudo firewall-cmd --permanent --zone=$zone --remove-port=8000/tcp && sudo firewall-cmd --zone=$zone --remove-port=8000/tcp")
+        undo+=("sudo firewall-cmd --permanent --zone=$zone --remove-port=$port/tcp && sudo firewall-cmd --zone=$zone --remove-port=$port/tcp")
       else
         closed+=("$zone")
-        todo+=("sudo firewall-cmd --permanent --zone=$zone --add-port=8000/tcp && sudo firewall-cmd --zone=$zone --add-port=8000/tcp")
+        todo+=("sudo firewall-cmd --permanent --zone=$zone --add-port=$port/tcp && sudo firewall-cmd --zone=$zone --add-port=$port/tcp")
       fi
     done
   elif rules="$(LC_ALL=C ufw status 2>/dev/null)" && [[ "$rules" == *"Status: active"* ]]; then
     kind="ufw"
-    if ! grep -qE '(^|[^0-9])8000([^0-9]|$)' <<< "$rules"; then
-      if [ "$wanted" = "true" ] && ufw allow 8000/tcp >/dev/null 2>&1; then
-        opened=("ufw") undo=("sudo ufw delete allow 8000/tcp")
+    if ! grep -qE "(^|[^0-9])$port([^0-9]|\$)" <<< "$rules"; then
+      if [ "$wanted" = "true" ] && ufw allow "$port/tcp" >/dev/null 2>&1; then
+        opened=("ufw") undo=("sudo ufw delete allow $port/tcp")
       else
-        closed=("ufw") todo=("sudo ufw allow 8000/tcp")
+        closed=("ufw") todo=("sudo ufw allow $port/tcp")
       fi
     fi
   else
     rules="$(nft list ruleset 2>/dev/null || true; iptables -S INPUT 2>/dev/null || true)"
-    if grep -qE 'hook input .*policy drop|^-P INPUT DROP|^-A INPUT -j (DROP|REJECT)' <<< "$rules" && ! grep -qE '(^|[^0-9])8000([^0-9]|$)' <<< "$rules"; then
-      note "this server has firewall rules of its own (nftables or iptables). D-aquila leaves them alone. To let other computers in, open TCP port 8000 where these rules are kept." \
-        "이 서버에는 직접 만든 방화벽 규칙(nftables 또는 iptables)이 있습니다. D-aquila는 그 규칙을 바꾸지 않습니다. 다른 PC에서 열려면 그 규칙을 두는 곳에서 TCP 8000 포트를 여세요."
+    if grep -qE 'hook input .*policy drop|^-P INPUT DROP|^-A INPUT -j (DROP|REJECT)' <<< "$rules" && ! grep -qE "(^|[^0-9])$port([^0-9]|\$)" <<< "$rules"; then
+      note "this server has firewall rules of its own (nftables or iptables). D-aquila leaves them alone. To let other computers in, open TCP port $port where these rules are kept." \
+        "이 서버에는 직접 만든 방화벽 규칙(nftables 또는 iptables)이 있습니다. D-aquila는 그 규칙을 바꾸지 않습니다. 다른 PC에서 열려면 그 규칙을 두는 곳에서 TCP $port 포트를 여세요."
     fi
   fi
 
   if [ "${#opened[@]}" -gt 0 ]; then
     [ "$kind" = "ufw" ] && where="ufw" || where="firewalld, zone ${opened[*]}"
-    note "port 8000 was opened in the firewall of this server ($where), so that other computers reach D-aquila. To close it again:" \
-      "다른 PC에서 D-aquila를 열 수 있게 이 서버의 방화벽($where)에서 8000 포트를 열었습니다. 다시 닫으려면:" "${undo[@]}"
+    note "port $port was opened in the firewall of this server ($where), so that other computers reach D-aquila. To close it again:" \
+      "다른 PC에서 D-aquila를 열 수 있게 이 서버의 방화벽($where)에서 $port 포트를 열었습니다. 다시 닫으려면:" "${undo[@]}"
   fi
   if [ "${#closed[@]}" -gt 0 ]; then
     [ "$kind" = "ufw" ] && where="ufw" || where="firewalld, zone ${closed[*]}"
-    note "the firewall of this server ($where) keeps other computers away from port 8000. To let them in:" \
-      "이 서버의 방화벽($where) 때문에 다른 PC에서 8000 포트에 접속할 수 없습니다. 열려면 다음을 실행하세요." "${todo[@]}"
+    note "the firewall of this server ($where) keeps other computers away from port $port. To let them in:" \
+      "이 서버의 방화벽($where) 때문에 다른 PC에서 $port 포트에 접속할 수 없습니다. 열려면 다음을 실행하세요." "${todo[@]}"
   fi
 }
 
 # An address from the internet is more than most people want for a page with a login and without encryption.
 check_public_address() {
   local address found=""
-  address_is_new && [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ] || return 0
+  address_is_new && [ -z "$TLS" ] && [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ] || return 0
   while read -r address _; do
     overlaps_any "$address" 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 || found="$found $address"
   done < <(open_addresses)
-  [ -z "$found" ] || note "this server has a public address:$found. If no other firewall is in front of it, everybody on the internet can reach the login page, and passwords travel without encryption. Put an HTTPS proxy in front of D-aquila (see README), or open it with an inner address or an SSH tunnel only:" \
-    "이 서버에는 공인 IP가 있습니다:$found. 앞에 다른 방화벽이 없으면 인터넷의 누구나 로그인 화면에 닿고, 비밀번호가 암호화되지 않은 채 오갑니다. HTTPS 프록시를 앞에 두거나(README 참고), 내부 IP 하나로만 또는 SSH 터널로만 여세요." \
+  [ -z "$found" ] || note "this server has a public address:$found. If no other firewall is in front of it, everybody on the internet can reach the login page, and passwords travel without encryption. Switch HTTPS on, or open D-aquila with an inner address or an SSH tunnel only:" \
+    "이 서버에는 공인 IP가 있습니다:$found. 앞에 다른 방화벽이 없으면 인터넷의 누구나 로그인 화면에 닿고, 비밀번호가 암호화되지 않은 채 오갑니다. HTTPS를 켜거나, 내부 IP 하나로만 또는 SSH 터널로만 여세요." \
+    "sudo D_AQUILA_TLS=self bash scripts/install.sh   # HTTPS" \
     "sudo D_AQUILA_BIND=<inner address / 내부 IP> bash scripts/install.sh" \
     "sudo D_AQUILA_BIND=tunnel bash scripts/install.sh"
 }
@@ -976,7 +1330,12 @@ check_public_address() {
 # How to open D-aquila, and as whom.
 say_how_to_open() {
   local name address card some="" who="root" ko="root"
-  if local_only; then
+  if local_only && [ -n "$TLS" ]; then
+    address="$(bound_to)"
+    log "D-aquila answers on this server only. Run this on your own computer, then open https://localhost:$TLS_PORT there:"
+    log "D-aquila는 이 서버에서만 열립니다. 내 PC에서 다음을 실행한 뒤 https://localhost:$TLS_PORT 를 여세요."
+    log "      ssh -L $TLS_PORT:${address%:8000}:$TLS_PORT <account>@<this server>"
+  elif local_only; then
     log "D-aquila answers on this server only. Run this on your own computer, then open http://localhost:8000 there:"
     log "D-aquila는 이 서버에서만 열립니다. 내 PC에서 다음을 실행한 뒤 http://localhost:8000 을 여세요."
     log "      ssh -L 8000:$(bound_to) <account>@<this server>"
@@ -987,14 +1346,27 @@ say_how_to_open() {
     fi
   else
     while read -r address card; do
-      log "Open http://$address:8000 ($card)"
+      [ -n "$TLS" ] && log "Open https://$address:$TLS_PORT ($card)" || log "Open http://$address:8000 ($card)"
       some="yes"
     done < <(open_addresses)
-    [ -n "$some" ] || log "Open $(own_address)"
+    address="$(own_address)"
+    [ -z "$TLS" ] || address="$(sed "s#^http:#https:#; s#:8000\$#:$TLS_PORT#" <<< "$address")"
+    [ -n "$some" ] || log "Open $address"
     if every_address; then
       log "When this server gets another address, open D-aquila with the new one. Nothing has to be installed again."
       log "서버의 IP가 바뀌면 새 IP로 여세요. 다시 설치하지 않아도 됩니다."
     fi
+  fi
+  if [ -n "$TLS" ]; then
+    log "Whoever opens http://...:8000 is sent there. Clusters that are connected go on sending to port 8000."
+    log "http://...:8000 으로 열어도 그 주소로 넘어갑니다. 연결된 클러스터는 계속 8000 포트로 소식을 보냅니다."
+  fi
+  if [ "$TLS" = "self" ]; then
+    log "The browser warns at first, because it does not know a certificate that this server made itself. Go on there. Settings, Encryption, tells how to end the warning."
+    log "이 서버가 스스로 만든 인증서라서 브라우저가 처음에 경고합니다. 그대로 계속하면 되고, 경고를 없애는 방법은 관리/설정의 접속 암호화에 있습니다."
+  elif [ -z "$TLS" ] && ! local_only && [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ] && [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ]; then
+    log "Passwords travel without encryption on this address. To encrypt them (HTTPS): sudo D_AQUILA_TLS=self bash scripts/install.sh"
+    log "이 주소에서는 비밀번호가 암호화되지 않은 채 오갑니다. 암호화하려면(HTTPS): sudo D_AQUILA_TLS=self bash scripts/install.sh"
   fi
   if [ "${D_AQUILA_AUTH_MODE:-pam}" = "disabled" ]; then
     log "Nobody has to sign in. Everybody with an account on this server can open D-aquila, its logs included."
@@ -1013,15 +1385,34 @@ say_how_to_open() {
 
 main() {
   need_root
+  # Two at once would take the files from under each other.
+  if command -v flock >/dev/null 2>&1 && exec 9> /run/d-aquila-install.lock; then
+    flock -n 9 || die "This script is already running on this server. / 이 서버에서 이미 설치 프로그램이 실행 중입니다."
+  fi
+  case "${1:-}" in
+    --restore) restore "${2:-}"; return ;;
+    --back) go_back; return ;;
+    --pack) pack "${2:-}"; return ;;
+    --offline)
+      [ -f "$REPO_ROOT/images.tar.gz" ] || die "There is no images.tar.gz here. Make it where there is internet: sudo bash scripts/install.sh --pack / 인터넷이 되는 곳에서 먼저 만드세요."
+      docker info >/dev/null 2>&1 || die "Install and start Docker first, from the packages of your distribution. / 먼저 Docker를 설치하고 켜세요."
+      OFFLINE="yes"
+      shift
+      ;;
+    -*) die "Unknown: $1. There are --back, --restore FILE, --pack FILE and --offline." ;;
+  esac
   # Everything is asked before anything is changed.
   check_settings
   choose_mode
   choose_access
+  choose_encryption
   check_admin
   choose_collecting
   choose_exporter_mode "${1:-}"
   install_docker
   preflight
+  keep_running
+  load_images
   install_files
   keep_container_settings
   write_env
@@ -1029,12 +1420,14 @@ main() {
   watch_own_disks
   start_app
   check_answers
+  update_worked
+  check_encryption
   check_user_permission
   open_firewall
   check_public_address
   rm -f "$INSTALL_DIR/generated/new-address"
   tell_notes
-  log "Installation complete."
+  log "Installation complete.$(version_in "$INSTALL_DIR" | sed 's/^/ D-aquila /')"
   say_how_to_open
   [ "$COLLECT" != "true" ] || log "Exporter report: $INSTALL_DIR/generated/exporters/install-report.txt"
 }

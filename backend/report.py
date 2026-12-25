@@ -32,7 +32,7 @@ log = logging.getLogger("uvicorn.error")
 MOST_DAYS = 400
 # What is there now is part of a report only while its time is not long over.
 STILL_NOW = 45
-STORAGE_HIGH, STORAGE_SOON = 85, 90
+STORAGE_CLOSE, STORAGE_SOON = 5, 90
 OFTEN = 3
 # Percent. Cards that jobs have but hardly use.
 GIVEN_AT_LEAST, USED_AT_MOST = 50, 20
@@ -111,8 +111,8 @@ OF_AN_HOUR = ("cpu", "memory", "gpu", "gpu_given", "network")
 class Measured:
     """All that the ledger knows about the servers between two days, looked through once."""
 
-    def __init__(self, book: ledger.Ledger, begin: date, end: date, graphs: Callable[[float, float], list[tuple[int, dict[str, float]]]], step: Callable[[float], None] = lambda _part: None) -> None:
-        self.begin, self.end = begin, end
+    def __init__(self, book: ledger.Ledger, begin: date, end: date, graphs: Callable[[float, float], list[tuple[int, dict[str, float]]]], step: Callable[[float], None] = lambda _part: None, limits: alerts.Limits = alerts.Limits()) -> None:
+        self.begin, self.end, self.limits = begin, end, limits
         self.days = days_between(begin, end)
         self.known_servers = book.servers()
         self.servers: dict[str, One] = {}
@@ -146,7 +146,7 @@ class Measured:
             one.means[field].weight += len(values)
         for field in ledger.HIGHEST:
             one.most[field] = highest(one.most[field], max((value for value in cells[field] if value is not None), default=None))
-        one.hot_hours += sum(value is not None and value >= alerts.HOT for value in cells["gpu_heat"])
+        one.hot_hours += sum(value is not None and value >= self.limits.gpu for value in cells["gpu_heat"])
         for hour, value in enumerate(cells["watts"]):
             if value is not None:
                 one.kwh = (one.kwh or 0.0) + value / 1000
@@ -269,7 +269,7 @@ def troubles(book: ledger.Ledger, begin: float, end: float, now: float) -> dict[
         rows.append({**row, "reason": reason[1] if reason else "", "from": "watch"})
     seen = {}
     for row in rows:
-        if row["kind"] in {"node.down", "node.drain"}:
+        if row["kind"] in {"node.down", "node.drain", "server.down"}:  # The last one tells of a node while Slurm itself does not answer.
             seen.setdefault(row["server"], []).append(row)
     for event in together(book.slurm(begin, end)):
         until = event["ended"] or now
@@ -280,7 +280,7 @@ def troubles(book: ledger.Ledger, begin: float, end: float, now: float) -> dict[
         for row in same:
             row["reason"] = row["reason"] or event["reason"]
         # D-aquila may have come to watch only after it began.
-        first = min((row for row in same if row["kind"] == ("node.down" if event["condition"] == "down" else "node.drain")), key=lambda row: row["since"], default=None)
+        first = min((row for row in same if row["kind"] in ({"node.down", "server.down"} if event["condition"] == "down" else {"node.drain"})), key=lambda row: row["since"], default=None)
         if first:
             first["since"] = min(first["since"], event["since"])
         if same or until - event["since"] < alerts.START_AFTER:
@@ -387,7 +387,7 @@ def power(measured: Measured, price: float | None, zone: tzinfo | None) -> dict[
         "hours": len(hours), "hours_all": 24 * len(measured.days),
         "price": price, "money": round(kwh * price) if kwh is not None and price else None,
         "days": days, "servers": servers,
-        "heat": {"limit": alerts.HOT, "gpu": top("gpu_heat"), "cpu": top("cpu_heat"), "air": top("air"), "hot_hours": sum(row["hot_hours"] for row in servers)},
+        "heat": {"limit": measured.limits.gpu, "gpu": top("gpu_heat"), "cpu": top("cpu_heat"), "air": top("air"), "hot_hours": sum(row["hot_hours"] for row in servers)},
     }
 
 
@@ -551,14 +551,14 @@ def parts_that(level: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
 
 
 def full_storage(level: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
-    """"full" is over the limit of the alarm, "high" comes close to it, and "grows" gets there soon at this speed."""
+    """"full" is over the limit of the alarm that is in the report, "high" comes close to it, and "grows" gets there soon at this speed."""
 
-    def level_of(row: dict[str, Any]) -> str:
-        if row["percent"] >= STORAGE_HIGH:
-            return "full" if row["percent"] >= alerts.FULL else "high"
+    def level_of(row: dict[str, Any], limit: int) -> str:
+        if row["percent"] >= limit - STORAGE_CLOSE:
+            return "full" if row["percent"] >= limit else "high"
         return "grows" if row["full_in"] is not None and row["full_in"] <= STORAGE_SOON else ""
 
-    return lambda report: [{"servers": [row["place"]], "count": 1, "percent": row["percent"], "full_in": row["full_in"]} for row in report["storage"]["places"] if level_of(row) == level]
+    return lambda report: [{"servers": [row["place"]], "count": 1, "percent": row["percent"], "full_in": row["full_in"]} for row in report["storage"]["places"] if level_of(row, report["storage"]["limit"]) == level]
 
 
 def warranties(report: dict[str, Any], over: bool) -> list[dict[str, Any]]:
@@ -574,10 +574,21 @@ def nodes_that(condition: str) -> Callable[[dict[str, Any]], list[dict[str, Any]
     return lambda report: one_line([row["label"] for row in report["equipment"]["servers"] if row["condition"] == condition])
 
 
+def still(kind: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
+    """The servers with a trouble of this kind that was not over yet. A mere sign of one is not among them."""
+    return lambda report: one_line([row["server"] for row in report["troubles"]["rows"] if row["kind"] == kind and row["open"] and row["server"] and (kind == "link.down" or not row["place"].endswith(" weak"))])
+
+
+def hot_rooms(report: dict[str, Any]) -> list[dict[str, Any]]:
+    times = sum(row["kind"] == "room.hot" for row in report["troubles"]["rows"])
+    return [{"servers": [], "count": times}] if times else []
+
+
 # The most urgent first. What is not in here is not advised.
 RULES = (
     Rule("disk.failed", "now", bays_that("failed"), "고장 난 디스크를 교체하세요.", "{names}: 고장 난 디스크가 {count}개 있습니다. 하나가 더 고장 나면 데이터를 잃을 수 있습니다."),
     Rule("part.bad", "now", parts_that("bad"), "고장 난 부품을 교체하세요.", "{names}: 서버의 관리 보드가 고장으로 알린 부품이 {count}개 있습니다."),
+    Rule("gpu.failed", "now", still("gpu.failed"), "고장 난 GPU를 점검하세요.", "{names}: 리포트를 만든 때에 GPU가 고장을 알리거나 보이지 않는 서버가 {count}대 있습니다. 서버를 다시 켜 보고, 그대로이면 제조사에 문의하세요."),
     Rule("node.down", "now", nodes_that("down"), "꺼져 있는 서버를 확인하세요.", "{names}: 리포트를 만든 때에 응답하지 않는 서버가 {count}대 있습니다."),
     Rule("storage.full", "now", full_storage("full"), "저장 공간을 비우거나 늘리세요.", "{names}: {percent}% 찼습니다. 가득 차면 작업이 파일을 쓰지 못하고 멈춥니다.", of_now=False),
     Rule("storage.soon", "soon", full_storage("high"), "저장 공간을 정리하거나 늘릴 계획을 세우세요.", "{names}: {percent}% 찼습니다.", of_now=False),
@@ -586,7 +597,9 @@ RULES = (
     Rule("part.warn", "soon", parts_that("warn"), "이상을 알린 부품을 확인하세요.", "{names}: 서버의 관리 보드가 주의가 필요하다고 알린 부품이 {count}개 있습니다."),
     Rule("node.often", "soon", lambda report: one_line([row["server"] for row in report["availability"]["servers"] if row["fell"] >= OFTEN], times=OFTEN), "자주 멈추는 서버를 점검하세요.", "{names}: 이 기간에 {times}번 이상 멈춘 서버가 {count}대 있습니다. 메모리, 전원, 온도를 차례로 확인하세요.", of_now=False),
     Rule("node.drained", "soon", nodes_that("warn"), "점검 상태로 남은 노드를 다시 쓸 수 있게 하세요.", "{names}: 점검 상태라서 새 작업을 받지 않는 노드가 {count}대 있습니다."),
-    Rule("gpu.hot", "soon", lambda report: one_line([row["server"] for row in report["power"]["servers"] if row["hot_hours"]], limit=alerts.HOT), "뜨거워지는 GPU의 냉각을 확인하세요.", "{names}: GPU 온도가 {limit}°C를 넘은 때가 있습니다. 흡기 필터, 팬, 서버실 온도를 확인하세요.", of_now=False),
+    Rule("gpu.hot", "soon", lambda report: one_line([row["server"] for row in report["power"]["servers"] if row["hot_hours"]], limit=report["power"]["heat"]["limit"]), "뜨거워지는 GPU의 냉각을 확인하세요.", "{names}: GPU 온도가 {limit}°C를 넘은 때가 있습니다. 흡기 필터, 팬, 서버실 온도를 확인하세요.", of_now=False),
+    Rule("room.hot", "soon", hot_rooms, "서버실의 냉방을 점검하세요.", "이 기간에 서버실이 너무 더웠던 때가 {count}번 있습니다. 더운 곳에서는 부품이 빨리 고장 나고 서버가 스스로 꺼질 수 있습니다.", of_now=False),
+    Rule("link.down", "soon", still("link.down"), "끊기거나 느려진 네트워크 연결을 확인하세요.", "{names}: 전에 연결되어 있던 포트가 끊기거나 느려진 서버가 {count}대 있습니다. 케이블과 스위치를 확인하세요."),
     Rule("warranty.over", "soon", lambda report: warranties(report, True), "보증이 끝난 장비의 연장 견적을 받으세요.", "{names}: 보증이 끝난 장비가 {count}대 있습니다. 고장 나면 부품을 따로 사야 합니다."),
     Rule("warranty.ends", "plan", lambda report: warranties(report, False), "보증이 곧 끝나는 장비의 연장 견적을 받으세요.", "{names}: 90일 안에 보증이 끝나는 장비가 {count}대 있습니다. 가장 빠른 날은 {until}입니다."),
     Rule("alarms.none", "soon", lambda report: [] if report["facts"]["alarms"] else [{"servers": [], "count": 0}], "장애 알림을 받을 곳을 정하세요.", "지금은 장애가 나도 아무에게도 알림이 가지 않습니다."),
@@ -685,8 +698,8 @@ def changes(book: ledger.Ledger, path: Path, begin: float, end: float, now: floa
 # ---------------------------------------------------------------------------
 
 
-def make(book: ledger.Ledger, graphs: Callable[[float, float], list[tuple[int, dict[str, float]]]], ask: Callable[[], dict[str, Any]], begin: date, end: date, tell: Callable[[float, str], None] = lambda _part, _step: None, now: float | None = None) -> dict[str, Any]:
-    """ask() gives what is there now: servers, warranty, different, disks, alarms, audit, price, hardware and the name of the cluster."""
+def make(book: ledger.Ledger, graphs: Callable[[float, float], list[tuple[int, dict[str, float]]]], ask: Callable[[], dict[str, Any]], begin: date, end: date, tell: Callable[[float, str], None] = lambda _part, _step: None, now: float | None = None, limits: alerts.Limits = alerts.Limits()) -> dict[str, Any]:
+    """limits: those of today, also for days when others were chosen. ask() gives what is there now: servers, warranty, different, disks, alarms, audit, price, hardware and the name of the cluster."""
     now = time.time() if now is None else now
     zone, today = book.zone, ledger.day_of(now, book.zone)
     end = min(end, today)
@@ -695,8 +708,8 @@ def make(book: ledger.Ledger, graphs: Callable[[float, float], list[tuple[int, d
     first, last = ledger.start_of(begin, zone), ledger.start_of(end + timedelta(days=1), zone)
     earlier = ledger.start_of(before_begin, zone)
 
-    measured = Measured(book, begin, end, graphs, lambda part: tell(0.4 * part, "servers"))
-    before = Measured(book, before_begin, before_end, graphs, lambda part: tell(0.4 + 0.3 * part, "before"))
+    measured = Measured(book, begin, end, graphs, lambda part: tell(0.4 * part, "servers"), limits)
+    before = Measured(book, before_begin, before_end, graphs, lambda part: tell(0.4 + 0.3 * part, "before"), limits)
     tell(0.72, "jobs")
     days = days_between(begin, end)
     of_days = book.jobs(begin, end)
@@ -712,7 +725,7 @@ def make(book: ledger.Ledger, graphs: Callable[[float, float], list[tuple[int, d
         "troubles": troubles(book, first, last, now),
         "use": use(measured, of_days),
         "jobs": job_sums(of_days, days),
-        "storage": {"places": storage(book, begin, end), "disks": disks_now(facts.get("disks")), "events": book.disks(first, last)},
+        "storage": {"limit": limits.storage, "places": storage(book, begin, end), "disks": disks_now(facts.get("disks")), "events": book.disks(first, last)},
         "power": power(measured, price, zone),
         "hardware": {"events": None, "health": None, "inventory": None, **(facts.get("hardware") or {})},
         "equipment": equipment(facts.get("servers") or [], facts.get("warranty") or {}),
@@ -1035,7 +1048,7 @@ DISK_WORDS = {
 }
 STATUS_WORDS = {"ok": "됨", "denied": "거절됨"}
 LEVEL_WORDS = {"bad": "고장", "warn": "주의", "info": "알림"}
-CHANGED_WORDS = {"cores": "CPU 코어 수", "memory_mb": "메모리 (MB)", "gpus": "GPU 수", "kernel": "커널", "os": "운영체제", "nvidia_driver": "NVIDIA 드라이버", "slurm": "Slurm", "bios": "BIOS", "bmc": "BMC"}
+CHANGED_WORDS = {"cores": "CPU 코어 수", "memory_mb": "메모리 (MB)", "gpus": "GPU 수", "kernel": "커널", "os": "운영체제", "nvidia_driver": "GPU 드라이버", "slurm": "Slurm", "bios": "BIOS", "bmc": "BMC"}
 WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
 GLANCE_WORDS = (
     ("availability", "가동률 (%)"), ("troubles", "장애 건수"), ("trouble_seconds", "장애 시간의 합 (시간)"), ("cpu", "평균 CPU 사용률 (%)"), ("memory", "평균 메모리 사용률 (%)"), ("gpu", "평균 GPU 사용률 (%)"),
@@ -1112,14 +1125,14 @@ def sheets_of(report: dict[str, Any], reader: str) -> list[Sheet]:
     ])
     energy = report["power"]
     sheet("전력 날짜별", [("날짜", "date"), ("전력량 (kWh)", "number"), ("평균 (W)", "whole"), ("최고 (W)", "whole"), ("잰 시간", "whole")], [[row["day"], row["kwh"], row["mean"], row["peak"], row["hours"]] for row in energy["days"] if row["hours"]])
-    sheet("전력과 온도 서버별", [("서버", "text"), ("전력량 (kWh)", "number"), ("평균 (W)", "whole"), ("최고 (W)", "whole"), ("GPU 최고 (°C)", "whole"), ("CPU 최고 (°C)", "whole"), ("흡기 최고 (°C)", "whole"), ("GPU가 뜨거웠던 시간", "whole")], [
+    sheet("전력과 온도 서버별", [("서버", "text"), ("전력량 (kWh)", "number"), ("평균 (W)", "whole"), ("최고 (W)", "whole"), ("GPU 최고 (°C)", "whole"), ("CPU 최고 (°C)", "whole"), ("흡기 최고 (°C)", "whole"), (f"GPU가 {energy['heat']['limit']}°C를 넘은 시간", "whole")], [
         [row["server"], row["kwh"], row["mean"], row["peak"], row["gpu_heat"], row["cpu_heat"], row["air"], row["hot_hours"]] for row in energy["servers"]
     ])
     hardware = report["hardware"]
     sheet("부품 상태", [("서버", "text"), ("부품", "text"), ("상태", "text"), ("이유", "text")], [[row["server"], row["name"], LEVEL_WORDS.get(row["level"], ""), row["why"]] for row in hardware["health"] or []])
     sheet("하드웨어 기록", [("시각", "time"), ("서버", "text"), ("정도", "text"), ("내용", "text")], [[row["time"], row["server"], LEVEL_WORDS.get(row["level"], ""), row["text"]] for row in hardware["events"] or []])
     sheet("펌웨어", [("서버", "text"), ("이름", "text"), ("버전", "text")], [[row["server"], part.get("name"), part.get("version")] for row in hardware["inventory"] or [] for part in row.get("firmware") or []])
-    sheet("장비", [("이름", "text"), ("종류", "text"), ("제조사", "text"), ("모델", "text"), ("서비스 태그", "text"), ("일련번호", "text"), ("보증 끝", "date"), ("CPU 코어", "whole"), ("메모리 (GB)", "whole"), ("GPU 수", "whole"), ("GPU 모델", "text"), ("운영체제", "text"), ("커널", "text"), ("NVIDIA 드라이버", "text"), ("Slurm", "text"), ("BIOS", "text"), ("BMC", "text")], [
+    sheet("장비", [("이름", "text"), ("종류", "text"), ("제조사", "text"), ("모델", "text"), ("서비스 태그", "text"), ("일련번호", "text"), ("보증 끝", "date"), ("CPU 코어", "whole"), ("메모리 (GB)", "whole"), ("GPU 수", "whole"), ("GPU 모델", "text"), ("운영체제", "text"), ("커널", "text"), ("GPU 드라이버", "text"), ("Slurm", "text"), ("BIOS", "text"), ("BMC", "text")], [
         [row["label"], kind(row["kind"]), row["vendor"], row["model"], row["tag"], row["serial"], row["until"] or None, row["cores"], row["memory_gb"], row["gpus"] or None, row["gpu_model"], *(row[key] for key in ("os", "kernel", "nvidia_driver", "slurm", "bios", "bmc"))] for row in report["equipment"]["servers"]
     ] + [[row["label"], "", "", "", row["tag"], "", row["until"] or None, *[None] * 10] for row in report["equipment"]["others"]])
     changed = report["changes"]
@@ -1177,12 +1190,15 @@ class Monthly:
 
     HOUR = 8
     LATEST_DAY = 4
+    MOST_LOST = 3  # Tries whose end nobody knows, because the program ended in the middle. The mail may have gone out each time.
 
     def __init__(self, book: ledger.Ledger, wanted: Callable[[], bool], send: Callable[[date, date], None]) -> None:
         self.book = book
         self.wanted = wanted
         self.send = send
         self.retry = alerts.Retry()
+        self.sent = ""  # The month that went out, also when that cannot be written down.
+        self.last: dict[str, Any] | None = None  # The same for what came of the last try.
 
     def due(self, now: float) -> str:
         """The month that is waiting to be sent, or ""."""
@@ -1190,13 +1206,33 @@ class Monthly:
         if not self.wanted() or local.day > self.LATEST_DAY or (local.day == 1 and local.hour < self.HOUR):
             return ""
         month = f"{last_month(local.date())[0]:%Y-%m}"
-        return "" if self.book.fact("report_sent") == month else month
+        return "" if month in {self.sent, self.book.fact("report_sent")} else month
 
     def switched_on(self, now: float) -> None:
         """Whoever switches it on wants the next one, not the one of the month before."""
         local = datetime.fromtimestamp(now, self.book.zone)
         if (local.day, local.hour) >= (1, self.HOUR):
-            self.book.remember("report_sent", f"{last_month(local.date())[0]:%Y-%m}")
+            self.sent = f"{last_month(local.date())[0]:%Y-%m}"
+            self.book.remember("report_sent", self.sent)
+        self.last = None  # What went wrong with the old settings says nothing about the new ones.
+        self.book.remember("report_mail", None)
+
+    def outcome(self) -> dict[str, Any] | None:
+        """What came of the last try, and since when it goes wrong. None: nothing was ever tried, or nobody wants the mail any more."""
+        return (self.last or self.book.fact("report_mail")) if self.wanted() else None
+
+    def works_again(self, now: float) -> None:
+        """Somebody sent one by hand, and it went out."""
+        if (self.outcome() or {}).get("ok") is False:
+            self._came_of(now, "")
+
+    def _came_of(self, now: float, why: str) -> None:
+        before = self.outcome() or {}
+        self.retry.note("mail", now, why)
+        self.last = {"time": now, "ok": not why, "why": why}
+        if why:
+            self.last["since"] = before.get("since", before.get("time", now)) if before.get("ok") is False else now
+        self.book.remember("report_mail", self.last)
 
     def step(self, now: float | None = None) -> None:
         now = time.time() if now is None else now
@@ -1204,15 +1240,24 @@ class Monthly:
         if not month or not self.retry.ready("mail", now):
             return
         begin, end = last_month(ledger.day_of(now, self.book.zone))
+        before = self.book.fact("report_try") or {}
+        lost = int(before.get("lost") or 0) if before.get("month") == month else 0
+        if lost >= self.MOST_LOST:
+            self._came_of(now, "리포트를 만드는 도중에 D-aquila가 여러 번 멈췄습니다.")
+            return
+        # Written down before it goes out. On a disk that is full, the customer would otherwise get the same report every minute.
+        if not self.book.remember("report_try", {"month": month, "lost": lost + 1}):
+            self._came_of(now, "D-aquila가 기록을 남기지 못해 보내지 않았습니다. 서버의 저장 공간을 확인하세요.")
+            return
         try:
             self.send(begin, end)
         except Exception as exc:  # noqa: BLE001 - it is tried again later, and the screen says what was wrong.
-            self.retry.note("mail", now, ledger.said(exc) or type(exc).__name__)
-            self.book.remember("report_mail", {"time": now, "ok": False, "why": ledger.said(exc)})
+            self.book.remember("report_try", {"month": month, "lost": 0})
+            self._came_of(now, ledger.said(exc) or type(exc).__name__)
             return
-        self.retry.note("mail", now)
+        self.sent = month
         self.book.remember("report_sent", month)
-        self.book.remember("report_mail", {"time": now, "ok": True, "why": ""})
+        self._came_of(now, "")
 
     def start(self) -> None:
         def work() -> None:

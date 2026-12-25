@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
 from unittest import mock
@@ -167,7 +168,7 @@ class Screen(unittest.TestCase):
         self.assertEqual([row["id"] for row in view["checks"]], [name for name in upkeep.CHECKS if name not in {"storage-up", "disks-fine", "parts-fine"}])
         self.assertEqual(self.checks(view), {
             "nodes-up": ("warn", ["gpu03"]), "prometheus-targets-up": ("warn", ["gpu03"]), "ipmi-visible": ("warn", ["gpu01"]), "versions-match": ("warn", ["gpu03"]),
-            "warranty-valid": ("todo", []), "alerts-ready": ("todo", []), "audit-enabled": ("ok", []),
+            "warranty-valid": ("todo", []), "alerts-ready": ("todo", []), "login-private": ("todo", []), "audit-enabled": ("ok", []),
         })
 
     def test_a_silent_program_is_not_one_that_was_never_there(self):
@@ -229,6 +230,28 @@ class Screen(unittest.TestCase):
         with mock.patch.object(d_aquila.os, "access", return_value=False):
             self.assertEqual(seen(), ("warn", ["audit.log"], True))
 
+    def test_whether_passwords_can_be_read_on_the_way(self):
+        def seen(proxy=False, local=False, **door):
+            with mock.patch.object(d_aquila.certificates, "TLS", d_aquila.certificates.Door(**door)), mock.patch.object(d_aquila, "BEHIND_HTTPS", proxy), \
+                    mock.patch.object(d_aquila, "MODE", replace(d_aquila.MODE, bind="127.0.0.1" if local else "0.0.0.0")):
+                return next(((row["state"], row["by"]) for row in self.ask()["checks"] if row["id"] == "login-private"), None)
+
+        encrypted = {"kind": "self", "context": d_aquila.certificates.ssl.SSLContext(d_aquila.certificates.ssl.PROTOCOL_TLS_SERVER)}
+        self.assertEqual(seen()[0], "todo")
+        self.assertEqual([seen(**encrypted), seen(proxy=True), seen(local=True)], [("ok", "own"), ("ok", "proxy"), ("ok", "tunnel")])
+        self.assertEqual(seen(kind="own", trouble="x")[0], "warn")
+        with mock.patch.object(d_aquila, "AUTH_MODE", "disabled"):  # There is no password.
+            self.assertIsNone(seen())
+
+    def test_the_screen_about_the_way_here(self):
+        view = self.ask(path="/api/tls")
+        self.assertEqual({name: view[name] for name in ("on", "wanted", "names", "until")}, {"on": False, "wanted": "", "names": [], "until": None})
+        self.assertEqual(self.ask(path="/api/tls/authority"), 404)
+        certificate = mock.Mock(text="-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\npublic\n-----END CERTIFICATE-----\n")
+        with mock.patch.object(d_aquila.certificates, "TLS", d_aquila.certificates.Door(kind="self", context=object(), authority=certificate)):
+            answer = TestClient(d_aquila.app, cookies={d_aquila.SESSION_COOKIE: "user"}).get("/api/tls/authority")
+        self.assertEqual((answer.status_code, answer.text), (200, "-----BEGIN CERTIFICATE-----\npublic\n-----END CERTIFICATE-----\n"))
+
     def test_choosing_a_version(self):
         view = self.ask(path="/api/admin/version", json={"kind": "kernel", "version": "b"})
         self.assertEqual(self.checks(view)["versions-match"], ("warn", ["gpu01", "gpu02"]))
@@ -266,7 +289,7 @@ class Screen(unittest.TestCase):
             view, alarms = self.ask(), self.ask(path="/api/alert-channels")
         self.assertEqual([row["id"] for row in view["checks"]], ["warranty-valid", "alerts-ready", "audit-enabled"])
         self.assertEqual(view["versions"], [])
-        self.assertEqual((alarms["problem_events"], sorted(alarms["events"])), (["gpu.hot", "disk.full", "warranty.ends"], ["disk.full", "gpu.hot", "warranty.ends"]))
+        self.assertEqual((alarms["problem_events"], sorted(alarms["events"])), (["gpu.failed", "gpu.hot", "disk.full", "aquila.trouble", "warranty.ends"], ["aquila.trouble", "disk.full", "gpu.failed", "gpu.hot", "warranty.ends"]))
 
     def test_only_administrators_change_something(self):
         for role in ("operator", "viewer"):

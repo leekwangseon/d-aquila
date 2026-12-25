@@ -1204,11 +1204,13 @@ function name() {
     return { sign, away, seen: point.z < 1, x: ((point.x + 1) / 2) * clientWidth, y: Math.max(((1 - point.y) / 2) * clientHeight, 0) };
   }).sort((a, b) => a.away - b.away).forEach(({ sign, seen, x, y }) => {
     const [half, tall] = [sign.offsetWidth / 2 + 3, sign.offsetHeight + 2];
+    // The name of a rack at the edge of the picture stays whole.
+    const middle = Math.max(Math.min(x, clientWidth - half), half);
     const place = Math.max(y, roof + tall);
-    const free = seen && space.bent < 0.4 && !sunk(sign.dataset.rack) && x > 0 && x < clientWidth && y < clientHeight && taken.every((other) => Math.abs(other.x - x) > other.half + half || Math.abs(other.y - place) > tall);
-    if (free) taken.push({ x, y: place, half });
+    const free = seen && space.bent < 0.4 && !sunk(sign.dataset.rack) && x > 0 && x < clientWidth && y < clientHeight && taken.every((other) => Math.abs(other.x - middle) > other.half + half || Math.abs(other.y - place) > tall);
+    if (free) taken.push({ x: middle, y: place, half });
     sign.style.visibility = free ? "visible" : "hidden";
-    sign.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${place.toFixed(1)}px)`;
+    sign.style.transform = `translate(-50%, -100%) translate(${middle.toFixed(1)}px, ${place.toFixed(1)}px)`;
   });
 }
 

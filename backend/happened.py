@@ -954,6 +954,7 @@ class Book:
         self.boots: dict[str, dict[str, Boot]] = {}
         self.harmless: list[float] = []
         self.ordinary: list[dict[str, Any]] = []
+        self.heard: dict[str, float] = {}  # The newest line of every server.
         self.pushed_out: deque[float] = deque(maxlen=MOST_MARKS)
         self.worked_out: dict[tuple[Any, ...], Any] = {}  # For one answer, see once_per_answer.
         self._attempts: OrderedDict[tuple[str, str], Attempt] = OrderedDict()
@@ -971,6 +972,7 @@ class Book:
             lines = [line for line in lines if line.time >= now - KEPT]
             for line in lines:
                 line.time = min(line.time, now)  # The clock of another server can be wrong.
+                self.heard[line.host] = max(line.time, self.heard.get(line.host, 0.0))
             self._doubt_containers(lines)
             rows = [{"time": round(line.time, 3), "host": line.host, "source": line.source, "text": line.text, "priority": line.priority} for line in sorted(lines, key=_when)[-MOST_ORDINARY:]]
             # Some lines are read twice, because they answer two questions.
@@ -1007,6 +1009,11 @@ class Book:
             if line.by_kernel and (line.doubtful or not is_near(self._journal_starts, line.time, 5)):
                 line.doubtful, line.priority = True, said_priority(line.text) or 6
 
+    def senders(self, now: float) -> list[str]:
+        """The servers whose lines are here: this one, and those that sent some in the last day. Not even one that rests is silent for so long."""
+        with self._lock:
+            return [self.host, *sorted(host for host, last in self.heard.items() if host != self.host and last > now - DAY)[:2000]]
+
     def failing(self) -> list[str]:
         """The units of this server that failed some time. Who reads only a part of the journal has to ask when they were started again."""
         with self._lock:
@@ -1014,6 +1021,7 @@ class Book:
 
     def _tidy(self, now: float) -> None:
         before = now - KEPT
+        self.heard = {host: last for host, last in self.heard.items() if last >= before}
         for kind, things in self.things.items():
             for thing in things.values():
                 thing.forget(before)
@@ -1740,7 +1748,8 @@ class Book:
     def _tell_node_silent(self, answer: Answer, thing: Thing) -> None:
         """Nodes that fell silent together are one event, and when the same ones do it again, it is still the same."""
         same: dict[tuple[str, ...], list[Outage]] = {}
-        for outage in outages_of(thing.marks, [(problem["place"], begin, end) for problem, begin, end in answer.noticed("node.down")]):
+        for outage in outages_of(thing.marks, [(problem["place"], begin, end) for problem, begin, end in answer.noticed("node.down")]
+                                               + [(problem.get("server") or problem["place"], begin, end) for problem, begin, end in answer.noticed("server.down")]):
             same.setdefault(tuple(sorted(outage.nodes)), []).append(outage)
         for nodes, times in same.items():
             self._tell_outage(answer, Thing("node_silent", thing.host, ",".join(nodes), [mark for outage in times for mark in outage.marks], lines=thing.lines), nodes, times[-1])
@@ -1880,11 +1889,11 @@ def most_in_an_hour(times: list[float]) -> int:
 
 # Which topic a problem of alerts.py belongs to. All others are about jobs.
 PROBLEM_TOPICS = {
-    "gpu.hot": "hardware", "disk.failed": "hardware", "part.failed": "hardware", "disk.full": "storage", "storage.down": "storage", "target.down": "service", "aquila.off": "system",
-    "cluster.silent": "network", "cluster.problem": "service",
+    "gpu.hot": "hardware", "gpu.failed": "hardware", "room.hot": "hardware", "disk.failed": "hardware", "part.failed": "hardware", "disk.full": "storage", "storage.down": "storage", "target.down": "service",
+    "server.down": "system", "clock.wrong": "system", "aquila.off": "system", "aquila.trouble": "system", "link.down": "network", "cluster.silent": "network", "cluster.problem": "service",
 }
 # Problems of this server itself, of the whole cluster, and of other clusters, whose servers have no name here.
-NOTICED_HERE = {"slurm.down", "disk.full", "aquila.off", "cluster.silent", "cluster.problem"}
+NOTICED_HERE = {"slurm.down", "disk.full", "room.hot", "aquila.off", "aquila.trouble", "cluster.silent", "cluster.problem"}
 
 
 class Answer:
@@ -1950,7 +1959,9 @@ class Answer:
 def server_of(problem: dict[str, Any], host: str) -> str:
     """The server that a problem of alerts.py is about. What concerns the whole cluster is noticed on this one."""
     kind, place, title = problem["kind"], problem["place"], problem["title"]
-    if kind in NOTICED_HERE or place.startswith("/") or place == "prometheus":
+    if problem.get("server"):
+        return short_name(problem["server"])
+    if kind in NOTICED_HERE or place.startswith(("/", "share ")) or place == "prometheus":
         return host
     if kind == "part.failed":
         return short_name(place.split(":")[0])  # gpu01:fan:Fan 3A

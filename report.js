@@ -12,13 +12,14 @@ const REPORT_LIGHTS = {
 };
 const REPORT_REASONS = {
   "disk.failed": t("고장 난 디스크", "reason"), "part.bad": t("고장 난 부품"), "node.down": t("꺼져 있는 서버"), "storage.full": t("거의 다 찬 저장 공간"), "storage.soon": t("많이 찬 저장 공간"), "storage.grows": t("빨리 차는 저장 공간"),
-  "disk.warn": t("이상 징후가 있는 디스크"), "part.warn": t("주의가 필요한 부품"), "node.often": t("자주 멈추는 서버"), "node.drained": t("점검 상태로 남은 노드"), "gpu.hot": t("뜨거워지는 GPU"),
+  "disk.warn": t("이상 징후가 있는 디스크"), "part.warn": t("주의가 필요한 부품"), "node.often": t("자주 멈추는 서버"), "node.drained": t("점검 상태로 남은 노드"), "gpu.hot": t("뜨거워지는 GPU"), "gpu.failed": t("고장 난 GPU"), "room.hot": t("더웠던 서버실"), "link.down": t("끊긴 네트워크 연결"),
   "warranty.over": t("보증이 끝난 장비"), "alarms.none": t("받는 사람이 없는 장애 알림"), availability: t("낮은 가동률")
 };
 const REPORT_URGENT = { now: ["bad", t("바로")], soon: ["warn", t("곧")], plan: ["todo", t("계획")] };
 const REPORT_TROUBLES = {
   "node.down": t("서버 꺼짐"), "node.drain": t("점검 상태"), "slurm.down": t("Slurm 응답 없음"), "gpu.hot": t("GPU 과열"), "disk.full": t("저장 공간 부족"),
-  "disk.failed": t("디스크 고장과 이상 징후"), "part.failed": t("부품 고장"), "storage.down": t("저장소 끊김"), "target.down": t("측정 중단"), "aquila.off": t("D-aquila 서버 꺼짐")
+  "disk.failed": t("디스크 고장과 이상 징후"), "part.failed": t("부품 고장"), "storage.down": t("저장소 끊김"), "target.down": t("측정 중단"), "aquila.off": t("D-aquila 서버 꺼짐"),
+  "server.down": t("서버 응답 없음"), "gpu.failed": t("GPU 고장"), "room.hot": t("더운 서버실"), "link.down": t("네트워크 연결 끊김"), "clock.wrong": t("틀린 서버 시계"), "aquila.trouble": t("D-aquila 자신의 문제")
 };
 const REPORT_OUTCOMES = [["done", t("성공"), TONE.completed], ["failed", t("실패"), TONE.failed], ["timeout", t("제한 시간 초과"), "#f0a30a"], ["memory", t("메모리 부족"), "#7a55d6"], ["cancelled", t("취소", "state"), "#a3adb8"]];
 const REPORT_DISKS = {
@@ -29,7 +30,7 @@ const REPORT_LEVELS = { bad: ["bad", t("고장")], warn: ["warn", t("주의")], 
 const REPORT_PARTS = {
   fan: t("팬", "one"), power: t("전원 장치", "one"), memory: t("메모리"), processor: "CPU", disk: t("디스크"), temperature: t("온도"), battery: t("배터리", "one"), network: t("네트워크"), card: t("확장 카드"), other: t("그 밖의 부품")
 };
-const REPORT_CHANGED = { cores: t("CPU 코어 수"), memory_mb: t("메모리"), gpus: t("GPU 수"), kernel: t("커널"), os: t("운영체제"), nvidia_driver: t("NVIDIA 드라이버"), slurm: "Slurm", bios: "BIOS", bmc: "BMC" };
+const REPORT_CHANGED = { cores: t("CPU 코어 수"), memory_mb: t("메모리"), gpus: t("GPU 수"), kernel: t("커널"), os: t("운영체제"), nvidia_driver: t("GPU 드라이버"), slurm: "Slurm", bios: "BIOS", bmc: "BMC" };
 // Why something is not in the report. Every code of missing() in backend/report.py has its sentence here.
 const REPORT_MISSING = {
   "ledger-broken": ({ why }) => t`기록을 저장하지 못한 때가 있어서 빠진 값이 있을 수 있습니다: ${fromServer(why)}`,
@@ -40,7 +41,7 @@ const REPORT_MISSING = {
   "day-not-over": () => t("작업은 하루가 끝난 뒤에 셉니다. 내일부터 보입니다."),
   "some-days": ({ known, of }) => t`${of}일 가운데 ${known}일의 작업만 기록이 있습니다.`,
   "no-numbers": () => t("CPU와 메모리 사용률을 잰 기록이 없습니다."),
-  "no-gpu-numbers": () => t("GPU 사용률을 잰 기록이 없습니다. GPU 서버에 측정 프로그램(DCGM exporter)이 있어야 잴 수 있습니다."),
+  "no-gpu-numbers": () => t("GPU 사용률을 잰 기록이 없습니다. GPU 서버에 GPU를 재는 프로그램이 있어야 잴 수 있습니다."),
   "no-gpus": () => t("이 클러스터에는 GPU가 없습니다."),
   "no-storage": () => t("저장 공간을 잰 기록이 없습니다."),
   "too-few-days": ({ least }) => t`저장 공간이 늘어나는 속도는 ${least}일이 지나야 알 수 있습니다.`,
@@ -63,7 +64,6 @@ let reportTaken = 0;
 let reportWide = true;
 let reportTips = [];
 let reportPeople = [];
-let reportTitle = "";
 const reportLeftOut = new Set();
 const reportDrafts = new Map(); // what somebody typed and did not save yet, by the days it is about
 
@@ -453,10 +453,16 @@ function reportTroubles({ troubles, glance, availability: there }) {
     ${there.servers.length && troubles.number !== there.times ? `<p class="report-note">${t("'가동률'의 멈춘 횟수와 다를 수 있습니다. 서버가 멈추지 않은 장애(과열, 저장소 문제)도 세고, 이어진 꺼짐과 점검은 따로 셉니다.")}</p>` : ""}
     ${reportPair(reportPart(t("종류별"), reportTable(sums(t("종류"), (row) => escapeHtml(REPORT_TROUBLES[row.kind] || row.kind)), troubles.kinds)), reportPart(t("서버별"), reportTable(sums(t("서버"), (row) => reportServer(row.server)), troubles.servers, { most: 10 })))}
     ${reportPart(t("장애 목록"), reportTable([
-    [t("시작"), (row) => reportTime(row.since)], [t("끝"), (row) => (row.ended ? reportTime(row.ended) : `<b>${t("아직")}</b>`)], [t("길이"), (row) => reportLasted(row.seconds), "number"],
+    [t("시작"), reportThen], [t("끝"), (row) => (row.ended ? reportTime(row.ended) : `<b>${t("아직")}</b>`)], [t("길이"), (row) => reportLasted(row.seconds), "number"],
     [t("무슨 일"), (row) => escapeHtml(fromServer(row.title)), "wide"], [t("이유"), (row) => escapeHtml(row.reason || fromServer(row.detail)), "wide"]
-  ], troubles.rows))}
+  ], troubles.rows), troubles.rows.some((row) => hasGraphsOf(row.since)) ? `<span class="screen-only">${t("시작한 때를 누르면 그때의 그래프가 열립니다.")}</span>` : "")}
     ${plans}`;
+}
+
+// When a trouble began. It leads to the graphs of that time as far back as these reach.
+function reportThen(row) {
+  if (!hasGraphsOf(row.since)) return reportTime(row.since);
+  return `<button class="report-then" type="button" data-report-then="${Number(row.since)}" data-kind="${escapeHtml(row.kind)}" data-title="${escapeHtml(fromServer(row.title))}" title="${t("그때의 그래프 보기")}">${reportTime(row.since)}</button>`;
 }
 
 function reportUse({ use, equipment }) {
@@ -507,7 +513,8 @@ function reportJobs({ jobs }) {
     <p class="report-note">${t("노드 시간은 노드 한 대, CPU 시간은 코어 하나, GPU 시간은 GPU 한 장이 한 시간 일한 것을 1로 셉니다.")}</p>`;
 }
 
-function reportStorage({ storage: { places, disks, events } }) {
+function reportStorage({ storage }) {
+  const { places, disks, events } = storage;
   // A box looks the same for the most and the least urgent. One line for each, the fullest ones drawn.
   const tones = ["#0672cb", "#e8641b", "#0a9e8c", "#7a55d6"];
   const looks = ["", "7 3", "2 3", "9 3 2 3"];
@@ -525,9 +532,9 @@ function reportStorage({ storage: { places, disks, events } }) {
     ${reportSay(t`가장 많이 찬 곳은 ${escapeHtml(fullest.place)} (${reportPercent(fullest.percent, 0)})입니다.`, soon ? t`이 속도로 늘면 ${escapeHtml(soon.place)} 공간이 가장 먼저, ${reportDate(soon.full_day)}쯤 가득 찹니다.` : places.some((row) => isKnown(row.per_day)) ? t("지금 속도로는 3년 안에 가득 차는 곳이 없습니다.") : "")}
     ${reportPart(t("저장 공간"), reportTable([
     [t("위치"), (row) => `${escapeHtml(row.place)}${row.label && row.label !== row.place ? `<small>${escapeHtml(fromServer(row.label))}</small>` : ""}`, "wide"], [t("전체"), (row) => reportBytes(row.total), "number"],
-    [t("기간의 처음"), (row) => reportPercent(row.begin_percent), "number"], [t("기간의 끝"), (row) => reportPercent(row.percent), "number"], ["", (row) => `<span class="report-level ${row.percent >= 90 ? "bad" : row.percent >= 85 ? "warn" : ""}"><b style="width: ${at(Math.min(100, row.percent))}%"></b></span>`, "level"],
+    [t("기간의 처음"), (row) => reportPercent(row.begin_percent), "number"], [t("기간의 끝"), (row) => reportPercent(row.percent), "number"], ["", (row) => `<span class="report-level ${row.percent >= storage.limit ? "bad" : row.percent >= storage.limit - 5 ? "warn" : ""}"><b style="width: ${at(Math.min(100, row.percent))}%"></b></span>`, "level"],
     [t("늘어난 양"), (row) => reportBytes(row.growth), "number"], [t("하루에"), (row) => reportBytes(row.per_day), "number"], [t("가득 차는 날"), (row) => (row.full_day ? reportSays(row.full_day, { year: "numeric", month: "short", day: "numeric" }) : ""), "number"]
-  ], places))}
+  ], places), t`장애 알림에 정한 한계는 ${storage.limit}%입니다.`)}
     ${reportPart(places.length > 4 ? t("얼마나 찼나요: 가장 많이 찬 네 곳") : t("얼마나 찼나요"), days.length > 1 ? reportLines(days, drawn, { top: 100 }) : "")}` : "";
   const list = disks.count || events.length ? `
     ${reportPart(t("디스크", "count"), disks.count && `${reportFacts([[t("전체"), t`${reportNumber(disks.count)}개`], [t("고장"), t`${states.failed || 0}개`], [t("지켜볼 것"), t`${watch}개`], [t("이 기간에 교체"), t`${events.filter((row) => row.what === "replaced").length}개`]])}
@@ -551,7 +558,7 @@ function reportPower({ power, use }) {
   const servers = power.servers.slice().sort((a, b) => (b.kwh ?? -1) - (a.kwh ?? -1) || (b.gpu_heat ?? b.cpu_heat ?? 0) - (a.gpu_heat ?? a.cpu_heat ?? 0));
   const air = use.days.length && isKnown(heat.air) ? t`들어오는 공기는 가장 더울 때 ${degrees(heat.air)}였습니다.` : "";
   return `
-    ${isKnown(power.kwh) ? reportSay(t`이 기간에 전기를 ${reportNumber(power.kwh)} kWh 썼습니다.`, isKnown(power.money) ? t`1kWh에 ${reportNumber(power.price, 1)}원으로 계산하면 ${reportNumber(power.money)}원입니다.` : "", isKnown(heat.gpu) ? (heat.hot_hours ? t`GPU 온도가 ${heat.limit}°C를 넘은 때가 있습니다.` : t`GPU 온도는 ${heat.limit}°C를 넘지 않았습니다.`) : "") : ""}
+    ${isKnown(power.kwh) ? reportSay(t`이 기간에 전기를 ${reportNumber(power.kwh)} kWh 썼습니다.`, isKnown(power.money) ? t`1kWh에 ${reportNumber(power.price, 1)}원으로 계산하면 ${reportNumber(power.money)}원입니다.` : "", isKnown(heat.gpu) ? (heat.hot_hours ? t`GPU 온도가 ${heat.limit}°C를 넘은 때가 있습니다.` : t`GPU 온도는 ${heat.limit}°C를 넘지 않았습니다.`) : "") : isKnown(heat.gpu) ? reportSay(heat.hot_hours ? t`GPU 온도가 ${heat.limit}°C를 넘은 때가 있습니다.` : t`GPU 온도는 ${heat.limit}°C를 넘지 않았습니다.`) : ""}
     ${reportFacts([
     isKnown(power.mean) && [t("평균 전력"), `${reportNumber(power.mean / 1000, 1)} kW`], isKnown(power.peak) && [t("가장 높은 전력"), `${reportNumber(power.peak / 1000, 1)} kW`, reportTime(power.peak_time)],
     isKnown(heat.gpu) && [t("가장 뜨거운 GPU"), degrees(heat.gpu)], isKnown(heat.cpu) && [t("가장 뜨거운 CPU"), degrees(heat.cpu)], isKnown(heat.air) && !isKnown(heat.gpu) && [t("들어오는 공기"), degrees(heat.air)]
@@ -614,7 +621,7 @@ function reportEquipment({ equipment: { servers, others, ending, sums } }) {
     [t("CPU 코어"), (row) => (row.cores ? reportNumber(row.cores) : ""), "number"], [t("메모리"), (row) => (row.memory_gb ? `${reportNumber(row.memory_gb)} GB` : ""), "number"], ...(sums.gpus ? [["GPU", gpus, "wide"]] : [])
   ], [...servers, ...others.map((row) => ({ ...row, vendor: "", model: "" }))], { most: 60 }))}
     ${reportPart(t("설치된 버전"), reportTable([
-    [t("서버"), (row) => reportGroup(row.labels), "wide"], [t("운영체제"), (row) => escapeHtml(row.os || "–"), "wide"], [t("커널"), (row) => escapeHtml(row.kernel), "wide"], ...(sums.gpus ? [[t("NVIDIA 드라이버"), (row) => escapeHtml(row.nvidia_driver)]] : []), ["Slurm", (row) => escapeHtml(row.slurm)]
+    [t("서버"), (row) => reportGroup(row.labels), "wide"], [t("운영체제"), (row) => escapeHtml(row.os || "–"), "wide"], [t("커널"), (row) => escapeHtml(row.kernel), "wide"], ...(sums.gpus ? [[t("GPU 드라이버"), (row) => escapeHtml(row.nvidia_driver)]] : []), ["Slurm", (row) => escapeHtml(row.slurm)]
   ], [...alike.values()].sort((a, b) => b.labels.length - a.labels.length)), t("버전이 같은 서버끼리 묶었습니다."))}`;
 }
 
@@ -647,7 +654,7 @@ function reportChanges({ changes, glance }) {
   ], settings))}`;
 }
 
-function reportMeasured({ known, power, missing, range }) {
+function reportMeasured({ known, power, missing, range, made }) {
   const names = { servers: t("서버", "count"), jobs: t("작업"), storage: t("저장 공간"), troubles: t("장애"), disks: t("디스크", "count") };
   const since = Object.entries(names).filter(([key]) => known[key]).map(([key, name]) => `${name} ${reportDate(known[key])}`).join(", ");
   const watts = { server: t("전력은 서버의 관리 보드나 전력계가 알려 준 값을 한 시간씩 더했습니다."), gpu: t("전력은 GPU가 알려 준 값만 더했습니다.") }[power.from];
@@ -662,6 +669,7 @@ function reportMeasured({ known, power, missing, range }) {
       ${since ? `<li>${t`기록이 시작된 날: ${since}`}</li>` : ""}
       ${range.zone ? `<li>${t`날짜와 시각은 서버의 시간대(${escapeHtml(range.zone)})입니다.`}</li>` : ""}
       <li>${t("모든 표의 전체 내용은 함께 드리는 Excel 파일에 있습니다.")}</li>
+      <li>${made.version ? t`이 리포트를 만든 D-aquila의 버전: ${escapeHtml(made.version)}` : t("이 리포트를 만든 D-aquila의 버전은 알 수 없습니다.")}</li>
     </ul>
     ${reportPart(t("알 수 없었던 것"), gaps.length ? `<ul class="report-list">${gaps.map((text) => `<li>${escapeHtml(text)}</li>`).join("")}</ul>` : "")}
     ${reportPart(t("이 리포트에 나오는 말"), `<dl class="report-words">${reportWords(reportData).map(([word, text]) => `<div><dt>${word}</dt><dd>${text}</dd></div>`).join("")}</dl>`)}`;
@@ -851,6 +859,8 @@ document.querySelector('[data-view-panel="report"]').addEventListener("click", (
     document.querySelector(link.getAttribute("href"))?.scrollIntoView({ behavior: "smooth", block: "start" });
     return;
   }
+  const then = target.closest("[data-report-then]");
+  if (then) showMoment(Number(then.dataset.reportThen), then.dataset.title, then.dataset.kind === "gpu.hot" ? "gpu_temp" : "");
   if (target.closest("[data-report-again]")) (reportSettings && reportDays ? loadReport(true) : openReport());
   const more = target.closest("[data-report-more]");
   if (more) {
@@ -1024,36 +1034,15 @@ reportForm.addEventListener("submit", async (event) => {
   save.disabled = false;
 });
 
-// --- printing -------------------------------------------------------------------------------------
-
-const reportFileName = () => `D-aquila ${t("리포트")} ${isWholeMonth(reportData.range) ? reportData.range.begin.slice(0, 7) : `${reportData.range.begin} ~ ${reportData.range.end}`}${reportData.cluster ? ` ${reportData.cluster}` : ""}`.replace(/[\\/:*?"<>|]/g, " ");
-
-// The numbers of the pages, and what stands at the foot of each. Only this screen wants them, so the rule comes and goes with it.
-function showReportPages(on) {
-  let sheet = element("reportPages");
-  if (!sheet) {
-    sheet = document.createElement("style");
-    sheet.id = "reportPages";
-    document.head.append(sheet);
-  }
-  const quoted = (text) => `"${text.replace(/["\\<\n\r]/g, (letter) => `\\${letter.charCodeAt(0).toString(16)} `)}"`;
-  const look = "font: 8pt 'Malgun Gothic', 'Noto Sans KR', sans-serif; color: #5d6b7a; vertical-align: top; padding-top: 4mm;";
-  sheet.textContent = on && reportData ? `
-    @page { size: A4; margin: 15mm 15mm 17mm; @bottom-left { content: ${quoted([reportData.cluster, reportSpanText(reportData.range)].filter(Boolean).join(" · "))}; ${look} } @bottom-right { content: counter(page) " / " counter(pages); ${look} } }
-    @page :first { @bottom-left { content: none; } @bottom-right { content: none; } }` : "";
-}
+// --- one of the kinds ------------------------------------------------------------------------------
 
 element("reportPrint").addEventListener("click", () => window.print());
 
-window.addEventListener("beforeprint", () => {
-  if (currentView !== "report" || !reportData) return;
-  reportTitle = document.title;
-  document.title = reportFileName(); // The browser takes it as the name of the PDF.
-  if (!reportWide) drawReport(true);
-});
-window.addEventListener("afterprint", () => {
-  if (!reportTitle) return;
-  document.title = reportTitle;
-  reportTitle = "";
-  if (reportWide !== element("reportPaper").clientWidth >= 600) drawReport();
+addReportKind("whole", {
+  name: t("종합 리포트"), about: t("한 기간에 있었던 일 모두"),
+  icon: '<path d="M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h7M9 8h3"/>',
+  open: openReport, reset: resetReport,
+  file: () => (reportData ? reportFile(t("리포트"), isWholeMonth(reportData.range) ? reportData.range.begin.slice(0, 7) : `${reportData.range.begin} ~ ${reportData.range.end}`, reportData.cluster) : ""),
+  foot: () => (reportData ? [reportData.cluster, reportSpanText(reportData.range)].filter(Boolean).join(" · ") : ""),
+  draw: (wide = element("reportPaper").clientWidth >= 600) => { if (reportData && wide !== reportWide) drawReport(wide); }
 });

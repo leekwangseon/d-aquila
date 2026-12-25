@@ -8,9 +8,9 @@
     <link rel="icon" type="image/png" sizes="180x180" href="./assets/d-aquila-180.png" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="./assets/d-aquila.svg" />
     <link rel="apple-touch-icon" href="./assets/d-aquila-180.png" />
-    <link rel="stylesheet" href="./styles.css?v=20261225-disks" />
-    <script src="./english.js?v=20261225-disks"></script>
-    <script src="./lang.js?v=20261225-disks"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261225-copies" />
+    <script src="./english.js?v=20261225-copies"></script>
+    <script src="./lang.js?v=20261225-copies"></script>
   </head>
   <body>
     <div class="update-notice" id="updateNotice" role="status" hidden>
@@ -50,10 +50,14 @@
           </span>
         </button>
         <div class="masthead-actions">
-          <label class="search">
+          <div class="search" role="search">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg>
-            <input id="searchInput" type="search" placeholder="검색" title="노드, 작업, 사용자 검색" />
-          </label>
+            <input id="searchInput" type="search" maxlength="100" placeholder="검색" title="노드, 작업, 사용자 검색" aria-label="노드, 작업, 사용자 검색" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="findList" autocomplete="off" autocapitalize="none" spellcheck="false" />
+            <div class="find-box" id="findBox" hidden>
+              <div id="findList" role="listbox" aria-label="검색 결과" hidden></div>
+              <div class="find-say" id="findSay" role="status"></div>
+            </div>
+          </div>
           <button class="primary-action" id="openSubmit" type="button">
             <span>+</span>
             작업 제출
@@ -133,10 +137,21 @@
       <main class="main">
         <div class="topbar">
           <h1 id="viewTitle">운영 개요</h1>
+          <button class="health-badge" type="button" id="overviewSign" hidden></button>
           <div class="range" id="range">
             <div class="segmented range-picker" id="rangePicker" role="group" aria-label="새 값이 들어오는 간격"></div>
             <small id="rangeSpan"></small>
           </div>
+        </div>
+        <div class="find-note" id="findNote" hidden>
+          <span id="findNoteText"></span>
+          <button class="ghost-action" type="button" id="findNoteAll">모두 보기</button>
+        </div>
+        <div class="moment" id="moment" hidden>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/></svg>
+          <div><strong id="momentTime"></strong><small id="momentTitle"></small></div>
+          <button class="ghost-action" type="button" id="momentBack">돌아가기</button>
+          <button class="primary-action" type="button" id="momentNow">지금 그래프 보기</button>
         </div>
 
         <section class="view active" data-view-panel="overview">
@@ -216,7 +231,7 @@
             <article class="panel wide-12" id="storagePanel" hidden>
               <div class="panel-header">
                 <div>
-                  <h2>저장소 (Lustre)</h2>
+                  <h2>저장소</h2>
                   <p>여러 서버가 함께 쓰는 저장소와 그 뒤에 있는 서버입니다. 서버를 누르면 자세히 봅니다.</p>
                 </div>
               </div>
@@ -243,7 +258,7 @@
               <div class="panel-header">
                 <div>
                   <h2>알림</h2>
-                  <p>지금 살펴볼 것을 급한 순서로 보여 줍니다.</p>
+                  <p>지금 살펴볼 것을 급한 순서로 보여 줍니다. 누르면 자세히 봅니다.</p>
                 </div>
               </div>
               <div class="event-list" id="alerts"></div>
@@ -411,7 +426,7 @@
               <div class="panel-header">
                 <div>
                   <h2><span id="busiestTitle">가장 바쁜 노드</span></h2>
-                  <p>가장 최근 값으로 정렬했습니다.</p>
+                  <p id="busiestWhen">가장 최근 값으로 정렬했습니다.</p>
                 </div>
               </div>
               <div id="busiestNodes"></div>
@@ -926,6 +941,7 @@
                 </div>
               </div>
               <div id="serverWattsMap"></div>
+              <p class="chart-cut" id="serverWattsCut" hidden></p>
             </article>
             <article class="panel wide-6" id="thermalMapPanel">
               <div class="panel-header">
@@ -989,6 +1005,8 @@
           <div class="log-page" id="logHappened" data-log-panel="happened">
             <section class="panel log-top" id="logTop" data-tone="todo">
               <div class="log-verdict" id="logVerdict" aria-live="polite"></div>
+              <div class="care-rows" id="logNow"></div>
+              <div class="log-whose" id="logWhose"></div>
               <div class="log-boxes" id="logBoxes" role="group" aria-label="중요한 정도"></div>
               <div class="log-when">
                 <h3>언제 있었나요</h3>
@@ -1031,26 +1049,29 @@
         </section>
 
         <section class="view" data-view-panel="report">
-          <div class="report-bar">
-            <div class="segmented" id="reportSpans" role="group" aria-label="리포트의 기간"></div>
-            <form class="report-own" id="reportOwn" hidden>
-              <input type="date" id="reportFrom" required aria-label="첫날" /><span>~</span><input type="date" id="reportTo" required aria-label="마지막 날" />
-              <button class="primary-action" type="submit">보기</button>
-            </form>
-            <div class="report-doings">
-              <button class="ghost-action" type="button" id="reportFresh" title="지금까지의 기록으로 리포트를 다시 만듭니다.">다시 만들기</button>
-              <button class="ghost-action" type="button" id="reportCoverButton" data-permission="admin.manage">표지와 메일</button>
-              <a class="ghost-action" id="reportFile" download title="모든 표가 들어 있습니다.">Excel</a>
-              <button class="primary-action" type="button" id="reportPrint" title="인쇄 창에서 'PDF로 저장'을 고르면 파일이 됩니다.">인쇄 · PDF</button>
+          <div class="report-kinds" id="reportKinds" role="group" aria-label="리포트의 종류" hidden></div>
+          <div data-report-kind="whole">
+            <div class="report-bar">
+              <div class="segmented" id="reportSpans" role="group" aria-label="리포트의 기간"></div>
+              <form class="report-own" id="reportOwn" hidden>
+                <input type="date" id="reportFrom" required aria-label="첫날" /><span>~</span><input type="date" id="reportTo" required aria-label="마지막 날" />
+                <button class="primary-action" type="submit">보기</button>
+              </form>
+              <div class="report-doings">
+                <button class="ghost-action" type="button" id="reportFresh" title="지금까지의 기록으로 리포트를 다시 만듭니다.">다시 만들기</button>
+                <button class="ghost-action" type="button" id="reportCoverButton" data-permission="admin.manage">표지와 메일</button>
+                <a class="ghost-action" id="reportFile" download title="모든 표가 들어 있습니다.">Excel</a>
+                <button class="primary-action" type="button" id="reportPrint" title="인쇄 창에서 'PDF로 저장'을 고르면 파일이 됩니다.">인쇄 · PDF</button>
+              </div>
             </div>
-          </div>
-          <div class="report-desk">
-            <aside class="report-side">
-              <h2>차례</h2>
-              <p>표시를 지운 장은 인쇄에서 빠집니다.</p>
-              <div id="reportChapters"></div>
-            </aside>
-            <article class="report-paper" id="reportPaper" aria-live="off"></article>
+            <div class="report-desk">
+              <aside class="report-side">
+                <h2>차례</h2>
+                <p>표시를 지운 장은 인쇄에서 빠집니다.</p>
+                <div id="reportChapters"></div>
+              </aside>
+              <article class="report-paper" id="reportPaper" aria-live="off"></article>
+            </div>
           </div>
         </section>
 
@@ -1075,13 +1096,17 @@
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5"/></svg>
                 <span><strong>연결</strong><small></small></span>
               </button>
-              <button class="care-item" type="button" data-care="alarms" data-permission="alerts.manage">
+              <button class="care-item" type="button" data-care="alarms">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 0 1 12 0c0 6 2.500 7 2.500 7h-17S6 15 6 9zM10 20a2 2 0 0 0 4 0"/></svg>
                 <span><strong>장애 알림</strong><small></small></span>
               </button>
               <button class="care-item slurm-only" type="button" data-care="people">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.500"/><path d="M2.500 20a6.500 6.500 0 0 1 13 0M16 4.700a3.500 3.500 0 0 1 0 6.600M18 14.300a6.500 6.500 0 0 1 3.500 5.700"/></svg>
                 <span><strong>사람과 권한</strong><small></small></span>
+              </button>
+              <button class="care-item slurm-only" type="button" data-care="private">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7.500a4 4 0 0 1 8 0V11M12 15v2.500"/></svg>
+                <span><strong>접속 암호화</strong><small></small></span>
               </button>
               <button class="care-item" type="button" data-care="place">
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-6.500 7-12a7 7 0 0 0-14 0c0 5.500 7 12 7 12z"/><circle cx="12" cy="10" r="2.500"/></svg>
@@ -1095,6 +1120,11 @@
                 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 5l1.500 1.500L7 4M3 11l1.500 1.500L7 10M3 17l1.500 1.500L7 16"/></svg>
                 <span><strong data-hint="feature">작업 제출</strong><small></small></span>
               </button>
+              <button class="care-item" type="button" data-care="backup" data-permission="admin.manage">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v5H4zM5.500 9v11h13V9M9.500 13h5"/></svg>
+                <span><strong>백업</strong><small></small></span>
+              </button>
+              <p class="care-version" id="careVersion" hidden></p>
             </nav>
 
             <div class="care-pages">
@@ -1219,8 +1249,33 @@
                     <p>이 화면을 열어 두지 않아도 됩니다. 서버가 30초마다 확인해서 장애가 시작될 때 한 번, 해결될 때 한 번 보냅니다.</p>
                   </div>
                 </div>
+                <section class="trouble-now">
+                  <div class="trouble-head">
+                    <h3>지금 있는 장애</h3>
+                    <button class="ghost-action" type="button" id="pauseAll" hidden>알림 잠시 멈추기</button>
+                  </div>
+                  <form class="care-card" id="pauseForm" hidden>
+                    <h3>알림 잠시 멈추기</h3>
+                    <p class="care-hint">화면과 기록에는 그대로 나옵니다. 그동안 시작된 장애는 그때까지 남아 있으면 알려 드립니다.</p>
+                    <label class="care-field">어디의 알림을 멈출까요?<select id="pauseServer"></select></label>
+                    <div class="pick-list" role="radiogroup" aria-label="언제까지">
+                      <label><input type="radio" name="pause-until" value="hour" checked />1시간 동안</label>
+                      <label><input type="radio" name="pause-until" value="tomorrow" />내일 아침 9시까지</label>
+                      <label><input type="radio" name="pause-until" value="day" />날짜 고르기</label>
+                    </div>
+                    <label class="care-field" id="pauseDayField" hidden>이날 아침 9시까지 (30일까지)<input id="pauseDay" type="date" /></label>
+                    <label class="care-field">이유 (비워 두어도 됩니다)<input id="pauseWhy" maxlength="200" autocomplete="off" placeholder="예: 디스크 교체" /></label>
+                    <p class="care-hint bad" id="pauseSays" role="status"></p>
+                    <div class="trouble-does">
+                      <button class="ghost-action" type="button" id="pauseCancel">취소</button>
+                      <button class="primary-action" type="submit">알림 멈추기</button>
+                    </div>
+                  </form>
+                  <div class="care-rows" id="troubleRows"></div>
+                  <p class="care-hint bad" id="troubleSays" role="status"></p>
+                </section>
                 <div id="alarmVerdict"></div>
-                <form id="alarmForm" novalidate>
+                <form id="alarmForm" data-permission="alerts.manage" novalidate>
                   <section class="step">
                     <h3><i>1</i><span>어디로 받을까요?</span></h3>
                     <p class="care-hint">쓸 것을 눌러서 채우세요. 여러 가지를 함께 써도 됩니다.</p>
@@ -1320,6 +1375,14 @@
                       <h4>작업과 승인</h4>
                       <div class="switch-list" id="alarmEvents"></div>
                     </div>
+                    <h4>언제부터 장애로 볼까요?</h4>
+                    <p class="care-hint">이 값이 되면 알립니다. 화면과 리포트의 빨간색도 여기부터입니다.</p>
+                    <div class="limit-grid">
+                      <label>GPU 온도<span class="with-unit"><input id="limitGpu" type="number" step="1" /><i>°C</i></span><small></small></label>
+                      <label>저장 공간<span class="with-unit"><input id="limitStorage" type="number" step="1" /><i>%</i></span><small></small></label>
+                      <label>서버실 온도<span class="with-unit"><input id="limitRoom" type="number" step="1" /><i>°C</i></span><small></small></label>
+                    </div>
+                    <label class="switch-row"><input class="switch" id="alarmRemind" type="checkbox" role="switch" /><span><strong>급한 장애가 남아 있으면 매일 아침 9시에 다시 알리기</strong><small>누가 맡았거나 알림을 멈춘 장애는 다시 알리지 않습니다.</small></span></label>
                     <div class="form-grid">
                       <label>알림에 쓸 언어
                         <select id="alarmLanguage">
@@ -1380,6 +1443,16 @@
                     </details>
                   </fieldset>
                 </form>
+              </article>
+
+              <article class="panel" data-care-page="private" hidden>
+                <div class="panel-header">
+                  <div>
+                    <h2>접속 암호화</h2>
+                    <p>로그인할 때 쓰는 비밀번호는 서버의 비밀번호입니다. 암호화하면(HTTPS) 지나가는 길에서 아무도 읽을 수 없습니다.</p>
+                  </div>
+                </div>
+                <div id="privateState"></div>
               </article>
 
               <article class="panel" data-care-page="place" hidden>
@@ -1448,6 +1521,28 @@
                     <div class="tech-facts" id="clusterSentRows"></div>
                   </details>
                 </section>
+              </article>
+
+              <article class="panel" data-care-page="backup" hidden>
+                <div class="panel-header">
+                  <div>
+                    <h2>백업</h2>
+                    <p>D-aquila가 아는 모든 것을 파일 하나에 담은 사본입니다. 설정, 랙 배치, 장비 보증, 장애 알림, 그래프와 리포트의 기록, 변경 기록이 들어 있습니다.</p>
+                  </div>
+                </div>
+                <div id="backupVerdict"></div>
+                <section class="care-card">
+                  <h3>내 PC에 사본 두기</h3>
+                  <p class="care-hint">매일 밤 만드는 사본은 이 서버의 디스크에 있습니다. 디스크가 고장 나면 함께 없어지므로, 가끔 내려받아 다른 곳에도 두세요.</p>
+                  <p class="care-hint warn">이 파일에는 알림에 쓰는 메일 계정과 저장소 장비의 비밀번호가 들어 있습니다. 비밀번호처럼 다루세요.</p>
+                  <button class="primary-action" type="button" id="backupNow">사본 내려받기</button>
+                  <p class="care-hint" id="backupSay" role="status"></p>
+                </section>
+                <section class="care-card">
+                  <h3>이 서버에 있는 사본</h3>
+                  <div class="care-rows" id="backupRows"></div>
+                </section>
+                <section class="care-card" id="backupReturn"></section>
               </article>
 
               <article class="panel full-only" data-care-page="jobs" hidden>
@@ -1722,20 +1817,24 @@ date</textarea>
         </div>
       </form>
     </dialog>
-    <script type="module" src="./hardware3d.js?v=20261225-disks"></script>
-    <script type="module" src="./cluster3d.js?v=20261225-disks"></script>
-    <script src="./charts.js?v=20261225-disks"></script>
-    <script src="./dashboards.js?v=20261225-disks"></script>
-    <script src="./names.js?v=20261225-disks"></script>
-    <script src="./bays.js?v=20261225-disks"></script>
-    <script src="./racks.js?v=20261225-disks"></script>
-    <script src="./settings.js?v=20261225-disks"></script>
-    <script src="./logs.js?v=20261225-disks"></script>
-    <script src="./parts.js?v=20261225-disks"></script>
-    <script src="./report.js?v=20261225-disks"></script>
-    <script src="./clusters.js?v=20261225-disks"></script>
-    <script src="./jobs.js?v=20261225-disks"></script>
-    <script src="./files.js?v=20261225-disks"></script>
-    <script src="./app.js?v=20261225-disks"></script>
+    <script type="module" src="./hardware3d.js?v=20261225-copies"></script>
+    <script type="module" src="./cluster3d.js?v=20261225-copies"></script>
+    <script src="./charts.js?v=20261225-copies"></script>
+    <script src="./dashboards.js?v=20261225-copies"></script>
+    <script src="./names.js?v=20261225-copies"></script>
+    <script src="./bays.js?v=20261225-copies"></script>
+    <script src="./racks.js?v=20261225-copies"></script>
+    <script src="./settings.js?v=20261225-copies"></script>
+    <script src="./pauses.js?v=20261225-copies"></script>
+    <script src="./logs.js?v=20261225-copies"></script>
+    <script src="./parts.js?v=20261225-copies"></script>
+    <script src="./report_kinds.js?v=20261225-copies"></script>
+    <script src="./report.js?v=20261225-copies"></script>
+    <script src="./clusters.js?v=20261225-copies"></script>
+    <script src="./troubles.js?v=20261225-copies"></script>
+    <script src="./jobs.js?v=20261225-copies"></script>
+    <script src="./files.js?v=20261225-copies"></script>
+    <script src="./find.js?v=20261225-copies"></script>
+    <script src="./app.js?v=20261225-copies"></script>
   </body>
 </html>

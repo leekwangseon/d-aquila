@@ -57,7 +57,7 @@ from unittest import mock
 from backend import accounts, d_aquila, slurm_jobs
 from fastapi.testclient import TestClient
 
-GROUPS = {"root": ["root"], "hana": ["hana", "sudo"], "olaf": ["olaf"], "alice": ["alice"]}
+GROUPS = {"root": ["root"], "hana": ["hana", "sudo"], "olaf": ["olaf"], "alice": ["alice"], "vera": ["vera"]}
 
 def find(name):
     return accounts.Account(name, 1000, 1000, (1000,), "/home/" + name, "/bin/bash", tuple(GROUPS[name])) if name in GROUPS else None
@@ -283,6 +283,71 @@ class Watching(unittest.TestCase):
         self.assertEqual(refused.returncode, 1)
         self.assertIn("may only listen on 127.0.0.1", refused.stderr)
 
+    def test_everybody_sees_what_keeps_jobs_from_working(self):
+        """And whoever looks after the servers sees all of it."""
+        answer = self.ask("""
+            from backend import alerts
+            found = [alerts.Problem(kind, "a", f"{kind} title", "why", server="a") for kind in ("node.down", "disk.failed", "gpu.failed", "storage.down")]
+            answer["stranger"] = client.get("/api/problems").status_code
+            d_aquila.WATCHER.problems.update(alerts.Findings(found), 1000.0)
+            for name in ("alice", "root"):
+                client.post("/api/auth/login", json={"username": name, "password": "right"})
+                shown = client.get("/api/problems").json()
+                answer[name] = [row["kind"] for row in shown["problems"]]
+            answer["looked"], answer["limits"] = shown["looked"], shown["limits"]
+        """, D_AQUILA_LOGIN="everyone")
+        self.assertEqual(answer, {
+            "stranger": 401, "alice": ["node.down", "storage.down"], "root": ["node.down", "disk.failed", "gpu.failed", "storage.down"], "looked": None, "limits": {"gpu": 85, "storage": 90, "room": 32},
+        })
+
+    def test_problems_are_taken_and_paused(self):
+        """By administrators and operators. Whoever may only look sees who does what, and everybody else nothing of it."""
+        self.settings.write_text(json.dumps({"access_model": {"operator_users": ["olaf"], "viewer_users": ["vera"]}}), encoding="utf-8")
+        answer = self.ask("""
+            import time
+            from backend import alerts
+            now = time.time()
+            d_aquila.WATCHER = alerts.Watcher(d_aquila.GENERATED_DIR, [], dict, d_aquila.message_writer)
+            d_aquila.nodes, d_aquila.disks_view = lambda: {"nodes": [{"name": "gpu01", "hostname": "node01.cluster", "addr": "10.0.0.1"}]}, lambda: []
+            d_aquila.WATCHER.problems.update(alerts.Findings([alerts.Problem("node.down", "n1", "n1 꺼짐", server="n1"), alerts.Problem("disk.failed", "n2/x", "n2 디스크 고장", server="n2")]), now)
+            def sign(name):
+                client.post("/api/auth/login", json={"username": name, "password": "right"})
+            def post(what, **body):
+                return client.post("/api/problems/" + what, json=body)
+            bodies = {"take": {"key": "node.down:n1", "on": True}, "pause": {"server": "", "until": now + 60}, "resume": {"id": "x"}}
+            answer["stranger"] = [post(what, **body).status_code for what, body in bodies.items()]
+            for name in ("alice", "vera"):
+                sign(name)
+                answer[name] = [post(what, **body).status_code for what, body in bodies.items()]
+            sign("olaf")
+            shown = post("take", key="node.down:n1", on=True).json()
+            answer["taken"] = [(row["taken"] or {}).get("by") for row in shown["problems"]]
+            shown = post("pause", server="N2.cluster", until=now + 3600, why="  new\\ndisk ").json()
+            answer["paused"] = [row["paused"] for row in shown["problems"]]
+            answer["pause"] = {key: value for key, value in shown["pauses"][0].items() if key in ("server", "by", "why")}
+            answer["may"] = shown["may"]
+            answer["other name"] = [row["server"] for row in post("pause", server="node01", until=now + 5000).json()["pauses"]]
+            post("resume", id=client.get("/api/problems").json()["pauses"][-1]["id"])
+            answer["wrong"] = [response.status_code for response in (
+                post("take", key="node.down:n9", on=True), post("take", key="node.down:n1"), post("pause", server="n9", until=now + 60), post("pause", server=" ", until=now + 60), post("pause", until=now + 60),
+                post("pause", server="", until=now - 5), post("pause", server="", until=now + 32 * 86400), post("pause", server="", until="soon"), post("pause", server="", until=now + 60, why="x" * 900),
+                client.post("/api/problems/pause", content='{"server": "", "until": NaN}', headers={"Content-Type": "application/json"}), client.post("/api/problems/pause", content='{"server": "", "until": Infinity}', headers={"Content-Type": "application/json"}),
+            )]
+            for name in ("vera", "alice"):
+                sign(name)
+                seen = client.get("/api/problems").json()
+                answer[name + " sees"] = [len(seen["problems"]), len(seen["pauses"]), [(row["taken"] or {}).get("by") for row in seen["problems"]], seen["may"]]
+            sign("olaf")
+            answer["resumed"] = [len(post("resume", id=id).json()["pauses"]) for id in (shown["pauses"][0]["id"], shown["pauses"][0]["id"])]
+            answer["released"] = [row["taken"] for row in post("take", key="node.down:n1", on=False).json()["problems"]]
+            answer["log"] = [[entry["user"], entry["action"], entry["detail"]["name"]] for entry in reversed(d_aquila.read_audit(20)) if entry["action"].startswith("alerts.")]
+        """, D_AQUILA_LOGIN="everyone")
+        self.assertEqual(answer, {
+            "stranger": [401] * 3, "alice": [403] * 3, "vera": [403] * 3, "taken": ["olaf", None], "paused": [False, True], "pause": {"server": "n2", "by": "olaf", "why": "new disk"}, "may": True, "other name": ["n2", "gpu01"],
+            "wrong": [404, 422, 404, 404, 422, 422, 422, 422, 422, 422, 422], "vera sees": [2, 1, ["olaf", None], False], "alice sees": [1, 0, [None], False], "resumed": [0, 0], "released": [None, None],
+            "log": [["olaf", "alerts.take", "n1 꺼짐"], ["olaf", "alerts.pause", "n2"], ["olaf", "alerts.pause", "gpu01"], ["olaf", "alerts.resume", "gpu01"], ["olaf", "alerts.resume", "n2"], ["olaf", "alerts.release", "n1 꺼짐"]],
+        })
+
     def test_alerts_speak_of_problems_only(self):
         self.settings.write_text(json.dumps({"alert_channels": {"enabled_events": ["node.down", "job.submit"], "known_problems": ["node.down"]}}), encoding="utf-8")
         answer = self.ask("""
@@ -324,11 +389,22 @@ class Containers(unittest.TestCase):
                 self.assertIn(f'"{setting}"', program)
 
 
+    def test_no_log_grows_without_end(self):
+        for name, services in (("docker-compose.monitor.yml", 1), ("docker-compose.yml", 2)):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertEqual(text.count('    logging:\n      driver: json-file\n      options: { max-size: 10m, max-file: "3" }\n'), services, name)
+
+    def test_the_prometheus_without_a_login_is_for_this_server(self):
+        text = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        self.assertIn("--web.listen-address=${D_AQUILA_PROMETHEUS_BIND:-127.0.0.1}:", text)
+        self.assertNotIn("--web.enable-lifecycle", text)
+
+
 class WindowsPackages(unittest.TestCase):
     def test_they_carry_every_file_of_the_page(self):
         for name in ("package-windows.ps1", "package-windows-setup.ps1"):
             carried = set(re.findall(r'"([\w.-]+);\."', (ROOT / "scripts" / name).read_text(encoding="utf-8")))
-            self.assertEqual(d_aquila.PAGE_FILES - carried, set(), name)
+            self.assertEqual((d_aquila.PAGE_FILES | {"VERSION"}) - carried, set(), name)
 
 
 if __name__ == "__main__":

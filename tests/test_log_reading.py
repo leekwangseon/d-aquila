@@ -568,7 +568,7 @@ class PageTests(WithServer):
         with mock.patch.object(d_aquila.WATCHER.problems, "history", lambda: [problem]):
             answer = d_aquila.logs()
         self.assertEqual([(event["kind"], event["host"], event["over"]) for event in answer["events"]], [("login_refused", "master", False), ("problem", "node05", True)])
-        self.assertEqual(set(answer), {"host", "now", "since", "hours", "ready", "events", "left_out", "strip", "ordinary", "harmless", "sources"})
+        self.assertEqual(set(answer), {"host", "now", "since", "hours", "ready", "events", "left_out", "strip", "ordinary", "harmless", "sources", "servers"})
         json.dumps(answer)
 
     def test_whoever_asks_soon_again_gets_the_same_answer(self) -> None:

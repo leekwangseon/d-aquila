@@ -42,6 +42,8 @@ Write-Step "Installing Windows runtime packages."
 if ($OpenFirewall) {
   Write-Step "Opening Windows Firewall port $Port/tcp."
   New-NetFirewallRule -DisplayName "D-aquila Windows Edition $Port" -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -ErrorAction SilentlyContinue | Out-Null
+  Write-Host "[D-aquila Windows] WARNING: there is no sign-in. Everybody who reaches this port sees the state and the event log of this computer." -ForegroundColor Yellow
+  Write-Host "[D-aquila Windows] D-aquila still listens only on this computer. To let others in: start-windows.ps1 -HostAddress 0.0.0.0" -ForegroundColor Yellow
 }
 
 if ($CreateDesktopShortcut) {

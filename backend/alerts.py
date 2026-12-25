@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from backend import language, messages
+from backend import care, language, messages
 
 
 log = logging.getLogger("uvicorn.error")
@@ -29,7 +29,12 @@ INTERVAL = 30
 # A problem must last this long before it is told, and be gone this long before its end is told.
 START_AFTER = 120
 # Slurm needs up to five minutes to call a node down. Its exporters stop at once, and would get a message of their own.
-START_AFTER_KIND = {"target.down": 330, "cluster.problem": 0}  # The other D-aquila waited already.
+START_AFTER_KIND = {
+    # A server that is started again for a new kernel is away for as long.
+    "target.down": 330, "server.down": 330, "cluster.problem": 0,  # The other D-aquila waited already.
+    # A server that starts again needs some minutes until every card, cable and clock is ready, and a room does not get hot in two.
+    "gpu.failed": 300, "link.down": 300, "room.hot": 300, "clock.wrong": 600,
+}
 END_AFTER = 120
 # A problem that comes back within an hour is unsteady. Its end is told only after a longer quiet time.
 UNSTEADY_WITHIN = 3600
@@ -60,17 +65,65 @@ WARRANTY_ROWS = 100
 
 HOT, COOL = 85, 80
 FULL, ROOMY = 90, 88
+ROOM_HOT, ROOM_COOL = 32, 30
+# So much hotter than the limit a GPU slows down or switches itself off, and on so full a disk soon nothing can be written.
+HOTTER, NO_ROOM = 7, 98
+# What an administrator may choose. Below it everything would be a problem, above it nothing in time.
+LIMITS = {"gpu": (60, 100), "storage": (50, 99), "room": (20, 45)}
+
+# Who was told of an urgent problem hears of it once more at this hour of the morning, when it was at least so long before.
+REMIND_AT = 9
+REMIND_AFTER = 4 * 3600
+# So long a way has to fail before the others tell it, and so long after its last try it still counts as failing.
+WAY_FAILS_AFTER = 1800
+WAY_TRIED_WITHIN = 2 * 3600
+
+
+@dataclass(frozen=True)
+class Limits:
+    """From where on something is a problem. An administrator can choose others on the settings screen. Each problem ends a little below, so that it does not come and go."""
+
+    gpu: int = HOT  # °C
+    storage: int = FULL  # Percent
+    room: int = ROOM_HOT  # °C of the air that goes into the servers
+
+    @property
+    def gpu_end(self) -> int:
+        return self.gpu - (HOT - COOL)
+
+    @property
+    def gpu_severe(self) -> int:
+        return self.gpu + HOTTER
+
+    @property
+    def storage_end(self) -> int:
+        return self.storage - (FULL - ROOMY)
+
+    @property
+    def storage_severe(self) -> int:
+        return max(NO_ROOM, self.storage + 1)
+
+    @property
+    def room_end(self) -> int:
+        return self.room - (ROOM_HOT - ROOM_COOL)
+
 
 PROBLEMS = {
     "node.down": "노드 꺼짐",
     "node.drain": "노드 점검 상태",
     "slurm.down": "Slurm 응답 없음",
-    "gpu.hot": f"GPU {HOT}°C 이상",
-    "disk.full": f"저장 공간 {FULL}% 이상",
+    "server.down": "서버 응답 없음",
+    "gpu.failed": "GPU 고장과 사라진 GPU",
+    "gpu.hot": "GPU가 너무 뜨거움",
+    "room.hot": "서버실이 너무 더움",
+    "disk.full": "저장 공간이 거의 참",
     "disk.failed": "디스크 고장과 이상 징후",
     "part.failed": "서버 부품 고장과 이상 징후",
     "storage.down": "저장소 서버 응답 없음",
+    "link.down": "네트워크 연결이 끊기거나 느려짐",
+    "clock.wrong": "서버 시계가 틀림",
     "target.down": "수집 프로그램 중단",
+    "aquila.trouble": "D-aquila 자신의 문제",
     # These two are only offered where other clusters send their news, see alert_events in d_aquila.py.
     "cluster.silent": "다른 클러스터의 소식 끊김",
     "cluster.problem": "다른 클러스터의 장애",
@@ -79,7 +132,7 @@ PROBLEMS = {
     "warranty.ends": "장비 보증이 곧 끝남",
 }
 # Something does not work right now, and somebody has to know at night as well. A disk that may fail one day can wait, see is_urgent.
-URGENT = {"node.down", "slurm.down", "storage.down", "disk.failed", "part.failed", "aquila.off", "cluster.silent"}
+URGENT = {"node.down", "slurm.down", "server.down", "gpu.failed", "room.hot", "storage.down", "disk.failed", "part.failed", "link.down", "aquila.trouble", "aquila.off", "cluster.silent"}
 EVENTS = {
     **PROBLEMS,
     "approval.request": "승인 요청",
@@ -97,6 +150,7 @@ class Problem:
     title: str
     detail: str = ""
     since: float | None = None  # When it began, where that is known better than from the first look that showed it.
+    server: str = ""  # The one it is about, by its name in the lists of servers. "": more than one, or nobody knows.
 
     @property
     def key(self) -> str:
@@ -143,12 +197,16 @@ def judge_nodes(rows: Iterable[dict[str, Any]]) -> Findings:
         condition = node_condition(state)
         reason = str(row.get("reason") or "").replace("_", " ")
         detail = f"Slurm 상태 {state}, 사유: {reason}" if reason and reason != "(null)" else f"Slurm 상태 {state}"
+        if condition == "down" and not row.get("on") and row.get("power") == "off":
+            detail = f"관리 보드에 따르면 전원이 꺼져 있습니다. {detail}"
+        elif condition == "down" and not row.get("on") and row.get("power") == "on":
+            detail = f"전원은 켜져 있는데 답하지 않습니다. 화면(콘솔)을 확인하세요. {detail}"
         if condition == "down" and row.get("on"):
-            found.bad.append(Problem("node.down", name, f"{name} Slurm에서만 꺼짐", f"서버는 켜져 있습니다. {detail}"))
+            found.bad.append(Problem("node.down", name, f"{name} Slurm에서만 꺼짐", f"서버는 켜져 있습니다. {detail}", server=name))
         elif condition == "down":
-            found.bad.append(Problem("node.down", name, f"{name} 꺼짐", detail))
+            found.bad.append(Problem("node.down", name, f"{name} 꺼짐", detail, server=name))
         elif condition == "warn":
-            found.bad.append(Problem("node.drain", name, f"{name} 점검 상태", detail))
+            found.bad.append(Problem("node.drain", name, f"{name} 점검 상태", detail, server=name))
             found.good.add(down)
         else:
             found.good |= {down, drain}
@@ -159,16 +217,52 @@ def host_of(instance: str) -> str:
     return re.sub(r":\d+$", "", str(instance)).strip("[]")
 
 
-def judge_targets(targets: Iterable[dict[str, Any]], names: dict[str, str], silent: set[str]) -> Findings:
-    """Look at the exporters. `silent` holds nodes that are down or in maintenance: theirs are expected to stop.
+def by_host(targets: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    hosts: dict[str, list[dict[str, Any]]] = {}
+    for target in targets:
+        hosts.setdefault(host_of(target.get("instance") or ""), []).append(target)
+    return hosts
+
+
+def all_silent(targets: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """The hosts of which nothing answers any more that ever did, with their exporters."""
+    found = {}
+    for host, items in by_host(targets).items():
+        once = [item.get("health") for item in items if item.get("answered", True)]
+        if once and set(once) == {"down"}:
+            found[host] = items
+    return found
+
+
+def judge_servers(reached: dict[str, bool], names: dict[str, str], answering: set[str], alone: bool = False, power: Callable[[str], str] = lambda _host: "") -> Findings:
+    """Look at the servers that no exporter speaks for any more. `reached` says whether each of them answered when it was asked itself (see reach.py).
+
+    `answering` are the hosts with an exporter that answers. alone: there is no other server that does. power: what the management board says about it.
+    """
+    found = Findings(good={f"server.down:{host}" for host in answering | {host for host, on in reached.items() if on}})
+    off = sorted(host for host, on in reached.items() if not on)
+    cut = alone and len(off) > 1 and len(off) == len(reached)
+    for host in off:
+        name, says = names.get(host) or host, power(host)
+        if says == "off":
+            detail = "관리 보드에 따르면 전원이 꺼져 있습니다."
+        elif cut:
+            detail = "지켜보는 서버가 한꺼번에 답하지 않습니다. D-aquila가 설치된 서버의 네트워크부터 확인하세요."
+        elif says == "on":
+            detail = "전원은 켜져 있는데 답하지 않습니다. 화면(콘솔)을 확인하세요."
+        else:
+            detail = "서버가 꺼졌거나 네트워크가 끊겼습니다. 전원과 네트워크를 확인하세요."
+        found.bad.append(Problem("server.down", host, f"{name} 서버 응답 없음", detail, server=name))
+    return found
+
+
+def judge_targets(targets: Iterable[dict[str, Any]], names: dict[str, str], silent: set[str], running: Iterable[str] = ()) -> Findings:
+    """Look at the exporters. `silent` holds nodes that are down or in maintenance: theirs are expected to stop. `running` holds servers that answered themselves.
 
     One that never answered was not started yet. People find that on the screens, and are not woken up for it.
     """
     found = Findings()
-    hosts: dict[str, list[dict[str, Any]]] = {}
-    for target in targets:
-        hosts.setdefault(host_of(target.get("instance") or ""), []).append(target)
-    for host, items in hosts.items():
+    for host, items in by_host(targets).items():
         name = names.get(host) or host
         stopped = [item for item in items if item.get("health") == "down" and item.get("answered", True)]
         if not stopped:
@@ -180,17 +274,23 @@ def judge_targets(targets: Iterable[dict[str, Any]], names: dict[str, str], sile
         jobs = ", ".join(sorted({str(item.get("job") or "exporter") for item in stopped}))
         why = re.sub(r"^.*(?:dial tcp|lookup) ", "", str(stopped[0].get("lastError") or ""))[:160]
         detail = f"{jobs} 응답 없음 ({why})" if why else f"{jobs} 응답 없음"
-        found.bad.append(Problem("target.down", host, f"{name} 수집 중단", detail))
+        if host in running:
+            detail = f"서버는 켜져 있습니다. {detail}"
+        found.bad.append(Problem("target.down", host, f"{name} 수집 중단", detail, server=name))
     return found
 
 
-def judge_heat(readings: dict[str, float]) -> Findings:
+def judge_heat(readings: dict[str, float], limits: Limits = Limits()) -> Findings:
     found = Findings()
     for name, celsius in readings.items():
-        if celsius >= HOT:
-            found.bad.append(Problem("gpu.hot", name, f"{name} GPU {celsius:.0f}°C", f"{HOT}°C를 넘었습니다. 냉각과 팬을 확인하세요."))
-        elif celsius < COOL:
+        if celsius >= limits.gpu:
+            found.bad.append(Problem("gpu.hot", name, f"{name} GPU {celsius:.0f}°C", f"{limits.gpu}°C를 넘었습니다. 냉각과 팬을 확인하세요.", server=name))
+        elif celsius < limits.gpu_end:
             found.good.add(f"gpu.hot:{name}")
+        if celsius >= limits.gpu_severe:
+            found.bad.append(Problem("gpu.hot", f"{name} severe", f"{name} GPU {celsius:.0f}°C, 매우 뜨거움", "곧 스스로 느려지거나 꺼질 수 있습니다. 냉각과 팬을 바로 확인하세요.", server=name))
+        elif celsius < limits.gpu_severe - 3:
+            found.good.add(f"gpu.hot:{name} severe")
     return found
 
 
@@ -202,22 +302,44 @@ def size_text(size: float) -> str:
     return f"{size:.1f} TB"
 
 
-def judge_disks(disks: Iterable[dict[str, Any]]) -> Findings:
+def judge_disks(disks: Iterable[dict[str, Any]], limits: Limits = Limits()) -> Findings:
     """Look at how full the disks are. Whoever could read them has no silent one among them."""
-    found = judge_space(disks)
+    found = judge_space(disks, limits)
     found.good.add(DISKS_SILENT.key)
     return found
 
 
-def judge_space(disks: Iterable[dict[str, Any]]) -> Findings:
+def judge_space(disks: Iterable[dict[str, Any]], limits: Limits = Limits()) -> Findings:
+    """A disk of another server has a name for people beside its place, and the server that it belongs to."""
     found = Findings()
     for disk in disks:
-        place, used = disk["mountpoint"], float(disk["usage_percent"])
-        if used >= FULL:
-            found.bad.append(Problem("disk.full", place, f"{place} 저장 공간 {used:.0f}% 사용", f"{size_text(disk['free_bytes'])} 남았습니다."))
-        elif used < ROOMY:
+        place, used, server = disk["mountpoint"], float(disk["usage_percent"]), disk.get("server") or ""
+        name = disk.get("called") or place
+        if used >= limits.storage:
+            found.bad.append(Problem("disk.full", place, f"{name} 저장 공간 {used:.0f}% 사용", f"{size_text(disk['free_bytes'])} 남았습니다.", server=server))
+        elif used < limits.storage_end:
             found.good.add(f"disk.full:{place}")
+        left = f"{size_text(disk['free_bytes'])} 남았습니다. 곧 파일을 저장할 수 없게 됩니다."
+        found.add(judge_last_room(used, limits, Problem("disk.full", f"{place} severe", f"{name} 저장 공간이 거의 남지 않음 ({used:.0f}%)", left, server=server)))
     return found
+
+
+def judge_files(place: str, files: float, limits: Limits, name: str = "", server: str = "") -> Findings:
+    """The number of files that a file system can hold has an end as well."""
+    found, name = Findings(), name or place
+    if files >= limits.storage:
+        found.bad.append(Problem("disk.full", f"{place} files", f"{name} 파일 수 {files:.0f}% 사용", "만들 수 있는 파일 수가 얼마 남지 않았습니다.", server=server))
+    elif files < limits.storage_end:
+        found.good.add(f"disk.full:{place} files")
+    found.add(judge_last_room(files, limits, Problem("disk.full", f"{place} files severe", f"{name} 만들 수 있는 파일 수가 거의 남지 않음 ({files:.0f}%)", "곧 새 파일을 만들 수 없게 됩니다.", server=server)))
+    return found
+
+
+def judge_last_room(used: float, limits: Limits, problem: Problem) -> Findings:
+    """What was told when it began to fill up is told once more, as something urgent, before nothing can be written any more."""
+    if used >= limits.storage_severe:
+        return Findings([problem])
+    return Findings(good={problem.key} if used < limits.storage_severe - 1 else set())
 
 
 def listed(names: list[str], most: int = 6) -> str:
@@ -239,32 +361,28 @@ def judge_storage(seen: dict[str, Any]) -> Findings:
         if state in {"away", "part"}:
             lost = [disk for disk in server["disks"] if states.get(disk) == "away"]
             detail = f"{listed(lost)}에 연결되지 않습니다. 여기에 있는 파일을 쓰는 작업은 멈춥니다." if lost else "Lustre 관리 서버(MGS)에 연결되지 않습니다."
-            found.bad.append(Problem("storage.down", name, f"{name} 저장소 서버 응답 없음", detail))
+            found.bad.append(Problem("storage.down", name, f"{name} 저장소 서버 응답 없음", detail, server=name))
         elif state in {"ok", "off", "spare", "rest"}:
             found.good.add(f"storage.down:{name}")
     return found
 
 
-def judge_file_systems(filesystems: Iterable[dict[str, Any]]) -> Findings:
+def judge_file_systems(filesystems: Iterable[dict[str, Any]], limits: Limits = Limits()) -> Findings:
     """Look at how full Lustre is: as a whole, each of its data disks, and the number of files it can hold."""
     found = Findings()
     for item in filesystems:
         place = item["folder"] or item["name"]
         if not item["connected"] or not item.get("total_bytes"):
             continue
-        found.add(judge_space([{"mountpoint": place, **item}]))
+        found.add(judge_space([{"mountpoint": place, **item}], limits))
         disks = {disk["name"]: disk["usage_percent"] for disk in item["disks"] if disk["name"].startswith("OST") and "usage_percent" in disk}
-        full = sorted((name for name in disks if disks[name] >= FULL), key=lambda name: -disks[name])
-        if full and item["usage_percent"] < FULL:
+        full = sorted((name for name in disks if disks[name] >= limits.storage), key=lambda name: -disks[name])
+        if full and item["usage_percent"] < limits.storage:
             most_full = listed([f"{name} {disks[name]:.0f}%" for name in full])
             found.bad.append(Problem("disk.full", f"{place} OST", f"{place} 일부 디스크(OST) {disks[full[0]]:.0f}% 사용", f"{most_full}. 다른 디스크는 비어 있어도 여기에 있는 파일은 늘어나지 못합니다."))
-        elif max(disks.values(), default=0) < ROOMY or item["usage_percent"] >= FULL:
+        elif max(disks.values(), default=0) < limits.storage_end or item["usage_percent"] >= limits.storage:
             found.good.add(f"disk.full:{place} OST")
-        files = item.get("files_percent", 0)
-        if files >= FULL:
-            found.bad.append(Problem("disk.full", f"{place} files", f"{place} 파일 수 {files:.0f}% 사용", "만들 수 있는 파일 수가 얼마 남지 않았습니다."))
-        elif files < ROOMY:
-            found.good.add(f"disk.full:{place} files")
+        found.add(judge_files(place, item.get("files_percent", 0), limits))
     return found
 
 
@@ -281,7 +399,7 @@ def judge_bays(boxes: Iterable[dict[str, Any]]) -> Findings:
                     title = f"{box['name']}의 {bay['called']} 디스크 고장" if state == "failed" else f"{box['name']}의 {bay['called']} 디스크 이상 징후"
                 else:
                     title = f"{box['name']} {bay['slot']}번 디스크 고장" if state == "failed" else f"{box['name']} {bay['slot']}번 디스크 이상 징후"
-                found.bad.append(Problem("disk.failed", place if state == "failed" else weak, title, " · ".join(filter(None, what)) or "디스크를 확인하세요."))
+                found.bad.append(Problem("disk.failed", place if state == "failed" else weak, title, " · ".join(filter(None, what)) or "디스크를 확인하세요.", server=box.get("host") or ""))
             if state not in {"failed", "unknown"}:
                 found.good.add(f"disk.failed:{place}")
                 if state != "warn":
@@ -325,7 +443,7 @@ def judge_parts(servers: Iterable[dict[str, Any]]) -> Findings:
                 if level in {"bad", "warn"} and not part.get("quiet"):
                     what = [part["why"], part.get("said"), part.get("model"), f"일련번호 {part['serial']}" if part.get("serial") else ""]
                     title = f"{server['label']} 부품 고장: {part['name']}" if level == "bad" else f"{server['label']} 부품 이상 징후: {part['name']}"
-                    found.bad.append(Problem("part.failed", place if level == "bad" else weak, title, " · ".join(filter(None, what))))
+                    found.bad.append(Problem("part.failed", place if level == "bad" else weak, title, " · ".join(filter(None, what)), server=server["name"]))
                 if level not in {"bad", "unknown"}:
                     found.good.add(f"part.failed:{place}")
                     if level != "warn" or part.get("quiet"):
@@ -345,7 +463,7 @@ def is_urgent(key: str) -> bool:
     kind, _, place = key.partition(":")
     if kind == "cluster.problem":  # As urgent as it is there: behind the id of the cluster stands its own key.
         return is_urgent(place.partition(":")[2])
-    return key == DISKS_SILENT.key or (kind in URGENT and not place.endswith(" weak"))
+    return key == DISKS_SILENT.key or place.endswith(" severe") or (kind in URGENT and not place.endswith(" weak"))
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -409,9 +527,13 @@ class Retry:
     def __init__(self) -> None:
         self._waits: dict[str, tuple[int, float]] = {}
         self.last: dict[str, dict[str, Any]] = {}
+        self.failing: dict[str, float] = {}  # Since when nothing got out this way. Only for messages that are tried again until they do.
 
     def record(self, name: str, now: float, error: str = "") -> None:
         self.last[name] = {"time": now, "ok": not error, "detail": error}
+        if not error:
+            self.failing.pop(name, None)
+            self._waits.pop(name, None)
 
     def ready(self, name: str, now: float) -> bool:
         return now >= self._waits.get(name, (0, 0.0))[1]
@@ -421,6 +543,7 @@ class Retry:
         if not error:
             self._waits.pop(name, None)
             return
+        self.failing.setdefault(name, now)
         count = self._waits.get(name, (0, 0.0))[0]
         self._waits[name] = (count + 1, now + RETRY_AFTER[min(count, len(RETRY_AFTER) - 1)])
         if not count:
@@ -431,6 +554,12 @@ class Retry:
         self._waits.clear()
         for name in changed:
             self.last.pop(name, None)
+            self.failing.pop(name, None)
+
+    def works(self, name: str) -> None:
+        """Something got out again after a while. What held it up may have held up the others, so they are tried at once."""
+        if self.failing.pop(name, None) is not None:
+            self._waits.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -438,31 +567,53 @@ class Retry:
 # ---------------------------------------------------------------------------
 
 
+def _base(key: str) -> str:
+    """A disk that shows signs, failed or is almost full has a key for each. For whoever looks after it they are one thing."""
+    return key.removesuffix(" weak").removesuffix(" severe")
+
+
 class ProblemBook:
     """Remembers every problem from its first sign until people were told that it is over."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._lock = threading.RLock()  # Somebody can take a problem on the settings screen while the watcher looks.
+        self.hushed: Callable[[float], Callable[[str], bool]] = lambda _now: lambda _server: False  # For which servers nobody wants messages, see care.py.
         data = _load(path)
         # Signs from before a restart are too old to count on. Real problems show again.
         self.items: dict[str, dict[str, Any]] = {key: item for key, item in (data.get("problems") or {}).items() if item.get("opened")}
         self.seen: set[str] = set(data.get("seen") or [])
         self.past: list[dict[str, Any]] = data.get("past") or []  # What is over, the newest at the end. Nobody is told about these any more.
+        reminded = data.get("reminded")
+        self.reminded: dict[str, str] = reminded if isinstance(reminded, dict) else {}  # Way -> the last day on which nothing was left to say in the morning.
+        for item in self.items.values():  # Older versions know neither, and somebody may have changed the file by hand.
+            if not isinstance(item.get("taken"), dict) or not isinstance(item["taken"].get("by"), str):
+                item.pop("taken", None)
+            if not isinstance(item.get("heard"), dict):
+                item.pop("heard", None)
         self._ended: dict[str, float] = {}
         self._saved = ""
 
     def save(self) -> None:
-        data = {"problems": self.items, "seen": sorted(self.seen), "past": self.past}
-        text = json.dumps(data)
-        if text != self._saved and _save(self.path, data):
-            self._saved = text
+        with self._lock:
+            data = {"problems": self.items, "seen": sorted(self.seen), "past": self.past, "reminded": self.reminded}
+            text = json.dumps(data)
+            if text != self._saved and _save(self.path, data):
+                self._saved = text
 
     def update(self, found: Findings, now: float) -> None:
+        with self._lock:
+            self._update(found, now)
+
+    def _update(self, found: Findings, now: float) -> None:
         for problem in found.bad:
-            item = self.items.setdefault(problem.key, {"kind": problem.kind, "since": problem.since or now, "opened": None, "told": []})
+            if problem.key not in self.items:
+                taken = next((item["taken"] for key, item in self.items.items() if item.get("taken") and _base(key) == _base(problem.key)), None)
+                self.items[problem.key] = {"kind": problem.kind, "since": problem.since or now, "opened": None, "told": [], **({"taken": taken} if taken else {})}
+            item = self.items[problem.key]
             if item.get("closed"):  # Its end was not told yet, and now it goes on.
                 self.past = [row for row in self.past if (row["kind"], row["place"], row["since"]) != (problem.kind, problem.place, item["since"])]
-            item.update(title=problem.title, detail=problem.detail, seen=now, ended=None, closed=None)
+            item.update(title=problem.title, detail=problem.detail, server=problem.server, seen=now, ended=None, closed=None)
             if not item["opened"] and now - item["since"] >= START_AFTER_KIND.get(problem.kind, START_AFTER):
                 item["opened"] = now
                 item["unsteady"] = now - self._ended.get(problem.key, 0) < UNSTEADY_WITHIN
@@ -481,13 +632,14 @@ class ProblemBook:
                 # What was taken out does not come and go any more.
                 if not item.get("closed") and now - item["ended"] >= (END_AFTER_UNSTEADY if item.get("unsteady") and key not in found.gone else END_AFTER):
                     item["closed"] = now
+                    item.pop("taken", None)
                     self._ended[key] = now
                     self.past = [*self.past, self._row(key, item, item["ended"])]
         self.past = [row for row in self.past if now - row["ended"] < REMEMBER][-MOST_REMEMBERED:]
 
     @staticmethod
     def _row(key: str, item: dict[str, Any], ended: float | None = None) -> dict[str, Any]:
-        return {"kind": item["kind"], "place": key.split(":", 1)[1], "title": item["title"], "detail": item["detail"], "since": item["since"], "ended": ended}
+        return {"kind": item["kind"], "place": key.split(":", 1)[1], "server": item.get("server") or "", "title": item["title"], "detail": item["detail"], "since": item["since"], "ended": ended}
 
     def history(self) -> list[dict[str, Any]]:
         """Every problem of the last days, those that go on as well. What goes on has not ended."""
@@ -497,11 +649,11 @@ class ProblemBook:
         """The problems of these kinds whose server is not among those that are there. It left, so nobody has to look after it."""
         return {key for key in list(self.items) if key.split(":", 1)[0] in kinds and key.split(":", 1)[1] not in there}
 
-    def news(self, channel: str, kinds: Iterable[str], now: float, urgent: bool = False) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Return the problems whose start, and those whose end, should be told through this channel now. urgent: nothing else is wanted there."""
-        items = self.items.values()
-        wanted = [item for key, item in self.items.items() if item["kind"] in kinds and (not urgent or is_urgent(key))]
-        started = [item for item in wanted if item["opened"] and not item.get("closed") and channel not in item["told"]]
+    def news(self, channel: str, kinds: Iterable[str], now: float, urgent: bool = False, leave: Iterable[str] = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Return the problems whose start, and those whose end, should be told through this channel now. urgent: nothing else is wanted there. leave: the keys of those whose start is not for this channel now."""
+        items, hushed = self.items.values(), self.hushed(now)
+        wanted = [item for key, item in self.items.items() if item["kind"] in kinds and key not in leave and (not urgent or is_urgent(key))]
+        started = [item for item in wanted if item["opened"] and not item.get("ended") and channel not in item["told"] and not hushed(item.get("server") or "")]
         if started and any(not item["opened"] for item in items) and now - min(item["opened"] for item in started) < SHARE_WAIT:
             started = []
         ended = [item for item in items if item.get("closed") and channel in item["told"]]
@@ -509,20 +661,81 @@ class ProblemBook:
             ended = []
         return started, ended
 
+    def told(self, items: list[dict[str, Any]], channel: str, now: float) -> None:
+        with self._lock:
+            for item in items:
+                item["told"].append(channel)
+                item.setdefault("heard", {})[channel] = now
+
+    def paused(self, now: float) -> int:
+        """How many go on of which nobody hears because of a pause."""
+        hushed = self.hushed(now)
+        return sum(1 for item in self.items.values() if item["opened"] and not item.get("ended") and hushed(item.get("server") or ""))
+
+    def left(self, channel: str, kinds: Iterable[str], morning: float, now: float) -> list[dict[str, Any]]:
+        """What this channel told long before this morning, cannot wait, and nobody looks after."""
+        hushed = self.hushed(now)
+
+        def told(item: dict[str, Any]) -> float:
+            heard = (item.get("heard") or {}).get(channel)
+            return heard if isinstance(heard, (int, float)) else item["opened"]  # An older version did not write it down.
+
+        rows = without_milder(
+            (key, item) for key, item in self.items.items()
+            if item["kind"] in kinds and item["opened"] and not item.get("ended") and is_urgent(key) and channel in item["told"]
+            and told(item) <= morning - REMIND_AFTER and not item.get("taken") and not hushed(item.get("server") or "")
+        )
+        return sorted((item for _key, item in rows), key=lambda item: item["since"])
+
+    def take(self, key: str, by: str | None, now: float) -> bool:
+        """Somebody looks after this problem from now on. None: nobody any more. Whoever was first keeps it. False when it is over."""
+        with self._lock:
+            if key not in self.items or self.items[key].get("ended"):
+                return False
+            same = [item for name, item in self.items.items() if _base(name) == _base(key) and not item.get("closed")]
+            taken = next((item["taken"] for item in same if item.get("taken")), None) or {"by": by, "since": now}
+            for item in same:
+                if by is None:
+                    item.pop("taken", None)
+                else:
+                    item["taken"] = taken
+            self.save()
+        return True
+
     def clean(self, channels: Iterable[str]) -> None:
         """Drop problems that are over once nobody is left to be told."""
         in_use = set(channels)
-        for key, item in list(self.items.items()):
-            if item.get("closed") and not in_use & set(item["told"]):
-                del self.items[key]
+        with self._lock:
+            for key, item in list(self.items.items()):
+                if item.get("closed") and not in_use & set(item["told"]):
+                    del self.items[key]
 
     def known(self, kinds: set[str]) -> dict[str, bool]:
         """The remembered problems of these kinds, and whether they are open."""
         return {key: bool(item["opened"] and not item.get("closed")) for key, item in list(self.items.items()) if item["kind"] in kinds}
 
     def open_problems(self) -> list[dict[str, Any]]:
-        rows = [item for item in self.items.values() if item["opened"] and not item.get("closed")]
-        return [{"kind": item["kind"], "title": item["title"], "detail": item["detail"], "since": item["since"]} for item in sorted(rows, key=lambda item: item["since"])]
+        return self._shown(item for item in list(self.items.items()) if item[1]["opened"] and not item[1].get("closed"))
+
+    def now(self, now: float | None = None) -> list[dict[str, Any]]:
+        """What is wrong at this moment, also what has only just begun. It is sure once it went on for so long that people are told."""
+        return self._shown((item for item in list(self.items.items()) if not item[1].get("ended")), now)
+
+    def _shown(self, rows: Iterable[tuple[str, dict[str, Any]]], now: float | None = None) -> list[dict[str, Any]]:
+        hushed = self.hushed(time.time() if now is None else now)
+        return [
+            {
+                "key": key, "kind": item["kind"], "urgent": is_urgent(key), "sure": bool(item["opened"]), "server": item.get("server") or "",
+                "title": item["title"], "detail": item["detail"], "since": item["since"], "taken": item.get("taken"), "paused": hushed(item.get("server") or ""),
+            }
+            for key, item in sorted(without_milder(rows), key=lambda row: row[1]["since"])
+        ]
+
+
+def without_milder(rows: Iterable[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+    """A disk that failed also showed signs before, and what is almost full was filling up. People need to see each only once, as bad as it is now."""
+    known = dict(rows)
+    return [(key, item) for key, item in known.items() if f"{key} severe" not in known and not (key.endswith(" weak") and key.removesuffix(" weak") in known)]
 
 
 def _several(items: list[dict[str, Any]]) -> str:
@@ -558,7 +771,7 @@ class Writer:
             lines += [say("해결되면 한 번 더 알려 드립니다."), self.footer()]
         return f"{say('장애')}: {say(_several(items))}", "\n".join(lines)
 
-    def ended(self, items: list[dict[str, Any]], others: int, short: bool = False) -> tuple[str, str]:
+    def ended(self, items: list[dict[str, Any]], others: int, short: bool = False, paused: int = 0) -> tuple[str, str]:
         say = self.say
         lines = [say(f"{self.place}에서 장애 {len(items)}건이 해결됐습니다."), ""]
         shown = items[:MOST_ON_A_PHONE] if short else items
@@ -566,8 +779,21 @@ class Writer:
             lasted = span_text(item["ended"] - item["since"])
             lines += [f"- {say(item['title'])}", "  " + say(f"{self.when(item['since'])}부터 {self.when(item['ended'])}까지, {lasted}"), ""]
         lines += self._more(len(items) - len(shown))
-        lines += [say(f"아직 남은 장애가 {others}건 있습니다." if others else "지금 남은 장애는 없습니다."), *([] if short else [self.footer()])]
-        return f"{say('해결')}: {say(_several(items))}", "\n".join(lines)
+        if others or not paused:
+            lines += [say(f"아직 남은 장애가 {others}건 있습니다." if others else "지금 남은 장애는 없습니다.")]
+        if paused:
+            lines += [say(f"알림을 잠시 멈춘 장애가 {paused}건 있습니다.")]
+        return f"{say('해결')}: {say(_several(items))}", "\n".join(lines + ([] if short else [self.footer()]))
+
+    def still(self, items: list[dict[str, Any]], now: float, short: bool = False) -> tuple[str, str]:
+        say = self.say
+        lines = [say(f"{self.place}에 급한 장애 {len(items)}건이 아직 남아 있습니다."), ""]
+        shown = items[:MOST_ON_A_PHONE] if short else items
+        for item in shown:
+            lines += [f"- {say(item['title'])}", f"  {say(item['detail'])}", "  " + say(f"{self.when(item['since'])}부터 {span_text(now - item['since'])}째"), ""]
+        lines += self._more(len(items) - len(shown))
+        lines += [say("D-aquila의 장애 알림에서 '제가 볼게요'를 누르면 그 장애는 다시 알리지 않습니다."), *([] if short else [self.footer()])]
+        return f"{say('아직 남은 장애')}: {say(_several(items))}", "\n".join(lines)
 
     def _more(self, number: int) -> list[str]:
         return [self.say(f"그 밖에 {number}건이 더 있습니다."), ""] if number else []
@@ -913,9 +1139,15 @@ class Pulse:
         self.last = {"time": now, "ok": not error, "detail": error}
 
 
+WAYS = {**messages.CHANNELS, "mail": "메일"}
+
+
 class Watcher:
     def __init__(self, folder: Path, looks: list[Look], settings: Callable[[], dict[str, Any]], writer: Callable[[], Writer]) -> None:
         self.problems = ProblemBook(folder / "alerts.json")
+        self.pauses = care.Pauses(folder / "alert-pauses.json")
+        self.resting: set[str] = set()  # In maintenance, as Slurm says. Whoever works on them knows what is wrong.
+        self.problems.hushed = lambda now: self.pauses.hushed(now, self.resting)
         self.absence = Absence(folder / "last-seen")
         self.pulse = Pulse()
         self.jobs = JobBook(folder / "job-alerts.json")
@@ -927,18 +1159,22 @@ class Watcher:
         self.job_history: Callable[[str], list[dict[str, Any]] | None] = lambda _job: None
         self.job_exit: Callable[[str], str] = lambda _job: ""
         self.warranties: Warranties | None = None
+        self.looked: float | None = None  # When it looked at the cluster for the last time.
 
     def step(self, now: float | None = None, wait: float = 20) -> None:
         now = time.time() if now is None else now
         found = Findings()
         for look in self.looks:
             found.add(look.take(wait))
+        found.add(self.look_at_ways(now))
         self.problems.update(found, now)
+        self.looked = now
         away = self.absence.here(now)
         if away:
             self.problems.past = [*self.problems.past, {"place": "", **{key: away[key] for key in ("kind", "title", "detail", "since", "ended")}}]
         self.tell_absence(now)
         self.tell_problems(now)
+        self.remind(now)
         self.problems.save()
         self.tell_warranties(now)
         self.pulse.step(str(self.settings().get("alive_url") or "").strip(), now)
@@ -968,27 +1204,64 @@ class Watcher:
         if set(channels) <= set(item["told"]) or now - item["ended"] > FORGET_AFTER:
             self.absence.item = None
 
+    def look_at_ways(self, now: float) -> Findings:
+        """A way that is broken cannot say so itself. While nothing is tried, nobody knows whether it works again."""
+        found, in_use = Findings(), messages.channels_in_use(self.settings())
+        for name in messages.CHANNELS:
+            place, last, since = f"channel:{name}", self.retry.last.get(name), self.retry.failing.get(name)
+            if name not in in_use:
+                found.gone.add(f"aquila.trouble:{place}")
+            elif last and since is None and last["ok"]:
+                found.good.add(f"aquila.trouble:{place}")
+            elif last and since is not None and now - since >= WAY_FAILS_AFTER and now - last["time"] < WAY_TRIED_WITHIN:
+                why = f"{last['detail']} 고친 뒤에 관리/설정의 장애 알림에서 시험 알림을 보내 보세요."
+                found.bad.append(Problem("aquila.trouble", place, f"{WAYS[name]} 알림이 나가지 않습니다", why, since))
+        return found
+
+    def not_through(self, channel: str) -> set[str]:
+        """Which broken ways this one does not tell: itself, and none at all when it did not work either until now. Then it was the network, and the others are tried right after it."""
+        return {f"aquila.trouble:channel:{name}" for name in messages.CHANNELS if name == channel or channel in self.retry.failing}
+
     def tell_problems(self, now: float) -> None:
         settings, writer = self.settings(), self.writer()
         writer.language = settings.get("language") or "ko"
         channels = messages.channels_in_use(settings)
         for channel in channels:
             short = channel in messages.MESSENGERS
-            started, ended = self.problems.news(channel, settings.get("enabled_events") or [], now, channel in (settings.get("urgent_only") or []))
+            started, ended = self.problems.news(channel, settings.get("enabled_events") or [], now, channel in (settings.get("urgent_only") or []), self.not_through(channel))
             if not (started or ended) or not self.retry.ready(channel, now):
                 continue
             going_on = sum(1 for item in self.problems.items.values() if item["opened"] and not item.get("closed") and channel in item["told"])
             if started:
                 subject, text = writer.started(started, going_on, short)
                 if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.started", {"problems": self._payload(started, writer)})):
-                    for item in started:
-                        item["told"].append(channel)
+                    self.problems.told(started, channel, now)
             if ended and self.retry.ready(channel, now):
-                subject, text = writer.ended(ended, going_on + len(started), short)
+                subject, text = writer.ended(ended, going_on + len(started), short, self.problems.paused(now))
                 if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.ended", {"problems": self._payload(ended, writer)})):
                     for item in ended:
                         item["told"].remove(channel)
         self.problems.clean(channels)
+
+    def remind(self, now: float) -> None:
+        """What is urgent and still there is told once more in the morning, unless somebody looks after it."""
+        settings, writer = self.settings(), self.writer()
+        local = datetime.fromtimestamp(now, writer.zone)
+        if local.hour != REMIND_AT:
+            return
+        today, morning = str(local.date()), local.replace(minute=0, second=0, microsecond=0).timestamp()
+        writer.language = settings.get("language") or "ko"
+        for channel in messages.channels_in_use(settings):
+            if self.problems.reminded.get(channel) == today:
+                continue
+            items = self.problems.left(channel, settings.get("enabled_events") or [], morning, now) if settings.get("remind", True) else []
+            if items and not self.retry.ready(channel, now):
+                continue
+            if items:
+                subject, text = writer.still(items, now, channel in messages.MESSENGERS)
+                if not self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.reminder", {"problems": self._payload(items, writer)})):
+                    continue
+            self.problems.reminded = {**self.problems.reminded, channel: today}
 
     def tell_warranties(self, now: float) -> None:
         """Nobody has to get up for this, so whoever wants only what is urgent does not hear of it."""
@@ -1020,11 +1293,13 @@ class Watcher:
         try:
             action()
         except messages.PartlySent as exc:
+            self.retry.works(name)
             self.retry.record(name, now, str(exc))
         except messages.SendError as exc:
             self.retry.note(name, now, str(exc))
             return False
         else:
+            self.retry.works(name)
             self.retry.note(name, now)
         return True
 
@@ -1054,6 +1329,7 @@ class Watcher:
         # Nobody needs to see who gets mail about jobs.
         for address in [name for name in list(self.retry.last) if name not in messages.CHANNELS]:
             self.retry.last.pop(address, None)
+            self.retry.failing.pop(address, None)
 
     def status(self) -> dict[str, Any]:
         return {"problems": self.problems.open_problems(), "last": dict(self.retry.last), "alive": self.pulse.last, "watched_jobs": len(self.jobs.items)}

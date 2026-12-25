@@ -85,8 +85,18 @@ const LOG_PROBLEMS = [
   [/점검 상태$/, { icon: "tool", means: t("이 서버는 새 작업을 받지 않고 쉬고 있습니다. 관리자가 점검하려고 쉬게 했거나, Slurm이 문제를 찾아 스스로 뺐을 때 생깁니다."), advice: t("일부러 쉬게 했다면 할 일이 없습니다. 아니라면 사유에 적힌 문제를 고친 뒤 다시 작업을 받게 하세요.") }],
   [/^Slurm 응답 없음/, { icon: "list", means: t("작업을 나눠 주는 Slurm이 답하지 않아 새 작업을 받을 수 없습니다. 이미 돌고 있는 작업은 대개 계속됩니다."), advice: t("Slurm을 관리하는 서버가 켜져 있는지, 그 서버에서 slurmctld 서비스가 돌고 있는지 확인하세요.") }],
   [/ GPU \d+°C/, { icon: "heat", means: t("GPU가 너무 뜨거우면 스스로 속도를 낮추고, 오래가면 고장 날 수 있습니다."), advice: COOL_DOWN }],
-  [/파일 수 \d+% 사용$/, { icon: "disk", means: t("저장소에 둘 수 있는 파일의 개수에도 한도가 있습니다. 한도에 닿으면 공간이 남아 있어도 새 파일을 만들지 못합니다."), advice: t("작은 파일이 아주 많은 폴더를 찾아 하나로 묶거나 정리하세요. 지우기 전에는 파일 주인에게 먼저 물어보세요.") }],
-  [/\d+% 사용$/, { icon: "disk", means: t("공간이 모두 차면 새 파일을 저장하지 못해 프로그램이 멈추거나 작업 결과가 없어질 수 있습니다."), advice: MAKE_ROOM }],
+  [/번 GPU (메모리 )?고장$/, { icon: "card", means: t("GPU 카드가 고장을 알렸습니다. 그 GPU를 쓰는 작업은 실패할 수 있고, 다른 GPU는 계속 쓸 수 있습니다."), advice: t("그 서버에 작업이 더 들어가지 않게 하고, 돌고 있는 작업이 끝나면 서버를 다시 켜 보세요. 그대로이면 서버 제조사에 오류 번호를 알려 주고 교체를 문의하세요.") }],
+  [/번 GPU 이상 징후$/, { icon: "card", means: t("GPU 카드가 평소와 다른 일을 알렸습니다. 아직 쓸 수 있지만, 되풀이되면 고장의 신호일 수 있습니다."), advice: t("급하지 않습니다. 작업이 없을 때 서버를 한 번 다시 켜고, 같은 알림이 또 오면 서버 제조사에 문의하세요.") }],
+  [/ GPU \d+장 중 \d+장만 보임$/, { icon: "card", means: t("전에 있던 GPU 가운데 일부를 서버가 찾지 못합니다. GPU가 고장 났거나, 자리에서 빠졌거나, 전기가 들어가지 않을 때 생깁니다."), advice: t("작업이 끝나면 서버를 끄고 전원을 뺐다가 다시 켜 보세요. 그래도 보이지 않으면 서버 제조사에 점검을 문의하세요. 일부러 뺐다면 할 일이 없습니다.") }],
+  [/ GPU가 하나도 보이지 않음$/, { icon: "card", means: t("GPU를 재는 프로그램이 GPU를 하나도 찾지 못합니다. GPU보다 드라이버에 문제가 있거나, 서버가 켜질 때 그 프로그램이 드라이버보다 먼저 시작했을 때 많이 생깁니다."), advice: t("그 서버에서 GPU 드라이버의 명령(NVIDIA는 nvidia-smi)을 실행해 보세요. GPU가 나오면 GPU를 재는 프로그램만 다시 시작하고, 나오지 않으면 드라이버를 확인하세요.") }],
+  [/^서버실이 너무 더움/, { icon: "heat", means: t("여러 서버로 들어가는 공기가 함께 뜨거워졌습니다. 에어컨이 멈췄을 때 가장 많이 생기고, 그대로 두면 서버들이 스스로 느려지거나 꺼집니다."), advice: t("에어컨이 돌고 있는지 바로 확인하세요. 오래 걸리면 급하지 않은 서버부터 꺼서 열을 줄이세요.") }],
+  // A single cable, of InfiniBand or of any other network.
+  [/ (InfiniBand|네트워크) 연결 끊김 \(/, { icon: "plug", means: t("전에 연결되어 있던 네트워크 선에서 신호가 사라졌습니다. 선이 빠졌거나, 상했거나, 맞은편 스위치가 꺼졌을 때 생깁니다. 여러 서버를 함께 쓰는 작업은 느려지거나 멈출 수 있습니다."), advice: t("선이 양쪽에 잘 꽂혀 있는지, 스위치가 켜져 있는지 확인하세요. 여러 서버에서 함께 끊겼으면 스위치부터 보세요. 일부러 뺐다면 할 일이 없습니다.") }],
+  [/ 연결이 느려짐 \(/, { icon: "plug", means: t("네트워크 선이 전보다 낮은 속도로 연결되어 있습니다. 선이나 꽂는 부품이 상했을 때 많이 생깁니다. 작업은 계속되지만 파일을 주고받는 일이 느려집니다."), advice: t("선을 다시 꽂아 보고, 그래도 되풀이되면 선이나 꽂는 부품을 바꿔 보세요.") }],
+  [/ 시계가 .+ (빠름|느림)$/, { icon: "clock", means: t("서버마다 시계가 다르면 로그인이나 작업 제출이 안 되고, 파일의 시간이 어긋날 수 있습니다."), advice: t("시간을 알려 주는 서버(NTP)에 연결되는지 확인하세요. 대개 저절로 맞춰지지만, 계속 보이면 시간 설정을 고쳐야 합니다.") }],
+  [/^Slurm 기록 서비스/, { icon: "list", means: t("끝난 작업과 사용량을 적어 두는 Slurm의 서비스가 답하지 않습니다. 작업은 계속 돌아가지만, 지난 작업과 사용량을 볼 수 없습니다."), advice: t("Slurm을 관리하는 서버에서 slurmdbd 서비스와 그 데이터베이스(MariaDB나 MySQL)가 돌고 있는지 확인하세요."), later: t("지금은 다시 답합니다. Slurm이 그동안의 기록을 모아 두었다가 대개 저절로 채워 넣습니다.") }],
+  [/파일 수 \d+% 사용$|파일 수가 거의 남지 않음/, { icon: "disk", means: t("저장소에 둘 수 있는 파일의 개수에도 한도가 있습니다. 한도에 닿으면 공간이 남아 있어도 새 파일을 만들지 못합니다."), advice: t("작은 파일이 아주 많은 폴더를 찾아 하나로 묶거나 정리하세요. 지우기 전에는 파일 주인에게 먼저 물어보세요.") }],
+  [/\d+% 사용$|저장 공간이 거의 남지 않음/, { icon: "disk", means: t("공간이 모두 차면 새 파일을 저장하지 못해 프로그램이 멈추거나 작업 결과가 없어질 수 있습니다."), advice: MAKE_ROOM }],
   [/디스크 고장$/, { icon: "disk", means: t("디스크 하나가 고장 났습니다. 여러 디스크를 묶어 쓰는 장비(RAID)라면 나머지 디스크로 계속 쓸 수 있지만, 더 고장 나면 파일을 잃을 수 있습니다."), advice: CHANGE_DISK }],
   [/디스크 이상 징후$/, { icon: "disk", means: DISK_WEAK, advice: CHANGE_DISK }],
   // For some reasons LOG_PARTS has better words.
@@ -101,6 +111,24 @@ const LOG_PROBLEMS = [
     advice: t("하드웨어 화면의 부품 상태에서 까닭을 확인하세요. 선을 꽂는 부품이면 선이 빠지지 않았는지 먼저 보고, 그대로이면 서버 제조사에 점검을 문의하세요.")
   }],
   [/저장소 (서버 )?응답 없음$/, { icon: "stack", means: STORAGE_GONE, advice: BRING_STORAGE }],
+  [/서버 응답 없음$/, {
+    icon: "power",
+    means: t("이 서버의 측정 프로그램도 서버 자신도 답하지 않습니다. 서버가 꺼졌거나 네트워크가 끊겼을 때 생기고, 그동안 그 서버가 하던 일은 멈춥니다."),
+    advice: t("서버의 전원이 들어와 있는지, 네트워크 케이블이 빠지지 않았는지 확인하세요. 켜져 있으면 모니터를 연결해 화면에 무엇이 나오는지 보세요."),
+    later: t("지금은 다시 답합니다. 일부러 껐다 켠 것이 아니라면 그때 이 서버의 로그에서 까닭을 확인하세요.")
+  }],
+  [/연결 안 됨$/, {
+    icon: "stack",
+    means: t("이 서버가 켜질 때마다 연결하던 디스크나 저장소가 지금은 빠져 있습니다. 서버를 다시 켰을 때 저장소 서버가 아직 꺼져 있었거나, 디스크가 고장 났을 때 생깁니다. 폴더는 비어 보이고, 지금 그 폴더에 저장하는 파일은 이 서버의 시스템 디스크에 쌓입니다."),
+    advice: t("디스크나 저장소 서버가 켜져 있는지 확인하고, 서버를 관리하는 사람에게 그 폴더를 다시 연결(마운트)해 달라고 하세요. 그때까지는 그 폴더를 쓰는 작업을 시작하지 마세요."),
+    later: t("지금은 다시 연결되어 있습니다. 빠져 있던 동안 그 폴더에 저장한 파일은 거기에 없을 수 있으니, 그때 돌던 작업의 결과를 확인하세요.")
+  }],
+  [/읽기 전용으로 바뀜$/, {
+    icon: "disk",
+    means: t("디스크에 오류가 생기면 서버는 파일이 더 망가지지 않게 스스로 쓰기를 막습니다. 파일을 읽을 수는 있지만 새로 저장할 수 없어서, 이 서버에서 도는 작업은 대부분 실패합니다."),
+    advice: t("이 서버에 새 작업을 보내지 말고, 중요한 파일부터 다른 곳에 복사하세요. 그다음 디스크 상태를 확인하고, 고장이면 디스크를 바꾸세요."),
+    later: t("지금은 다시 쓸 수 있습니다. 서버를 다시 켜면 풀리지만 원인이 사라졌다는 뜻은 아니니, 디스크 상태를 확인하세요.")
+  }],
   // Nothing waits here: reading fails at once, and writing succeeds on the wrong disk.
   [/연결 끊김$/, {
     icon: "stack",
@@ -109,6 +137,51 @@ const LOG_PROBLEMS = [
     later: t("지금은 다시 연결되어 있습니다. 빠져 있던 동안 그 폴더에 저장한 파일은 저장소에 없을 수 있으니, 그때 돌던 작업의 결과를 확인하세요.")
   }],
   [/수집 중단$|^Prometheus 응답 없음/, { icon: "graph", means: t("서버의 상태를 재고 모으는 프로그램이 답하지 않아 그래프가 비어 있습니다. 서버가 꺼졌거나 그 프로그램이 멈췄을 때 생깁니다."), advice: t("서버가 켜져 있는지 먼저 확인하세요. 켜져 있으면 '관리/설정'의 '연결'에서 어떤 프로그램이 답하지 않는지 볼 수 있습니다.") }],
+  [/^D-aquila가 기록을 남기지 못함$/, {
+    icon: "disk",
+    means: t("D-aquila가 자기 폴더에 아무것도 쓰지 못하고 있습니다. 저장 공간이 가득 찼거나 디스크가 고장 났을 때 생깁니다. 지금 화면과 알림은 계속 되지만, 그동안의 그래프와 리포트 자료는 남지 않습니다."),
+    advice: t("D-aquila가 설치된 서버에서 저장 공간을 비우세요. 공간이 남아 있다면 디스크가 고장 난 것일 수 있으니 서버를 관리하는 사람에게 알리세요."),
+    later: t("지금은 다시 기록하고 있습니다. 그동안의 그래프는 비어 있을 수 있습니다.")
+  }],
+  [/^D-aquila 설정이 사라짐$/, {
+    icon: "tool",
+    means: t("D-aquila의 설정 파일이 깨졌고 사본도 없어서, 새로 설치한 것처럼 켜졌습니다. 알림 받을 곳, 보증 날짜, 랙 배치가 비어 있습니다."),
+    advice: t("관리/설정에서 알림 받을 곳부터 다시 적으세요. 깨진 파일은 남겨 두었으니, 설치한 사람이 필요한 내용을 꺼내 볼 수 있습니다.")
+  }],
+  [/^D-aquila 설정을 사본으로 되살림$/, {
+    icon: "tool",
+    means: t("D-aquila의 설정 파일이 깨져 있어, 마지막으로 저장할 때 남겨 둔 사본으로 켰습니다. 서버의 전기가 갑자기 나갔거나 파일을 손으로 고쳤을 때 생깁니다."),
+    advice: t("관리/설정에서 알림 받을 곳과 보증 날짜가 맞는지 한 번 확인하세요. 맞으면 할 일이 없습니다."),
+    later: t("설정을 확인했다면 할 일이 없습니다.")
+  }],
+  [/^D-aquila 자료의 사본을 만들지 못함$/, {
+    icon: "disk",
+    means: t("D-aquila는 설정과 기록의 사본을 매일 밤 만드는데, 어젯밤에는 만들지 못했습니다. 사본은 서버가 고장 났을 때 그대로 되살리는 데 쓰입니다. 화면과 알림은 전처럼 됩니다."),
+    advice: t("관리/설정의 백업에 까닭이 있습니다. 대개는 D-aquila가 설치된 서버의 저장 공간이 모자란 것이니, 공간을 비우면 한 시간 안에 저절로 만듭니다.")
+  }],
+  [/^월간 리포트 메일이 나가지 않음$/, {
+    icon: "again",
+    means: t("매달 1일에 보내는 리포트 메일을 하루가 넘도록 보내지 못했습니다. 메일 계정의 비밀번호가 바뀌었거나 메일 서버에 연결되지 않을 때 생깁니다."),
+    advice: t("관리/설정의 장애 알림에서 메일 설정을 확인한 뒤, 리포트 화면의 메일 설정에서 한 통 보내 보세요. 잘 나가면 이 알림도 끝납니다.")
+  }],
+  [/ 알림이 나가지 않습니다$/, {
+    icon: "alarm",
+    means: t("장애 알림을 보내는 길 하나가 30분 넘게 막혀 있습니다. 그동안 그 길로만 알림을 받는 사람은 장애가 나도 모릅니다."),
+    advice: t("이유는 바로 위에 있습니다. 고친 뒤 '관리/설정'의 '장애 알림'에서 시험 알림을 보내 보세요."),
+    later: t("지금은 다시 나갑니다. 막혀 있던 동안 알리지 못한 장애 가운데 남아 있는 것은 그 뒤에 보냈습니다.")
+  }],
+  [/^D-aquila 접속이 암호화되지 않음$/, {
+    icon: "key",
+    means: t("접속을 암호화하도록 설치했는데 켜지 못해, D-aquila가 암호화 없이 켜졌습니다. 로그인할 때 쓰는 서버의 비밀번호를 지나가는 길에서 읽을 수 있습니다."),
+    advice: t("관리/설정의 접속 암호화에 이유가 나옵니다. 고친 뒤 D-aquila를 다시 켜세요."),
+    later: t("지금은 다시 암호화됩니다. 그동안 로그인한 사람이 있으면 비밀번호를 바꾸는 것이 안전합니다.")
+  }],
+  [/^D-aquila 인증서가 (곧 )?끝남$/, {
+    icon: "key",
+    means: t("접속을 암호화하는 인증서에는 끝나는 날이 있습니다. 끝나면 브라우저가 위험하다고 경고하고 화면을 열지 않을 수 있습니다."),
+    advice: t("새 인증서를 받아 지금 쓰는 파일과 같은 곳에 두세요. 10분 안에 바꿔 씁니다. D-aquila가 스스로 만든 인증서라면 저장 공간이 가득 차지 않았는지 확인하세요."),
+    later: t("새 인증서로 바뀌었습니다.")
+  }],
   // These two are over when D-aquila can tell them.
   [/^D-aquila 서버가 꺼졌다/, { icon: "power", means: t("D-aquila가 설치된 서버가 꺼졌다가 다시 켜졌습니다. 꺼져 있던 동안에는 다른 서버들을 살피지 못했고, 알림도 보내지 못했습니다."), later: t("일부러 껐다면 할 일이 없습니다. 아니라면 이 서버의 전원을 확인하고, 그동안 다른 서버에 문제가 없었는지 살펴보세요.") }],
   [/^D-aquila가 멈췄다가/, { icon: "again", means: t("서버는 켜져 있었지만 D-aquila가 멈춰 있었습니다. 그동안에는 서버들을 살피지 못했고, 알림도 보내지 못했습니다."), later: t("D-aquila를 업데이트했거나 일부러 멈췄다면 할 일이 없습니다. 아니라면 D-aquila를 설치한 사람에게 알려 주세요.") }]
@@ -450,6 +523,7 @@ let logData = null; // the last answer
 let logChanges = null; // the change log, on the second tab, and when it came
 let logQuestion = null; // the one that is on its way
 let logTrouble = ""; // why the last one had no answer
+let logProblems = []; // what the alarms say is wrong now, whether the logs speak of it or not
 let logRetries = false; // somebody pressed "try again", and waits for it
 let logSoon = 0;
 let logTab = "happened";
@@ -482,8 +556,8 @@ function resetLogs() {
 // Whoever signs out leaves no line of the logs behind, also not where nobody sees it. What was chosen waits for the same person.
 function hideLogs() {
   clearTimeout(logSoon);
-  [logData, logChanges, logQuestion, logTrouble, logRetries, logGrip] = [null, null, null, "", false, null];
-  ["logVerdict", "logBoxes", "logTicks", "logSince", "logTopics", "logHost", "logResult", "logSources", "logNotes", "logOrdinaryLines", "logChangesNote"].forEach((id) => put(id, ""));
+  [logData, logChanges, logQuestion, logTrouble, logRetries, logGrip, logProblems] = [null, null, null, "", false, null, []];
+  ["logVerdict", "logNow", "logWhose", "logBoxes", "logTicks", "logSince", "logTopics", "logHost", "logResult", "logSources", "logNotes", "logOrdinaryLines", "logChangesNote"].forEach((id) => put(id, ""));
   ["logStrip", "logList", "logChanges", "logOrdinaryCount"].forEach((id) => element(id).replaceChildren());
   element("logStrip").removeAttribute("aria-valuetext");
   logBoxLines.delete(element("logOrdinaryLines"));
@@ -508,8 +582,11 @@ async function loadLogs() {
   const question = { hours };
   logQuestion = question;
   try {
-    const answer = await apiGet(hours ? `/api/logs?hours=${hours}` : "/api/audit?limit=120", 20000);
+    const [answer, now] = await Promise.all([
+      apiGet(hours ? `/api/logs?hours=${hours}` : "/api/audit?limit=120", 20000), hours ? apiGet("/api/problems").catch(() => null) : null
+    ]);
     if (question !== logQuestion) return;
+    if (hours) logProblems = Array.isArray(now?.problems) ? now.problems : [];
     if (hours) takeLogs(answer);
     else takeLogChanges(answer);
     logTrouble = "";
@@ -683,15 +760,17 @@ function logVerdict() {
   const open = watch.filter((event) => !event.over);
   const newest = (events) => events.sort((a, b) => logWhen(b) - logWhen(a))[0];
   const say = (text) => (host ? `${serverName(host)}: ${text}` : text);
-  if (urgent.length) return { tone: "bad", icon: "alarm", title: say(t`지금 확인할 일이 ${urgent.length}가지 있습니다`), newest: newest(urgent) };
+  if (urgent.length) return { tone: "bad", icon: "alarm", title: say(t`기록에서 찾은 확인할 일이 ${urgent.length}가지 있습니다`), newest: newest(urgent) };
   if (!logData.ready) return { tone: "todo", icon: "wait", title: t("기록을 읽고 있습니다"), detail: t("처음에는 조금 걸립니다. 찾는 대로 아래에 보여 드립니다.") };
   if (isLogSilent(logData)) return { tone: "warn", icon: "away", title: t("기록을 읽을 수 없습니다"), detail: t("그래서 서버에 무슨 일이 있었는지 알 수 없습니다. 이유는 아래에 있습니다.") };
-  if (open.length) return { tone: "warn", icon: "eye", title: say(t`급한 일은 없고, 지켜볼 일이 ${watch.length}가지 있습니다`), newest: newest(open) };
+  if (open.length) return { tone: "warn", icon: "eye", title: say(t`기록에 급한 일은 없고, 지켜볼 일이 ${watch.length}가지 있습니다`), newest: newest(open) };
   const found = watch.length ? t`문제가 ${watch.length}가지 있었지만 모두 해결되었습니다.` : known.length ? t`알아 둘 일만 ${known.length}가지 있습니다.` : "";
   // Green is for what was read completely.
   if (logUnread(logData).length) return { tone: "todo", icon: "note", title: say(t("읽은 기록에는 확인할 일이 없습니다")), detail: found };
-  const calm = isLogShort() ? t`${logClock(logData.since)}부터 지금까지 확인할 일이 없습니다` : t`${LOG_SPANS[logData.hours]} 동안 확인할 일이 없습니다`;
-  return { tone: "ok", icon: "check", title: say(watch.length ? t("지금은 확인할 일이 없습니다") : calm), detail: found || t("서버에서 알릴 만한 일이 없었습니다.") };
+  const calm = isLogShort() ? t`${logClock(logData.since)}부터 지금까지 기록에서 찾은 확인할 일이 없습니다` : t`${LOG_SPANS[logData.hours]} 동안 기록에서 찾은 확인할 일이 없습니다`;
+  // Nor is it for a cluster in which something is wrong now that no log speaks of.
+  const [tone, icon] = logProblems.length ? ["todo", "note"] : ["ok", "check"];
+  return { tone, icon, title: say(watch.length ? t("기록에서 찾은 확인할 일이 지금은 없습니다") : calm), detail: found || t("서버의 기록에 알릴 만한 일이 없었습니다.") };
 }
 
 // What makes the sentence less certain, and what it leaves out.
@@ -722,6 +801,8 @@ function drawLogTop() {
       ${logDoubts(newest).map((doubt) => `<small class="log-doubt">${escapeHtml(doubt)}</small>`).join("")}
     </div>
     ${logTrouble ? logRetryButton("logRetry") : ""}`);
+  drawLogNow();
+  drawLogWhose();
   const isKnown = logData && (logData.events.length > 0 || (logData.ready && !isLogSilent(logData)));
   put("logBoxes", Object.entries(LOG_BOXES).map(([box, [boxTone, boxIcon, name, note]]) => {
     const here = (logData?.events || []).filter((event) => logBox(event) === box && (!logChoice.host || event.host === logChoice.host));
@@ -731,6 +812,40 @@ function drawLogTop() {
         <span>${logIcon(boxIcon)}${name}</span><strong>${isKnown ? Charts.format(count, "count") : "–"}</strong>${count < here.length ? `<small class="part">${t`전체 ${here.length}가지 중`}</small>` : `<small>${note}</small>`}
       </button>`;
   }).join(""));
+}
+
+// The alarms know more than the logs: a server that is off writes nothing. What stands in the list below is not said twice.
+function drawLogNow() {
+  const told = new Set((logData?.events || []).map(({ facts }) => facts?.title));
+  const problems = !logData || isLogOld() ? [] : logProblems.filter((row) => !told.has(row.title));
+  const count = problems.length;
+  const names = problems.map((row) => fromServer(row.title)).filter(Boolean);
+  put("logNow", !count ? "" : careRow({
+    tone: "bad", title: t`지금 해결되지 않은 문제가 ${count}가지 더 있습니다`, go: ["view:overview:alerts", t("문제 보기")],
+    detail: names.length > 3 ? t`${names.slice(0, 3).join(", ").slice(0, 240)} 외 ${names.length - 3}가지` : names.join(", ").slice(0, 240)
+  }));
+}
+
+// Whose logs these are. Most of what happens to a server is only in its own.
+function drawLogWhose() {
+  const { ready, servers, host } = logData || {};
+  if (!ready || !Array.isArray(servers) || isLogSilent(logData)) {
+    put("logWhose", "");
+    return;
+  }
+  const senders = servers.filter((name) => name !== host).length;
+  const missing = onWindows() ? 0 : allServers().length - servers.length;
+  const whose = senders ? t`이 서버와, 기록을 보내 주는 서버 ${senders}대의 기록입니다.` : t("이 서버 한 대의 기록입니다.");
+  const gain = missing > 0 ? (senders ? t("나머지 서버도 기록을 보내면 그곳의 메모리 부족, 디스크 오류, GPU 오류까지 여기에 나옵니다. 방법은 설명서(README)의 '로그'에 있습니다.")
+    : t("다른 서버가 기록을 보내면 그곳의 메모리 부족, 디스크 오류, GPU 오류까지 여기에 나옵니다. 방법은 설명서(README)의 '로그'에 있습니다.")) : "";
+  put("logWhose", `<p>${whose}${gain ? ` ${gain}` : ""}</p>`);
+}
+
+// Which graph of the single servers says most about it.
+function logMetric({ kind, facts }) {
+  const title = String(facts?.title || "");
+  if (kind === "problem") return /GPU/.test(title) && /온도|과열|°C/.test(title) ? "gpu_temp" : "";
+  return { out_of_memory: "memory", gpu_error: "gpu" }[kind] || "";
 }
 
 // --- when it happened: 48 columns, coloured by the worst in each ------------------------------
@@ -895,6 +1010,10 @@ document.querySelector('[data-view-panel="logs"]').addEventListener("click", ({ 
   if (topic !== undefined) chooseInLog("topic", topic);
   if (show) showInLog(show);
   if (fold) turnInLog(fold, button);
+  if (button.dataset.logThen) {
+    const event = logData?.events.find((item) => item.id === button.dataset.logThen);
+    if (event) showMoment(event.kind === "problem" ? event.first : event.last, `${serverName(event.host)}: ${logSay(event, "title")}`, logMetric(event));
+  }
   if (button.matches(".log-head")) turnInLog(button.parentElement.dataset.key, button);
   if (button.matches("[data-log-retry]") && !logRetries) {
     logRetries = true;
@@ -1120,12 +1239,13 @@ function drawLogRow(item, event) {
 }
 
 function drawLogMore(more, event) {
-  if (!more.firstChild) more.innerHTML = '<div class="log-words"></div><dl class="log-facts"></dl><details class="log-raw"><summary></summary><p></p><div class="log-lines"></div></details>';
-  const [words, facts, raw] = more.children;
+  if (!more.firstChild) more.innerHTML = '<div class="log-words"></div><dl class="log-facts"></dl><div class="log-then"></div><details class="log-raw"><summary></summary><p></p><div class="log-lines"></div></details>';
+  const [words, facts, then, raw] = more.children;
   const [summary, note, lines] = raw.children;
   const count = Charts.format(event.count, "count");
   writeLog(words, [["ask", t("무슨 뜻인가요"), "means"], ["tool", t("어떻게 하나요"), "advice"]].map(([icon, title, part]) => `<section><h4>${logIcon(icon)}${title}</h4><p>${escapeHtml(logSay(event, part))}</p></section>`).join(""));
   writeLog(facts, logFacts(event).map(([name, value]) => `<div><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(value)}</dd></div>`).join(""));
+  writeLog(then, hasGraphsOf(event.kind === "problem" ? event.first : event.last) ? `<button class="ghost-action" type="button" data-log-then="${escapeHtml(event.id)}">${logIcon("graph")}${t("그때의 그래프 보기")}</button>` : "");
   raw.hidden = !event.lines.length;
   writeLog(summary, t`로그 원문 ${event.lines.length}줄`);
   writeLog(note, event.count > event.lines.length ? t`모두 ${count}번 가운데 가장 최근 것입니다.` : "");
@@ -1194,10 +1314,12 @@ const AUDIT_NAMES = {
   "clusters.add": t("클러스터 추가"), "clusters.code": t("클러스터의 새 코드 만들기"), "clusters.change": t("클러스터의 이름과 알림 바꾸기"), "clusters.remove": t("클러스터 지우기"),
   "clusters.connect": t("중앙에 연결"), "clusters.page": t("중앙에 알리는 화면 주소 바꾸기"), "clusters.disconnect": t("중앙과 연결 끊기"),
   "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.test": t("시험 알림 보내기"),
+  "alerts.take": t("장애를 맡음"), "alerts.release": t("장애 맡기를 취소함"), "alerts.pause": t("알림 잠시 멈추기"), "alerts.resume": t("알림 다시 보내기"),
   "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기"),
-  "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.test": t("리포트를 시험으로 보내기")
+  "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.test": t("리포트를 시험으로 보내기"),
+  "backup.make": t("사본 만들기"), "backup.download": t("사본 내려받기"), "backup.restore": t("사본으로 되살리기")
 };
-const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters)/, "server"], [/^access/, "key"], [/^alerts/, "alarm"]];
+const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage|backup)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters)/, "server"], [/^access/, "key"], [/^alerts/, "alarm"]];
 
 function takeLogChanges({ audit }) {
   const entries = audit.filter((entry) => Date.parse(entry.time)).map((entry) => ({ ...entry, key: JSON.stringify([entry.time, entry.user, entry.action, entry.status]) }));
@@ -1208,6 +1330,8 @@ function takeLogChanges({ audit }) {
 function auditRow({ key, action, user, status, time, detail }) {
   const refused = status === "ok" ? "" : status === "denied" ? t("거절됨") : t("실패");
   // The server does not write down a name that it does not know, because people type their password there by mistake.
+  // What the alarms are about has the words of the server, and "" is everything.
+  const about = /^alerts\.(take|release|pause|resume)$/.test(action) ? [fromServer(String(detail?.name || "")) || (/(pause|resume)$/.test(action) ? t("모든 서버와 장비") : ""), detail?.until && t`${formatWhen(detail.until)}까지 멈춤`, detail?.why] : [detail?.name];
   const who = user === "(unknown)" ? t("모르는 이름") : user === "system" ? "D-aquila" : user;
   return {
     key,
@@ -1217,7 +1341,7 @@ function auditRow({ key, action, user, status, time, detail }) {
       writeLog(item, `
         <div class="log-head">
           <span class="log-badge">${logIcon(wordFor(AUDIT_ICONS, action) || "tool")}</span>
-          <span class="log-what"><strong>${escapeHtml(AUDIT_NAMES[action] || action || "-")}</strong><small>${escapeHtml([who, logFrom(action === "auth.login" && detail?.from), detail?.name].filter(Boolean).join(" · "))}</small></span>
+          <span class="log-what"><strong>${escapeHtml(AUDIT_NAMES[action] || action || "-")}</strong><small>${escapeHtml([who, logFrom(action === "auth.login" && detail?.from), ...about].filter(Boolean).join(" · "))}</small></span>
           <span class="log-tags">${refused ? `<span class="log-often">${refused}</span>` : ""}</span>
           ${logTime(Date.parse(time) / 1000)}
         </div>`);

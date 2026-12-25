@@ -381,6 +381,18 @@ HARMLESS: list[tuple[str, int, str]] = [
 ]
 
 
+class SenderTests(unittest.TestCase):
+    def test_whose_logs_are_here(self) -> None:
+        book = Book("master")
+        self.assertEqual(book.senders(START), ["master"])
+        def line(host: str, at: float) -> happened.Line:
+            return happened.Line(time=START + at, host=host, source="sshd", text="Server listening on 0.0.0.0 port 22.")
+        book.add([line("node02", 0), line("node01", 0), line("node03", -2 * happened.DAY)], START + 10)
+        self.assertEqual(book.senders(START + 10), ["master", "node01", "node02"])
+        # Whoever was silent for a day does not send any more.
+        self.assertEqual(book.senders(START + happened.DAY + 60), ["master"])
+
+
 class SentenceTests(unittest.TestCase):
     def test_every_sentence_becomes_its_event(self) -> None:
         for kind, program, priority, text, facts in SENTENCES:

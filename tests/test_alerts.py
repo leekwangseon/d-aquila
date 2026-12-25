@@ -309,11 +309,57 @@ class JudgeTests(unittest.TestCase):
                          [("gpu02 수집 중단", "dcgm-exporter, node-exporter 응답 없음 (10.0.0.2:9100: connect: connection refused)")])
         self.assertEqual(found.good, {"target.down:10.0.0.1"})
 
+    def test_a_server_that_is_off_is_not_a_program_that_stopped(self):
+        targets = [{"job": job, "instance": f"{host}:{port}", "health": health, "answered": answered} for host, job, port, health, answered in (
+            ("nas01", "node-exporter", 9100, "down", True), ("nas01", "dcgm-exporter", 9400, "down", True), ("web01", "node-exporter", 9100, "down", True), ("web01", "dcgm-exporter", 9400, "unknown", True),
+            ("web02", "node-exporter", 9100, "down", True), ("web02", "dcgm-exporter", 9400, "up", True), ("new1", "node-exporter", 9100, "down", False),
+        )]
+        self.assertEqual(sorted(alerts.all_silent(targets)), ["nas01"])  # The other one is asked at this moment, and one never answered.
+        names = {"10.0.0.5": "nas01", "10.0.0.6": "web01"}
+        found = alerts.judge_servers({"10.0.0.5": False, "10.0.0.6": True}, names, {"10.0.0.7"})
+        self.assertEqual([(item.key, item.title, item.detail, item.server) for item in found.bad],
+                         [("server.down:10.0.0.5", "nas01 서버 응답 없음", "서버가 꺼졌거나 네트워크가 끊겼습니다. 전원과 네트워크를 확인하세요.", "nas01")])
+        self.assertEqual(found.good, {"server.down:10.0.0.6", "server.down:10.0.0.7"})
+        self.assertTrue(alerts.is_urgent("server.down:10.0.0.5"))
+
+        def said(*several, **more):
+            return [item.detail for item in alerts.judge_servers(dict.fromkeys(several, False), names, set(), **more).bad]
+
+        self.assertIn("한꺼번에", said("10.0.0.5", "10.0.0.6", alone=True)[0])
+        self.assertNotIn("한꺼번에", said("10.0.0.5", alone=True)[0])  # The only one: it is as likely the server itself.
+        self.assertEqual(said("10.0.0.5", "10.0.0.6", alone=True, power=lambda host: "off" if host == "10.0.0.5" else "on")[0], "관리 보드에 따르면 전원이 꺼져 있습니다.")
+        self.assertEqual(said("10.0.0.5", power=lambda host: "on"), ["전원은 켜져 있는데 답하지 않습니다. 화면(콘솔)을 확인하세요."])
+
+    def test_what_the_board_says_about_a_node_that_is_down(self):
+        rows = [{"name": name, "state": "DOWN", "on": on, "power": power} for name, on, power in (("n1", None, "off"), ("n2", False, "on"), ("n3", True, "off"), ("n4", None, ""))]
+        self.assertEqual([item.detail for item in alerts.judge_nodes(rows).bad], [
+            "관리 보드에 따르면 전원이 꺼져 있습니다. Slurm 상태 DOWN", "전원은 켜져 있는데 답하지 않습니다. 화면(콘솔)을 확인하세요. Slurm 상태 DOWN",
+            "서버는 켜져 있습니다. Slurm 상태 DOWN", "Slurm 상태 DOWN",
+        ])
+
     def test_values_between_two_limits_change_nothing(self):
         heat = alerts.judge_heat({"a": 85, "b": 82, "c": 60})
-        self.assertEqual(([item.place for item in heat.bad], heat.good), (["a"], {"gpu.hot:c"}))
+        self.assertEqual(([item.place for item in heat.bad], heat.good), (["a"], {"gpu.hot:c", "gpu.hot:a severe", "gpu.hot:b severe", "gpu.hot:c severe"}))
         disks = alerts.judge_disks({"mountpoint": place, "usage_percent": used, "free_bytes": 5 << 30} for place, used in (("/", 90), ("/home", 89), ("/data", 20)))
-        self.assertEqual(([item.detail for item in disks.bad], disks.good), (["5 GB 남았습니다."], {"disk.full:?", "disk.full:/data"}))
+        severe = {f"disk.full:{place} severe" for place in ("/", "/home", "/data")}
+        self.assertEqual(([item.detail for item in disks.bad], disks.good), (["5 GB 남았습니다."], {"disk.full:?", "disk.full:/data"} | severe))
+
+    def test_what_gets_much_worse_is_urgent(self):
+        room = lambda used, **more: alerts.judge_space([{"mountpoint": "/a", "usage_percent": used, "free_bytes": 1 << 30, **more}])  # noqa: E731
+        self.assertEqual([(item.key, alerts.is_urgent(item.key)) for item in room(98).bad], [("disk.full:/a", False), ("disk.full:/a severe", True)])
+        self.assertEqual(([item.key for item in room(97.5).bad], room(97.5).good), (["disk.full:/a"], set()))  # Between the two nothing changes.
+        self.assertEqual(room(96).good, {"disk.full:/a severe"})
+        self.assertEqual([(item.key, alerts.is_urgent(item.key)) for item in alerts.judge_heat({"n1": 92}).bad], [("gpu.hot:n1", False), ("gpu.hot:n1 severe", True)])
+        self.assertEqual(alerts.judge_heat({"n1": 90}).good, set())
+        self.assertEqual(alerts.judge_heat({"n1": 88}).good, {"gpu.hot:n1 severe"})
+        self.assertTrue(alerts.is_urgent("cluster.problem:abc:disk.full:/a severe"))
+
+    def test_the_limits_can_be_others(self):
+        limits = alerts.Limits(gpu=75, storage=80)
+        self.assertEqual([item.key for item in alerts.judge_heat({"a": 74, "b": 75, "c": 82}, limits).bad], ["gpu.hot:b", "gpu.hot:c", "gpu.hot:c severe"])
+        self.assertEqual(alerts.judge_heat({"a": 69}, limits).good, {"gpu.hot:a", "gpu.hot:a severe"})
+        self.assertEqual([item.key for item in alerts.judge_space([{"mountpoint": "/a", "usage_percent": 81, "free_bytes": 1}], limits).bad], ["disk.full:/a"])
+        self.assertEqual(alerts.Limits(storage=99).storage_severe, 100)
 
 
 NODE = lambda name: Problem("node.down", name, f"{name} 꺼짐", "Slurm 상태 DOWN")  # noqa: E731
@@ -345,6 +391,22 @@ class WatchTests(WithMailServer):
         self.assertEqual(self.subjects[1:], ["[D-aquila] 해결: n1 꺼짐"])
         self.assertIn("50분", self.server.mails[1][1].get_content())
         self.assertEqual(self.watcher.problems.items, {})
+
+    def test_what_is_wrong_now(self):
+        """The screens show it at once, and whether it lasted long enough to be told."""
+        self.assertIsNone(self.watcher.looked)
+        full, last = Problem("disk.full", "/a", "/a 저장 공간 98% 사용"), Problem("disk.full", "/a severe", "/a 저장 공간이 거의 남지 않음 (98%)")
+        shown = lambda: [(row["key"], row["sure"], row["urgent"], row["server"]) for row in self.watcher.problems.now()]  # noqa: E731
+        node = Problem("node.down", "n1", "n1 꺼짐", server="n1")
+        self.run_for(0, 30, [node, full])
+        self.assertEqual((shown(), self.watcher.looked), ([("node.down:n1", False, True, "n1"), ("disk.full:/a", False, False, "")], 1_000_000))
+        # The worse one stands for both, on the screens and in the settings.
+        self.run_for(30, 300, [node, full, last])
+        self.assertEqual(shown(), [("node.down:n1", True, True, "n1"), ("disk.full:/a severe", True, True, "")])
+        self.assertEqual([row["key"] for row in self.watcher.status()["problems"]], ["node.down:n1", "disk.full:/a severe"])
+        # What is over leaves the screens at once. People hear of it a little later.
+        self.run_for(300, 330, [full, last], good={"node.down:n1"})
+        self.assertEqual(shown(), [("disk.full:/a severe", True, True, "")])
 
     def test_a_short_break_is_not_told(self):
         self.run_for(0, 90, [NODE("n1")])
@@ -389,7 +451,7 @@ class WatchTests(WithMailServer):
 
     def test_what_is_over_is_remembered_for_a_week(self):
         self.run_for(0, 600, [NODE("n1")])
-        going_on = {"kind": "node.down", "place": "n1", "title": "n1 꺼짐", "detail": "Slurm 상태 DOWN", "since": 1_000_000, "ended": None}
+        going_on = {"kind": "node.down", "place": "n1", "server": "", "title": "n1 꺼짐", "detail": "Slurm 상태 DOWN", "since": 1_000_000, "ended": None}
         self.assertEqual(self.watcher.problems.history(), [going_on])
         self.run_for(600, 1200, good={"node.down:n1"})
         self.watcher = self.make()
@@ -711,6 +773,21 @@ class SettingsTests(WithMailServer):
         with self.assertRaises(ValueError):
             self.form(telegram_chats=[{"id": "1/../x", "name": ""}])
 
+    def test_from_where_on_something_is_a_problem(self):
+        kept = lambda: (d_aquila.RUNTIME_CONFIG["alert_channels"]["limits"], d_aquila.RUNTIME_CONFIG["alert_channels"]["remind"])  # noqa: E731
+        chosen = {"gpu": 70, "storage": 95, "room": 28}
+        shown = d_aquila.set_alert_channels(self.form(limits=chosen, remind=False), "t")
+        self.assertEqual((kept(), shown["limits"]["gpu"]), ((chosen, False), {"value": 70, "usual": 85, "least": 60, "most": 100}))
+        self.assertEqual(d_aquila.alert_limits(), alerts.Limits(70, 95, 28))
+        # A page from before an update does not know them, and changes nothing.
+        d_aquila.set_alert_channels(self.form(), "t")
+        self.assertEqual(kept(), (chosen, False))
+        for wrong, words in (({"gpu": 59}, "GPU 온도: 60°C부터 100°C까지 적을 수 있습니다."), ({"storage": 100}, "저장 공간: 50%부터 99%까지 적을 수 있습니다."), ({"room": 10**9}, "서버실 온도: 20°C부터 45°C까지 적을 수 있습니다.")):
+            with self.assertRaises(HTTPException) as caught:
+                d_aquila.set_alert_channels(self.form(limits={**chosen, **wrong}), "t")
+            self.assertEqual(caught.exception.detail, words)
+        self.assertEqual(kept(), (chosen, False))
+
     def test_who_may_not_change_the_alarms_sees_no_address(self):
         d_aquila.set_alert_channels(self.form(slack_webhook_url="https://h/secret", alive_url="https://h/secret", telegram_token=TOKEN, telegram_chats=[{"id": "9", "name": "secret"}]), "t")
         with mock.patch.object(d_aquila, "has_permission", return_value=False):
@@ -864,6 +941,139 @@ class LookTests(unittest.TestCase):
         self.assertIn("slurm", seen)
         self.assertIn("node.down:n2", self.look([nodes[:1]], self.asked({"n3": True})).gone)
 
+    def watched(self, up, **more):
+        """Prometheus asks these servers, and knows their names."""
+        answer = self.asked(up, **more)
+
+        def named(path, params=None):
+            if "node_uname_info" in (params or {}).get("query", ""):
+                return {"result": [{"metric": {"instance": f"{name}:9100", "nodename": f"{name}.example.org"}, "value": [0, "1"]} for name in up if name != "gone1"]}
+            return answer(path, params)
+
+        return named
+
+    def look_at(self, nodes, up, reached, slurm=True):
+        """One look, in which the servers themselves answer like this. What was asked is in self.knocked."""
+        self.knocked = {}
+
+        def ask(places):
+            self.knocked = places
+            return {host: reached[host] for host in places if host in reached}
+
+        with mock.patch.object(d_aquila.reach, "ask", ask), mock.patch.object(d_aquila, "server_file", return_value="192.0.2.51 nas01\n"):
+            return self.look([nodes] if slurm else self.gone, self.watched(up))
+
+    def test_a_server_that_slurm_does_not_know(self):
+        book, node = d_aquila.WATCHER.problems, {"name": "n1", "hostname": "n1", "addr": "n1", "state": "IDLE", "reason": ""}
+        self.assertEqual(self.look_at([node], {"nas01": True, "web01": True, "n1": True}, {}).bad, [])
+        self.assertEqual(self.knocked, {})  # Nothing is asked of a server that answers Prometheus.
+        found = self.look_at([node], {"nas01": False, "web01": False, "n1": False}, {"nas01": False, "web01": True})
+        self.assertEqual(self.knocked, {"nas01": ("192.0.2.51", [9100]), "web01": ("web01", [9100])})  # Slurm tells about its own nodes.
+        self.assertEqual(sorted((item.key, item.detail[:7]) for item in found.bad), [("server.down:nas01", "서버가 꺼졌거"), ("target.down:n1", "node 응답"), ("target.down:web01", "서버는 켜져 ")])
+        self.assertIn("server.down:web01", found.good)
+        self.assertTrue(d_aquila.server_answered("web01:9100"))
+        self.assertFalse(d_aquila.server_answered("nas01"))
+        # Nobody could ask: then it is what it was before, a program that does not answer.
+        self.assertIn("target.down:nas01", [item.key for item in self.look_at([node], {"nas01": False, "n1": True}, {}).bad])
+        # The server went off a little later than its program was missed. That one had not been told.
+        book.update(self.look_at([node], {"nas01": False, "n1": True}, {"nas01": True}), 1000.0)
+        self.assertEqual(list(book.items), ["target.down:nas01"])
+        book.update(self.look_at([node], {"nas01": False, "n1": True}, {"nas01": False}), 1030.0)
+        self.assertEqual(list(book.items), ["server.down:nas01"])
+        book.update(self.look_at([node], {"nas01": False, "n1": True}, {"nas01": False}), 1400.0)
+        self.assertTrue(book.known({"server.down"})["server.down:nas01"])
+        self.assertIn("server.down:nas01", self.look_at([node], {"n1": True}, {}).gone)  # Somebody took it out of the list.
+
+    def test_only_servers_are_asked(self):
+        def answer(path, params=None):
+            if path.endswith("targets"):
+                return {"activeTargets": [{"labels": {"job": job, "instance": instance}, "health": "down"} for job, instance in (("ipmi-exporter", "10.0.0.9"), ("shop", "10.0.0.8:80"))]}
+            return {"result": []}
+
+        d_aquila.WATCHER.problems.seen.update({"up:10.0.0.9", "up:10.0.0.8:80"})
+        with mock.patch.object(d_aquila.reach, "ask", side_effect=lambda places: self.assertEqual(places, {}) or {}):
+            self.assertEqual([item.key for item in self.look(self.gone, answer).bad], ["target.down:10.0.0.9", "target.down:10.0.0.8"])
+
+    def test_the_nodes_while_slurm_is_silent(self):
+        def node(name, state="IDLE"):
+            return {"name": name, "hostname": name, "addr": name, "state": state, "reason": ""}
+
+        book, nodes = d_aquila.WATCHER.problems, [node("n1"), node("n2", "DOWN"), node("n3", "IDLE+POWERED_DOWN")]
+        self.look_at(nodes, {"n1": True, "n2": True, "n3": True}, {})
+        self.look_at(nodes, {"n1": True, "n2": False, "n3": False}, {})
+        away = {"n1": False, "n2": False, "n3": False}
+        found = self.look_at(nodes, away, dict(away), slurm=False)
+        self.assertEqual([item.key for item in found.bad], ["slurm.down:slurm", "server.down:n1"])  # n2 was told, and n3 sleeps.
+        for now in (1000.0, 1500.0):
+            book.update(self.look_at(nodes, away, dict(away), slurm=False), now)
+        # Slurm is back, but has not noticed yet: it goes on. As soon as Slurm says it, there is one problem and not two.
+        self.assertIn("server.down:n1", [item.key for item in self.look_at(nodes, away, dict(away)).bad])
+        found = self.look_at([node("n1", "DOWN*"), *nodes[1:]], away, dict(away))
+        self.assertIn("server.down:n1", found.gone)
+        self.assertEqual([item.key for item in found.bad], ["node.down:n1", "node.down:n2"])
+
+    def test_a_server_that_is_off_for_long_keeps_its_name(self):
+        self.look_at([], {"gone1": True}, {})
+        d_aquila.WATCHER.problems.seen.add("server:gone1 nas09")
+        found = self.look_at([], {"gone1": False}, {"gone1": False})
+        self.assertEqual([(item.title, item.server) for item in found.bad], [("nas09 서버 응답 없음", "nas09")])
+        with mock.patch.object(d_aquila, "prometheus", return_value={"result": []}):
+            self.assertEqual(d_aquila.hardware_names(), {"gone1": "nas09"})
+
+    def test_what_the_boards_say_about_the_power(self):
+        def board(name, power, looked):
+            return {"name": name, "board_power": {"power": power, "looked": looked}}
+
+        d_aquila.WATCHER.problems.items["server.down:nas01"] = {"since": 1000.0}
+        with mock.patch.object(d_aquila.PARTS, "last", [board("nas01.example.org", "on", 900.0), board("n2", "off", 900.0), {"name": "n3", "board_power": None}, {"name": "n4"}]):
+            self.assertEqual([d_aquila.board_power(f"server.down:{name}", name) for name in ("nas01", "n2", "n3", "n4", "n5")], ["", "off", "", "", ""])
+            d_aquila.PARTS.last[0]["board_power"]["looked"] = 1100.0  # Asked after the server had fallen silent.
+            self.assertEqual(d_aquila.board_power("server.down:nas01", "nas01"), "on")
+        with mock.patch.object(d_aquila.PARTS, "last", None):
+            self.assertEqual(d_aquila.board_power("server.down:nas01", "nas01"), "")
+
+    def spaces(self, rows, own=(), names=None, reached=None, mounts=""):
+        looked = {**d_aquila.LOOKED, "servers": names or {"n1": "n1", "n2": "n2", "nas01": "nas01"}, "own_places": {folder: folder for folder in own}, "reached": reached or {}, "quiet": set()}
+        with mock.patch.object(d_aquila, "LOOKED", looked), mock.patch.object(d_aquila, "prometheus", return_value={"result": rows}), mock.patch.object(d_aquila.socket, "gethostname", return_value="n1"), \
+                mock.patch.object(d_aquila, "server_file", side_effect=lambda path: mounts if path == "/proc/1/mounts" else ""), mock.patch.dict(d_aquila.SPACES, at=-1e9):
+            found = d_aquila.look_at_spaces()
+            self.assertIs(d_aquila.look_at_spaces().bad == [], True)  # Not asked again within a minute.
+            self.cards = d_aquila.SPACES["servers"]
+            return found
+
+    def test_the_disks_of_all_servers(self):
+        def told(server, device, kind, folder, percent=None):
+            labels = {"instance": f"{server}:9100", "device": device, "fstype": kind, "mountpoint": folder}
+            values = {"size_bytes": 100, "free_bytes": 100 - percent, "avail_bytes": 100 - percent, "device_error": 0} if percent else {"device_error": 1}
+            return [{"metric": {"__name__": f"node_filesystem_{key}", **labels}, "value": [0, str(value)]} for key, value in values.items()]
+
+        d_aquila.SPACES["shares"] = set()
+        missing = mock.patch.object(d_aquila, "MISSING", d_aquila.spaces.Missing())
+        missing.start()
+        self.addCleanup(missing.stop)
+        home = [told(name, "nas01:/home", "nfs4", "/home", 95) for name in ("n1", "n2")]
+        rows = sum([told("n1", "/dev/sda1", "xfs", "/", 95), told("n2", "/dev/sda1", "xfs", "/", 95), *home], [])
+        self.assertEqual([item.key for item in self.spaces(rows, own=["/"]).bad], ["disk.full:n2:/", "disk.full:share nas01:/home"])
+        self.assertEqual([one["folder"] for one in self.cards["n1"]], ["/", "/home"])
+        # look_at_disks tells of the homes, or the file server does it itself.
+        self.assertEqual([item.key for item in self.spaces(rows, own=["/", "/home"], mounts="nas01:/home /home nfs4 rw 0 0\n").bad], ["disk.full:n2:/"])
+        self.assertEqual([item.key for item in self.spaces(rows + told("nas01", "/dev/sdb1", "xfs", "/home", 94), own=["/"]).bad], ["disk.full:n2:/", "disk.full:nas01:/home"])
+        lost = told("n1", "nas01:/home", "nfs4", "/home") + told("n2", "nas01:/home", "nfs4", "/home")
+        self.assertEqual([item.title for item in self.spaces(lost).bad], ["nas01:/home 저장소 응답 없음"])
+        self.assertEqual(self.spaces(lost, reached={"nas01": False}).bad, [])  # The server that is off is the problem.
+        with mock.patch.object(d_aquila, "prometheus", side_effect=self.gone), mock.patch.dict(d_aquila.SPACES, at=-1e9):
+            found = d_aquila.look_at_spaces()
+        self.assertEqual((found.bad, found.good, found.gone), ([], set(), set()))
+
+    def test_the_storage_that_all_share_is_not_forgotten_by_the_look_at_lustre(self):
+        book = d_aquila.WATCHER.problems
+        for now in (1000.0, 1200.0):
+            book.update(alerts.Findings(bad=[alerts.Problem("storage.down", "share nas01:/home", "nas01:/home 저장소 응답 없음"), alerts.Problem("storage.down", "/old", "x")]), now)
+            book.update(alerts.Findings(bad=[alerts.Problem("storage.down", "oss09", "x")]), now)
+        self.assertEqual({key for key in self.look(self.gone, self.asked({})).gone if key.startswith("storage")}, {"storage.down:oss09"})
+        with mock.patch.object(d_aquila, "LEFT_AT", {}):
+            self.assertEqual({key for key in d_aquila.gone_from_here({"/home"}) if key.startswith("storage")}, {"storage.down:/old"})
+
     def test_the_lists_follow_what_is_there(self):
         node = {"name": "n1", "hostname": "n1", "addr": "n1", "state": "IDLE", "reason": ""}
         self.storage = {"filesystems": [], "servers": [{"name": "oss1", "address": "10.1.0.31", "state": "ok", "roles": ["OSS"], "disks": []}]}
@@ -933,11 +1143,15 @@ class StorageProblems(unittest.TestCase):
 
     def test_how_full_it_is(self):
         every = ["disk.full:/scratch", "disk.full:/scratch OST", "disk.full:/scratch files"]
-        self.assertEqual(self.keys(alerts.judge_file_systems([self.filesystem()])), ([], every))
-        self.assertEqual(self.keys(alerts.judge_file_systems([self.filesystem(used=93.0)])), (every[:1], every[1:]))
-        self.assertEqual(self.keys(alerts.judge_file_systems([self.filesystem(OST0001=97.0)])), ([every[1]], [every[0], every[2]]))
-        self.assertEqual(self.keys(alerts.judge_file_systems([self.filesystem(files=99.0)])), ([every[2]], every[:2]))
+        severe = lambda **more: tuple([key for key in keys if key.endswith(" severe")] for keys in self.keys(alerts.judge_file_systems([self.filesystem(**more)])))  # noqa: E731
+        mild = lambda **more: tuple([key for key in keys if not key.endswith(" severe")] for keys in self.keys(alerts.judge_file_systems([self.filesystem(**more)])))  # noqa: E731
+        self.assertEqual(mild(), ([], every))
+        self.assertEqual(mild(used=93.0), (every[:1], every[1:]))
+        self.assertEqual(mild(OST0001=97.0), ([every[1]], [every[0], every[2]]))
+        self.assertEqual(mild(files=99.0), ([every[2]], every[:2]))
         self.assertEqual(self.keys(alerts.judge_file_systems([self.filesystem(connected=False)])), ([], []))
+        whole, files = "disk.full:/scratch severe", "disk.full:/scratch files severe"
+        self.assertEqual((severe(), severe(used=99.0), severe(files=99.0)), (([], [files, whole]), ([whole], [files]), ([files], [whole])))
 
     def test_the_fullest_disk_comes_first(self):
         bad, = alerts.judge_file_systems([self.filesystem(OST0000=92.4, OST0001=97.0)]).bad

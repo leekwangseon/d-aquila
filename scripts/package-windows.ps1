@@ -17,6 +17,7 @@ Write-Host "[D-aquila Windows] Installing PyInstaller." -ForegroundColor Cyan
 & $VenvPython -m pip install pyinstaller
 
 $addData = @(
+  "VERSION;.",
   "index.html;.",
   "app.js;.",
   "bays.js;.",
@@ -30,15 +31,19 @@ $addData = @(
   "lang.js;.",
   "logs.js;.",
   "report.js;.",
+  "report_kinds.js;.",
   "files.js;.",
+  "find.js;.",
   "styles.css;.",
   "hardware3d.js;.",
   "names.js;.",
   "parts.js;.",
+  "pauses.js;.",
   "racks.js;.",
   "settings.js;.",
   "scene-kit.js;.",
   "space3d.js;.",
+  "troubles.js;.",
   "assets;assets",
   "vendor;vendor",
   "backend;backend",

@@ -602,10 +602,26 @@ button.brand small {
   margin-left: auto;
 }
 
+/* How the whole is doing, beside the title. It leads to the list. */
+#overviewSign {
+  min-height: 30px;
+  padding: 0 13px;
+  font-size: 13px;
+}
+
+#overviewSign::after {
+  content: "›";
+  margin-left: 7px;
+}
+
+#overviewSign:hover {
+  border-color: currentColor;
+}
+
 .search {
   position: relative;
   display: block;
-  width: clamp(130px, 16vw, 260px);
+  width: clamp(130px, 20vw, 320px);
 }
 
 .search .icon {
@@ -647,9 +663,187 @@ button.brand small {
   color: var(--quiet);
 }
 
-/* It looks for nodes and jobs. The logs have a search of their own. */
-.app-shell:has([data-view-panel="logs"].active) .masthead .search {
+.search > .icon {
+  pointer-events: none;
+}
+
+.find-box {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 6px);
+  right: 0;
+  width: min(440px, calc(100vw - 32px));
+  max-height: min(70vh, 620px);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--ink);
+}
+
+.find-box h3 {
+  padding: 10px 14px 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.find-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 5px 14px;
+  cursor: pointer;
+}
+
+.masthead .find-row .icon {
+  position: static;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+}
+
+.find-row > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.find-row :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.find-row strong {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.find-row small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.find-row.all {
+  min-height: 36px;
+  padding-left: 44px;
+}
+
+.find-row.all strong {
+  color: var(--accent);
+}
+
+.find-row[aria-selected="true"] {
+  background: var(--chosen);
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.find-row mark {
+  background: none;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.find-say:not(:empty) {
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--soft);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Why a list is short, and which time the graphs show. */
+.find-note,
+.moment {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--chosen);
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.find-note[hidden],
+.moment[hidden] {
+  display: none;
+}
+
+.find-note .ghost-action {
+  min-height: 34px;
+}
+
+.find-note span {
+  overflow-wrap: anywhere;
+}
+
+/* It stays in sight while somebody goes through the graphs, so that nobody takes them for those of now. */
+.moment {
+  position: sticky;
+  z-index: 20;
+  top: 58px;
+  box-shadow: var(--shadow);
+}
+
+.moment > .icon {
+  width: 22px;
+  height: 22px;
+  color: var(--accent);
+}
+
+.moment > div {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.moment :is(strong, small) {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.moment strong {
+  font-weight: 600;
+}
+
+.moment small {
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.moment.wrong small {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.no-lines :is(#clusterUsageChart, #allocationChart, #nodeStateChart, #jobCountChart, #wattsChart),
+.no-nodes :is(#nodeHeatMap, #nodeSpreadChart, #busiestNodes) {
   visibility: hidden;
+}
+
+.chart-cut {
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+tr.found {
+  animation: none;
+}
+
+tr.found td {
+  animation: found-line 3s ease-out;
+}
+
+@keyframes found-line {
+  0%, 60% { background: var(--chosen); box-shadow: inset 0 2px var(--accent), inset 0 -2px var(--accent); }
 }
 
 .user-badge {
@@ -1376,6 +1570,16 @@ button.chart-legend-row:hover,
   white-space: nowrap;
 }
 
+.led-more {
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.led-more:empty {
+  display: none;
+}
+
 .led-head small:empty {
   display: none;
 }
@@ -1592,6 +1796,14 @@ button.chart-legend-row:hover,
   align-items: start;
 }
 
+.storage-view.alone {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.storage-view.alone .storage-servers {
+  display: none;
+}
+
 .storage-servers {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
@@ -1674,6 +1886,7 @@ button.chart-legend-row:hover,
 }
 
 .event.ok { --tone: var(--good-fill); }
+.event.unknown { --tone: var(--quiet); }
 .event.warn { --tone: var(--warn-fill); }
 .event.bad { --tone: var(--bad-fill); }
 
@@ -1692,10 +1905,88 @@ button.chart-legend-row:hover,
   color: var(--muted);
 }
 
-.more-events {
+#storagePanel,
+.panel:has(> #alerts) {
+  scroll-margin-top: 64px;
+}
+
+.event.paused {
+  --tone: var(--quiet);
+  border-left: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.event:has(> .ghost-action) {
+  grid-template-columns: 9px minmax(0, 1fr) auto;
+}
+
+.event > .ghost-action {
+  align-self: center;
+  min-height: 34px;
+  padding: 0 11px;
+  font-size: 12.5px;
+}
+
+.event-text {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.event:has(> button.event-text:hover) {
+  border-color: var(--accent);
+}
+
+.event-text small {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.event-text .event-next {
+  color: var(--ink);
+}
+
+.event-text b {
+  display: inline-block;
+  margin: 2px 6px 3px 0;
+  padding: 0 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--pill);
   color: var(--muted);
   font-size: 12px;
-  text-align: center;
+  font-weight: 600;
+}
+
+.event-text em {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  font-style: normal;
+}
+
+button.event-text em {
+  color: var(--accent);
+}
+
+.more-events {
+  min-height: 38px;
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+  background: none;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.more-events:hover {
+  border-color: var(--accent);
+  background: var(--chosen);
 }
 
 .facts {
@@ -1784,7 +2075,7 @@ button.chart-legend-row:hover,
 .node-card.down { --state: var(--bad-fill); }
 .node-card.unknown { --state: var(--quiet); }
 
-.node-card.found {
+.found {
   animation: found 2.4s ease-out;
 }
 
@@ -2143,6 +2434,12 @@ input[type="checkbox"].switch:disabled {
   text-align: left;
 }
 
+.care-version {
+  padding: 10px 14px 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .care-item:hover {
   background: var(--panel-2);
 }
@@ -2495,6 +2792,53 @@ input[type="checkbox"].switch:disabled {
   margin-top: 12px;
 }
 
+/* How a browser learns the certificate, and the addresses in it. */
+.way-file {
+  margin-top: 12px;
+}
+
+.way-steps {
+  display: grid;
+  gap: 10px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.way-steps li {
+  color: var(--soft);
+  font-size: 14px;
+}
+
+.way-steps strong {
+  display: block;
+  color: var(--ink);
+}
+
+.way-names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.way-names code,
+.way-mark {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.way-names code {
+  padding: 4px 8px;
+  border-radius: var(--round);
+  background: var(--panel-2);
+}
+
+.way-names + .care-row,
+#privateState > .care-row {
+  margin-top: 14px;
+}
+
 /* After an update, for as long as somebody is in the middle of something. */
 .update-notice {
   position: fixed;
@@ -2608,6 +2952,41 @@ fieldset[data-manage]:disabled .chip {
 }
 
 /* --- settings: alarms --- */
+
+.trouble-now {
+  margin-bottom: 18px;
+}
+
+.trouble-head,
+.trouble-does,
+.care-does {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.trouble-head {
+  justify-content: space-between;
+}
+
+.trouble-does {
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+.care-does {
+  flex: none;
+}
+
+#pauseForm .care-field {
+  margin-top: 12px;
+}
+
+#pauseForm .care-hint:empty,
+#troubleSays:empty {
+  display: none;
+}
 
 .step {
   padding: 18px 0;
@@ -3228,6 +3607,16 @@ fieldset[data-manage]:disabled .chip {
   font-weight: 600;
 }
 
+.limit-grid small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.step .limit-grid + .switch-row {
+  margin-top: 14px;
+}
+
 .row-actions {
   display: flex;
   gap: 8px;
@@ -3504,6 +3893,38 @@ fieldset[data-manage]:disabled .chip {
   font-size: 15px;
   font-weight: 600;
   text-align: left;
+}
+
+.log-top #logNow .care-row {
+  margin-top: 6px;
+}
+
+.log-whose {
+  margin-top: 12px;
+  color: var(--soft);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.log-whose:empty {
+  display: none;
+}
+
+.log-then:not(:empty) {
+  margin-top: 12px;
+}
+
+.log-then .ghost-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  font-size: 13px;
+}
+
+.log-then .icon {
+  width: 16px;
+  height: 16px;
 }
 
 .log-newest:hover {
@@ -4274,6 +4695,53 @@ button.log-head:hover {
   gap: 8px;
 }
 
+.report-kinds:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.report-kinds button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-bottom-width: 3px;
+  background: #ffffff;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.report-kinds button:hover {
+  border-color: var(--line-strong);
+}
+
+.report-kinds [aria-pressed="true"] {
+  border-bottom-color: var(--accent);
+  background: var(--chosen);
+}
+
+.report-kinds .icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.report-kinds span,
+.report-kinds small {
+  display: block;
+  min-width: 0;
+}
+
+.report-kinds small {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .report-bar {
   margin-bottom: 16px;
 }
@@ -4797,6 +5265,23 @@ button.log-head:hover {
   display: table-row;
 }
 
+.report-then {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media print {
+  .report-then {
+    color: inherit;
+    text-decoration: none;
+  }
+}
+
 .report-more {
   display: flex;
   flex-wrap: wrap;
@@ -5016,6 +5501,17 @@ button.log-head:hover {
 }
 
 @media screen and (max-width: 860px) {
+  /* The button to take one stands below the words, which need the whole width. */
+  .event:has(> .ghost-action) {
+    grid-template-columns: 9px minmax(0, 1fr);
+  }
+
+  .event > .ghost-action {
+    grid-column: 2;
+    justify-self: start;
+    min-height: 40px;
+  }
+
   .report-paper {
     padding: 26px 18px 34px;
   }
@@ -5054,7 +5550,7 @@ button.log-head:hover {
   body:has([data-view-panel="report"].active) {
     background: #ffffff;
 
-    :is(.masthead, .menu, .topbar, .report-bar, .report-side, .update-notice, .chart-tip, .report-more button, .report-opinion-form, .screen-only) {
+    :is(.masthead, .menu, .topbar, .report-kinds, .report-bar, .report-side, .update-notice, .chart-tip, .report-more button, .report-opinion-form, .screen-only) {
       display: none !important;
     }
 
@@ -5804,10 +6300,12 @@ button.log-head:hover {
   pointer-events: none;
 }
 
+/* Hidden until the picture has given it a place (name() in hardware3d.js). */
 .rack-signs button {
   position: absolute;
   left: 0;
   top: 0;
+  visibility: hidden;
   display: grid;
   justify-items: center;
   padding: 4px 11px 5px;
@@ -7759,13 +8257,29 @@ button.file-name:hover strong {
     padding: 14px 0 12px;
   }
 
+  .topbar::after {
+    left: -14px;
+    right: -14px;
+  }
+
   .topbar h1 {
     font-size: 22px;
   }
 
-  /* On the logs it would leave an empty line. */
-  .app-shell:has([data-view-panel="logs"].active) .masthead .search {
-    display: none;
+  /* As wide as the page: under the field alone there is no room for a list. */
+  .find-box {
+    right: auto;
+    left: 0;
+    width: calc(100vw - 28px);
+    max-height: 55vh;
+  }
+
+  .moment {
+    position: static;
+  }
+
+  .moment button {
+    flex: 1;
   }
 
   /* Who is here stands beside the name, the search below it. A long user name gives way. */
@@ -8179,6 +8693,16 @@ button.file-name:hover strong {
   .care-row .ghost-action {
     order: 1;
     margin-left: 42px;
+  }
+
+  .care-row .care-does {
+    order: 1;
+    flex: 1 1 100%;
+    padding-left: 42px;
+  }
+
+  .care-does .ghost-action {
+    margin-left: 0;
   }
 
   .link-tiles {

@@ -83,6 +83,35 @@ class BodyTests(unittest.TestCase):
         self.assertEqual(self.ask([b"123456"] * 9, path="/files")[1], [200])
 
 
+class KnownNames(unittest.TestCase):
+    """Where nobody signs in, a page on the internet must not reach the server under a name of its own."""
+
+    def test_whose_name_it_is(self):
+        hosts = request_origin.KnownHosts(None, ["GPU-PC", "aquila.example.org", " ", ""])
+        for said in ("localhost", "localhost:8000", "127.0.0.1:8000", "192.0.2.5", "192.0.2.5:8000", "[::1]:8000", "[2001:db8::1]", "gpu-pc:8000", "GPU-PC", "aquila.example.org:443", "aquila.example.org.", "demo.localhost:8010"):
+            self.assertTrue(hosts.known(said), said)
+        for said in ("evil.example.com", "evil.example.com:8000", "127.0.0.1.evil.example.com", "localhost.evil.example.com", "", "192.0.2.5.example.com:8000", "gpu-pc.evil.example.com", "xlocalhost"):
+            self.assertFalse(hosts.known(said), said)
+
+    def test_what_is_answered(self):
+        async def app(scope, receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+
+        def ask(kind, *headers, path="/"):
+            told = []
+
+            async def send(message):
+                told.append(message.get("status") or message["type"])
+
+            asyncio.run(request_origin.KnownHosts(app, [], "/news")({"type": kind, "path": path, "headers": list(headers)}, None, send))
+            return told[0]
+
+        self.assertEqual([ask("http"), ask("http", (b"host", b"127.0.0.1:8000")), ask("http", (b"host", b"evil.example.com"))], [200, 200, 400])
+        self.assertEqual(ask("http", (b"host", b"127.0.0.1"), (b"Host", b"evil.example.com")), 400)
+        self.assertEqual(ask("websocket", (b"host", b"evil.example.com")), "websocket.close")
+        self.assertEqual(ask("http", (b"host", b"center.example.org"), path="/news"), 200)
+
+
 class ProxyTests(unittest.TestCase):
     """Everybody who may log in to the server can ask 127.0.0.1, and write into X-Forwarded-For what he likes."""
 

@@ -29,6 +29,7 @@ from datetime import time as clock
 from pathlib import Path
 from typing import Any, TypeVar
 
+from backend import own_files
 from backend.hardware import expand_hosts
 
 
@@ -187,17 +188,18 @@ class Ledger:
 
     def _open(self) -> sqlite3.Connection:
         if self._db is None:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            own_files.private_database(self.path)
             try:
                 self._db = self._connect()
-            except sqlite3.OperationalError:
-                raise  # Full, read-only or busy. The file itself is fine.
-            except sqlite3.DatabaseError:
+            except sqlite3.DatabaseError as exc:
+                if not own_files.broken_database(exc):
+                    raise  # Full, read-only or busy. The file itself is fine.
                 # The server went off while the disk was writing. The old file stays for whoever wants to save it.
                 log.warning("The ledger cannot be read. A new one is started, the old one is %s", self.path.with_suffix(".broken"))
                 os.replace(self.path, self.path.with_suffix(".broken"))
                 for end in ("-wal", "-shm"):
                     self.path.with_name(self.path.name + end).unlink(missing_ok=True)
+                own_files.private_database(self.path)
                 self._db = self._connect()
         return self._db
 
@@ -276,8 +278,8 @@ class Ledger:
         rows = self.read("SELECT value FROM facts WHERE name = ?", (name,))
         return json.loads(rows[0][0]) if rows else default
 
-    def remember(self, name: str, value: Any) -> None:
-        self.write(lambda db: db.execute("INSERT OR REPLACE INTO facts VALUES (?, ?)", (name, json.dumps(value, ensure_ascii=False))))
+    def remember(self, name: str, value: Any) -> bool:
+        return self.write(lambda db: db.execute("INSERT OR REPLACE INTO facts VALUES (?, ?)", (name, json.dumps(value, ensure_ascii=False)))) is not None
 
     # --- the servers, hour by hour ---
 
@@ -517,7 +519,15 @@ class Ledger:
     def mark(self, kind: str, day: date, found: bool) -> None:
         self.write(lambda db: db.execute("INSERT OR REPLACE INTO filled VALUES (?, ?, ?)", (kind, day.isoformat(), int(found))))
 
+    def _sure(self, now: float) -> float:
+        """The time that counts for throwing away. A clock that jumps years ahead must first have gone on like that for two days, or everything would be gone at once."""
+        days = self.read("SELECT DISTINCT day FROM hours WHERE day <= ? ORDER BY day DESC LIMIT 1 OFFSET 2", (day_of(now, self.zone).isoformat(),))
+        return min(now, start_of(date.fromisoformat(days[0][0]), self.zone) + 3 * 86400) if days else 0.0
+
     def clean(self, now: float) -> None:
+        now = self._sure(now)
+        if now < KEEP_DAYS * 86400:
+            return  # The first days of a new installation.
         day, moment = (day_of(now, self.zone) - timedelta(days=KEEP_DAYS)).isoformat(), now - KEEP_DAYS * 86400
 
         def work(db: sqlite3.Connection) -> None:
@@ -533,10 +543,14 @@ class Ledger:
 
 def server_in_trouble(row: dict[str, Any]) -> str:
     """The server that a problem belongs to. Its place can be an address, a folder or the number of a bay."""
+    if row.get("server"):
+        return str(row["server"])
     kind, place, title = row["kind"], str(row["place"]), str(row["title"])
+    if kind in {"gpu.failed", "link.down", "clock.wrong"}:
+        return str(row.get("server") or "")
     if kind in {"node.down", "node.drain", "gpu.hot"}:
         return place
-    if kind in {"disk.failed", "target.down", "storage.down", "part.failed"} and not title.startswith("/"):
+    if kind in {"disk.failed", "target.down", "server.down", "storage.down", "part.failed"} and not title.startswith("/") and not place.startswith("share "):
         return title.split(" ")[0]
     return ""
 

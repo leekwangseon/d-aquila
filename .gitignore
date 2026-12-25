@@ -16,3 +16,5 @@ generated/submissions/
 generated/metrics.sqlite3*
 generated/ledger.*
 generated/clusters.sqlite3*
+generated/backups/
+generated/update-failed.log

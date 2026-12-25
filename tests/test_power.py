@@ -244,6 +244,19 @@ class TheFile(unittest.TestCase):
         self.assertEqual(d_aquila.boards_view()["answered"], 1)
         self.assertNotIn("secret", repr(d_aquila.boards_view()))
 
+    def test_more_servers_than_are_written_down(self):
+        """The sum is of all of them, and the screen says that not every one has a line."""
+        watts = {f"node{number:03d}": 100.0 for number in range(405)}
+        with mock.patch.object(d_aquila, "server_watts", return_value=watts), mock.patch.object(d_aquila, "hardware_names", return_value=None), mock.patch.object(d_aquila, "STARTED", time.monotonic() - 100):
+            kept = d_aquila.power_numbers()
+        self.assertEqual((kept.pop("power"), len([key for key in kept if key.startswith("watts:")])), (40500.0, 400))
+        lines = {key.removeprefix("watts:"): [100.0] for key in kept if key.startswith("watts:")}
+        self.assertEqual((d_aquila.cut_short("power", lines), d_aquila.cut_short("cpu", lines)), ({"of": 405}, {}))
+        # Prometheus may know all of them, and a small cluster loses nobody.
+        self.assertEqual(d_aquila.cut_short("power", watts), {})
+        with mock.patch.dict(d_aquila.METERED, count=30):
+            self.assertEqual(d_aquila.cut_short("power", {}), {})
+
     def test_a_file_that_others_can_read_is_not_used(self):
         self.write(power.BMC_FILE, "user monitor\npassword secret\nmds01 10.0.0.1\n", 0o644)
         self.assertEqual((d_aquila.read_boards()["state"], self.commands), ("open", []))

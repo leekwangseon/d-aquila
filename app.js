@@ -22,7 +22,6 @@ const loginScreen = document.querySelector("#loginScreen");
 const appShell = document.querySelector("#appShell");
 const loginForm = document.querySelector("#loginForm");
 const loginMessage = document.querySelector("#loginMessage");
-const alertList = document.querySelector("#alerts");
 const searchInput = document.querySelector("#searchInput");
 const apiState = document.querySelector("#apiState");
 const viewTitle = document.querySelector("#viewTitle");
@@ -47,6 +46,7 @@ function showLogin(message = "") {
   appShell?.classList.add("locked");
   if (loginMessage && message) loginMessage.textContent = message;
   hideLogs();
+  closeFind();
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = null;
   stopFollowing();
@@ -95,11 +95,13 @@ function showApp(auth) {
   document.querySelectorAll("fieldset[data-manage]").forEach((fields) => { fields.disabled = !fields.dataset.manage.split(" ").some(can); });
   // Do not show one person's folder to the next one who logs in here.
   if (isNewUser) filesData = null;
+  if (isNewUser) resetFind();
   if (isNewUser) resetRacks();
   if (isNewUser) resetParts();
   if (isNewUser) resetCare();
+  if (isNewUser) resetTroubles();
   if (isNewUser) resetLogs();
-  if (isNewUser) resetReport();
+  if (isNewUser) resetReportKinds();
   if (isNewUser) resetClusters();
   if (isNewUser) selectJobTab(onlyWatches() ? "queue" : "mine");
   if (isNewUser) openView(startView());
@@ -186,11 +188,14 @@ function checkPage(response) {
 
 document.querySelector("#updateNotice button").addEventListener("click", loadAgain);
 
+// timeoutMs: until the server begins to answer. A long list on a slow line gets some seconds more to arrive.
 async function apiGet(path, timeoutMs = 5000) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", credentials: "same-origin", signal: controller.signal });
+    clearTimeout(timeout);
+    timeout = setTimeout(() => controller.abort(), Math.max(timeoutMs, 10000));
     checkPage(response);
     if (response.status === 401) {
       showLogin(t("세션이 만료되었습니다. 다시 로그인하세요."));
@@ -235,9 +240,9 @@ async function checkAuth() {
   }
 }
 
-async function loadOptional(path, fallback) {
+async function loadOptional(path, fallback, timeoutMs = 5000) {
   try {
-    return await apiGet(path);
+    return await apiGet(path, timeoutMs);
   } catch (error) {
     return { ...fallback, unavailable: true, error: error.message };
   }
@@ -272,7 +277,7 @@ function renderNodeCards(nodes) {
   if (!nodes.length) {
     list.drawn = "";
     const some = allServers().length > 0;
-    renderEmptyInline("#nodeCardList", some ? t("해당하는 노드가 없습니다") : t("노드 데이터 없음"), some ? t("위에서 다른 조건을 고르세요.") : t("Slurm이 연결되면 노드가 표시됩니다."));
+    renderEmptyInline("#nodeCardList", some ? t("해당하는 노드가 없습니다") : t("노드 데이터 없음"), some ? (searchInput.value.trim() ? t("검색하는 말을 바꾸거나 '모두 보기'를 누르세요.") : t("위에서 다른 조건을 고르세요.")) : t("Slurm이 연결되면 노드가 표시됩니다."));
     return;
   }
   const bar = (name, note, percent, tone) => `
@@ -286,13 +291,21 @@ function renderNodeCards(nodes) {
     return known.slice(0, 3).map((disk) => (disk.usage_percent === undefined ? "" : bar(escapeHtml(disk.name), Charts.format(disk.usage_percent, "%"), disk.usage_percent, fullTone(disk.usage_percent, TONE.disk)))).join("")
       + (known.length > 3 ? `<small>${t`디스크 ${known.length - 3}개 더`}</small>` : "");
   };
+  // The disks in every other server. What it only shares with others stands behind the name.
+  const spaces = ({ spaces: several = [] }) => {
+    const own = several.filter((space) => !space.shared);
+    if (!own.length) return "";
+    const line = (space) => t`${space.folder} ${Math.round(space.percent)}% 사용, ${formatBytes(space.free_bytes)} 남음`;
+    const title = [...own.map(line), ...several.filter((space) => space.shared).map((space) => t`함께 쓰는 저장소 ${line(space)}`)].join("\n");
+    return bar(t`디스크 ${escapeHtml(own[0].folder)}`, Charts.format(own[0].percent, "%"), own[0].percent, fullTone(own[0].percent, TONE.disk)).replace("<div ", () => `<div title="${escapeHtml(title)}" `);
+  };
   const footer = (node) => {
     const partitions = String(node.partitions || "").split(",").filter(Boolean);
     const labels = [...(node.storage?.roles || []), ...(node.storage?.version ? [`Lustre ${node.storage.version}`] : []), ...partitions.slice(0, 3), ...(partitions.length > 3 ? [`+${partitions.length - 3}`] : []), ...(node.kind === "self" ? [t("D-aquila가 설치된 서버")] : [])];
     return labels.map((label) => `<span>${escapeHtml(label)}</span>`).join("");
   };
   // A node of Slurm can hold a part of the storage as well.
-  const reason = (node) => (node.kind ? "" : [isTroubled(node) && node.reason, node.storage && isTroubled({ kind: "storage", ...node.storage }) && t`저장소: ${STORAGE_STATES[node.storage.state][1]}`].filter(Boolean).join(", "));
+  const reason = (node) => (node.kind ? "" : [isTroubled(node) && slurmMeans(node), node.storage && isTroubled({ kind: "storage", ...node.storage }) && t`저장소: ${STORAGE_STATES[node.storage.state][1]}`].filter(Boolean).join(" · "));
   const cards = Object.keys(titles).map((type) => {
     const group = sortedNodes(nodes).filter((node) => nodeFarmType(node) === type);
     if (!group.length) return "";
@@ -303,13 +316,14 @@ function renderNodeCards(nodes) {
         <div class="node-cards">
           ${group.map((node) => `
               <article class="node-card ${conditionOf(node)}" data-node="${escapeHtml(node.name)}">
-                <header><strong title="${escapeHtml(node.name)}">${escapeHtml(shownName(node.name))}${shownName(node.name) === node.name ? "" : `<small>${escapeHtml(node.name)}</small>`}</strong><b title="${node.kind ? "" : t("Slurm이 알려 준 상태입니다.")}">${escapeHtml(stateText(node))}</b></header>
+                <header><strong title="${escapeHtml(node.name)}">${escapeHtml(shownName(node.name))}${shownName(node.name) === node.name ? "" : `<small>${escapeHtml(node.name)}</small>`}</strong><b title="${node.kind ? "" : escapeHtml(t`Slurm이 알려 준 상태: ${node.state || "-"}`)}">${escapeHtml(stateText(node))}</b></header>
                 ${uptimeText(node) ? `<small class="node-up ${node.on === false && conditionOf(node) === "down" ? "off" : node.on ? "on" : ""}" data-up></small>` : ""}
                 ${node.kind ? "" : bar(t("CPU 할당"), `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, nodeUsagePercent(node.cpu_alloc, node.cpu_total), TONE.cpu)}
                 ${usage(t("CPU 사용률"), node, "cpu_usage_percent", TONE.receive)}
                 ${usage(t("메모리"), node, "memory_usage_percent", TONE.memory)}
                 ${Number(node.gpu_total || 0) ? bar(t("GPU 할당"), `${node.gpu_alloc || 0} / ${node.gpu_total}`, nodeUsagePercent(node.gpu_alloc, node.gpu_total), TONE.gpu) : ""}
                 ${disks(node)}
+                ${spaces(node)}
                 ${reason(node) ? `<p>${escapeHtml(reason(node))}</p>` : ""}
                 ${node.kind === "storage" && node.state === "rest" ? `<small>${t("아무도 쓰지 않아 연결을 풀어 두었습니다. 누가 쓰면 저절로 다시 연결됩니다.")}</small>` : ""}
                 <footer>${footer(node)}</footer>
@@ -333,35 +347,6 @@ function renderNodeUse(nodes) {
     Charts.write(bar.querySelector("em"), Charts.format(value, "%"));
     bar.querySelector("i").style.setProperty("--part", `${Math.min(Math.max(value, 0), 100).toFixed(1)}%`);
   }));
-}
-
-// What needs attention now, most important first.
-function renderAlerts() {
-  const events = [
-    ...latestNodes.filter((node) => nodeHealthType(node) === "down").map((node) => (downInSlurmOnly(node)
-      ? { level: "bad", title: t`${shownName(node.name)} Slurm에서만 꺼짐`, detail: t`서버는 켜져 있습니다. ${node.reason || node.state}` }
-      : { level: "bad", title: t`${shownName(node.name)} 꺼짐`, detail: node.reason || node.state })),
-    ...latestNodes.filter((node) => nodeHealthType(node) === "warn").map((node) => ({ level: "warn", title: `${shownName(node.name)} ${node.state}`, detail: node.reason || t("Slurm 상태를 확인하세요") })),
-    ...storageTroubles(),
-    ...silentTargets().map((target) => ({
-      level: "warn",
-      title: t`${target.job || "prometheus"} 수집 대상이 응답하지 않음`,
-      detail: `${target.instance || target.scrapeUrl || "-"} ${String(target.lastError || "").replace(/^.*(dial tcp|lookup) /, "$1 ")}`.trim(),
-      raw: `${target.instance || ""} ${target.lastError || ""}`.trim()
-    }))
-  ];
-  const missing = serversToEquip();
-  if (missing.length) events.push({ level: "info", title: t`측정 프로그램이 아직 없는 서버 ${missing.length}대`, detail: t`${manyNames(missing)}. 관리/설정의 '연결'에 설치하는 방법이 있습니다.` });
-  const now = currentNumbers();
-  [[t("디스크"), now.disk], [t("메모리"), now.memory]].forEach(([name, value]) => {
-    if (value >= 80) events.push({ level: value >= 90 ? "bad" : "warn", title: t`${name} 사용률 ${Math.round(value)}%`, detail: t("공간을 비우거나 늘려야 할 수 있습니다.") });
-  });
-  if (now.pending) events.push({ level: "info", title: t`작업 ${now.pending}개가 기다리는 중`, detail: t("자원이 비면 순서대로 시작합니다.") });
-  if (!latestNodes.length && !jobs.length && latestSystem?.edition !== "windows") events.push({ level: "info", title: t("Slurm이 연결되지 않음"), detail: latestOthers.length > 1 ? t("작업과 노드 할당은 보이지 않습니다.") : t("이 서버의 상태만 표시합니다.") });
-  if (!events.length) events.push({ level: "ok", title: t("확인할 것 없음"), detail: t("노드와 저장 공간이 모두 정상입니다.") });
-  const order = { bad: 0, warn: 1, info: 2, ok: 3 };
-  events.sort((a, b) => order[a.level] - order[b.level]);
-  alertList.innerHTML = eventRows(events.slice(0, 6)) + (events.length > 6 ? `<p class="more-events">${t`외 ${events.length - 6}건`}</p>` : "");
 }
 
 function nodeUsagePercent(alloc, total) {
@@ -490,17 +475,20 @@ async function refreshData() {
   const [summary, system, nodeData, jobData, targetData, ipmiData, policyData, approvalData, partsData] = await Promise.all([
     loadOptional("/api/summary", {}),
     loadOptional("/api/system", {}),
-    loadOptional("/api/nodes", { nodes: [] }),
-    loadOptional("/api/jobs", { jobs: [] }),
+    // Slurm may take ten seconds for hundreds of nodes and thousands of jobs, and is asked again after fifteen.
+    loadOptional("/api/nodes", { nodes: [] }, 11000),
+    loadOptional("/api/jobs", { jobs: [] }, 11000),
     loadOps("/api/targets", { targets: [] }),
     loadOps("/api/ipmi", { targets: [], sensors: [], inlet_temperatures: [], power_readings: [], servers: [], boards: {}, summary: {} }),
     loadWhere(!onlyWatches(), "/api/job-policy", { policy: {} }),
     loadWhere(!onlyWatches(), "/api/approvals", { approvals: [] }),
-    loadOps("/api/parts?short=true", {})
+    loadOps("/api/parts?short=true", {}),
+    askForTroubles()
   ]);
 
   latestSummary = summary.unavailable ? null : summary;
   latestSystem = system.unavailable ? null : system;
+  learnServerClock(latestSystem?.time);
   const isWindowsEdition = latestSystem?.edition === "windows" || latestSummary?.edition === "windows";
   document.body.classList.toggle("windows-edition", isWindowsEdition);
   const sentElsewhere = installed.ondemand_url && policyData.policy?.enabled === false;
@@ -517,6 +505,7 @@ async function refreshData() {
   latestParts = partsData;
   latestNodeError = nodeData.error || "";
   learnNames(nodeData.labels);
+  learnLimits(troubleAnswer?.limits);
   latestTargets = targetData.targets || [];
   latestJobError = jobData.unavailable ? (jobData.error || t("Slurm이 응답하지 않습니다.")) : "";
   jobs = jobData.jobs || [];
@@ -525,6 +514,7 @@ async function refreshData() {
   showNow();
   fetchStorageHistory();
   const turn = ++arrived;
+  findAgain();
 
   const connected = !summary.unavailable || !system.unavailable || !nodeData.unavailable || !jobData.unavailable || !targetData.unavailable || !ipmiData.unavailable;
   setApiState(connected ? t("실시간 연결") : t("연결 끊김"), connected);
@@ -544,7 +534,7 @@ async function refreshData() {
   if (inClusters()) loadClusters();
   const pieces = [
     () => BIG_LISTS[currentView]?.(),
-    renderAlerts,
+    drawTroubles,
     () => renderIpmiDetails(latestIpmi),
     renderMyApprovals
   ];
@@ -570,10 +560,12 @@ function switchView(view) {
   if (view === "hardware") openHardware();
   if (view === "files") openFilesView();
   openDashboard(view);
+  drawTroubleSign();
   if (view === "settings") showCareList();
   if (view === "logs") openLogs();
-  if (view === "report") openReport();
-  showReportPages(view === "report");
+  if (view === "report") openReportKind();
+  else showReportPages(false);
+  drawFindNote();
   if (view === "clusters") openClusters();
   // There is nothing to list before the first answers.
   if (arrived) BIG_LISTS[view]?.();
@@ -597,10 +589,6 @@ document.querySelectorAll(".nav-item").forEach((button) => {
 
 document.querySelectorAll("[data-to-view]").forEach((button) => {
   button.addEventListener("click", () => openView(button.dataset.toView));
-});
-
-searchInput.addEventListener("input", () => {
-  if (currentView === "jobs") renderJobs(searchInput.value);
 });
 
 loginForm?.addEventListener("submit", async (event) => {

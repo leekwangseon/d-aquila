@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from backend import d_aquila, ledger, messages, metrics_history, report
+from backend import alerts, d_aquila, ledger, messages, metrics_history, report
 
 
 SEOUL = timezone(timedelta(hours=9))
@@ -61,8 +61,8 @@ class Case(unittest.TestCase):
         for back in range(number):
             self.book.fill(begin + timedelta(days=back), {name: day_of(**fields)}, {name: kind})
 
-    def make(self, begin=BEGIN, end=END, now=NOW):
-        return report.make(self.book, lambda first, last: [row for row in self.graphs if first <= row[0] < last], lambda: self.facts, begin, end, now=now)
+    def make(self, begin=BEGIN, end=END, now=NOW, **more):
+        return report.make(self.book, lambda first, last: [row for row in self.graphs if first <= row[0] < last], lambda: self.facts, begin, end, now=now, **more)
 
 
 class NothingKnown(Case):
@@ -140,6 +140,12 @@ class Troubles(Case):
         self.book.keep_slurm([(name, NOW - 5 * HOUR, None, "DRAIN", "disk") for name in ("n1", "n2")])
         found = self.make(END, END + timedelta(days=1))["troubles"]
         self.assertEqual({row["server"]: row["seconds"] for row in found["rows"]}, {"n1": 5 * HOUR, "n2": 600})
+
+    def test_a_node_that_fell_silent_together_with_slurm(self):
+        self.book.keep_troubles([{"kind": "server.down", "place": "10.0.0.1", "server": "n1", "title": "n1 서버 응답 없음", "detail": "", "since": NOW - 600, "ended": NOW - 300}], NOW)
+        self.book.keep_slurm([("n1", NOW - 700, NOW - 200, "DOWN", "Not responding")])
+        found = self.make(END, END + timedelta(days=1))["troubles"]
+        self.assertEqual([(row["server"], row["kind"]) for row in found["rows"]], [("n1", "server.down")])  # Told once.
 
     def test_one_that_goes_on(self):
         self.book.keep_troubles([{"kind": "node.down", "place": "n1", "title": "n1 꺼짐", "detail": "Slurm 상태 DOWN, 사유: x", "since": NOW - 2 * HOUR, "ended": None}], NOW)
@@ -257,6 +263,10 @@ class Advice(Case):
             self.book.keep_storage(END, [{"place": place, "label": "", "kind": "nfs", "total": 100.0, "used": percent}])
         for back in range(10):
             self.book.keep_storage(END - timedelta(days=back), [{"place": "/grows", "label": "", "kind": "nfs", "total": 100.0, "used": 70.0 - back}])
+        trouble = lambda kind, place, server, ended=None: {"kind": kind, "place": place, "server": server, "title": "", "detail": "", "since": ledger.start_of(END, SEOUL) + 60, "ended": ended}  # noqa: E731
+        self.book.keep_troubles([
+            trouble("gpu.failed", "n1", "n1"), trouble("gpu.failed", "n3:GPU-1 weak", "n3"), trouble("gpu.failed", "n2", "n2", ledger.start_of(END, SEOUL) + 900), trouble("room.hot", "room", "", ledger.start_of(END, SEOUL) + 900), trouble("link.down", "n2:eno1 weak", "n2"),
+        ], NOW)
         self.facts |= {
             "servers": [server("n1", condition="down"), server("n2", condition="warn"), server("n3")], "different": ["n3"], "alarms": False,
             "disks": [{"name": "oss01", "slots": [bay(1, "failed"), bay(2, "warn"), bay(3), bay(4, "empty")]}],
@@ -264,16 +274,22 @@ class Advice(Case):
             "warranty": {"servers": [{"name": "n1", "label": "n1", "tag": "ABC1234", "until": "2026-10-01", "days": -40}, {"name": "n2", "label": "n2", "tag": "", "until": "2026-12-01", "days": 20}, {"name": "n3", "label": "n3", "tag": "", "until": "2028-12-01", "days": 800}], "others": []},
         }
         self.assertEqual(self.codes(), [
-            ("disk.failed", "now", ["oss01 #1"]), ("part.bad", "now", ["n1 Fan 1"]), ("node.down", "now", ["n1"]), ("storage.full", "now", ["/full"]),
-            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("part.warn", "soon", ["n2 B3"]), ("node.often", "soon", ["n1"]), ("node.drained", "soon", ["n2"]), ("gpu.hot", "soon", ["n1"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
+            ("disk.failed", "now", ["oss01 #1"]), ("part.bad", "now", ["n1 Fan 1"]), ("gpu.failed", "now", ["n1"]), ("node.down", "now", ["n1"]), ("storage.full", "now", ["/full"]),
+            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("part.warn", "soon", ["n2 B3"]), ("node.often", "soon", ["n1"]), ("node.drained", "soon", ["n2"]), ("gpu.hot", "soon", ["n1"]), ("room.hot", "soon", []), ("link.down", "soon", ["n2"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
             ("warranty.ends", "plan", ["n2"]), ("gpu.idle", "plan", ["n1"]), ("versions.differ", "plan", ["n3"]),
         ])
+        # With other limits for the alarms, the report speaks of these. The kept numbers stay the same.
+        chosen = {"limits": alerts.Limits(gpu=95, storage=60)}
+        self.assertEqual([row for row in self.codes(**chosen) if row[0].startswith(("storage", "gpu.hot"))], [("storage.full", "now", ["/full"]), ("storage.full", "now", ["/soon"]), ("storage.full", "now", ["/grows"])])
+        made = self.make(**chosen)
+        self.assertEqual((made["power"]["heat"]["limit"], made["power"]["heat"]["hot_hours"], made["storage"]["limit"]), (95, 0, 60))
+        self.assertEqual(self.make(limits=alerts.Limits(gpu=50))["power"]["heat"]["hot_hours"], 72)
         made = self.make()
         self.assertEqual({rule.code for rule in report.RULES}, {row["code"] for row in made["advice"]})
         self.assertEqual((made["glance"]["light"], made["glance"]["because"][0], made["storage"]["disks"]["count"]), ("bad", "disk.failed", 3))
         self.assertFalse([row for row in made["advice"] if "{" in row["what"] + row["why"]])
         # Months later nobody can say what was broken then, only what the numbers of that time say.
-        self.assertEqual([code for code, *_ in self.codes(now=NOW + 60 * 86400)], ["storage.full", "storage.soon", "storage.grows", "node.often", "gpu.hot", "gpu.idle"])
+        self.assertEqual([code for code, *_ in self.codes(now=NOW + 60 * 86400)], ["storage.full", "storage.soon", "storage.grows", "node.often", "gpu.hot", "room.hot", "gpu.idle"])
 
     def test_a_report_about_long_ago_does_not_speak_of_today(self):
         self.days()
@@ -450,6 +466,62 @@ class MonthlyTests(Case):
         self.fails = False
         self.assertEqual(len(self.at(1, 12)), 1)
         self.assertTrue(self.book.fact("report_mail")["ok"])
+
+    def minutes(self, count, day=1, hour=8):
+        begin = datetime(2026, 12, day, hour, tzinfo=SEOUL).timestamp()
+        for minute in range(count):
+            self.monthly.step(begin + 60 * minute)
+        return len(self.sent)
+
+    def test_on_a_full_disk_it_does_not_go_out_again_and_again(self):
+        with mock.patch.object(self.book, "write", return_value=None):
+            self.assertEqual(self.minutes(180), 0)
+            self.assertIn("기록을 남기지 못해", self.monthly.outcome()["why"])
+        self.assertEqual(self.minutes(60, hour=12), 1)
+        self.assertTrue(self.monthly.outcome()["ok"])
+
+    def test_a_disk_that_fills_up_while_it_is_sent(self):
+        real, self.monthly.send = self.book.write, lambda *_: (self.sent.append(1), setattr(self.book, "write", lambda _: None))
+        self.assertEqual(self.minutes(180), 1)
+        self.book.write = real
+
+    def test_a_program_that_dies_while_it_makes_the_report_does_not_try_forever(self):
+        class Died(BaseException):
+            pass
+
+        def send(*_):
+            self.sent.append(1)
+            raise Died
+
+        for hour in range(9, 21):
+            self.monthly = report.Monthly(self.book, lambda: self.on, send)  # The container starts it again.
+            try:
+                self.at(1, hour)
+            except Died:
+                pass
+        self.assertEqual(len(self.sent), 3)
+        self.assertEqual((self.monthly.outcome()["ok"], self.monthly.outcome()["time"] - self.monthly.outcome()["since"]), (False, 8 * 3600))
+
+    def test_since_when_it_goes_wrong(self):
+        self.fails = True
+        self.assertIsNone(self.monthly.outcome())
+        for day, hour in ((1, 8), (1, 20), (2, 20)):
+            self.at(day, hour)
+        first = datetime(2026, 12, 1, 8, tzinfo=SEOUL).timestamp()
+        self.assertEqual(self.monthly.outcome()["since"], first)
+        again = report.Monthly(self.book, lambda: self.on, self.send)  # After a restart it is still known.
+        self.assertEqual(again.outcome()["since"], first)
+        again.works_again(first + 3 * 86400)
+        self.assertTrue(again.outcome()["ok"])
+
+    def test_nobody_hears_of_a_mail_that_is_switched_off(self):
+        self.fails = True
+        self.at(1, 8)
+        self.on = False
+        self.assertIsNone(self.monthly.outcome())
+        self.on = True
+        self.monthly.switched_on(datetime(2026, 12, 2, 9, tzinfo=SEOUL).timestamp())
+        self.assertIsNone(self.monthly.outcome())
 
     def test_the_text(self):
         self.days(cpu=50.0)

@@ -8,3 +8,4 @@
 LICENSE text eol=lf
 Dockerfile text eol=lf
 README.md text eol=lf
+VERSION text eol=lf export-subst

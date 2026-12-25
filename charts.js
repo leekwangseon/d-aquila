@@ -7,11 +7,13 @@ const Charts = (() => {
   const INK = "#1f2a36";
   const MUTED = "#5d6b7a";
   const GRID = "rgba(96, 116, 140, 0.2)";
+  const MARK = "#c11f2e";
   const FONT = '11px Inter, "Segoe UI", "Noto Sans KR", sans-serif';
   const PLOT = { top: 10, right: 14, bottom: 22 };
   const timed = new Set();
   const byName = new Intl.Collator("en", { numeric: true });
   let hover = null;
+  let mark = null; // the time of something that happened: a line through every graph that reaches so far
   let onZoom = null; // nothing while the graphs run with the time: a piece of them would be gone in a moment
 
   function element(tag, className, text) {
@@ -327,6 +329,19 @@ const Charts = (() => {
         const half = context.measureText(text).width / 2;
         context.fillText(text, Math.min(Math.max(x, half), this.width - half), this.height - PLOT.bottom + 7);
       });
+      if (mark === null || mark < start || mark > end) return;
+      const x = Math.round(this.xOf(mark)) + 0.5;
+      const line = new Path2D(`M${x} ${PLOT.top - 6}V${this.height - PLOT.bottom}`);
+      context.save();
+      // On the dark cells of a map red alone would not be seen.
+      context.strokeStyle = "rgba(255, 255, 255, 0.85)";
+      context.lineWidth = 4;
+      context.stroke(line);
+      context.strokeStyle = MARK;
+      context.lineWidth = 1.5;
+      context.setLineDash([5, 3]);
+      context.stroke(line);
+      context.restore();
     }
 
     drawDrag(context) {
@@ -845,7 +860,7 @@ const Charts = (() => {
     change(picture, "aria-label", `${label} ${text.textContent}`);
   }
 
-  // Bars from left to right, each with a name, a note and its value above it.
+  // Bars from left to right, each with a name, a note and its value above it. "more" is a sentence below it.
   function bars(host, items, empty = "") {
     host.classList.add("led-list");
     if (!items.length) {
@@ -861,7 +876,7 @@ const Charts = (() => {
         head.append(element("span"), element("small"), element("b"));
         const track = element("div", "led-track");
         track.append(element("i"));
-        fresh.append(head, track);
+        fresh.append(head, track, element("p", "led-more"));
         if (row) row.replaceWith(fresh);
         else host.append(fresh);
         row = fresh;
@@ -871,7 +886,8 @@ const Charts = (() => {
       name.title = item.name;
       write(note, item.note || "");
       write(value, item.text ?? share(item.value));
-      const fill = row.lastChild.firstChild;
+      write(row.lastChild, item.more || "");
+      const fill = row.children[1].firstChild;
       fill.style.setProperty("--colors", item.colors || `${item.color}, ${item.color}`);
       requestAnimationFrame(() => fill.style.setProperty("--part", `${Math.min(Math.max(item.value || 0, 0), 100)}%`));
     });
@@ -1020,6 +1036,7 @@ const Charts = (() => {
 
   return {
     motion, LineChart, HeatMap, stats, gauge, bars, donut, honeycomb, format, share, clock, fade, ramp, showTip, hideTip, byName, write,
-    onZoom: (callback) => { onZoom = callback; }
+    onZoom: (callback) => { onZoom = callback; },
+    mark: (time) => { mark = time; }
   };
 })();
