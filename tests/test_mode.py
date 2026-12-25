@@ -126,6 +126,37 @@ class Watching(unittest.TestCase):
             self.assertEqual((answer.pop("me"), answer.pop("changes")), ([], [401, 401]), mode)
             self.assertEqual(list(answer.values()), [[401, 401, 401, 401, 200, 200]] * 5, mode)
 
+    def test_no_way_of_writing_an_address_opens_a_page_for_administrators(self):
+        """For the router two ways of writing can be the same page, so every page is asked for in many of them."""
+        program = """
+            mock.patch.object(accounts, "sign_in", lambda name, password, peer="", make_home=True: name).start()
+            assert client.post("/api/auth/login", json={"username": "alice", "password": "right"}).status_code == 200
+            pages = sorted({route.path for route in d_aquila.app.router.routes if "GET" in (getattr(route, "methods", None) or ())} & d_aquila.OPS_PATHS)
+            spellings = ("%s", "%s%%0a", "%s%%0d%%0a", "%s%%00", "%s/", "/%s", "%s%%20", "%s%%3f", "%s%%23", "%s%%09", "%s;a", "/.%s", "%s%%0b", "%s%%7f", "%s%%c2%%85", "%s%%e2%%80%%a8")
+            answer["pages"] = len(pages)
+            answer["open"] = [page + how for page in pages for how in spellings if client.get("http://localhost:8000" + how % page, follow_redirects=False).status_code not in (401, 403, 404, 307)]
+            answer["upper"] = [page for page in pages if client.get(page.replace("/api/", "/API/")).status_code != 404]
+            # The second lock holds without the first one as well.
+            answer["names"] = sorted({d_aquila.page_asked_for({"type": "http", "method": "GET", "path": page + end, "root_path": "", "headers": []}) for page in pages for end in ("", chr(10))} - {""}) == pages
+            answer["fine"] = [client.get(path).status_code for path in ("/api/auth/me", "/api/system", "/app.js")]
+        """
+        for mode in ("monitor", "full"):
+            answer = self.ask(program, D_AQUILA_MODE=mode, D_AQUILA_LOGIN="everyone")
+            self.assertGreater(answer.pop("pages"), 15)
+            self.assertEqual(answer, {"open": [], "upper": [], "names": True, "fine": [200, 200, 200]}, mode)
+
+    def test_a_file_of_the_page_is_always_sent_whole(self):
+        """A list of thousands of parts would keep the server busy, and nobody has to sign in for it."""
+        answer = self.ask("""
+            import time
+            whole = client.get("/app.js")
+            began = time.monotonic()
+            parts = client.get("/app.js", headers={"Range": "bytes=" + ",".join(f"{at}-{at}" for at in range(0, 16000, 2))})
+            answer["same"] = [parts.status_code, parts.content == whole.content, time.monotonic() - began < 1]
+            answer["folder"] = client.get("/" + next(path.relative_to(d_aquila.ROOT).as_posix() for path in (d_aquila.ROOT / "vendor").rglob("*.js")), headers={"Range": "bytes=0-1"}).status_code
+        """)
+        self.assertEqual(answer, {"same": [200, True, True], "folder": 200})
+
     def test_nobody_is_told_which_addresses_there_are(self):
         program = 'answer["lists"] = [client.get(path).status_code for path in ("/docs", "/redoc", "/openapi.json")]'
         for mode in ("monitor", "full"):

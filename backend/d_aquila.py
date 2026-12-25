@@ -36,6 +36,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
+from starlette.routing import Match
 
 from backend import accounts, alerts, clusters, disk_words, disks, file_transfer, happened, hardware, host_mounts, jupyter, language, ledger, live, login_guard, lustre, messages, metrics_history, network, parts, power, report, request_origin, slurm_jobs, upkeep, watched
 from backend.language import Language
@@ -126,11 +127,16 @@ if MODE.monitor and AUTH_MODE == "disabled":
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
 
-def refuse_reader(path: str, token: str | None) -> JSONResponse | None:
+def page_asked_for(scope: dict[str, Any]) -> str:
+    """The page that will be opened, by the name that it has on our lists. Several addresses can lead to the same page, so a check never looks at the address itself."""
+    return next((route.path for route in app.router.routes if route.matches(scope)[0] == Match.FULL), "")
+
+
+def refuse_reader(page: str, token: str | None) -> JSONResponse | None:
     user = session_user(token)
     if not user:
         return JSONResponse({"detail": "로그인이 필요합니다."}, status_code=401)
-    if path in OPS_PATHS and not has_permission(user, "ops.view"):
+    if page in OPS_PATHS and not has_permission(user, "ops.view"):
         return JSONResponse({"detail": "운영 담당자만 볼 수 있습니다."}, status_code=403)
     return None
 
@@ -146,7 +152,7 @@ async def auth_middleware(request: Request, call_next):
     public_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me", clusters.PATH}
     if path.startswith("/api/"):
         # Asks the server for the groups of this person. An LDAP server that is slow must not hold up everybody else.
-        refusal = None if path in public_paths else await run_in_threadpool(refuse_reader, path, request.cookies.get(SESSION_COOKIE))
+        refusal = None if path in public_paths else await run_in_threadpool(refuse_reader, page_asked_for(request.scope), request.cookies.get(SESSION_COOKIE))
         response = refusal or await call_next(request)
         response.headers["X-Aquila-Page"] = PAGE_MARK
         return response
@@ -169,6 +175,7 @@ def longest_body(path: str) -> int | None:
 
 
 app.add_middleware(request_origin.ShortBodies, most=longest_body)
+app.add_middleware(request_origin.PlainRequests)
 
 
 class SubmitRequest(BaseModel):

@@ -7,6 +7,7 @@ node any user can put a page on another port, and that page must not act as its 
 from __future__ import annotations
 
 import os
+import re
 import socket
 import sys
 from collections.abc import Callable
@@ -31,6 +32,33 @@ def same_origin(headers: Mapping[str, str]) -> bool:
         return True  # Not a browser, or a plain visit.
     host = urlsplit(origin).netloc.lower()
     return bool(host) and host in {headers.get(name, "").lower() for name in ("host", "x-forwarded-host")}
+
+
+NOT_THERE = "없는 주소입니다."
+UNSEEN = re.compile(r"[\x00-\x1f\x7f]")
+
+
+class PlainRequests:
+    """Refuses an address with letters that nobody can see, and lets nobody ask for a part of a file. No page of D-aquila does either.
+
+    For the router a line end behind an address changes nothing, but whoever compares addresses sees another one. And a long list
+    of parts costs a lot of time, before anybody has signed in. The files here are small and are sent whole.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Callable, send: Callable) -> None:
+        if scope["type"] == "http":
+            if UNSEEN.search(scope["path"]):
+                await JSONResponse({"detail": NOT_THERE, "message": NOT_THERE}, status_code=404)(scope, receive, send)
+                return
+            if not scope["path"].startswith("/jupyter/"):  # That is another program, which gets everything as it came.
+                scope = {**scope, "headers": [(name, value) for name, value in scope["headers"] if name.lower() not in {b"range", b"if-range"}]}
+        elif scope["type"] == "websocket" and UNSEEN.search(scope["path"]):
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        await self.app(scope, receive, send)
 
 
 TOO_LONG = "보낸 내용이 너무 깁니다."
