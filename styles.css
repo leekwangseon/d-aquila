@@ -902,9 +902,13 @@ tr.found td {
 .wide-7 { grid-column: span 7; }
 .wide-8 { grid-column: span 8; }
 .wide-9 { grid-column: span 9; }
-.wide-12 { grid-column: 1 / -1; }
+.wide-12,
+body.without-slurm .wide-alone { grid-column: 1 / -1; }
 
 body.windows-edition .slurm-only,
+body.without-slurm .needs-slurm,
+body:not(.without-slurm) .without-slurm-only,
+body.one-server .needs-many,
 body.monitor-mode .full-only,
 body:not(.monitor-mode) .monitor-only,
 body.reads-prometheus .collecting-only,
@@ -1209,6 +1213,19 @@ body:has(.cluster-health .offline) .live {
   color: var(--muted);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* A number that is not of now says so, and one that nobody knows has room for the reason. */
+.stat.old .stat-note {
+  color: var(--warn);
+}
+
+.stat.unknown .stat-note {
+  display: -webkit-box;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
 }
 
 /* Two answers below one number, each with a light of its own. */
@@ -1545,6 +1562,7 @@ button.chart-legend-row:hover,
 
 .led-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 13px;
 }
@@ -1558,10 +1576,9 @@ button.chart-legend-row:hover,
 }
 
 .led-head span {
-  overflow: hidden;
+  min-width: 0;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .led-head small {
@@ -1808,6 +1825,11 @@ button.chart-legend-row:hover,
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
   gap: 8px;
+}
+
+.storage-servers .care-hint {
+  grid-column: 1 / -1;
+  margin: 0;
 }
 
 .storage-servers button {
@@ -2123,6 +2145,8 @@ button.event-text em {
 }
 
 .node-card header b {
+  flex: none;
+  max-width: 70%;
   overflow: hidden;
   padding: 2px 9px;
   border-radius: var(--pill);
@@ -2883,6 +2907,55 @@ input[type="checkbox"].switch:disabled {
 .save-bar p {
   flex: 1 1 180px;
   font-weight: 600;
+}
+
+.save-bar.clash {
+  border-color: var(--warn-fill);
+  background: #fdf5e3;
+}
+
+.clashes {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 8px;
+  max-height: min(40vh, 320px);
+  overflow-y: auto;
+}
+
+.clash {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+  background: var(--panel-solid);
+}
+
+.clash strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.clash label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0;
+  font-weight: 400;
+}
+
+.clash input {
+  flex: none;
+  width: auto;
+  min-height: 0;
+  margin: 0;
+}
+
+.clash span {
+  overflow-wrap: anywhere;
+}
+
+.clash small {
+  margin-right: 6px;
+  color: var(--muted);
 }
 
 .save-bar.ok {
@@ -4771,6 +4844,12 @@ button.log-head:hover {
   gap: 20px;
 }
 
+/* A report without a list of its chapters. */
+.report-desk.alone {
+  grid-template-columns: minmax(0, 860px);
+  justify-content: center;
+}
+
 .report-side {
   position: sticky;
   top: 60px;
@@ -5461,6 +5540,48 @@ button.log-head:hover {
   margin: 8px 0;
 }
 
+.mail-kinds {
+  border-top: 1px solid var(--line);
+}
+
+.mail-kind {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.mail-kind [data-when] {
+  min-width: 115px;
+}
+
+.mail-kind [data-to],
+.mail-kind small {
+  grid-column: 1 / -1;
+}
+
+.mail-kind small {
+  color: var(--muted);
+}
+
+.mail-kind small.wrong {
+  color: var(--bad);
+}
+
+.mail-kind .mail-own {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+
+.mail-kind.off :is(.mail-own, [data-to], [data-hour]) {
+  opacity: 0.55;
+}
+
 .report-price input {
   width: 130px;
 }
@@ -5477,6 +5598,132 @@ button.log-head:hover {
 
 .report-dialog .dialog-actions {
   margin-top: 18px;
+}
+
+/* A report that begins with a few lines instead of a cover. */
+.report-head h1 {
+  font-size: 28px;
+}
+
+.report-head > p {
+  margin-top: 2px;
+  color: var(--accent);
+  font-size: 17px;
+}
+
+.report-head dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 28px;
+  margin: 14px 0 0;
+  padding: 10px 0;
+  border-top: 2px solid var(--ink);
+  border-bottom: 1px solid var(--line);
+}
+
+.report-head dl div {
+  display: flex;
+  gap: 8px;
+}
+
+.report-head dt {
+  color: var(--muted);
+}
+
+.report-head dd {
+  margin: 0;
+}
+
+.check-verdict {
+  margin-top: 18px;
+}
+
+.check-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.check-table :is(th, td) {
+  padding: 8px 10px 8px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: none;
+  color: var(--ink);
+  font-size: 14px;
+  text-align: left;
+  vertical-align: top;
+  white-space: normal;
+}
+
+.check-table th {
+  width: 210px;
+  font-weight: 600;
+}
+
+.check-table small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.check-table .check-state {
+  width: 112px;
+}
+
+.check-table ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.check-table li {
+  margin-bottom: 5px;
+  padding-left: 9px;
+  border-left: 3px solid var(--warn-fill);
+}
+
+.check-table li.bad {
+  border-left-color: var(--bad-fill);
+}
+
+.report-sign.unknown i {
+  border-style: dashed;
+}
+
+.check-remark textarea {
+  width: 100%;
+}
+
+.check-sign {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 32px;
+  margin: 26px 0 14px;
+}
+
+.check-sign > div {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 14px;
+}
+
+.check-sign span {
+  grid-column: 1 / -1;
+  font-weight: 600;
+}
+
+.check-sign :is(input, b) {
+  grid-column: 1 / -1;
+}
+
+.check-sign i {
+  padding-bottom: 26px;
+  border-bottom: 1px solid var(--line-strong);
+  color: var(--muted);
+  font-size: 12px;
+  font-style: normal;
 }
 
 @media (max-width: 1240px) {
@@ -5514,6 +5761,46 @@ button.log-head:hover {
 
   .report-paper {
     padding: 26px 18px 34px;
+  }
+
+  .check-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    border-top: 1px solid var(--line);
+  }
+
+  .check-table :is(th, td) {
+    width: auto;
+    border: 0;
+  }
+
+  .check-table .check-state {
+    width: auto;
+    padding-right: 0;
+  }
+
+  .check-table .check-state:first-child {
+    grid-column: 1 / -1;
+    padding-bottom: 2px;
+  }
+
+  .check-table .check-says {
+    grid-column: 1 / -1;
+    padding: 0 0 10px;
+  }
+
+  .check-sign {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+
+  .mail-kind {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .mail-kind strong,
+  .mail-kind [data-try] {
+    grid-column: 1 / -1;
   }
 
   /* Rather a table to push aside than words cut into letters. */
@@ -5578,6 +5865,51 @@ button.log-head:hover {
   .report-paper .print-only {
     display: block;
   }
+
+  .report-head h1 { font-size: 20pt; }
+  .report-head > p { font-size: 12pt; }
+
+  /* On one or two pages: what is fine needs one line. */
+  .check-paper .report-part { margin-top: 4mm; }
+
+  .check-table :is(th, td) {
+    padding: 1mm 2mm 1mm 0;
+    font-size: 8.5pt;
+  }
+
+  .check-table small { font-size: 7pt; }
+  .check-table li { margin-bottom: 0.6mm; }
+  .check-table li strong { font-weight: 600; }
+
+  .check-table li small {
+    display: inline;
+    margin-left: 1.5mm;
+  }
+
+  .check-paper .report-say { font-size: 9pt; }
+  .check-verdict { padding: 2mm 4mm; }
+  .check-table th { width: 48mm; }
+  .check-table .check-state { width: 24mm; }
+
+  .check-table tr,
+  .check-remark,
+  .check-sign,
+  .report-head {
+    break-inside: avoid;
+  }
+
+  .check-paper :is(textarea, input) {
+    display: none;
+  }
+
+  .check-remark .print-only {
+    min-height: 16mm;
+    border: 1px solid var(--line);
+    padding: 1mm 2mm;
+    white-space: pre-wrap;
+  }
+
+  .check-sign b { min-height: 1.4em; }
 
   .report-cover {
     display: flex;
@@ -5684,6 +6016,565 @@ button.log-head:hover {
 
   .report-table.all .report-more {
     display: flex;
+  }
+}
+
+/* --- the report about one trouble --- */
+
+.incident-search {
+  flex: 1 1 220px;
+  max-width: 380px;
+}
+
+.incident-kind {
+  width: auto;
+  max-width: 240px;
+}
+
+.incident-rows {
+  display: grid;
+  gap: 8px;
+  max-width: 1090px;
+}
+
+.incident-rows h2 {
+  margin-top: 8px;
+  font-size: 15px;
+}
+
+.incident-rows h2 span {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.incident-row {
+  --tone: var(--good-fill);
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr) 190px 104px;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.incident-row.bad {
+  --tone: var(--bad-fill);
+  border-left: 3px solid var(--bad-fill);
+}
+
+.incident-row.warn {
+  --tone: var(--warn-fill);
+  border-left: 3px solid var(--warn-fill);
+}
+
+.incident-row.warn small b {
+  color: var(--warn);
+}
+
+.incident-row:hover {
+  border-color: var(--accent);
+}
+
+.incident-row i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+
+.incident-row :is(strong, small) {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.incident-row small {
+  color: var(--muted);
+}
+
+.incident-what small {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.incident-row small b {
+  color: var(--bad);
+}
+
+.incident-go {
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.incident-desk {
+  display: grid;
+  grid-template-columns: minmax(0, 860px) minmax(210px, 270px);
+  align-items: start;
+  gap: 20px;
+}
+
+.incident-side {
+  position: sticky;
+  top: 60px;
+  max-height: calc(100vh - 76px);
+  overflow-y: auto;
+}
+
+.incident-side summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.incident-side :is(p, small) {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.incident-side p {
+  margin: 6px 0 10px;
+}
+
+.incident-side .report-choice span {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 0;
+  overflow-wrap: anywhere;
+}
+
+.incident-side .report-choice small {
+  display: block;
+}
+
+.incident-saved {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.incident-saved.ok { color: var(--good); }
+.incident-saved.bad { color: var(--bad); }
+
+/* It can be selected and copied, and nobody has to see it. */
+.incident-link {
+  position: absolute;
+  max-width: 1px;
+  max-height: 1px;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.incident-paper {
+  padding-top: 40px;
+}
+
+.incident-title textarea {
+  width: calc(100% + 22px);
+  resize: none;
+  field-sizing: content;
+  font-family: inherit;
+  line-height: 1.35;
+  min-height: 48px;
+  margin: 0 0 14px -11px;
+  border-color: transparent;
+  border-bottom-color: var(--line-strong);
+  background: none;
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.incident-title textarea:is(:hover, :focus) {
+  border-color: var(--line-strong);
+}
+
+.incident-title textarea::placeholder {
+  color: var(--ink);
+  opacity: 1;
+}
+
+.incident-head > p {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.incident-head h1 {
+  margin: 4px 0 10px;
+  font-size: 26px;
+  overflow-wrap: anywhere;
+}
+
+.incident-head dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 28px;
+  margin: 8px 0 0;
+  padding: 9px 0;
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line);
+}
+
+.incident-head dl div {
+  display: flex;
+  gap: 9px;
+}
+
+.incident-head dt {
+  color: var(--muted);
+}
+
+.incident-head dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.incident-paper .report-chapter {
+  padding-top: 26px;
+}
+
+.incident-paper .report-chapter > h2 {
+  margin-bottom: 10px;
+  padding-bottom: 5px;
+  font-size: 17px;
+}
+
+.incident-paper .report-say {
+  font-size: 14px;
+}
+
+.incident-paper .report-table {
+  margin-top: 10px;
+}
+
+.incident-short {
+  margin: 12px 0;
+}
+
+.incident-short dd {
+  overflow-wrap: anywhere;
+}
+
+.incident-short div:first-child dd {
+  font-weight: 600;
+}
+
+.incident-course {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.incident-course li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) auto;
+  gap: 24px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.incident-course li:not(.incident-day)::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 59px;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+.incident-course li:not(.incident-day)::after {
+  content: "";
+  position: absolute;
+  top: 11px;
+  left: 56px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--quiet);
+}
+
+.incident-course li.began::after { background: var(--bad-fill); }
+.incident-course li.over::after { background: var(--good-fill); }
+.incident-course li.own::after { background: var(--accent-deep); }
+
+.incident-course .incident-day {
+  display: block;
+  padding-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.incident-course .incident-day:first-child {
+  padding-top: 0;
+}
+
+.incident-course time {
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.incident-course :is(.began, .over, .own) > span {
+  font-weight: 600;
+}
+
+.incident-course small {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.incident-drop {
+  width: 28px;
+  height: 24px;
+  margin: -2px 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 17px;
+  line-height: 1;
+}
+
+.incident-drop:hover {
+  color: var(--bad);
+}
+
+.incident-line {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) auto;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.incident-field {
+  margin-top: 14px;
+}
+
+.incident-field h3 {
+  margin-bottom: 5px;
+  font-size: 14px;
+}
+
+.incident-field textarea {
+  min-height: 62px;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  field-sizing: content;
+}
+
+.incident-field.short:not(.screen-only) {
+  max-width: none;
+}
+
+.incident-field.short input {
+  max-width: 340px;
+}
+
+.incident-by {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.incident-clash:not(:empty) {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-left: 3px solid var(--warn-fill);
+  background: rgba(var(--warn-rgb), 0.12);
+}
+
+.incident-clash blockquote {
+  margin: 6px 0 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.incident-clash div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.incident-paper .incident-span {
+  fill: var(--bad-fill);
+  fill-opacity: 0.1;
+}
+
+.incident-foot {
+  margin-top: 26px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.event > .event-report {
+  grid-column: 2;
+  justify-self: start;
+  margin-top: -8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.event > .event-report:hover {
+  text-decoration: underline;
+}
+
+.log-then:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 1240px) {
+  .incident-desk {
+    grid-template-columns: minmax(0, 860px);
+  }
+
+  .incident-side {
+    position: static;
+    order: -1;
+    max-height: none;
+  }
+}
+
+@media screen and (max-width: 860px) {
+  .incident-row {
+    grid-template-columns: 9px minmax(0, 1fr) auto;
+  }
+
+  .incident-what {
+    grid-column: 2 / -1;
+  }
+
+  .incident-since {
+    grid-row: 2;
+    grid-column: 2;
+    font-size: 12.5px;
+  }
+
+  .incident-since small {
+    display: inline;
+    margin-left: 8px;
+  }
+
+  .incident-go {
+    grid-row: 2;
+    grid-column: 3;
+  }
+
+  .incident-line {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .incident-title textarea {
+    font-size: 19px;
+  }
+
+  .event > .event-report {
+    min-height: 34px;
+    margin-top: -6px;
+  }
+
+  .incident-paper .report-pair {
+    gap: 0;
+  }
+}
+
+@media print {
+  .incident-desk {
+    display: block;
+  }
+
+  .incident-paper {
+    padding: 0;
+  }
+
+  .incident-side {
+    display: none;
+  }
+
+  /* One or two pages: all of it stands closer together than in the full report. */
+  .incident-paper .report-chapter {
+    padding-top: 4mm;
+  }
+
+  .incident-paper .report-table :is(th, td) {
+    padding: 0.55mm 1.4mm;
+  }
+
+  .incident-paper .report-part {
+    margin-top: 3mm;
+  }
+
+  .incident-paper .report-part h3 {
+    margin-bottom: 1mm;
+    font-size: 9.5pt;
+  }
+
+  .incident-paper .report-words,
+  .incident-paper .report-words div {
+    gap: 0.6mm 4mm;
+    font-size: 9pt;
+  }
+
+  .incident-short {
+    margin: 2mm 0;
+  }
+
+  .incident-paper .report-chapter > h2 {
+    margin-bottom: 2.5mm;
+    font-size: 12.5pt;
+  }
+
+  .incident-paper .report-say {
+    font-size: 9.5pt;
+  }
+
+  .incident-paper .report-verdict {
+    padding: 2.5mm 4mm;
+  }
+
+  .incident-paper .report-verdict strong {
+    font-size: 11.5pt;
+  }
+
+  .incident-head h1 {
+    font-size: 18pt;
+  }
+
+  .incident-field {
+    margin-top: 3mm;
+  }
+
+  .incident-field.empty {
+    display: none;
+  }
+
+  .incident-field {
+    display: grid;
+    grid-template-columns: 36mm minmax(0, 1fr);
+  }
+
+  .incident-field h3 {
+    font-size: 9pt;
+    break-after: avoid;
+  }
+
+  .incident-course li {
+    padding: 0.7mm 0;
+    break-inside: avoid;
+  }
+
+  .incident-course .incident-day {
+    break-after: avoid;
   }
 }
 
@@ -6410,6 +7301,15 @@ button.log-head:hover {
   min-height: 36px;
 }
 
+.rack-edit-bar .clashes {
+  display: grid;
+  flex: 1 1 100%;
+}
+
+.rack-edit-bar .clash {
+  display: block;
+}
+
 .rack-legend {
   display: flex;
   flex-wrap: wrap;
@@ -6779,6 +7679,13 @@ button.log-head:hover {
 .rack-fronts section {
   padding-top: 14px;
   border-top: 1px solid var(--line);
+}
+
+.rack-fronts .rack-empty {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 .rack-fronts .rack-detail-head strong {
@@ -7651,6 +8558,7 @@ dialog::backdrop {
 
 .cell-note {
   display: block;
+  min-width: 180px;
   max-width: 320px;
   margin-top: 4px;
   white-space: normal;
@@ -7701,6 +8609,10 @@ dialog::backdrop {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
+}
+
+.input-row:has(> [hidden]) {
+  gap: 0;
 }
 
 .advanced-fields summary {
@@ -7832,6 +8744,10 @@ dialog::backdrop {
 .form-note:empty,
 .form-error:empty {
   display: none;
+}
+
+#scriptNote {
+  white-space: pre-line;
 }
 
 .submit-footer {
@@ -8349,6 +9265,10 @@ button.file-name:hover strong {
 
   .panel {
     padding: 0 14px 14px;
+  }
+
+  .server-banner {
+    padding: 14px;
   }
 
   .panel-header {

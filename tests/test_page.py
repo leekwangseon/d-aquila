@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from backend import alerts, d_aquila, report
+from backend import alerts, d_aquila, report, slurm_jobs
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +55,7 @@ class Scripts(unittest.TestCase):
     def test_no_name_is_declared_twice(self):
         owners: dict[str, list[str]] = {}
         for file in re.findall(r'<script src="\./(\w+\.js)', self.page):
-            for name in set(re.findall(r"^(?:async )?(?:function\*?|const|let|var|class) (\w+)", (ROOT / file).read_text(encoding="utf-8"), re.M)):
+            for name in re.findall(r"^(?:async )?(?:function\*?|const|let|var|class) (\w+)", (ROOT / file).read_text(encoding="utf-8"), re.M):
                 owners.setdefault(name, []).append(file)
         self.assertGreater(len(owners), 300)
         self.assertEqual({name: files for name, files in owners.items() if len(files) > 1}, {})
@@ -68,6 +69,48 @@ class Scripts(unittest.TestCase):
         self.assertEqual(files - d_aquila.PAGE_FILES, set())
         windows = [(ROOT / "scripts" / name).read_text(encoding="utf-8") for name in ("package-windows.ps1", "package-windows-setup.ps1")]
         self.assertEqual({file for file in d_aquila.PAGE_FILES for script in windows if f'"{file};.' not in script}, set())
+
+    def test_without_slurm_no_box_speaks_of_it(self):
+        """Most clusters that this page shows may have another way to share their servers, or none."""
+        def box(name: str) -> str:
+            return self.page[:self.page.index(f'id="{name}"')].rpartition("<article")[2].partition(">")[0]
+
+        for name in ("jobFlowChart", "allocationChart", "nodeStateChart", "nodeStateDonut", "jobCountChart", "nodeHistoryChart"):
+            self.assertIn("needs-slurm", box(name), name)
+        for name in ("nodeSpreadChart", "busiestTitle"):  # One server has nothing to differ from.
+            self.assertIn("needs-many", box(name), name)
+        self.assertRegex(self.page, r'class="nav-item needs-slurm" type="button" data-view="jobs"')
+        styles = (ROOT / "styles.css").read_text(encoding="utf-8")
+        self.assertRegex(styles, r"body\.without-slurm \.needs-slurm,[^{}]*\{\s*display: none;")
+
+
+class Programs(unittest.TestCase):
+    def test_no_name_is_written_twice(self):
+        """The later function would quietly take the place of the one before, in a module as well as in a class."""
+        twice = {}
+        for file in sorted((ROOT / "backend").glob("*.py")):
+            tree = ast.parse(file.read_text(encoding="utf-8"))
+            for place in (tree, *(node for node in ast.walk(tree) if isinstance(node, ast.ClassDef))):
+                names = [node.name for node in place.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and not any(isinstance(mark, ast.Attribute) and mark.attr == "setter" for mark in node.decorator_list)]
+                twice.update({(file.name, getattr(place, "name", ""), name): names.count(name) for name in names if names.count(name) > 1})
+        self.assertEqual(twice, {})
+
+
+class LinesOfAScript(unittest.TestCase):
+    """The page moves #SBATCH lines into its form, and the server counts what they ask for. Both have to read the same in them."""
+
+    def test_both_know_the_same_options(self):
+        words = (ROOT / "directives.js").read_text(encoding="utf-8")
+        short = re.search(r"DIRECTIVE_NAMES = \{(.*?)\};", words, re.S).group(1)
+        self.assertEqual(dict(re.findall(r'(\w): "([\w-]+)"', short)), slurm_jobs.SHORT_OPTIONS)
+        gpus = re.search(r"GPU_DIRECTIVES = \[(.*?)\];", words).group(1)
+        self.assertEqual(set(re.findall(r'"([\w-]+)"', gpus)), slurm_jobs.GPU_OPTIONS)
+        memory = re.search(r"MEMORY_DIRECTIVES = \{(.*?)\};", words).group(1)
+        self.assertEqual({field: name for name, field in re.findall(r'"?([\w-]+)"?: "(\w+)"', memory)}, slurm_jobs.MEMORY_OPTIONS)
+
+    def test_every_value_of_the_form_is_known_to_the_server(self):
+        fields = re.search(r"SCRIPT_FIELDS = \[(.*?)\];", (ROOT / "directives.js").read_text(encoding="utf-8")).group(1)
+        self.assertEqual(set(re.findall(r'"(\w+)"', fields)) - set(d_aquila.SubmitRequest.model_fields), set())
 
 
 class TheField(unittest.TestCase):
@@ -83,8 +126,19 @@ class TheField(unittest.TestCase):
         """Slurm may take ten seconds (COMMAND_TIMEOUT), and the page asks again after fifteen."""
         page = (ROOT / "app.js").read_text(encoding="utf-8")
         for path in ("/api/nodes", "/api/jobs"):
-            limit = int(re.search(rf'loadOptional\("{path}", .*?, (\d+)\)', page).group(1))
+            limit = int(re.search(rf'load(?:Optional|Where)\([^"]*"{path}", .*?, (\d+)\)', page).group(1))
             self.assertTrue(10000 < limit < 15000, path)
+
+    def test_nobody_asks_for_jobs_without_slurm(self):
+        """The answer would be an error every fifteen seconds, and the search would say that the jobs are missing."""
+        self.assertIn('loadWhere(usesSlurm(), "/api/jobs"', (ROOT / "app.js").read_text(encoding="utf-8"))
+        self.assertIn("latestJobError && usesSlurm()", (ROOT / "find.js").read_text(encoding="utf-8"))
+
+    def test_every_way_to_the_files_is_left_out_for_root(self):
+        page = (ROOT / "index.html").read_text(encoding="utf-8")
+        ways = [tag for tag in re.findall(r"<button[^>]*>", page) if 'data-view="files"' in tag or re.search(r'id="(?:openJupyter|browseWorkdir|openServerScript)"', tag)]
+        self.assertEqual((len(ways), [tag for tag in ways if "own-files" not in tag]), (4, []))
+        self.assertIn("job.workdir && opensFiles()", (ROOT / "jobs.js").read_text(encoding="utf-8"))
 
 
 class CodesOfTheReport(unittest.TestCase):

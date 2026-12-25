@@ -26,6 +26,8 @@ BMC_FILE = "/etc/d-aquila/bmc.conf"
 METER = "power_meter"
 # The same for Prometheus, where node_exporter names a chip after its place: "lnxsybus_00_acpi000d_00".
 METERS = 'node_hwmon_power_average_watt{chip=~".*acpi000d.*"}'
+# No server draws so much. A meter that knows nothing may say 0xFFFFFFFF, and that would be four million watts.
+TOO_MUCH = 100_000
 ADDRESS = re.compile(r"[A-Za-z0-9\[][A-Za-z0-9.:_\-\]]*")
 
 # Names of sensors that stand for the whole server, and of what one power supply takes in.
@@ -57,7 +59,7 @@ def meter(chips: Path) -> float | None:
             if METER in {read(chip / "name"), read(chip / "device" / "name")}:
                 for place in (chip, chip / "device"):
                     for file in sorted(place.glob("power*_average")):
-                        if number(file):
+                        if 0 < number(file) / 1e6 < TOO_MUCH:
                             return number(file) / 1e6
     except OSError:
         pass
@@ -146,6 +148,12 @@ def of_the_whole(text: str) -> float | None:
     return float(found[1]) or None if found else None
 
 
+def of_named(values: dict[str, float]) -> float | None:
+    """The watts of a server from its sensors by name: what stands for all of it, or what its power supplies take in. The others are parts of the same watts."""
+    whole = [value for name, value in values.items() if WHOLE.fullmatch(name)]
+    return max(whole) if whole else sum(value for name, value in values.items() if INPUT.fullmatch(name)) or None
+
+
 def of_the_sensors(text: str) -> float | None:
     """Watts, from "ipmitool sdr elist full". For boards that do not know the question above."""
     values = {}
@@ -154,8 +162,7 @@ def of_the_sensors(text: str) -> float | None:
         found = re.fullmatch(r"([\d.]+) Watts", value)
         if found and float(found[1]):
             values[name] = float(found[1])
-    whole = [value for name, value in values.items() if WHOLE.fullmatch(name)]
-    return max(whole) if whole else sum(value for name, value in values.items() if INPUT.fullmatch(name)) or None
+    return of_named(values)
 
 
 WHOLE_SERVER, SENSORS = ["-v", "dcmi", "power", "reading"], ["sdr", "elist", "full"]

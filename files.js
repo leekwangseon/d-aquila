@@ -22,6 +22,19 @@ function openFilesView() {
   if (!filesData) loadFiles("");
 }
 
+// The next person who signs in here must not see the folder of the one before, nor the text of an open file.
+function resetFiles() {
+  upload?.request?.abort();
+  if (upload) upload.cancelled = true;
+  filesRequest += 1;
+  [filesData, editor, nameAction] = [null, null, null];
+  editorText().value = "";
+  ["#editorTitle", "#editorPath", "#editorNote", "#editorError", "#filesError", "#uploadText", "#uploadFailures"].forEach((selector) => setText(selector, ""));
+  document.querySelector("#uploadPanel").hidden = true;
+  document.querySelector("#filesPathForm").reset();
+  renderFiles();
+}
+
 function showFolder(path) {
   filesData = filesData || {};
   openView("files");
@@ -145,6 +158,7 @@ async function deleteEntry(path, entry) {
 }
 
 async function submitFromFile(path) {
+  typedFields.clear();
   await openSubmitForm();
   await openServerScript(path);
 }
@@ -196,7 +210,7 @@ function putFile(path, body, { overwrite = false, version = "", parents = false,
         resolve(request.response);
         return;
       }
-      if (request.status === 401) showLogin(t("세션이 만료되었습니다. 다시 로그인하세요."));
+      if (request.status === 401) showLogin(t("세션이 만료되었습니다. 다시 로그인하세요."), true);
       const fallback = request.status === 413
         ? t("D-aquila 앞에 있는 프록시가 큰 파일을 막았습니다. 관리자에게 업로드 크기 제한을 늘려 달라고 하세요.")
         : t`올리지 못했습니다 (${request.status})`;
@@ -314,14 +328,16 @@ async function openEditor(path) {
 function showEditor({ path, version, writable, content }) {
   const text = editorText();
   text.value = content;
-  // The text box turns Windows line ends into plain ones. Remember them, to put them back on save.
-  editor = { path, version, writable, windowsLines: content.includes("\r\n"), saved: text.value };
+  // The text box turns every kind of line end into a plain one. Those of Windows are put back on save, when all of them were.
+  const plain = content.replaceAll("\r\n", "");
+  const mixed = content.includes("\r\n") ? /[\r\n]/.test(plain) : plain.includes("\r");
+  editor = { path, version, writable, windowsLines: content.includes("\r\n") && !mixed, saved: text.value };
   text.readOnly = !writable;
   setText("#editorTitle", baseName(path));
   setText("#editorPath", path);
   setText("#editorError", "");
   setText("#editorNote", writable
-    ? (editor.windowsLines ? t("Windows 줄바꿈(CRLF) 파일입니다. 그대로 저장됩니다.") : "")
+    ? (editor.windowsLines ? t("Windows 줄바꿈(CRLF) 파일입니다. 그대로 저장됩니다.") : mixed ? t("줄바꿈이 섞여 있는 파일입니다. 저장하면 모두 Linux 줄바꿈으로 바뀝니다.") : "")
     : t("읽기 전용입니다. 고칠 권한이 없습니다."));
   document.querySelector("#editorSave").hidden = !writable;
   document.querySelector("#editorSubmit").hidden = !JOB_SCRIPT_NAME.test(path);
@@ -452,7 +468,9 @@ document.querySelector("#editorDialog").addEventListener("cancel", (event) => {
   event.preventDefault();
   closeEditor();
 });
-document.querySelector("#editorDialog").addEventListener("close", () => { editor = null; });
+document.querySelector("#editorDialog").addEventListener("close", ({ target }) => {
+  if (target.dataset.covered === undefined) editor = null; // Only out of sight, until this person has signed in again.
+});
 document.querySelectorAll("[data-close-editor]").forEach((button) => button.addEventListener("click", closeEditor));
 document.querySelector("#editorSubmit").addEventListener("click", async () => {
   const { path } = editor;

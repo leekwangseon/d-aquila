@@ -44,6 +44,7 @@ REPLACED_AFTER = 600
 MOST_BYTES = 64 * 1024
 MOST_CLUSTERS, MOST_CENTERS = 100, 5
 MOST_PROBLEMS, MOST_STORAGE = 50, 40
+MOST_KEYS = 1000
 FORM = 1
 PATH = "/api/clusters/news"
 TIMEOUT = 15
@@ -253,18 +254,31 @@ def checked(data: Any) -> dict[str, Any]:
         for row in rows_in(data.get("problems"), MOST_PROBLEMS)
     ]
     found["problems"] = [row for row in problems if re.fullmatch(r"[a-z]+(\.[a-z_]+)+", row["kind"]) and row["key"] and row["title"]]
-    found["problems_all"] = max(number_in(data.get("problems_all"), COUNT) or 0, len(found["problems"]))
+    # The keys of those that found no room. Only when everything is named, one that is missing is over.
+    more, sent = data.get("more"), data.get("problems")
+    if isinstance(more, list) and len(more) <= MOST_KEYS and all(isinstance(key, str) and 0 < len(key) <= 200 for key in more) and isinstance(sent, list) and len(found["problems"]) == len(sent):
+        found["more"] = more
+    found["problems_all"] = max(number_in(data.get("problems_all"), COUNT) or 0, len(once(found["problems"])))
     return {name: value for name, value in found.items() if value not in (None, "", {})}
+
+
+def once(problems: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A disk that showed signs and then failed is one problem for people."""
+    return [problem for _key, problem in alerts.without_milder((problem["key"], problem) for problem in problems)]
 
 
 def in_bytes(summary: dict[str, Any]) -> bytes:
     """The summary as it is sent. Names and reasons can be long, so the last problems stay behind when there is no room."""
-    problems = list(summary.get("problems") or [])[:MOST_PROBLEMS]
+    problems, summary = list(summary.get("problems") or []), dict(summary)
+    more, room = summary.pop("more", None), min(len(problems), MOST_PROBLEMS)
     while True:
-        body = json.dumps({**summary, "problems": problems}, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace")
-        if len(body) <= MOST_BYTES or not problems:
+        rest = {} if more is None else {"more": [*(problem["key"] for problem in problems[room:]), *more]}
+        body = json.dumps({**summary, **rest, "problems": problems[:room]}, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace")
+        if len(body) <= MOST_BYTES or not room and more is None:
             return body
-        problems = problems[:-5]
+        if room <= 5 and more is not None:  # Even the keys are too many.
+            more, room = None, min(len(problems), MOST_PROBLEMS) + 5
+        room = max(room - 5, 0)
 
 
 def level_of(problem: dict[str, Any]) -> str:
@@ -596,8 +610,13 @@ def card(summary: dict[str, Any], heard: float) -> dict[str, Any]:
         "own_name": summary.get("name", ""), "page": summary.get("page", ""), "build": summary.get("build", ""), "version": summary.get("version", ""), "zone": summary.get("zone", ""),
         "values": {name: summary[name] for name in OF_THE_SCREEN if summary.get(name) not in (None, {}, [])},
         "problems": sorted(problems, key=lambda problem: (problem["level"] != "bad", problem["since"])),
-        "problems_all": max(summary.get("problems_all") or 0, len(problems)),
+        "problems_all": max(summary.get("problems_all") or 0, len(once(problems))),
     }
+
+
+def each_once(shown: dict[str, Any]) -> dict[str, Any]:
+    """The same for the page."""
+    return {**shown, "problems": once(shown["problems"])}
 
 
 def state_of(shown: dict[str, Any], heard: float | None, quiet: float | None) -> str:

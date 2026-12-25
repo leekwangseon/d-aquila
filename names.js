@@ -43,11 +43,14 @@ function nameHint(text, wrong = false) {
   hint.classList.toggle("wrong", wrong);
 }
 
+let nameWas = {}; // the name that was there when somebody began to type, by server
+
 // place: where it was pressed on the live picture. Without it the form takes its place in the text around it.
 function askServerName(name, place, stage = document.querySelector("#clusterHero"), own = name) {
   if (place) stage.append(nameBox);
   else stage.prepend(nameBox);
   nameBox.dataset.server = name;
+  nameWas = { [name]: givenNames.get(name) || "" };
   nameBox.hidden = false;
   nameInput.value = shownName(name) === name ? own : shownName(name);
   nameInput.placeholder = own;
@@ -79,19 +82,23 @@ nameBox.addEventListener("submit", async (event) => {
   const save = nameBox.querySelector("[type=submit]");
   save.disabled = true;
   try {
-    const { labels, before, version } = await apiPost("/api/servers/name", { name: server, label });
+    const { labels, before, version } = await apiPost("/api/servers/name", { name: server, label, before: { label: nameWas[server] ?? "" } });
     learnNames(labels);
     storeAsked = 0; // The list of the equipment has the old name.
     // Whoever has the racks open for editing as well can still save them.
     if (rackDraft?.version === before) {
       rackDraft.version = version;
       setLabel(server, label);
+      rackDraft.before.labels = { ...rackDraft.before.labels, [server]: rackDraft.labels[server] || "" };
     }
     if (nameBox.dataset.server === server) closeName();
     drawDashboard();
     if (rackData) loadRacks();
   } catch (error) {
-    nameHint(t`저장하지 못했습니다: ${error.message}`, true);
+    if (error.answer?.clash && nameBox.dataset.server === server) {
+      nameWas = { [server]: error.answer.now.label };
+      nameHint(error.answer.now.label ? t`그 사이에 다른 사람이 이 서버의 이름을 바꿨습니다: ${error.answer.now.label}. 저장을 다시 누르면 적은 이름으로 바꿉니다.` : t("그 사이에 다른 사람이 이 서버의 이름을 지웠습니다. 저장을 다시 누르면 적은 이름으로 바꿉니다."), true);
+    } else nameHint(t`저장하지 못했습니다: ${error.message}`, true);
   } finally {
     save.disabled = false;
   }

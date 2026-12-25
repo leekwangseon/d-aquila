@@ -57,6 +57,13 @@ class Heights(unittest.TestCase):
         self.assertEqual(hardware.count_disks(["sda", "sdb", "nvme0n1", "nvme0c0n1", "dm-0", "loop3", "sr0", "md127", "sdaa"]), 4)
 
 
+class Shelves(unittest.TestCase):
+    def test_only_bays_with_a_disk_count(self):
+        """Of a server that is off nobody knows which bays are empty."""
+        box = {"id": "a", "host": "", "called": "a", "vendor": "", "model": "", "units": 2, "units_from": "guess", "slots": [{"state": state, "model": model, "serial": ""} for state, model in (("ok", "M"), ("empty", ""), ("unknown", "M"), ("unknown", ""))]}
+        self.assertEqual(hardware.shelf(box, None)["disks"], 2)
+
+
 class Names(unittest.TestCase):
     def test_racks_in_names(self):
         for name, found in (
@@ -315,6 +322,110 @@ class Saving(unittest.TestCase):
                 self.name(*values)
             self.assertEqual(caught.exception.status_code, status)
         self.assertEqual(self.config["facility_layout"]["labels"], {"away": "Repair"})
+
+
+class SomebodyElsesPrometheus(unittest.TestCase):
+    """Exporters are asked by an address, several behind one of them, and boards by an address that nobody knows."""
+
+    def setUp(self):
+        self.known, self.last, self.values = [], [], {}
+        for name, value in (
+            ("prometheus", self.prometheus), ("BOARDS_AT", {"servers": {}}), ("own_disks", list), ("READINGS", mock.Mock(watts=lambda: {})), ("BOARDS", mock.Mock(take=lambda wait: d_aquila.NO_BOARDS)),
+            ("WATCHER", mock.Mock(problems=mock.Mock(seen=set()))), ("METERED", {"count": 0, "own": set(), "servers": 0}), ("STARTED", time.monotonic() - 100),
+        ):
+            patch = mock.patch.object(d_aquila, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        patch = mock.patch.object(d_aquila.power, "meter", return_value=None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def prometheus(self, _path, params):
+        query = params["query"]
+        if self.known is None and "node_uname_info" in query:
+            raise HTTPException(status_code=503, detail="busy")
+        if "node_uname_info" in query:
+            named = self.last if "timestamp" in query else self.known
+            return {"result": [{"metric": {"instance": instance, "nodename": name}, "value": [0, str(when)]} for instance, name, when in named]}
+        return {"result": [row for word, rows in self.values.items() if word in query for row in rows]}
+
+    def disks(self, instance, *serials):
+        labels = {"instance": instance, "job": "node"}
+        self.values.setdefault("d_aquila_disks", []).extend([{"metric": {"__name__": "d_aquila_disks_read_seconds", **labels}, "value": [0, str(time.time())]}, {"metric": {"__name__": "d_aquila_disk_box", **labels, "box": "raid0-32", "bays": str(len(serials)), "inside": "1", "whole": "1"}, "value": [0, "1"]}] + [
+            {"metric": {"__name__": "d_aquila_disk", **labels, "box": "raid0-32", "slot": str(slot), "serial": serial, "model": "M", "state": "ok"}, "value": [0, "1"]} for slot, serial in enumerate(serials)])
+
+    def draw(self, query, **watts):
+        self.values[query] = [{"metric": {"instance": instance.replace("_", ".")}, "value": [0, str(value)]} for instance, value in watts.items()]
+
+    def test_several_servers_behind_one_address(self):
+        self.known = [("head:9101", "node01.example.org", 1), ("head:9102", "node02", 1), ("10.0.0.3:9100", "node03", 1)]
+        names = d_aquila.hardware_names()
+        self.assertEqual(names, {"head:9101": "node01", "head:9102": "node02", "10.0.0.3": "node03"})
+        self.values["node_hwmon"] = [{"metric": {"instance": instance}, "value": [0, str(value)]} for instance, value in (("head:9101", 400), ("head:9102", 700), ("10.0.0.3:9100", 100))]
+        self.assertEqual(d_aquila.hardware_power(names), {"node01": 400, "node02": 700, "node03": 100})
+        self.disks("head:9101", "A")
+        self.disks("head:9102", "B")
+        last = {}
+        self.assertEqual({box["host"]: box["slots"][0]["serial"] for box in d_aquila.disks_of_servers(last)}, {"node01": "A", "node02": "B"})
+        # Which of them answers, and that one that is off for weeks does not leave its address to the others.
+        self.values["(up)"] = [{"metric": {"instance": instance}, "value": [0, value]} for instance, value in (("head:9101", "0"), ("head:9102", "1"))]
+        found = d_aquila.beside_slurm([], names, {}, {"filesystems": [], "servers": []}, d_aquila.answers_of(names))
+        self.assertEqual([(row["name"], row["state"]) for row in found if row["kind"] == "watched"], [("node01", "DOWN"), ("node02", "MONITORED")])
+        rows = [{"instance": instance, "job": "node-exporter", "answered": True} for instance in ("head:9101", "head:9102", "10.0.0.3:9100")]
+        d_aquila.WATCHER.problems.seen.add("server:head node02")  # From before.
+        self.assertEqual(d_aquila.note_servers(rows, names), {"head": "head", "10.0.0.3": "node03"})
+        del self.known[0]
+        self.assertEqual(d_aquila.hardware_names(), names)
+        d_aquila.note_servers(rows[1:], names)
+        self.assertEqual({key: name for key, name in d_aquila.hardware_names().items() if name != "head"}, {"head": "node02", "10.0.0.3": "node03"})
+
+    def test_the_newest_name_of_an_address(self):
+        """Prometheus gives both names of the last day, in the order of the alphabet."""
+        self.last = [("10.0.0.11:9100", "old01", 1000), ("10.0.0.11:9100", "new01", 2000)]
+        for order in (1, -1):
+            self.known = [("10.0.0.11:9100", "new01", 1), ("10.0.0.11:9100", "old01", 1)][::order]
+            self.assertEqual(d_aquila.hardware_names(), {"10.0.0.11": "new01"})
+        self.last = self.last[:1]  # The other one came in a minute ago.
+        self.assertEqual(d_aquila.hardware_names(), {"10.0.0.11": "new01"})
+
+    def test_a_question_for_the_names_that_fails(self):
+        self.known = [("10.0.0.11:9100", "node01", 1)]
+        self.disks("10.0.0.11:9100", "A", "B")
+        last = {}
+        self.assertEqual([box["host"] for box in d_aquila.disks_of_servers(last)], ["node01"])
+        self.known = None
+        self.assertEqual([box["host"] for box in d_aquila.disks_of_servers(last)], ["node01"])
+        # What was filed under the address by an older D-aquila goes as soon as the name is known.
+        self.known = []
+        d_aquila.disks_of_servers(last)
+        self.assertEqual(set(last), {"node01", "10.0.0.11"})
+        self.known = [("10.0.0.11:9100", "node01", 1)]
+        self.assertEqual([box["host"] for box in d_aquila.disks_of_servers(last)], ["node01"])
+        self.assertEqual(set(last), {"node01"})
+
+    def test_a_board_known_only_by_its_address_is_not_another_server(self):
+        self.known = [("node01:9100", "node01", 1), ("node02:9100", "node02", 1)]
+        self.values["node_hwmon"] = [{"metric": {"instance": f"node0{number}:9100"}, "value": [0, "495"]} for number in (1, 2)]
+        self.enterContext(mock.patch.object(d_aquila.socket, "gethostname", return_value="node01"))
+        self.draw("ipmi_dcmi", **{"10_0_1_1": 500, "10_0_1_2": 510})
+        self.assertEqual(d_aquila.power_numbers(), {"watts:node01": 495, "watts:node02": 495, "power": 1010})
+        self.assertEqual(d_aquila.METERED["count"], 2)
+        # Only one of the boards is asked: then the servers know more.
+        self.draw("ipmi_dcmi", **{"10_0_1_1": 500})
+        self.assertEqual(d_aquila.power_numbers()["power"], 990)
+        # Three servers, and only the first has a meter: these may be the boards of the other two.
+        self.known.append(("node03:9100", "node03", 1))
+        del self.values["node_hwmon"][1]
+        self.draw("ipmi_dcmi", **{"10_0_1_2": 500, "10_0_1_3": 600})
+        self.assertEqual(d_aquila.power_numbers(), {"watts:10.0.1.2": 500, "watts:10.0.1.3": 600, "watts:node01": 495, "power": 1595})
+        self.draw("ipmi_dcmi", **{"10_0_1_1": 500})
+        # Nobody else knows the power: then the boards are all there is.
+        del self.values["node_hwmon"]
+        d_aquila.WATCHER.problems.seen.clear()
+        self.assertEqual(d_aquila.power_numbers(), {"watts:10.0.1.1": 500, "power": 500})
+        # An administrator wrote down whose board it is.
+        d_aquila.BOARDS_AT["servers"] = {"10.0.1.1": "node01"}
+        self.assertEqual(d_aquila.power_numbers(), {"watts:node01": 500, "power": 500})
 
 
 class Finding(unittest.TestCase):

@@ -460,8 +460,8 @@ function name() {
   spots.sort((a, b) => a.away - b.away).forEach(({ index, away, x, y }) => {
     const label = labels[index];
     const hidden = away > middle && Math.hypot(x - ((heart.x + 1) / 2) * clientWidth, y - ((1 - heart.y) / 2) * clientHeight) < wide;
-    const under = covered.some((box) => x > box.left && x < box.right && y < box.bottom);
     const half = Math.max(rooms[index] / 2 - 5, 17); // Two names may share the empty space around them.
+    const under = covered.some((box) => x + half > box.left && x - half < box.right && y < box.bottom);
     const free = !hidden && !under && shown.every((other) => Math.abs(other.x - x) > other.half + half || Math.abs(other.y - y) > 15);
     if (free) shown.push({ x, y, half });
     label.style.opacity = free ? 0.92 : 0;
@@ -474,7 +474,7 @@ function cover() {
   const box = host.getBoundingClientRect();
   covered = [".hero-title", ".hero-actions"].map((part) => {
     const { left, right, bottom } = document.querySelector(`#clusterHero ${part}`).getBoundingClientRect();
-    return { left: left - box.left - 16, right: right - box.left + 16, bottom: bottom - box.top + 16 };
+    return { left: left - box.left, right: right - box.left, bottom: bottom - box.top + 20 }; // A name stands above its point.
   });
 }
 

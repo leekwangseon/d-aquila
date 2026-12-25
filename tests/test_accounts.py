@@ -5,6 +5,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -110,6 +112,104 @@ class Accounts(unittest.TestCase):
         self.assertEqual(self.server.calls, before)
         accounts.sign_in("alice", "secret")
         self.assertGreater(self.server.calls, before)
+
+
+class Directory:
+    """A server with its own files and an LDAP server that may be out of reach."""
+
+    FILES = {"passwd": ["root:x:0:0::/root:/bin/bash", "kim:x:1000:1000::/home/kim:/bin/bash"], "group": ["root:x:0:", "sudo:x:27:kim", "kim:x:1000:"]}
+
+    def __init__(self):
+        self.state = "up"
+        self.ldap = {"passwd": ["hana:x:20001:20001::/home/hana:/bin/bash"], "group": ["hana:x:20001:", "hpc-admins:x:20100:hana,kim", "users2:x:20200:hana"]}
+
+    def __call__(self, command, request=b"", timeout=20, secrets=None):
+        book, wanted = command[1], command[3:]
+        if command[0] == "id":
+            book, wanted = "group", []
+        rows = self.FILES[book] + (self.ldap[book] if self.state == "up" else [])
+        if command[0] == "id":
+            person = next(row.split(":") for row in self.FILES["passwd"] + self.ldap["passwd"] if row.startswith(command[-1] + ":"))
+            text = " ".join([person[3], *(row.split(":")[2] for row in rows if person[0] in row.split(":")[3].split(","))])
+        else:
+            text = "\n".join(row for row in rows if {row.split(":")[0], row.split(":")[2]} & set(wanted))
+        # id asks the directory for more groups of a local account too, so it waits as well.
+        if self.state == "hangs" and (command[0] == "id" or not text):
+            raise HTTPException(status_code=503, detail="late")
+        return subprocess.CompletedProcess(command, 0 if text else 2, text.encode(), b"")
+
+
+class AccountServerAway(unittest.TestCase):
+    """Just when something is broken, whoever is signed in must be able to look."""
+
+    def setUp(self):
+        self.server, self.minutes = Directory(), 0.0
+        accounts._cache.clear()
+        start = accounts.time.monotonic()
+        for target, name, value in (
+            (accounts, "on_server", self.server),
+            (accounts, "_own_names", lambda file: {row.split(":")[0] for row in Directory.FILES[file]}),
+            (accounts.time, "monotonic", lambda: start + self.minutes * 60),
+        ):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(accounts._cache.clear)
+        accounts.find("hana"), accounts.find("kim")
+
+    def groups(self, name, minutes):
+        self.minutes += minutes
+        account = accounts.find(name)
+        return set(account.group_names) if account else None
+
+    def test_they_stay_who_they_were(self):
+        for state in ("refuses", "hangs"):
+            self.server.state = state
+            self.assertEqual(self.groups("hana", 2), {"hana", "hpc-admins", "users2"}, state)
+            self.assertEqual(self.groups("hana", 120), {"hana", "hpc-admins", "users2"}, state)
+            self.assertEqual(self.groups("kim", 0), {"kim", "sudo", "hpc-admins"}, state)
+            self.server.state = "up"
+            self.groups("hana", 2), self.groups("kim", 0)
+
+    def test_not_for_ever(self):
+        self.server.state = "refuses"
+        self.groups("hana", 2)
+        self.assertIsNone(self.groups("hana", 9 * 60))
+
+    def test_a_real_change_counts_within_a_minute(self):
+        self.server.ldap["group"][1] = "hpc-admins:x:20100:kim"
+        self.assertEqual(self.groups("hana", 2), {"hana", "users2"})
+        self.server.ldap["passwd"].clear()
+        self.assertIsNone(self.groups("hana", 2))
+        self.server.ldap["group"][1] = "hpc-admins:x:20100:"
+        self.assertEqual(self.groups("kim", 0), {"kim", "sudo"})
+
+    def test_a_deleted_group_does_not_look_like_an_outage_for_long(self):
+        del self.server.ldap["group"][1]
+        self.assertEqual(self.groups("hana", 2), {"hana", "users2"})
+        self.assertIn("hpc-admins", self.groups("kim", 0))  # For somebody without another group of the directory nobody can tell.
+        self.assertEqual(self.groups("kim", 20), {"kim", "sudo"})
+
+    def test_an_account_of_the_server_itself_is_gone_at_once(self):
+        with mock.patch.dict(Directory.FILES, {"passwd": Directory.FILES["passwd"][:1], "group": Directory.FILES["group"][:1]}):
+            self.assertIsNone(self.groups("kim", 2))
+
+    def test_a_sign_in_that_fails_meanwhile_ends_no_session(self):
+        self.server.state = "refuses"
+        self.assertIsNone(accounts.find("hana", fresh=True))
+        self.assertIn("hpc-admins", self.groups("hana", 2))
+
+    def test_nobody_waits_long(self):
+        ready = threading.Event()
+        self.addCleanup(ready.set)
+        hana = accounts.find("hana")
+        with mock.patch.object(accounts, "_find", lambda name: ready.wait(20) and hana), mock.patch.object(accounts, "PATIENCE", 0.05):
+            begin = time.perf_counter()
+            self.assertIn("hpc-admins", self.groups("hana", 2))
+            self.assertIn("hpc-admins", self.groups("hana", 0))
+            self.assertLess(time.perf_counter() - begin, 2)
+            ready.set()
+            accounts._asking["hana"].join(5)
 
 
 class Checker(unittest.TestCase):

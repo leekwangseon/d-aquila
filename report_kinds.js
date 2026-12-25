@@ -5,12 +5,13 @@ const REPORT_KINDS = new Map();
 let reportKind = "whole";
 let reportTitle = "";
 
-/* name, about: the words of its button. icon: what is inside the <svg>.
+/* name, about: the words of its button. about may be a function, where the words depend on the cluster. icon: what is inside the <svg>.
    open(host): somebody chose it, or came back to it. host is the element that belongs to it, empty at first.
    reset(): somebody else signed in, so nothing of the one before may stay.
    file(): the name of the PDF, "" while there is nothing to print. foot(): what stands at the foot of every page.
-   draw(wide): wide is true for the printer, and missing when the page is to look as before. */
-function addReportKind(key, { name, about, icon, open, reset = () => {}, file = () => "", foot = () => "", draw = () => {} }) {
+   draw(wide): wide is true for the printer, and missing when the page is to look as before.
+   coverless: the first page is one like the others, with a foot. */
+function addReportKind(key, { name, about, icon, open, reset = () => {}, file = () => "", foot = () => "", draw = () => {}, coverless = false }) {
   const view = document.querySelector('[data-view-panel="report"]');
   let host = view.querySelector(`[data-report-kind="${key}"]`);
   if (!host) {
@@ -19,14 +20,14 @@ function addReportKind(key, { name, about, icon, open, reset = () => {}, file = 
     host.hidden = true;
     view.append(host);
   }
-  REPORT_KINDS.set(key, { name, about, icon, open, reset, file, foot, draw, host });
+  REPORT_KINDS.set(key, { name, about, icon, open, reset, file, foot, draw, coverless, host });
 }
 
 function drawReportKinds() {
   const row = document.getElementById("reportKinds");
   row.hidden = REPORT_KINDS.size < 2;
   row.innerHTML = [...REPORT_KINDS].map(([key, { name, about, icon }]) => `
-    <button type="button" data-kind="${key}" aria-pressed="${key === reportKind}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span><strong>${name}</strong><small>${about}</small></span></button>`).join("");
+    <button type="button" data-kind="${key}" aria-pressed="${key === reportKind}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icon}</svg><span><strong>${name}</strong><small>${typeof about === "function" ? about() : about}</small></span></button>`).join("");
   REPORT_KINDS.forEach(({ host }, key) => { host.hidden = key !== reportKind; });
 }
 
@@ -64,7 +65,7 @@ function showReportPages(on) {
   const look = "font: 8pt 'Malgun Gothic', 'Noto Sans KR', sans-serif; color: #5d6b7a; vertical-align: top; padding-top: 4mm;";
   sheet.textContent = foot ? `
     @page { size: A4; margin: 15mm 15mm 17mm; @bottom-left { content: ${quoted(foot)}; ${look} } @bottom-right { content: counter(page) " / " counter(pages); ${look} } }
-    @page :first { @bottom-left { content: none; } @bottom-right { content: none; } }` : "";
+    ${REPORT_KINDS.get(reportKind).coverless ? "" : "@page :first { @bottom-left { content: none; } @bottom-right { content: none; } }"}` : "";
 }
 
 // Without what no name of a file may have.

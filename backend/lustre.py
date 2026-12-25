@@ -32,6 +32,8 @@ ROLES = {"MGS": "MGS", "MDT": "MDS", "OST": "OSS"}
 CALLED = {role: re.compile(rf"(?<![a-z])({words})(?![a-z])", re.I) for role, words in (("MGS", "mgs|mgt|mds|mdt"), ("MDS", "mds|mdt|mgs|mgt"), ("OSS", "oss|ost"))}
 # The board management of a server has an address of its own, and often a name like oss01-bmc. That is not the server.
 BOARD = re.compile(r"(?<![a-z])(bmc|ipmi|ilo|i?drac|xcc|imm|cimc)(?![a-z])", re.I)
+# Names of fast networks, as they stand behind the name of a server.
+NETWORK = re.compile(r"(.+?)(?:[-_]?(?:ib|ipoib|opa|roce|hsn)\d*|[-_](?:lnet|eth\d*|\d+g(?:be)?))", re.I)
 WORST_FIRST = ("away", "back", "unknown", "rest", "ok", "off")
 
 
@@ -120,6 +122,13 @@ def address_of(nid: str) -> str:
     return "" if nid.endswith("@lo") else nid.split("@", 1)[0]
 
 
+def without_network(names: Mapping[str, str], lines: Iterable[tuple[str, list[str]]]) -> dict[str, str]:
+    """"oss01-ib" is the way to oss01 over one more network, and no second server. Only where /etc/hosts knows the server by its plain name, too."""
+    known = {word.split(".")[0].lower() for _, words in lines for word in words}
+    plain = {nid: NETWORK.fullmatch(name) for nid, name in names.items()}
+    return {nid: plain[nid][1] if plain[nid] and plain[nid][1].lower() in known else name for nid, name in names.items()}
+
+
 def names_by_number(rows: list[dict[str, Any]], names: Mapping[str, str], lines: Iterable[tuple[str, list[str]]]) -> dict[str, str]:
     """The names of all servers by their NID, also of those that have only an address in `names`. `lines` are those of /etc/hosts.
 
@@ -127,6 +136,8 @@ def names_by_number(rows: list[dict[str, Any]], names: Mapping[str, str], lines:
     same last number in both: mds01 is 10.1.0.100 for ssh and 10.2.0.100 for Lustre. That alone could be chance. So the
     name also has to say what the server does, and there must be only one like that. Otherwise the address stays.
     """
+    lines = list(lines)
+    names = without_network(names, lines)
     does: dict[str, set[str]] = {}
     together: dict[str, set[str]] = {}
     for row in rows:
@@ -155,6 +166,19 @@ def names_by_number(rows: list[dict[str, Any]], names: Mapping[str, str], lines:
     return {**names, **sure}
 
 
+def still_called(names: Mapping[str, str], before: Mapping[str, Any]) -> dict[str, str]:
+    """An address that had a name keeps it until it gets another one. Name servers that are away say the same as those that know no name."""
+    was = {server["address"]: server["name"] for server in before.get("servers", ()) if server["address"] and server["name"] != server["address"]}
+    given = {name.lower() for nid, name in names.items() if name != address_of(nid)}  # The name may belong to another server by now.
+    return {nid: was[name] if name == address_of(nid) and was.get(name, "").lower() not in {"", *given} else name for nid, name in names.items()}
+
+
+def held_by(row: dict[str, Any], was: str, name_of: Callable[[str], str]) -> dict[str, Any]:
+    """While nobody answers for a disk, the client tries all servers that may hold it in turn, and "address" is only the one that it tries right now. So it is still the disk of whoever had it (`was`)."""
+    nids = [*row["partners"], row["address"]]
+    return {**row, "address": next((nid for nid in nids if was and name_of(nid) == was), nids[0])}
+
+
 def _state(states: list[str]) -> str:
     """One word for a server whose disks have these states. "part" means that only some of them can be reached."""
     if not states:
@@ -170,15 +194,23 @@ def picture(rows: list[dict[str, Any]], size: Mapping[str, dict[str, Any]], moun
     today = {address_of(nid): name_of(nid) for row in rows for nid in (*row["partners"], row["address"])}
     renamed = {old["name"]: today.get(old["address"], old["name"]) for old in before.get("servers", ())}
     known = {item["name"]: item for item in before.get("filesystems", ())}
+    holder = {(item["name"], disk["name"]): renamed.get(disk["server"], disk["server"]) for item in known.values() for disk in item["disks"]}
+    managers = [renamed.get(name, name) for name in before.get("mgs", ())]
+    seen_rows, rows = rows, []
+    for row in seen_rows:
+        full = size.get(f"{row['filesystem']}-{row['disk']}")
+        # Where the state cannot be read, a size tells that somebody answered.
+        if row["filesystem"] and row["state"] == "unknown":
+            row = {**row, "state": "ok" if full else "away" if size else "unknown"}
+        was = holder.get((row["filesystem"], row["disk"]), "") if row["filesystem"] else next((name for name in managers for nid in row["partners"] if name_of(nid) == name), "")
+        rows.append(held_by(row, was, name_of) if row["state"] == "away" and row["partners"] else row)
     filesystems = []
     for name in dict.fromkeys(row["filesystem"] for row in rows if row["filesystem"]):
         disks = []
         for row in rows:
             if row["filesystem"] == name:
                 full = size.get(f"{name}-{row['disk']}")
-                # Where the state cannot be read, a size tells that somebody answered.
-                state = ("ok" if full else "away" if size else "unknown") if row["state"] == "unknown" else row["state"]
-                disks.append({"name": row["disk"], "server": name_of(row["address"]), "state": state, **(full or {})})
+                disks.append({"name": row["disk"], "server": name_of(row["address"]), "state": row["state"], **(full or {})})
         filesystems.append({"name": name, "folder": where.get(name) or known.get(name, {}).get("folder", ""), "connected": True, "disks": disks, **size.get(name, {})})
     there = {item["name"] for item in filesystems}
     for name in known.keys() - there:
@@ -217,12 +249,14 @@ def picture(rows: list[dict[str, Any]], size: Mapping[str, dict[str, Any]], moun
             item["roles"] |= set(old["roles"])
             item["disks"] += lost
             item["states"] = item["states"] or ["rest" if resting and {disk.rsplit("-", 1)[0] for disk in lost} <= resting else "unknown"]
+    managers = sorted({name_of(row["address"]) for row in rows if not row["filesystem"]} or managers)
     return {
         "filesystems": sorted(filesystems, key=lambda item: item["name"]),
         "servers": [
             {"name": item["name"], "address": item["address"], "version": item["version"], "roles": [role for role in ("MGS", "MDS", "OSS") if role in item["roles"]], "disks": sorted(item["disks"]), "state": _state(item["states"])}
             for item in sorted(servers.values(), key=lambda item: item["name"])
         ],
+        **({"mgs": managers} if managers else {}),
     }
 
 
@@ -231,4 +265,5 @@ def to_remember(seen: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "filesystems": [{"name": item["name"], "folder": item["folder"], "disks": [{"name": disk["name"], "server": disk["server"]} for disk in item["disks"]]} for item in seen["filesystems"]],
         "servers": [{key: item[key] for key in ("name", "address", "roles", "disks")} for item in seen["servers"]],
+        **({"mgs": seen["mgs"]} if seen.get("mgs") else {}),
     }

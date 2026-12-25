@@ -3,11 +3,13 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from backend import d_aquila  # noqa: E402
 from backend import slurm_jobs as slurm  # noqa: E402
 from backend import user_files  # noqa: E402
 
@@ -105,6 +107,132 @@ class Submissions(unittest.TestCase):
     def test_script_is_made_ready_for_sbatch(self):
         self.assertEqual(slurm.normalize_script("#!/bin/sh\r\nid\r\n"), "#!/bin/sh\nid\n")
         self.assertTrue(slurm.normalize_script("id").startswith("#!/bin/bash -l\nid"))
+
+
+class TwoAnswers(unittest.TestCase):
+    """The same option in the form and in the script, and the many ways to write one."""
+
+    def plan(self, *lines, **changes):
+        return slurm.plan_submission(fields(script="\n".join(["#!/bin/bash", *lines, "hostname"]), **changes))
+
+    def test_lines_of_real_scripts(self):
+        script = "#!/bin/bash\n#SBATCH -p gpu -N 2 --mem=32G # night\n#SBATCH --job-name=\"my run\"\n#SBATCH\t--part=long\n#SBATCH -Hc 8\n##SBATCH -c 60\n#SBATCH --gpus=1\nsrun x\n#SBATCH -c 9\n"
+        self.assertEqual(slurm.script_directives(script), {
+            "partition": "long", "nodes": "2", "mem": "32G", "job-name": "my run", "H": "", "cpus-per-task": "8", "gpus": "1",
+        })
+
+    def test_memory_for_each_cpu_or_gpu(self):
+        plan = self.plan("#SBATCH --ntasks-per-node=32", nodes=2, cpu=1, memory_per="cpu")
+        self.assertIn("--mem-per-cpu=4G", plan["args"])
+        self.assertFalse([word for word in plan["args"] if word.startswith("--mem=")])  # sbatch refuses both together.
+        self.assertEqual(plan["total"]["memory_gb"], 256)
+        plan = self.plan(gpu=2, nodes=2, memory_per="gpu")
+        self.assertIn("--mem-per-gpu=4G", plan["args"])
+        self.assertEqual(plan["total"]["memory_gb"], 16)
+        for lines, changes in (([], {"memory_per": "gpu"}), (["#SBATCH --mem=8G"], {"memory_per": "cpu"}), (["#SBATCH --mem-per-cpu=8G"], {})):
+            with self.assertRaises(HTTPException, msg=str(lines)):
+                self.plan(*lines, **changes)
+
+    def test_cpus_for_each_gpu(self):
+        plan = self.plan("#SBATCH --cpus-per-gpu=6", gpu=2, cpu=1)
+        self.assertFalse([word for word in plan["args"] if word.startswith("--cpus-per-task")])  # sbatch refuses both together.
+        self.assertEqual(plan["total"]["cpu"], 12)
+        with self.assertRaises(HTTPException):
+            self.plan("#SBATCH --cpus-per-gpu=6", gpu=2, cpu=4)
+
+    def test_a_value_that_the_form_would_overrule(self):
+        def ask(line, **changes):
+            slurm.refuse_two_answers(fields(script=f"#!/bin/bash\n#SBATCH {line}\nhostname\n", **changes))
+        for line in ("-p long", "-p gpu,long", "--mem=8G", "-t 5", "-c 8"):
+            with self.assertRaises(HTTPException, msg=line) as refused:
+                ask(line)
+            self.assertIn("입력란", refused.exception.detail)
+        with self.assertRaises(HTTPException):
+            ask("--gres=gpu:4", gpu=1)
+        for line in ("-p gpu", "--mem=4096", "-t 60", "-c 2", "--gres=gpu:4", "--exclusive", "-N 4"):
+            ask(line)  # The same in other words, or nothing that the form says.
+
+
+class Sizes(unittest.TestCase):
+    """How many GPUs and how much memory a job or a node has, also where slurm.conf does not count them (AccountingStorageTRES)."""
+
+    def test_gpus_of_a_node(self):
+        for used, tres, count in (
+            ("gpu:a100:1(IDX:0),gpu:t4:2(IDX:4-5)", "cpu=8,mem=8G", 3),
+            ("gpu:2", "cpu=8", 2),
+            ("gpu:(null):2(IDX:0-1)", "", 2),
+            ("gpu:a100:0(IDX:N/A)", "cpu=8", 0),
+            ("", "cpu=8,gres/gpu=4,gres/gpu:a100=4", 4),
+            ("gpu:1g.5gb:3(IDX:0-2)", "", 3),
+        ):
+            self.assertEqual(slurm.gpus_in_use({"GresUsed": used, "AllocTRES": tres}), count, used)
+
+    def test_gpus_of_a_job(self):
+        for asked, count in (
+            (("gres/gpu:4", "", "", 2, 2), 4), (("", "gres/gpu:a100:2", "", 3, 3), 6), (("", "", "gres/gpu:1", 2, 8), 8), (("N/A", "N/A", "N/A", 1, 1), 0),
+        ):
+            self.assertEqual(slurm.gpus_asked(*asked), count, asked)
+
+    def test_memory_that_slurm_does_not_count(self):
+        self.assertEqual([slurm.known_memory(text) for text in ("0", "0M", "", "4G", "0.5G", "500M")], ["", "", "", "4G", "0.5G", "500M"])
+
+    def queue(self, sizes):
+        row = "7|7|RUNNING|alice|staff|gpu|1|normal|lab|2|16|4G|gres/gpu:2|1:00|50:00|10:00|1|2026-01-01T10:00:00|2026-01-01T10:00:00|2026-01-01T11:00:00|None|n[1-2]|train"
+        def answer(command, account=None, **_):
+            if "-O" not in command:
+                return row + "\n"
+            if isinstance(sizes, Exception):
+                raise sizes
+            return sizes
+        with mock.patch.object(slurm, "run_slurm", answer):
+            return slurm.queue(None)[0]
+
+    def test_the_queue_shows_whole_jobs(self):
+        job = self.queue("7|cpu=16,mem=8G,node=2,billing=16|N/A|gres/gpu:2|N/A|2|16|\n")
+        self.assertEqual((job["gpus"], job["memory"], job["resource"]), (4, "8G", "GPU 4 / 16 CPU"))
+        job = self.queue("7|cpu=16,node=2,billing=16|gres/gpu:3|N/A|N/A|2|16|\n")
+        self.assertEqual((job["gpus"], job["memory"]), (3, ""))
+
+    def test_a_slurm_without_these_fields(self):
+        for sizes in ("", "7\n", HTTPException(status_code=502, detail="no")):
+            self.assertEqual(self.queue(sizes)["cpus"], 16, sizes)
+
+    def test_one_job(self):
+        line = ("JobId=7 JobName=train UserId=alice(1000) GroupId=lab(1000) JobState=RUNNING Partition=gpu NumNodes=2 NumCPUs=16 NumTasks=4 CPUs/Task=4 "
+                "ReqTRES=cpu=16,mem=0,node=2 AllocTRES=cpu=16,node=2 JOB_GRES=gpu:a100:4 TresPerNode=gres/gpu:a100:2 TimeLimit=1:00:00\n")
+        with mock.patch.object(slurm, "run_slurm", lambda command, account=None, **_: line):
+            job = slurm.controller_jobs("7", None)[0]
+        self.assertEqual((job["gpus"], job["gpu_type"], job["memory"], job["tasks"], job["cpus_per_task"]), (4, "a100", "", 4, 4))
+
+    def test_a_job_that_was_sent_here(self):
+        record = {"job_id": "9", "submitted_at": "", "total": {"cpu": 64, "gpu": 8, "memory_gb": 256.0}, "request": {"cpu": 1, "gpu": 4, "memory": "4G", "nodes": 2}}
+        job = slurm._submission_row(record, mock.Mock(username="alice"), False)
+        self.assertEqual((job["cpus"], job["gpus"], job["memory"]), (64, 8, "262144M"))
+        del record["total"]  # Sent before D-aquila wrote that down.
+        self.assertEqual(slurm._submission_row(record, mock.Mock(username="alice"), False)["memory"], "4G")
+
+
+class SharedJobs(unittest.TestCase):
+    """A cluster where Slurm shows people only their own jobs (PrivateData=jobs)."""
+
+    def shown(self, viewer, code=400):
+        asked = []
+        def find_job(job_id, account):
+            asked.append(account)
+            if account:
+                raise HTTPException(status_code=code, detail="Invalid job id specified")
+            return {"id": job_id}
+        with mock.patch.object(slurm, "find_job", find_job), mock.patch.object(d_aquila, "slurm_viewer", lambda user: viewer):
+            return d_aquila.shown_job("7", "bob", "bob's account"), asked
+
+    def test_who_sees_the_queue_can_open_its_jobs(self):
+        self.assertEqual(self.shown(None), ({"id": "7"}, ["bob's account", None]))
+
+    def test_everyone_else_and_a_slurm_that_does_not_answer(self):
+        with self.assertRaises(HTTPException):
+            self.shown("bob's account")
+        with self.assertRaises(HTTPException):
+            self.shown(None, 502)
 
 
 class Arrays(unittest.TestCase):

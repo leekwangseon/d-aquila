@@ -127,7 +127,7 @@ class InTheGraph(Case):
     def test_a_dead_storage_leaves_a_gap(self):
         self.assertEqual(len(d_aquila.shared_disks()), 1)
         self.filesystems.ask = lambda: time.sleep(1)
-        self.filesystems._answered -= 100
+        self.filesystems._told -= 100
         with mock.patch.object(self.filesystems, "take", lambda wait: self.filesystems.last):
             self.assertEqual(d_aquila.shared_disks(), [])
 

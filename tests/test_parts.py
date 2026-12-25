@@ -621,6 +621,40 @@ class OnPurpose(Asking):
         self.assertTrue(report["parts"]["other"][0]["quiet"])
 
 
+    def test_a_storage_in_trouble(self):
+        """The disks have a place of their own. But when no disk is to blame there, somebody has to hear what the board says."""
+        bmc = self.server(idrac10())
+        bmc.places[f"{BOX}/Sensors/CPU1Temp"]["Reading"] = 50
+        for said, level in (("Critical", "bad"), ("Degraded", "warn")):
+            bmc.places[HOME]["Oem"] = {"Dell": {"DellSystem": {"StorageRollupStatus": said}}}
+            report = self.report(later=300)
+            self.assertEqual((report["storage"], "other" in report["parts"]), (level, False))
+            since, now = {}, 1e9
+            self.assertIs(parts.with_storage(report, True, since, now), report, "a disk explains it")
+            quiet = [parts.with_storage(report, explained, since, now + later)["parts"].get("other", [{}])[0].get("quiet") for explained, later in ((False, 0), (False, 600), (False, 900), (True, 1200), (False, 1800))]
+            self.assertEqual(quiet, [True, True, None if level == "bad" else True, None, True], "for a while only one of the two may be late")
+        self.assertNotIn("other", report["parts"])
+
+    def test_the_way_of_that_trouble_to_the_people(self):
+        from backend import d_aquila
+
+        bays = [{"slot": 0, "state": "ok", "model": "m", "serial": "s", "why": "", "group": ""}]
+        box = {"id": "node01/bmc/a", "host": "node01.example.org", "inside": True, "called": "node01", "name": "", "slots": bays, "source": "bmc"}
+        trouble = {"server": "node01", "parts": {"other": [parts.make_part(parts.STORAGE, "bad", parts.NO_SUCH_DISK)]}}
+        for changes, told in (({}, False), ({"state": "failed"}, True), ({"state": "rebuild"}, True), ({"state": "unknown", "lost": "gone"}, True), ({"state": "unknown"}, False)):
+            bays[0].update({"state": "ok", "lost": ""}, **changes)
+            with mock.patch.object(d_aquila, "disks_view", lambda: [box]), mock.patch.dict(d_aquila.DISKS_KNOWN, {"servers": {}}):
+                self.assertEqual("node01" in d_aquila.disks_explain(d_aquila.disk_cells({})), told, changes)
+        pools = [{"metric": {"__name__": name, "server": "node01", "pool": "md md0", "state": "short"}, "value": NOW} for name in ("d_aquila_disks_read_seconds", "d_aquila_disk_pool")]
+        with mock.patch.object(d_aquila, "disks_view", list), mock.patch.dict(d_aquila.DISKS_KNOWN, {"servers": {"node01": pools}}), mock.patch.object(d_aquila.time, "time", lambda: NOW):
+            self.assertEqual(d_aquila.disks_explain({}), {"node01"})
+        key = f"part.failed:node01:other:{parts.STORAGE}"
+        for there, reach, bad, good in ((trouble["parts"], "ok", [key], False), ({}, "ok", [], True), ({}, "silent", [], False)):
+            with mock.patch.object(d_aquila, "parts_view", lambda: [{"name": "node01", "label": "node01", "reach": reach, "parts": there}]):
+                found = d_aquila.look_at_parts()
+            self.assertEqual(([one.key for one in found.bad], key in found.good), (bad, good))
+
+
 class Logs(Asking):
     def lclog(self, bmc):
         return bmc.places[f"{IDRAC}/LogServices/Lclog/Entries"]["Members"]
@@ -787,6 +821,44 @@ class Sensors(unittest.TestCase):
         return parts.Book().calm("gpu01", report["parts"], NOW)["fan"][0]["level"]
 
 
+class Counting(Asking):
+    """What was told about the wrong part, or not at all."""
+
+    def of(self, **changes):
+        return self.report(idrac9(**changes), later=DAY)
+
+    def test_power_supplies_that_count_from_0(self):
+        """On these boards "PSU 1" is the healthy one beside it."""
+        supplies = [{"MemberId": str(number), "Name": f"PSU{number}", "SerialNumber": f"PSUDUMMY{number}", "Status": FAILS if number == 0 else FINE} for number in range(3)]
+        report = self.of(**{f"{BOX}/Power": {"PowerSupplies": supplies}})
+        self.assertEqual([(one["name"], one["level"], one["serial"]) for one in report["parts"]["power"]], [("PSU 0", "bad", "PSUDUMMY0"), ("PSU 1", "ok", "PSUDUMMY1"), ("PSU 2", "ok", "PSUDUMMY2")])
+
+    def test_limits_in_millivolts(self):
+        silent = {"State": "Enabled"}
+        volts = [
+            {"Name": "12V", "ReadingVolts": 12160, "LowerThresholdCritical": 10173, "UpperThresholdCritical": 13261, "Status": silent}, {"Name": "VCORE", "ReadingVolts": 850, "LowerThresholdCritical": 500, "UpperThresholdCritical": 1520, "Status": silent},
+            {"Name": "5V", "ReadingVolts": 0, "LowerThresholdCritical": 4250, "Status": silent}, {"Name": "PS1 Voltage", "ReadingVolts": 230, "UpperThresholdCritical": 264, "Status": silent}, {"Name": "3.3V", "ReadingVolts": 3.3, "UpperThresholdCritical": 65535, "Status": silent},
+        ]
+        report = self.of(**{f"{BOX}/Power": {"Voltages": volts}})
+        self.assertEqual([[one.get(key) for key in ("name", "level", "volts", "low_bad", "high_bad")] for one in report["parts"]["voltage"]], [
+            ["12V", "ok", 12.16, 10.173, 13.261], ["VCORE", "ok", 0.85, 0.5, 1.52], ["5V", "bad", 0.0, 4.25, None], ["PS1 Voltage", "ok", 230.0, None, 264.0], ["3.3V", "ok", 3.3, None, 65535.0]])
+
+    def test_a_card_that_is_bad_in_one_of_two_lists(self):
+        card = {"Id": "59-0", "Name": "GPU in slot 7", "Model": "NVIDIA A30", "SerialNumber": "GPUDUMMY1"}
+        for status, level in ((FAILS, "bad"), (FINE, "ok"), ({}, "ok")):
+            report = self.of(**{f"{BOX}/PCIeDevices/59-0": {**card, "Status": status}})
+            self.assertEqual([one["level"] for one in report["parts"]["card"] if one.get("serial") == "GPUDUMMY1"], [level], status)
+
+    def test_a_network_card_that_is_bad_although_its_ports_are_fine(self):
+        for status, cards in ((FAILS, [("Broadcom", "bad")]), (WARNS, []), (FINE, [])):  # Port 2 has a warning as well, because no cable is in it.
+            report = self.of(**{f"{BOX}/PCIeDevices/0-31": {"Id": "0-31", "Name": "Broadcom", "Model": "Broadcom Adv. Dual 25Gb Ethernet", "SerialNumber": "NICDUMMY1", "Status": status}})
+            self.assertEqual([(one["name"], one["level"]) for one in report["parts"]["card"] if one.get("serial") == "NICDUMMY1"], cards)
+
+    def test_the_top_speed_of_a_processor(self):
+        self.assertEqual(parts.processor_of({"Id": "CPU1", "MaxSpeedMHz": 4000, "OperatingSpeedMHz": 2000})["mhz"], 4000)
+        self.assertEqual(parts.processor_of({"Id": "CPU1", "OperatingSpeedMHz": 2000})["mhz"], 2000)
+
+
 class Together(Asking):
     def one(self, others=None, **more):
         given = {"report": None, "sensors": None, "state": None, "entries": [], "disk": None, "now": NOW + self.now, "zone": UTC, **more}
@@ -810,10 +882,19 @@ class Together(Asking):
         self.assertEqual([cell[key] for key in ("level", "count", "bad", "warn", "names")], ["bad", 2, 1, 0, ["PSU 2", "전원 예비"]])
         self.assertEqual([one["name"] for one in parts.troubled({"power": several})], ["PSU 2"])
 
+    def test_more_broken_parts_than_anybody_reads(self):
+        report = {**self.report(idrac9()), "parts": {"fan": [parts.make_part(f"Fan {number}", "bad" if number < 12 else "warn") for number in range(13)]}}
+        server = self.one(report=report, state="ok")
+        self.assertEqual((len(server["troubles"]), server["bad"], server["warn"]), (13, 12, 1))
+        from backend import d_aquila
+        with mock.patch.object(d_aquila, "PARTS", mock.Mock(last=1, take=lambda wait: [server])), mock.patch.object(d_aquila, "has_permission", lambda user, what: True):
+            told, = d_aquila.get_parts(short=True)["troubles"]
+        self.assertEqual((told["bad"], told["warn"], len(told["parts"])), (12, 1, 8))
+
     def test_the_sentence_belongs_to_the_right_part(self):
         entry = lambda text: {"level": "bad", "text": text}
         for name, kind, text, wanted in (
-            ("DIMM A1", "memory", "Error at location DIMM_A12.", False), ("DIMM A1", "memory", "Error at location DIMM_A1.", True), ("PSU 2", "power", "The power input for power supply 2 is lost.", True), ("PSU 2", "power", "Power supply 22 failed", False), ("CPU 1", "processor", "CPU 1 has an internal error", True),
+            ("DIMM A1", "memory", "Error at location DIMM_A12.", False), ("DIMM A1", "memory", "Error at location DIMM_A1.", True), ("PSU 2", "power", "The power input for power supply 2 is lost.", True), ("PSU 2", "power", "Power supply 22 failed", False), ("PSU 0", "power", "Power Supply 0 failed", True), ("CPU 1", "processor", "CPU 1 has an internal error", True),
         ):
             self.assertEqual(bool(parts.said_about({"name": name}, kind, [entry(text)])), wanted, text)
 
@@ -924,6 +1005,33 @@ class Addresses(unittest.TestCase):
         with mock.patch.object(self.api, "disks_view", lambda: boxes):
             numbered = self.api.get_parts(inventory=True)["servers"][0]["numbered"]
         self.assertEqual([(part["name"], part["serial"]) for part in numbered if part["kind"] == "disk"], [("3", "DISKDUMMY1"), ("node01 ME484 3", "DISKDUMMY2")])
+
+    def test_two_groups_of_bays_that_begin_with_0(self):
+        bay = lambda slot, state="ok", **more: {"slot": slot, "state": state, "model": "M", "serial": f"S{slot}", "why": "", **more}
+        boxes = [
+            {"id": "a", "host": "node01", "inside": True, "called": "node01", "slots": [bay(0), bay(1), bay(2, "empty"), bay(3, "unknown", model="", serial="")]},
+            {"id": "b", "host": "node01", "inside": True, "called": "node01 BOSS.Slot.6-1", "slots": [bay(0, "failed"), bay(9, "failed", called="nvme9n1")]},
+        ]
+        with mock.patch.object(self.api, "disks_view", lambda: boxes):
+            cell = self.api.disk_cells({})["node01"]
+            self.assertEqual((cell["names"], cell["count"], cell["bad"]), (["BOSS.Slot.6-1 0", "nvme9n1"], 4, 2))
+            for bay in boxes[0]["slots"] + boxes[1]["slots"]:
+                bay.update(state="unknown", model="", serial="")
+            self.assertEqual(self.api.disk_cells({}), {}, "nobody knows how many there are")
+
+    def test_a_server_that_slurm_calls_otherwise(self):
+        """The sensors and the program on the server know only its host name."""
+        row = {"name": "c1", "kind": "slurm", "known_as": ["c1", "node001", "10.0.0.21"], "vendor": "", "model": "", "virtual": False, "serial": "", "versions": {}}
+        fan = {"node001": {**parts.of_sensors([], NOW).get("node001", {}), "source": "sensors", "looked": NOW, "parts": {"fan": [parts.make_part("Fan 1A", "bad")]}}}
+        nobody = mock.Mock(reports=list, servers=set, asked=dict)
+        with mock.patch.object(self.api, "hardware_servers", lambda: [row]), mock.patch.object(self.api, "sensor_reports", lambda names: fan), mock.patch.object(self.api, "BOARD_PARTS", nobody), mock.patch.object(parts, "BOOK", parts.Book()), \
+                mock.patch.object(self.api, "disk_cells", lambda labels: {"node001": parts.counted([{"name": "3", "level": "bad"}])}), mock.patch.object(self.api, "ASKED_PARTS", mock.Mock()), mock.patch.object(self.api, "hardware_names", dict):
+            server, = self.api.read_parts()
+        self.assertEqual((server["name"], server["source"], server["kinds"]["fan"]["bad"], server["kinds"]["disk"]["bad"]), ("c1", "sensors", 1, 1))
+        self.assertEqual([problem.title for problem in alerts.judge_parts([server]).bad], ["c1 부품 고장: Fan 1A"])
+        # Its board stands in bmc.conf under the host name.
+        self.server.update(name="c1", asked_as="node01")
+        self.assertEqual((self.api.get_parts_of("c1")["bmc_url"], len(self.api.get_parts_log(days=90, server="c1")["entries"]) > 0), ("https://10.0.0.11", True))
 
     def test_what_the_overview_asks_for(self):
         with mock.patch.object(self.api, "PARTS", mock.Mock(take=lambda wait: [self.server])):

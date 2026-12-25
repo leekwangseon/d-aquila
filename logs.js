@@ -46,9 +46,10 @@ const logNodes = (names = [], count, most) => logNames(names.map(serverName), co
 
 // What the programs of a cluster are for, because their own names say little.
 const LOG_SERVICES = [
+  [/\.mount$/, t("디스크나 저장소를 폴더에 연결하는 일")],
   [/^slurmctld/, t("Slurm에서 작업을 나눠 주는 프로그램")], [/^slurmd$/, t("이 서버에서 Slurm 작업을 돌리는 프로그램")], [/^slurmdbd/, t("Slurm의 사용 기록을 모으는 프로그램")],
   [/^munge/, t("서버들이 서로를 알아보게 하는 프로그램")], [/^sshd?\b/, t("다른 컴퓨터에서 로그인하게 해 주는 프로그램")], [/^(docker|containerd|podman)/, t("컨테이너를 돌리는 프로그램")],
-  [/^(nfs|rpcbind|autofs|lustre|lnet)|\.mount$/, t("여러 서버가 파일을 함께 쓰게 하는 프로그램")], [/^(chrony|ntp|systemd-timesyncd|w32time)/i, t("서버의 시계를 맞추는 프로그램")],
+  [/^(nfs|rpcbind|autofs|lustre|lnet)/, t("여러 서버가 파일을 함께 쓰게 하는 프로그램")], [/^(chrony|ntp|systemd-timesyncd|w32time)/i, t("서버의 시계를 맞추는 프로그램")],
   [/^(firewalld|nftables|iptables|ufw|mpssvc)/i, t("허락하지 않은 접속을 막는 방화벽")], [/^(NetworkManager|systemd-networkd|networking|wicked)/, t("네트워크 연결을 관리하는 프로그램")],
   [/exporter|^(prometheus|grafana|alertmanager)/, t("서버의 상태를 재는 프로그램")], [/^nvidia/, t("GPU를 준비해 두는 프로그램")], [/^(rsyslog|systemd-journald|eventlog)/i, t("서버의 기록을 모으는 프로그램")],
   [/^(cron|atd$)/, t("정해진 시간에 일을 시작하는 프로그램")], [/^(sssd|nslcd|slapd|winbind)/, t("계정을 확인하는 프로그램")], [/^(mariadb|mysql|postgresql)/, t("자료를 저장하는 데이터베이스")],
@@ -58,7 +59,9 @@ const LOG_REASONS = {
   exit: t("이번에는 스스로 오류를 내고 끝났습니다."), time: t("이번에는 정해진 시간 안에 답하지 않아 중단되었습니다."), memory: t("이번에는 메모리가 부족해 종료되었습니다."),
   signal: t("이번에는 사람이나 다른 프로그램이 강제로 끝냈습니다."), crash: t("이번에는 잘못된 동작으로 꺼졌습니다.")
 };
-const LOG_DISKS = { read: t("읽지 못한 곳이 있음"), write: t("쓰지 못한 곳이 있음"), smart: t("디스크가 스스로 이상을 알림"), timeout: t("제때 답하지 않음") };
+const LOG_DISKS = { read: t("읽지 못한 곳이 있음"), write: t("쓰지 못한 곳이 있음"), smart: t("디스크가 스스로 이상을 알림"), timeout: t("제때 답하지 않음"), missing: t("켜질 때 찾지 못함") };
+// systemd writes the folder /data/lab as data-lab.mount.
+const mountedAt = (service = "") => (/\.mount$/.test(service) ? `/${service.slice(0, -6).replace(/-/g, "/").replace(/\\x([0-9a-f]{2})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))}`.replace(/^\/+/, "/") : "");
 const aboutService = ({ service, name }) => wordFor(LOG_SERVICES, service) || (name !== service && name);
 
 const MAKE_ROOM = t("오래된 큰 파일을 다른 곳으로 옮겨 공간을 만드세요. 지우기 전에는 파일 주인에게 먼저 물어보세요.");
@@ -66,6 +69,7 @@ const COOL_DOWN = t("팬이 도는지, 먼지나 물건이 바람길을 막지 �
 const WAKE_NODE = t("서버의 전원과 네트워크를 확인하세요. 서버가 켜져 있으면 그 서버에서 slurmd 서비스가 돌고 있는지 확인하세요.");
 const STORAGE_GONE = t("여러 서버가 함께 쓰는 저장소와 연결이 끊겼습니다. 다시 연결될 때까지 그곳의 파일을 쓰는 작업은 멈춰서 기다립니다.");
 const BRING_STORAGE = t("저장소 서버가 켜져 있는지, 네트워크가 연결되어 있는지 확인하세요. 저장소가 돌아오면 작업은 대개 이어서 돌아가니 급하게 취소하지 마세요.");
+const AFTER_START = t("그 뒤에 서버를 다시 켰으니 지금 할 일은 없습니다. 되풀이되면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요.");
 const DISK_WEAK = t("디스크가 곧 고장 날 수 있다는 신호입니다. 고장 나면 그 디스크의 파일을 읽지 못하게 됩니다.");
 const CHANGE_DISK = t("먼저 중요한 파일을 다른 곳에 복사해 두세요. 그다음 디스크를 점검하고 교체하세요. 여러 디스크를 묶어 쓰는 서버(RAID)라면 나머지 디스크가 정상인지 확인한 뒤에 교체하세요.");
 
@@ -98,6 +102,9 @@ const LOG_PROBLEMS = [
   [/파일 수 \d+% 사용$|파일 수가 거의 남지 않음/, { icon: "disk", means: t("저장소에 둘 수 있는 파일의 개수에도 한도가 있습니다. 한도에 닿으면 공간이 남아 있어도 새 파일을 만들지 못합니다."), advice: t("작은 파일이 아주 많은 폴더를 찾아 하나로 묶거나 정리하세요. 지우기 전에는 파일 주인에게 먼저 물어보세요.") }],
   [/\d+% 사용$|저장 공간이 거의 남지 않음/, { icon: "disk", means: t("공간이 모두 차면 새 파일을 저장하지 못해 프로그램이 멈추거나 작업 결과가 없어질 수 있습니다."), advice: MAKE_ROOM }],
   [/디스크 고장$/, { icon: "disk", means: t("디스크 하나가 고장 났습니다. 여러 디스크를 묶어 쓰는 장비(RAID)라면 나머지 디스크로 계속 쓸 수 있지만, 더 고장 나면 파일을 잃을 수 있습니다."), advice: CHANGE_DISK }],
+  [/디스크 \d+개에 한꺼번에 문제가 생김$/, { icon: "disk", means: t("한 상자나 한 서버의 디스크 여럿이 같은 때에 보이지 않거나 말을 듣지 않게 됐습니다. 디스크가 한꺼번에 고장 나는 일은 드물고, 대개 케이블이 빠졌거나 연결 모듈이나 전원에 문제가 있습니다."), advice: t("디스크를 빼지 말고, 상자의 전원과 서버로 가는 케이블, 연결 모듈부터 확인하세요. 다시 연결되면 ZFS나 RAID가 정상으로 돌아왔는지도 확인하세요.") }],
+  [/디스크 \d+개가 한꺼번에 빠짐$/, { icon: "disk", means: t("아무 데도 쓰지 않던 디스크 여럿이 같은 때에 보이지 않게 됐습니다. 사람이 뺐을 때 가장 많이 생깁니다."), advice: t("일부러 뺐다면 할 일이 없고, 하루가 지나면 저절로 해결로 바뀝니다. 아니면 케이블과 전원을 확인하세요.") }],
+  [/디스크 묶음에서 디스크가 빠져 있음: /, { icon: "disk", means: t("여러 디스크를 묶어 쓰는 RAID나 ZFS에 있어야 할 디스크가 하나 이상 없습니다. D-aquila가 살피기 전부터 없었거나 서버가 다시 시작하면서 잊어서, 어느 칸인지는 알 수 없습니다. 하나가 더 고장 나면 파일을 잃을 수 있습니다."), advice: t("그 서버에서 zpool status, cat /proc/mdstat이나 RAID 컨트롤러의 프로그램으로 무엇이 없는지 확인하세요. 새 디스크를 넣고 묶음에 더하면 복구가 시작됩니다.") }],
   [/디스크 이상 징후$/, { icon: "disk", means: DISK_WEAK, advice: CHANGE_DISK }],
   // For some reasons LOG_PARTS has better words.
   [/부품 고장: /, {
@@ -143,6 +150,12 @@ const LOG_PROBLEMS = [
     advice: t("D-aquila가 설치된 서버에서 저장 공간을 비우세요. 공간이 남아 있다면 디스크가 고장 난 것일 수 있으니 서버를 관리하는 사람에게 알리세요."),
     later: t("지금은 다시 기록하고 있습니다. 그동안의 그래프는 비어 있을 수 있습니다.")
   }],
+  [/^D-aquila가 확인하지 못함: /, {
+    icon: "away",
+    means: t("D-aquila가 이것을 15분 넘게 새로 확인하지 못했습니다. 물어봐도 답이 오지 않는 것이라, 화면에는 마지막으로 본 모습이나 '확인 안 됨'이 나옵니다. 그동안 여기에 고장이 나도 알림이 오지 않습니다."),
+    advice: t("다른 화면이 잘 나오면 급하지 않습니다. 바로 위에 적힌 것부터 확인하고, 그래도 그대로이면 D-aquila를 다시 켜 보세요."),
+    later: t("지금은 다시 확인하고 있습니다. 그동안 생긴 문제가 남아 있으면 그 뒤에 알림이 나갔습니다.")
+  }],
   [/^D-aquila 설정이 사라짐$/, {
     icon: "tool",
     means: t("D-aquila의 설정 파일이 깨졌고 사본도 없어서, 새로 설치한 것처럼 켜졌습니다. 알림 받을 곳, 보증 날짜, 랙 배치가 비어 있습니다."),
@@ -159,10 +172,10 @@ const LOG_PROBLEMS = [
     means: t("D-aquila는 설정과 기록의 사본을 매일 밤 만드는데, 어젯밤에는 만들지 못했습니다. 사본은 서버가 고장 났을 때 그대로 되살리는 데 쓰입니다. 화면과 알림은 전처럼 됩니다."),
     advice: t("관리/설정의 백업에 까닭이 있습니다. 대개는 D-aquila가 설치된 서버의 저장 공간이 모자란 것이니, 공간을 비우면 한 시간 안에 저절로 만듭니다.")
   }],
-  [/^월간 리포트 메일이 나가지 않음$/, {
+  [/^(월간 )?리포트 메일이 나가지 않음$/, {
     icon: "again",
-    means: t("매달 1일에 보내는 리포트 메일을 하루가 넘도록 보내지 못했습니다. 메일 계정의 비밀번호가 바뀌었거나 메일 서버에 연결되지 않을 때 생깁니다."),
-    advice: t("관리/설정의 장애 알림에서 메일 설정을 확인한 뒤, 리포트 화면의 메일 설정에서 한 통 보내 보세요. 잘 나가면 이 알림도 끝납니다.")
+    means: t("정한 때에 보내는 리포트 메일을 하루가 넘도록 보내지 못했습니다. 메일 계정의 비밀번호가 바뀌었거나 메일 서버에 연결되지 않을 때 생깁니다."),
+    advice: t("관리/설정의 장애 알림에서 메일 설정을 확인한 뒤, 리포트 화면의 '표지와 메일'에서 한 통 보내 보세요. 잘 나가면 이 알림도 끝납니다.")
   }],
   [/ 알림이 나가지 않습니다$/, {
     icon: "alarm",
@@ -223,9 +236,31 @@ const LOG_GPU = {
   74: t("GPU끼리 이어 주는 연결(NVLink)에서 오류가 났습니다. 여러 GPU를 함께 쓰는 작업이 실패할 수 있습니다."),
   79: t("서버가 GPU를 더 이상 찾지 못합니다. 서버를 다시 켤 때까지 그 GPU를 쓸 수 없습니다."),
   94: t("GPU의 메모리에서 오류가 났지만, 그 부분을 쓰던 프로그램만 멈추고 끝났습니다."),
-  119: t("GPU 안에서 GPU를 관리하는 프로그램이 답하지 않습니다. 그 GPU가 멈춘 것처럼 보일 수 있습니다.")
+  119: t("GPU 안에서 GPU를 관리하는 프로그램이 답하지 않습니다. 그 GPU가 멈춘 것처럼 보일 수 있습니다."),
+  154: t("GPU가 다시 시작해야 제대로 쓸 수 있다고 알렸습니다. 대개 같은 때에 다른 오류가 먼저 있었습니다.")
+};
+// What the drivers say in words, without such a number.
+const LOG_GPU_WORDS = {
+  memory: LOG_GPU[48], switch: t("서버 안에서 GPU끼리 자료를 주고받게 하는 장치(NVSwitch)가 오류를 알렸습니다. 여러 GPU를 함께 쓰는 작업이 실패할 수 있습니다."),
+  hang: t("GPU가 맡은 일을 제때 끝내지 못해 드라이버가 멈춘 것으로 보았습니다. 그때 그 GPU를 쓰던 작업은 실패했을 수 있습니다.")
 };
 const GPU_ALIKE = { 95: 48, 140: 48, 120: 119 };
+
+// Why Slurm gives a node no work: in short, what it means, what to do.
+const LOG_NODE_OUT = {
+  memory: [t("메모리가 설정보다 적음"), t("서버에 있는 메모리가 Slurm의 설정에 적힌 것보다 적어 새 작업을 보내지 않습니다. 메모리 부품이 빠졌거나 고장 났을 때, 또는 설정이 틀렸을 때 생깁니다."),
+    t("서버를 관리하는 사람에게 메모리가 모두 보이는지 확인해 달라고 하세요. 모두 있다면 slurm.conf의 RealMemory를 실제 크기에 맞게 줄이면 됩니다.")],
+  gpu: [t("GPU가 설정보다 적음"), t("서버에서 찾은 GPU가 Slurm의 설정에 적힌 것보다 적어 새 작업을 보내지 않습니다. GPU가 고장 났거나 자리에서 빠졌을 때 많이 생깁니다."),
+    t("그 서버에서 nvidia-smi 같은 명령에 GPU가 모두 나오는지 확인하세요. 모자라면 서버를 껐다 켜 보고, 그래도 보이지 않으면 서버 제조사에 문의하세요.")],
+  cpu: [t("CPU가 설정보다 적음"), t("서버에 있는 CPU가 Slurm의 설정에 적힌 것보다 적어 새 작업을 보내지 않습니다. 서버의 CPU 설정을 바꿨거나 Slurm의 설정이 틀렸을 때 생깁니다."),
+    t("그 서버에서 slurmd -C를 실행해 나온 값과 slurm.conf에 적힌 값을 맞추세요.")],
+  stuck: [t("작업이 끝나지 않고 남음"), t("작업을 끝내라고 했는데도 프로그램이 남아 있어, 다음 작업에 방해가 되지 않게 새 작업을 보내지 않습니다. 저장소가 답하지 않을 때 가장 많이 생깁니다."),
+    t("저장소가 제대로 답하는지 먼저 확인하세요. 남은 프로그램이 사라지지 않으면 서버를 다시 켜고, Slurm을 관리하는 사람에게 이 노드를 다시 쓰게 해 달라고 하세요.")],
+  prolog: [t("작업 전 준비가 실패함"), t("작업을 시작하기 전에 도는 준비 프로그램(Prolog)이 실패해 새 작업을 보내지 않습니다. 작업이 잘못된 것이 아니라 서버의 준비가 잘못된 것입니다."),
+    t("Slurm을 관리하는 사람에게 그 서버에서 준비 프로그램이 왜 실패하는지 확인하고, 고친 뒤 이 노드를 다시 쓰게 해 달라고 하세요.")],
+  epilog: [t("작업 뒤 정리가 실패함"), t("작업이 끝난 뒤에 도는 정리 프로그램(Epilog)이 실패해 새 작업을 보내지 않습니다. 끝난 작업의 결과에는 대개 영향이 없습니다."),
+    t("Slurm을 관리하는 사람에게 그 서버에서 정리 프로그램이 왜 실패하는지 확인하고, 고친 뒤 이 노드를 다시 쓰게 해 달라고 하세요.")]
+};
 
 // For every kind: icon, title, note (what stands below the title: names and numbers), means and advice. Each is a text, or
 // makes one out of the facts of what happened. "later" is the advice for what ended by itself.
@@ -254,7 +289,7 @@ const LOG_KINDS = {
   login: {
     icon: "person",
     title: ({ user }) => (user ? t`${user} 계정으로 로그인했습니다` : t("서버에 로그인했습니다")),
-    note: ({ from, how }) => [logFrom(from), { key: t("SSH 키로"), password: t("비밀번호로") }[how]],
+    note: ({ from, how }) => [logFrom(from), { key: t("SSH 키로"), password: t("비밀번호로"), kerberos: t("중앙 인증(Kerberos)으로"), host: t("서로 믿게 해 둔 서버에서") }[how]],
     means: t("이 계정으로 서버에 제대로 로그인했습니다. 늘 있는 일입니다."),
     advice: t("아는 계정과 주소이면 할 일이 없습니다. 처음 보는 주소이면 계정 주인에게 본인인지 물어보세요.")
   },
@@ -270,12 +305,14 @@ const LOG_KINDS = {
   admin_refused: {
     icon: "lock",
     title: ({ user }) => (user ? t`${user} 계정의 관리자 명령이 거절되었습니다` : t("관리자 명령이 거절되었습니다")),
-    note: ({ why }) => [{ not_allowed: t("관리자 권한이 없는 계정"), password: t("비밀번호가 틀림") }[why]],
+    note: ({ why }) => [{ not_allowed: t("관리자 권한이 없는 계정"), password: t("비밀번호가 틀림"), nobody: t("비밀번호를 넣을 사람이 없었음") }[why]],
     means: ({ why }) => (why === "password"
       ? t("비밀번호를 여러 번 틀려서 관리자 명령이 실행되지 않았습니다.")
+      : why === "nobody" ? t("사람 없이 저절로 도는 프로그램이 관리자 명령을 쓰려고 했는데, 비밀번호를 넣을 사람이 없어 실행되지 않았습니다. 누가 비밀번호를 틀린 것은 아닙니다.")
       : t("관리자 권한이 없는 계정이 관리자 명령을 쓰려고 해서 서버가 막았습니다. 모르고 써 본 경우가 많습니다.")),
     advice: ({ why }) => (why === "password"
       ? t("계정 주인에게 잘못 입력했는지 물어보세요. 본인이 아니라면 그 계정의 비밀번호를 바꾸세요.")
+      : why === "nobody" ? t("한두 번이면 할 일이 없습니다. 되풀이되면 계정 주인에게 저절로 돌게 해 둔 프로그램이 있는지 물어보세요.")
       : t("그 사람에게 무엇을 하려고 했는지 물어보세요. 꼭 필요한 일이면 관리자가 대신 하거나 권한을 줄 수 있습니다."))
   },
   account_changed: {
@@ -303,10 +340,10 @@ const LOG_KINDS = {
   },
   out_of_memory: {
     icon: "memory",
-    title: ({ program, job }, { topic }) => (topic === "jobs"
-      ? job ? t`작업 ${job}번이 메모리 한도를 넘어 멈췄습니다` : t("작업이 메모리 한도를 넘어 멈췄습니다")
+    title: ({ program, job, job_count: count }, { topic }) => (topic === "jobs"
+      ? count > 1 ? t`작업 ${count}개가 메모리 한도를 넘어 멈췄습니다` : job ? t`작업 ${job}번이 메모리 한도를 넘어 멈췄습니다` : t("작업이 메모리 한도를 넘어 멈췄습니다")
       : program ? t`메모리가 부족해 ${program} 프로그램이 종료되었습니다` : t("메모리가 부족해 프로그램이 종료되었습니다")),
-    note: ({ program }, { topic }) => [topic === "jobs" && program && t`프로그램 ${program}`],
+    note: ({ program, jobs = [], job_count: count }, { topic }) => [topic === "jobs" && program && t`프로그램 ${program}`, count > 1 && t`작업 번호 ${logNames(jobs.slice(-3), count)}`],
     means: (_, { topic }) => (topic === "jobs"
       ? t("신청한 것보다 메모리를 더 쓰려고 해서 그 작업만 멈췄습니다. 서버에는 문제가 없습니다.")
       : t("쓸 수 있는 메모리가 모두 차서 운영체제가 프로그램 하나를 강제로 끝냈습니다. 서버가 멈추는 것은 막았지만, 그 프로그램이 하던 일은 끊겼습니다.")),
@@ -324,14 +361,16 @@ const LOG_KINDS = {
     icon: "glass",
     title: ({ program }) => (program ? t`${program} 프로그램이 오래 멈춰 있었습니다` : t("서버의 일부가 오래 멈춰 있었습니다")),
     means: t("오랫동안 아무 일도 하지 못했습니다. 저장소나 디스크가 늦게 답할 때 가장 많이 생기고, 서버가 너무 바쁠 때도 생깁니다."),
-    advice: t("같은 때에 저장소나 디스크에 문제가 있었는지 먼저 확인하세요. 서버가 계속 느리면, 돌고 있는 작업이 끝난 뒤 다시 켜야 풀릴 수 있습니다.")
+    advice: t("같은 때에 저장소나 디스크에 문제가 있었는지 먼저 확인하세요. 서버가 계속 느리면, 돌고 있는 작업이 끝난 뒤 다시 켜야 풀릴 수 있습니다."),
+    later: AFTER_START
   },
   kernel_trouble: {
     icon: "server",
     title: t("운영체제에 심각한 오류가 있었습니다"),
     note: ({ what }) => [what],
     means: t("운영체제의 가장 안쪽에서 있어서는 안 될 오류가 났습니다. 장치나 장치를 움직이는 프로그램(드라이버) 때문일 때가 많고, 서버가 멈추거나 이상하게 동작할 수 있습니다."),
-    advice: t("돌고 있는 작업이 끝나면 서버를 다시 켜는 것이 안전합니다. 되풀이되면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요.")
+    advice: t("돌고 있는 작업이 끝나면 서버를 다시 켜는 것이 안전합니다. 되풀이되면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요."),
+    later: AFTER_START
   },
   clock_wrong: {
     icon: "clock",
@@ -353,12 +392,20 @@ const LOG_KINDS = {
   },
   service_failed: {
     icon: "gear",
-    title: ({ service, name }, { over }) => (over ? t`${service || name} 서비스가 멈췄다가 다시 켜졌습니다` : t`${service || name} 서비스가 멈췄습니다`),
+    title: ({ service, name }, { over }) => (mountedAt(service)
+      ? over ? t`${mountedAt(service)} 폴더가 끊겼다가 다시 연결되었습니다` : t`${mountedAt(service)} 폴더가 연결되지 않았습니다`
+      : over ? t`${service || name} 서비스가 멈췄다가 다시 켜졌습니다` : t`${service || name} 서비스가 멈췄습니다`),
     note: (facts) => [aboutService(facts)],
     // systemd also calls it a service when a program runs for a moment every night and ends.
-    means: ({ why }) => [t("서비스는 서버가 알아서 돌리는 프로그램입니다. 늘 켜져 있는 것도 있고, 정해진 때에 잠깐 돌고 끝나는 것도 있습니다."), LOG_REASONS[why]],
-    advice: t("지금 필요한 서비스인지 확인하고, 필요하면 다시 켜세요. 켜도 바로 멈추면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요."),
-    later: t("그 뒤에는 제대로 돌았으니 할 일이 없습니다. 자주 되풀이되면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요.")
+    means: ({ service, why }) => (mountedAt(service)
+      ? t("서버가 디스크나 저장소를 이 폴더에 연결하지 못했습니다. 그동안 폴더는 비어 보이고, 거기에 저장하는 파일은 이 서버의 시스템 디스크에 쌓입니다.")
+      : [t("서비스는 서버가 알아서 돌리는 프로그램입니다. 늘 켜져 있는 것도 있고, 정해진 때에 잠깐 돌고 끝나는 것도 있습니다."), LOG_REASONS[why]]),
+    advice: ({ service }) => (mountedAt(service)
+      ? t("디스크나 저장소 서버가 켜져 있는지 확인하고, 서버를 관리하는 사람에게 그 폴더를 다시 연결(마운트)해 달라고 하세요. 그때까지는 그 폴더를 쓰는 작업을 시작하지 마세요.")
+      : t("지금 필요한 서비스인지 확인하고, 필요하면 다시 켜세요. 켜도 바로 멈추면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요.")),
+    later: ({ service }) => (mountedAt(service)
+      ? t("지금은 다시 연결되어 있습니다. 끊겨 있던 동안 그 폴더에 저장한 파일은 보이지 않을 수 있으니, 그때 돌던 작업의 결과를 확인하세요.")
+      : t("그 뒤에는 제대로 돌았으니 할 일이 없습니다. 자주 되풀이되면 서버를 관리하는 사람에게 아래 로그 원문을 보여 주세요."))
   },
   // Only what is "bad" starts again and again right now. Anything else may have been a single time.
   service_restarts: {
@@ -376,10 +423,11 @@ const LOG_KINDS = {
   },
   disk_error: {
     icon: "disk",
-    title: ({ disk }) => (disk ? t`${disk} 디스크에 오류가 있습니다` : t("디스크에 오류가 있습니다")),
+    title: ({ disk, what }) => (!disk ? t("디스크에 오류가 있습니다") : what === "missing" ? t`${disk} 디스크를 찾지 못했습니다` : t`${disk} 디스크에 오류가 있습니다`),
     note: ({ what }) => [LOG_DISKS[what]],
-    means: ({ what }) => (what === "timeout" ? t("디스크가 제때 답하지 않았습니다. 디스크나 케이블, 연결하는 부품의 고장일 수 있습니다.") : DISK_WEAK),
-    advice: CHANGE_DISK
+    means: ({ what }) => (what === "timeout" ? t("디스크가 제때 답하지 않았습니다. 디스크나 케이블, 연결하는 부품의 고장일 수 있습니다.")
+      : what === "missing" ? t("서버가 켜질 때 쓰려던 디스크가 나타나지 않았습니다. 디스크가 빠졌거나 고장 났을 때, 또는 전에 없앤 디스크가 설정에 남아 있을 때 생깁니다.") : DISK_WEAK),
+    advice: ({ what }) => (what === "missing" ? t("디스크가 제대로 꽂혀 있는지 확인하세요. 일부러 뺀 디스크이면 서버를 관리하는 사람에게 설정(/etc/fstab)에서 지워 달라고 하세요.") : CHANGE_DISK)
   },
   memory_error: {
     icon: "memory",
@@ -405,28 +453,44 @@ const LOG_KINDS = {
   },
   gpu_error: {
     icon: "card",
-    title: (_, { level }) => (level === "bad" ? t("GPU에 고장이 의심되는 오류가 있습니다") : level === "warn" ? t("GPU가 오류를 알렸습니다") : t("GPU를 쓰던 프로그램에서 오류가 났습니다")),
-    note: ({ xid, place }) => [xid && t`오류 번호 ${xid}`, place],
-    means: ({ xid }, { level }) => LOG_GPU[GPU_ALIKE[xid] || xid] || (level === "bad"
+    title: ({ what }, { level }) => (what === "switch" ? t("GPU끼리 잇는 장치에 오류가 있습니다") : level === "bad" ? t("GPU에 고장이 의심되는 오류가 있습니다") : level === "warn" ? t("GPU가 오류를 알렸습니다") : t("GPU를 쓰던 프로그램에서 오류가 났습니다")),
+    note: ({ xid, sxid, place }) => [(xid || sxid) && t`오류 번호 ${xid || sxid}`, place],
+    means: ({ xid, what }, { level }) => LOG_GPU[GPU_ALIKE[xid] || xid] || LOG_GPU_WORDS[what] || (level === "bad"
       ? t("GPU나 GPU를 움직이는 프로그램(드라이버)에 문제가 있습니다. 그 GPU를 쓰는 작업이 실패할 수 있습니다.")
       : level === "warn"
         ? t("GPU나 GPU를 움직이는 프로그램(드라이버)이 문제를 알렸습니다. 한 번으로는 고장이라고 할 수 없습니다.")
         : t("GPU에서 돌던 프로그램이 잘못된 동작을 해서 멈췄습니다. 대부분 GPU는 괜찮고 프로그램을 고치면 됩니다.")),
-    advice: ({ xid }, { level }) => (Number(xid) === 63
+    advice: ({ xid, sxid }, { level }) => ([63, 154].includes(Number(xid))
       ? t("작업이 없을 때 서버를 한 번 다시 켜세요. 되풀이되면 서버 제조사에 문의하세요.")
+      : !xid && !sxid && level !== "info"
+        ? t("그 GPU를 쓰는 작업이 끝나면 서버를 다시 켜 보세요. 또 나타나면 서버 제조사에 아래 로그 원문을 보내고 점검을 문의하세요.")
       : level === "bad"
         ? t("그 GPU를 쓰는 작업이 끝나면 서버를 다시 켜 보세요. 또 나타나면 서버 제조사에 오류 번호를 알려 주고 점검을 문의하세요.")
         : level === "warn"
           ? t("되풀이되는지 지켜보세요. 자주 나오면 서버 제조사에 오류 번호를 알려 주고 점검을 문의하세요.")
-          : t("그 프로그램을 쓰던 사람에게 알려 주세요. 여러 사람의 프로그램이 같은 GPU에서만 오류가 나면 그 GPU를 점검하세요."))
+          : t("그 프로그램을 쓰던 사람에게 알려 주세요. 여러 사람의 프로그램이 같은 GPU에서만 오류가 나면 그 GPU를 점검하세요.")),
+    later: t("GPU가 지금은 괜찮다고 알렸습니다. 되풀이되면 서버 제조사에 점검을 문의하세요.")
+  },
+  driver_mismatch: {
+    icon: "card",
+    title: (_, { over }) => (over ? t("GPU 드라이버가 어긋나 있었습니다") : t("GPU 드라이버를 바꾼 뒤 서버를 다시 켜지 않았습니다")),
+    means: t("GPU를 움직이는 프로그램(드라이버)의 파일은 새 버전인데, 지금 돌고 있는 것은 전 버전입니다. 대개 업데이트한 뒤에 생기고, 새로 시작하는 작업은 GPU를 쓰지 못할 수 있습니다."),
+    advice: t("돌고 있는 작업이 끝나면 서버를 다시 켜세요. 컨테이너 안에서만 그렇다면 그 컨테이너의 드라이버 버전을 서버와 맞추세요."),
+    later: t("그 뒤에 서버를 다시 켜서 할 일이 없습니다.")
   },
   too_hot: {
     icon: "heat",
-    title: (_, { over }) => (over ? t("서버가 뜨거웠다가 식었습니다") : t("서버가 너무 뜨겁습니다")),
+    title: ({ disk, off }, { over }) => (off ? t("서버가 너무 뜨거워 스스로 꺼졌습니다")
+      : disk ? over ? t`${disk} 디스크가 한동안 뜨거웠습니다` : t`${disk} 디스크가 너무 뜨겁습니다`
+      : over ? t("서버가 뜨거웠다가 식었습니다") : t("서버가 너무 뜨겁습니다")),
     note: ({ what }) => [what],
-    means: t("온도가 한도를 넘어 CPU가 스스로 속도를 낮췄습니다. 고장을 막으려는 동작이지만, 그동안 작업이 느려집니다."),
-    advice: COOL_DOWN,
-    later: t("지금은 식어서 할 일이 없습니다. 되풀이되면 팬과 먼지, 전산실 온도를 확인하세요.")
+    means: ({ disk, off }) => (off ? t("온도가 위험한 한도에 닿아, 부품이 상하지 않도록 서버가 스스로 전원을 껐습니다. 그때 돌고 있던 작업은 끊겼습니다.")
+      : disk ? t("디스크가 견딜 수 있는 온도를 넘었다고 알렸습니다. 파일은 아직 괜찮지만, 뜨거운 채로 오래 쓰면 일찍 고장 납니다.")
+      : t("온도가 한도를 넘어 CPU가 스스로 속도를 낮췄습니다. 고장을 막으려는 동작이지만, 그동안 작업이 느려집니다.")),
+    advice: ({ off }) => (off ? t("전산실 온도와 에어컨을 바로 확인하세요. 팬이 모두 도는지, 먼지나 물건이 바람길을 막지 않는지도 보세요. 까닭을 찾기 전에 켜면 또 꺼질 수 있습니다.") : COOL_DOWN),
+    later: ({ disk, off }) => (off ? t("서버는 다시 켜졌습니다. 까닭이 남아 있으면 또 꺼지니, 팬과 먼지, 전산실 온도를 꼭 확인하세요.")
+      : disk ? t("몇 시간째 뜨겁다는 기록이 없습니다. 되풀이되면 팬과 먼지, 전산실 온도를 확인하세요.")
+      : t("지금은 식어서 할 일이 없습니다. 되풀이되면 팬과 먼지, 전산실 온도를 확인하세요."))
   },
   file_system_error: {
     icon: "file",
@@ -451,6 +515,54 @@ const LOG_KINDS = {
     means: t("저장소가 이 서버의 답을 제때 받지 못해 연결을 정리했습니다. 대개 저절로 다시 연결되지만, 그 순간 파일을 쓰던 작업은 실패했을 수 있습니다."),
     advice: t("그 시간에 이 서버에서 돌던 작업의 결과 파일이 제대로 있는지 확인하세요. 되풀이되면 네트워크를 점검하세요.")
   },
+  client_dropped: {
+    icon: "stack",
+    title: ({ client_count: count }) => (count > 1 ? t`저장소가 답하지 않는 서버 ${count}대의 연결을 끊었습니다` : t("저장소가 답하지 않는 서버의 연결을 끊었습니다")),
+    note: ({ clients = [], client_count: count }) => [logNodes(clients, count, 3)],
+    means: (_, { level }) => (level === "info"
+      ? t("저장소를 쓰던 서버가 한동안 아무 말이 없어 연결을 정리했습니다. 그 서버를 끄거나 다시 켰을 때 늘 생깁니다.")
+      : t("저장소를 쓰던 서버가 잡고 있던 파일을 제때 놓지 않아 연결을 끊었습니다. 그 서버에서 그 파일을 쓰던 작업은 실패했을 수 있습니다.")),
+    advice: (_, { level }) => (level === "info"
+      ? t("일부러 껐던 서버이면 할 일이 없습니다. 아니라면 그 서버가 켜져 있는지 확인하세요.")
+      : t("아래 주소의 서버가 켜져 있는지, 너무 바쁘지 않은지 확인하세요. 되풀이되면 그 서버의 네트워크를 점검하세요."))
+  },
+  path_lost: {
+    icon: "stack",
+    title: (_, { over, level }) => (over ? t("저장소로 가는 길이 끊겼다가 돌아왔습니다") : level === "bad" ? t("저장소로 가는 길이 모두 끊겼습니다") : t("저장소로 가는 길 일부가 끊겼습니다")),
+    means: (_, { over, level }) => (level === "bad" && !over
+      ? t("서버와 저장 장비를 잇는 선이 여러 개인데 모두 끊겼습니다. 그 저장소의 파일을 쓰는 작업은 멈추거나 실패합니다.")
+      : t("서버와 저장 장비를 잇는 선이 여러 개인데 그 일부가 끊겼습니다. 남은 선으로 계속 쓸 수 있지만, 그것마저 끊기면 저장소를 쓸 수 없습니다.")),
+    advice: t("서버와 저장 장비 사이의 선과 꽂는 부품, 그 사이의 스위치를 확인하세요. 저장 장비의 화면에 고장 표시가 있는지도 보세요."),
+    later: t("지금은 모두 연결되어 있어 할 일이 없습니다. 되풀이되면 선과 꽂는 부품을 바꿔 보세요.")
+  },
+  card_trouble: {
+    icon: "plug",
+    title: ({ card = "" }) => t`${card} 네트워크 카드에 문제가 있습니다`,
+    note: ({ what }) => [what === "cable" && t("케이블이나 꽂는 부품의 이상")],
+    means: ({ what }) => (what === "cable"
+      ? t("네트워크 카드가 자기에게 꽂힌 케이블이나 부품이 이상하다고 알렸습니다. 그 카드로 하는 통신이 끊기거나 느려질 수 있습니다.")
+      : t("네트워크 카드가 보내라는 자료를 제때 보내지 못했습니다. 카드나 카드를 움직이는 프로그램(드라이버)이 멈췄을 때 생기고, 그동안 이 서버의 통신이 끊깁니다.")),
+    advice: ({ what }) => (what === "cable"
+      ? t("케이블을 다시 꽂아 보고, 그래도 되풀이되면 케이블을 바꿔 보세요.")
+      : t("대개 카드를 저절로 다시 시작해 풀립니다. 통신이 돌아오지 않으면 서버를 다시 켜고, 되풀이되면 카드의 펌웨어를 업데이트하거나 서버 제조사에 문의하세요."))
+  },
+  table_full: {
+    icon: "list",
+    title: ({ what }) => (what === "neighbours" ? t("서버가 다른 서버들의 주소를 다 적어 두지 못합니다") : t("네트워크 연결이 너무 많아 새 연결을 버렸습니다")),
+    means: ({ what }) => (what === "neighbours"
+      ? t("서버는 자주 만나는 다른 서버의 주소를 표에 적어 두는데, 그 표가 가득 찼습니다. 서버가 많은 클러스터에서 생기고, 어떤 서버에는 가끔 연결되지 않습니다.")
+      : t("서버가 한꺼번에 기억할 수 있는 연결의 수를 넘었습니다. 그동안 새로 접속하는 사람과 프로그램이 이유 없이 거절당합니다.")),
+    advice: ({ what }) => (what === "neighbours"
+      ? t("서버를 관리하는 사람에게 주소 표의 한도(gc_thresh)를 서버 수에 맞게 늘려 달라고 하세요.")
+      : t("어떤 프로그램이 연결을 많이 여는지 확인하고, 서버를 관리하는 사람에게 한도(nf_conntrack_max)를 늘려 달라고 하세요."))
+  },
+  accounts_silent: {
+    icon: "person",
+    title: (_, { over }) => (over ? t("계정 서버와 연결이 끊겼다가 돌아왔습니다") : t("계정 서버와 연결이 끊겼습니다")),
+    means: t("이 서버는 사람들의 계정을 다른 서버(LDAP)에 물어보는데, 답을 듣지 못했습니다. 그동안 처음 로그인하는 사람은 들어오지 못하고, 파일 주인의 이름이 숫자로 보일 수 있습니다."),
+    advice: t("계정 서버가 켜져 있는지, 네트워크가 연결되어 있는지 확인하세요. 여러 서버에서 같은 때에 생겼으면 계정 서버부터 보세요."),
+    later: t("지금은 연결되어 있어 할 일이 없습니다. 자주 되풀이되면 계정 서버와 네트워크를 확인하세요.")
+  },
   cable_out: {
     icon: "plug",
     title: ({ card = "" }, { over, level }) => (over ? t`${card} 네트워크 연결이 끊겼다가 돌아왔습니다` : level === "bad" ? t`${card} 네트워크 연결이 자꾸 끊깁니다` : t`${card} 네트워크 연결이 끊겼습니다`),
@@ -471,6 +583,51 @@ const LOG_KINDS = {
     means: t("작업을 나눠 주는 Slurm이 이 서버의 대답을 듣지 못했습니다. 서버가 꺼졌거나, 네트워크가 끊겼거나, 너무 바쁠 때 생깁니다. 그곳에서 돌던 작업은 실패할 수 있습니다."),
     advice: WAKE_NODE,
     later: t("지금은 응답하고 있어 할 일이 없습니다. 되풀이되면 그 서버의 네트워크를 확인하고, 너무 바쁘지 않은지 보세요.")
+  },
+  node_out: {
+    icon: "server",
+    title: ({ nodes = [], node_count: count = nodes.length }, { over }) => (count === 1
+      ? over ? t`${serverName(nodes[0])} 노드가 작업을 받지 않다가 다시 받습니다` : t`${serverName(nodes[0])} 노드에 새 작업이 가지 않습니다`
+      : over ? t`노드 ${count}대가 작업을 받지 않다가 다시 받습니다` : t`노드 ${count}대에 새 작업이 가지 않습니다`),
+    note: ({ what, nodes = [], node_count: count = nodes.length }) => [LOG_NODE_OUT[what]?.[0], count > 1 && logNodes(nodes, count, 3)],
+    means: ({ what }) => LOG_NODE_OUT[what]?.[1] || t("Slurm이 이 노드에 문제가 있다고 보고 새 작업을 보내지 않습니다."),
+    advice: ({ what }) => LOG_NODE_OUT[what]?.[2] || t("아래 로그 원문에 적힌 까닭을 확인하고, 고친 뒤 Slurm을 관리하는 사람에게 이 노드를 다시 쓰게 해 달라고 하세요."),
+    later: t("지금은 다시 작업을 받고 있어 할 일이 없습니다. 되풀이되면 까닭을 찾아보세요.")
+  },
+  conf_differs: {
+    icon: "file",
+    title: ({ nodes = [], node_count: count = nodes.length }) => (count === 1 ? t`${serverName(nodes[0])} 노드의 Slurm 설정이 다릅니다` : t`노드 ${count}대의 Slurm 설정이 다릅니다`),
+    note: ({ nodes = [], node_count: count = nodes.length }) => [count > 1 && logNodes(nodes, count, 3)],
+    means: t("Slurm의 설정 파일(slurm.conf)은 모든 서버에서 같아야 합니다. 다르면 작업이 시작되지 않거나 이상하게 끝날 수 있습니다. 설정을 고치고 모든 서버에 나눠 주지 않았을 때 생깁니다."),
+    advice: t("Slurm을 관리하는 사람에게 관리 서버의 slurm.conf를 이 노드들에도 넣고 slurmd 서비스를 다시 시작해 달라고 하세요.")
+  },
+  slurm_apart: {
+    icon: "away",
+    title: ({ what }, { over }) => (over ? t("Slurm의 프로그램끼리 연결이 끊겼다가 돌아왔습니다")
+      : { accounts: t("Slurm이 사용 기록 서비스에 연결하지 못합니다"), database: t("Slurm의 사용 기록 데이터베이스가 답하지 않습니다"), controller: t("이 서버가 Slurm의 관리 서버에 연결하지 못했습니다") }[what]
+        || t("Slurm의 프로그램끼리 연결이 끊겼습니다")),
+    means: ({ what }) => (what === "controller"
+      ? t("작업을 나눠 주는 서버에 닿지 못해, 이 서버는 새 작업을 받을 수 없습니다. 관리 서버가 꺼졌거나 네트워크가 끊겼을 때 생깁니다.")
+      : t("끝난 작업과 사용량을 적어 두는 곳에 닿지 못합니다. 돌고 있는 작업은 계속되지만, 오래가면 지난 작업과 사용량이 기록에서 빠질 수 있습니다.")),
+    advice: ({ what }) => (what === "controller"
+      ? t("관리 서버가 켜져 있는지, 그 서버에서 slurmctld 서비스가 돌고 있는지 확인하세요. 돌고 있으면 두 서버 사이의 네트워크와 방화벽을 보세요.")
+      : what === "database" ? t("데이터베이스(MariaDB나 MySQL)가 돌고 있는지, 그 서버의 저장 공간이 남아 있는지 확인하세요.")
+        : t("slurmdbd 서비스와 그 데이터베이스(MariaDB나 MySQL)가 돌고 있는지 확인하세요.")),
+    later: t("지금은 다시 연결되어 있어 할 일이 없습니다. 되풀이되면 Slurm을 관리하는 사람에게 아래 로그 원문을 보여 주세요.")
+  },
+  trust_lost: {
+    icon: "key",
+    title: t("Slurm의 서버들이 서로를 믿지 못합니다"),
+    note: ({ what }) => [{ clock: t("시계가 서로 다름"), key: t("열쇠 파일이 서로 다름"), off: t("munge가 꺼져 있음") }[what]],
+    means: ({ what }) => [
+      t("Slurm의 서버들은 munge라는 프로그램으로 서로가 진짜인지 확인합니다. 이 확인이 되지 않으면 그 서버에서는 작업이 돌지 않습니다."),
+      { clock: t("이번에는 상대 서버의 시계가 너무 달라서 거절했습니다."), key: t("이번에는 두 서버의 열쇠 파일이 달라서 거절했습니다."), off: t("이번에는 이 서버의 munge가 돌고 있지 않습니다.") }[what]
+    ],
+    advice: ({ what }) => ({
+      clock: t("서버들의 시계가 맞는지 확인하고, 시간을 알려 주는 서버(NTP)에 연결되게 하세요."),
+      key: t("Slurm을 관리하는 사람에게 모든 서버의 열쇠 파일(/etc/munge/munge.key)을 같은 것으로 맞추고 munge 서비스를 다시 시작해 달라고 하세요."),
+      off: t("이 서버에서 munge 서비스를 켠 뒤 Slurm의 서비스를 다시 시작하세요.")
+    }[what] || t("서버들의 시계가 맞는지, munge 서비스가 돌고 있는지 확인하세요."))
   },
   problem: {
     icon: (facts) => aboutProblem(facts).icon,
@@ -498,8 +655,8 @@ const LOG_KINDS = {
 // The names of the facts in an opened row. What the title or the explanation says in words is not here.
 const LOG_FACTS = {
   from: [t("접속한 주소")], user: [t("계정")], users: [t("계정"), (users, { user_count }) => logNames(users, user_count)], as: [t("명령을 실행한 권한")],
-  service: [t("서비스", "one")], name: [t("서비스 설명")], program: [t("프로그램")], job: [t("작업 번호")], disk: [t("디스크")], card: [t("네트워크 카드")], device: [t("장치")], place: [t("위치")],
-  xid: [t("오류 번호 (Xid)")], server: [t("저장소")], target: [t("저장소")], nodes: [t("노드"), (nodes, { node_count }) => logNodes(nodes, node_count)]
+  service: [t("서비스", "one")], name: [t("서비스 설명")], program: [t("프로그램")], job: [t("작업 번호")], jobs: [t("작업 번호"), (jobs, { job_count }) => logNames(jobs, job_count)], disk: [t("디스크")], card: [t("네트워크 카드")], device: [t("장치")], place: [t("위치")],
+  xid: [t("오류 번호 (Xid)")], sxid: [t("오류 번호 (SXid)")], clients: [t("연결이 끊긴 서버"), (clients, { client_count }) => logNodes(clients, client_count)], server: [t("저장소")], target: [t("저장소")], nodes: [t("노드"), (nodes, { node_count }) => logNodes(nodes, node_count)]
 };
 
 function logSay(event, part) {
@@ -1010,6 +1167,7 @@ document.querySelector('[data-view-panel="logs"]').addEventListener("click", ({ 
   if (topic !== undefined) chooseInLog("topic", topic);
   if (show) showInLog(show);
   if (fold) turnInLog(fold, button);
+  if (button.dataset.logReport) openIncident(button.dataset.logReport);
   if (button.dataset.logThen) {
     const event = logData?.events.find((item) => item.id === button.dataset.logThen);
     if (event) showMoment(event.kind === "problem" ? event.first : event.last, `${serverName(event.host)}: ${logSay(event, "title")}`, logMetric(event));
@@ -1245,7 +1403,8 @@ function drawLogMore(more, event) {
   const count = Charts.format(event.count, "count");
   writeLog(words, [["ask", t("무슨 뜻인가요"), "means"], ["tool", t("어떻게 하나요"), "advice"]].map(([icon, title, part]) => `<section><h4>${logIcon(icon)}${title}</h4><p>${escapeHtml(logSay(event, part))}</p></section>`).join(""));
   writeLog(facts, logFacts(event).map(([name, value]) => `<div><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(value)}</dd></div>`).join(""));
-  writeLog(then, hasGraphsOf(event.kind === "problem" ? event.first : event.last) ? `<button class="ghost-action" type="button" data-log-then="${escapeHtml(event.id)}">${logIcon("graph")}${t("그때의 그래프 보기")}</button>` : "");
+  writeLog(then, (hasGraphsOf(event.kind === "problem" ? event.first : event.last) ? `<button class="ghost-action" type="button" data-log-then="${escapeHtml(event.id)}">${logIcon("graph")}${t("그때의 그래프 보기")}</button>` : "")
+    + (event.report && can("ops.view") ? `<button class="ghost-action" type="button" data-log-report="${escapeHtml(event.report)}">${logIcon("list")}${t("이 장애의 보고서")}</button>` : ""));
   raw.hidden = !event.lines.length;
   writeLog(summary, t`로그 원문 ${event.lines.length}줄`);
   writeLog(note, event.count > event.lines.length ? t`모두 ${count}번 가운데 가장 최근 것입니다.` : "");
@@ -1309,14 +1468,14 @@ const AUDIT_NAMES = {
   "jupyter.start": t("Jupyter 실행"), "file.move": t("파일 옮기기"), "file.delete": t("파일 지우기"),
   "approval.request": t("승인 요청"), "approval.decision": t("승인 또는 반려"), "approval.submit": t("승인된 작업 제출"), "approval.auto_submit": t("승인된 작업 제출"),
   "policy.update": t("작업 규칙 바꾸기"), "template.save": t("작업 템플릿 저장"), "template.delete": t("작업 템플릿 지우기"),
-  "prometheus.update": t("지켜볼 서버 바꾸기"), "prometheus.follow": t("지켜볼 서버가 저절로 바뀜"), "storage.forget": t("저장소 지우기"), "storage.array.add": t("저장소 장비 더하기"), "storage.array.remove": t("저장소 장비 빼기"), "prometheus.address": t("Prometheus 주소 바꾸기"), "prometheus.test": t("Prometheus 연결 시험"), "prometheus.apply": t("Prometheus에 설정 반영"),
+  "prometheus.update": t("지켜볼 서버 바꾸기"), "prometheus.follow": t("지켜볼 서버가 저절로 바뀜"), "storage.forget": t("저장소 지우기"), "disks.empty": t("디스크 자리 비워 두기"), "programs.forget": t("쓰지 않는 프로그램 빼기"), "storage.array.add": t("저장소 장비 더하기"), "storage.array.remove": t("저장소 장비 빼기"), "prometheus.address": t("Prometheus 주소 바꾸기"), "prometheus.test": t("Prometheus 연결 시험"), "prometheus.apply": t("Prometheus에 설정 반영"),
   "ondemand.update": t("Open OnDemand 주소 바꾸기"), "site.update": t("클러스터 이름과 위치 바꾸기"), "facility.update": t("전산실 배치 바꾸기"), "racks.arrange": t("랙 배치와 서버 이름 바꾸기"), "servers.name": t("서버 이름 바꾸기"),
   "clusters.add": t("클러스터 추가"), "clusters.code": t("클러스터의 새 코드 만들기"), "clusters.change": t("클러스터의 이름과 알림 바꾸기"), "clusters.remove": t("클러스터 지우기"),
   "clusters.connect": t("중앙에 연결"), "clusters.page": t("중앙에 알리는 화면 주소 바꾸기"), "clusters.disconnect": t("중앙과 연결 끊기"),
   "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.test": t("시험 알림 보내기"),
   "alerts.take": t("장애를 맡음"), "alerts.release": t("장애 맡기를 취소함"), "alerts.pause": t("알림 잠시 멈추기"), "alerts.resume": t("알림 다시 보내기"),
   "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기"),
-  "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.test": t("리포트를 시험으로 보내기"),
+  "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.incident": t("장애 보고서 쓰기"), "report.test": t("리포트를 시험으로 보내기"),
   "backup.make": t("사본 만들기"), "backup.download": t("사본 내려받기"), "backup.restore": t("사본으로 되살리기")
 };
 const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage|backup)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters)/, "server"], [/^access/, "key"], [/^alerts/, "alarm"]];

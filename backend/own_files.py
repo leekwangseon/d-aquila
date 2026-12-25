@@ -139,22 +139,31 @@ class Lines:
     def add(self, path: Path, line: str) -> None:
         with self._lock:
             self.waiting.append(line + "\n")
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                keep_private(path)
-                with path.open("ab", buffering=0) as stream:
-                    before = stream.seek(0, os.SEEK_END)
-                    text = "".join(self.waiting).encode()
-                    if stream.write(text) != len(text):  # The room ended in the middle of a line.
-                        stream.truncate(before)
-                        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
-            except OSError as exc:
-                if not self.trouble:
-                    log.warning("Could not write %s: %s", path, exc)
-                self.trouble = str(exc)[:200] or type(exc).__name__
-                return
-            self.waiting.clear()
-            self.trouble = ""
+            self._write(path)
+
+    def again(self, path: Path) -> None:
+        """Try what waits once more. Nobody may add a line for days, and until then it would look as if there were still no room."""
+        with self._lock:
+            if self.waiting:
+                self._write(path)
+
+    def _write(self, path: Path) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            keep_private(path)
+            with path.open("ab", buffering=0) as stream:
+                before = stream.seek(0, os.SEEK_END)
+                text = "".join(self.waiting).encode()
+                if stream.write(text) != len(text):  # The room ended in the middle of a line.
+                    stream.truncate(before)
+                    raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        except OSError as exc:
+            if not self.trouble:
+                log.warning("Could not write %s: %s", path, exc)
+            self.trouble = str(exc)[:200] or type(exc).__name__
+            return
+        self.waiting.clear()
+        self.trouble = ""
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +217,7 @@ def judge_own(writing: str, restored: dict[str, Any], report: dict[str, Any] | N
     late = report is not None and report.get("ok") is False
     since = float((report or {}).get("since") or (report or {}).get("time") or now)
     if late and now - since >= REPORT_LATE:
-        found.bad.append(Problem("aquila.trouble", "report weak", "월간 리포트 메일이 나가지 않음", f"{when(since)}부터 보내지 못하고 있습니다. ({str(report.get('why') or '')[:200]}) 메일 설정을 고친 뒤 리포트 화면에서 한 통 보내 보세요.", since))
+        found.bad.append(Problem("aquila.trouble", "report weak", "리포트 메일이 나가지 않음", f"{when(since)}부터 보내지 못하고 있습니다. ({str(report.get('why') or '')[:200]}) 메일 설정을 고친 뒤 리포트 화면에서 한 통 보내 보세요.", since))
     elif not late:
         found.good.add("aquila.trouble:report weak")
     return found

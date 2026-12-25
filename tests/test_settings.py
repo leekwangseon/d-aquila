@@ -411,6 +411,21 @@ class Roles(SettingsFile):
         self.assertIn("관리/설정", said["admin"])
         self.assertIn("관리자에게 요청", said["user"])
 
+    def test_root_is_not_offered_the_files_that_nobody_opens_as_root(self):
+        def account(name):
+            if name == "gone":
+                raise HTTPException(status_code=503, detail="The directory server does not answer.")
+            return accounts.Account(name, 0 if name == "root" else 1000, 1000, (1000,), "/home/" + name, "/bin/bash", (name,))
+
+        with mock.patch.object(accounts, "lookup_account", account), mock.patch.object(d_aquila, "AUTH_MODE", "pam"), mock.patch.object(d_aquila, "require_permission"):
+            for mode_now, offered in ((mode.Mode(), [False, True, True]), (mode.read({"D_AQUILA_MODE": "monitor"}), [True, True, True])):
+                with mock.patch.object(d_aquila, "MODE", mode_now):
+                    self.assertEqual([not d_aquila.works_as_root(name) for name in ("root", "hana", "gone")], offered)
+            self.assertEqual(d_aquila.file_account("hana").uid, 1000)
+            with self.assertRaises(HTTPException) as refused:
+                d_aquila.file_account("root")
+        self.assertEqual(refused.exception.status_code, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

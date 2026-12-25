@@ -148,13 +148,14 @@ function drawParts() {
 
 // One line for every server, however many of its parts fail together.
 function partTroubles() {
-  return (latestParts.troubles || []).map(({ label, parts }) => {
+  return (latestParts.troubles || []).map(({ label, parts, bad = 0, warn = 0 }) => {
+    const count = bad + warn || parts.length; // Of many that failed together only some are named.
     const level = parts.some((part) => part.level === "bad") ? "bad" : "warn";
     const [first] = parts;
     const what = partCalled(first);
     return {
       level,
-      title: parts.length > 1 ? t`${label} 확인할 부품 ${parts.length}개` : level === "bad" ? t`${label} 부품 고장: ${what}` : t`${label} 부품 확인 필요: ${what}`,
+      title: count > 1 ? t`${label} 확인할 부품 ${count}개` : level === "bad" ? t`${label} 부품 고장: ${what}` : t`${label} 부품 확인 필요: ${what}`,
       detail: [...parts.slice(0, 3).map((part) => [parts.length > 1 ? partCalled(part) : "", fromServer(part.why)].filter(Boolean).join(": ")), t("하드웨어 화면의 부품 상태에 자세히 나옵니다.")].filter(Boolean).join(". ")
     };
   });
@@ -237,7 +238,7 @@ function partNotes({ boards, servers }) {
     boards.state === "open" && { tone: "bad", title: t`다른 사람도 읽을 수 있어서 쓰지 않는 파일: ${boards.file}`, detail: t`비밀번호가 들어 있습니다. 서버에서 chmod 600 ${boards.file} 명령을 실행하면 바로 읽습니다.` },
     boards.state === "lost" && { tone: "bad", title: t`찾을 수 없는 파일: ${boards.file}`, detail: t`${BMC_LIST}의 accounts 줄에 적은 파일입니다. 위치를 확인하세요.` },
     boards.wrong?.length && { tone: "warn", title: t`이해할 수 없는 줄이 있는 파일: ${BMC_LIST}`, detail: t`${boards.wrong.join(", ")}번째 줄을 확인하세요.` },
-    without.length && { tone: "todo", title: t`관리 보드(BMC, iDRAC) 계정이 없는 서버 ${without.length}대`, detail: t`${names(without)}. 주소와 읽기 전용 계정을 이 서버의 ${BMC_LIST} 파일에 적으면 모든 부품이 보입니다.${sensors} 적는 방법은 설명서(README)의 '전력'에 있습니다.` },
+    without.length && { tone: "todo", title: t`관리 보드(BMC: iDRAC, iLO 등) 계정이 없는 서버 ${without.length}대`, detail: t`${names(without)}. 주소와 읽기 전용 계정을 이 서버의 ${BMC_LIST} 파일에 적으면 모든 부품이 보입니다.${sensors} 적는 방법은 설명서(README)의 '전력'에 있습니다.` },
     refused.length && { tone: "warn", title: t`관리 보드가 로그인을 거절한 서버 ${refused.length}대`, detail: t`${names(refused)}. ${BMC_LIST} 파일의 계정과 비밀번호가 맞는지, 그 계정에 웹 로그인 권한이 있는지 확인하세요.` },
     silent.length && { tone: "warn", title: t`관리 보드가 답하지 않는 서버 ${silent.length}대`, detail: t`${names(silent)}. 관리 포트의 주소와 네트워크를 확인하세요.` },
     cannot.length && { tone: "todo", title: t`관리 보드가 부품을 알려 주지 않는 서버 ${cannot.length}대`, detail: t`${names(cannot)}. 오래된 관리 보드에는 이 기능(Redfish)이 없습니다.` },
@@ -485,7 +486,7 @@ function drawPartLog() {
     last = day(entry);
     return title + partLogRow(entry, partLogKey(entry));
   });
-  const nothing = !servers.length ? [t("읽을 수 있는 하드웨어 기록이 없습니다"), t`서버마다 있는 관리 보드(BMC, iDRAC)의 계정을 ${BMC_LIST} 파일에 적으면 여기에 나옵니다. 적는 방법은 설명서(README)의 '전력'에 있습니다.`]
+  const nothing = !servers.length ? [t("읽을 수 있는 하드웨어 기록이 없습니다"), t`서버마다 있는 관리 보드(BMC: iDRAC, iLO 등)의 계정을 ${BMC_LIST} 파일에 적으면 여기에 나옵니다. 적는 방법은 설명서(README)의 '전력'에 있습니다.`]
     : entries.length && level === "trouble" && !words && !kind ? [t("이 기간에는 문제가 없었습니다"), t("'모두'를 누르면 평소 기록도 볼 수 있습니다.")] : [t("고른 조건에 맞는 기록이 없습니다"), t("기간을 늘리거나 다른 조건을 고르세요.")];
   put("partLogList", (partTrouble ? careRow({ tone: "warn", title: t("새로 불러오지 못했습니다"), detail: partTrouble }) : "") + (rows.join("") || `<div class="empty-state"><strong>${nothing[0]}</strong><span>${escapeHtml(nothing[1])}</span></div>`)
     + (shown.length > most ? `<div class="log-fold"><button class="log-link" id="partLogMore" type="button" data-part-more>${t`기록 ${shown.length - most}개 더 보기`}</button></div>` : "")

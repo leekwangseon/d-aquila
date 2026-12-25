@@ -41,7 +41,11 @@ UNSTEADY_WITHIN = 3600
 END_AFTER_UNSTEADY = 1800
 # How long the first problem waits for others that have just begun, to share one message.
 SHARE_WAIT = 60
-# After this time without any answer about it, a problem is dropped. The node was probably removed.
+# A first sign that nobody sees again is let go after this time. Some looks come only once a minute.
+SIGN_KEPT = 300
+# So long nobody could say anything about a problem: no look knows its server or its disk any more. People hear that, and it ends.
+GIVEN_UP_AFTER = 30 * 86400
+# What could not be told for so long is no news any more.
 FORGET_AFTER = 86400
 # The page with the logs shows what is over for this long, and so many at most.
 REMEMBER = 7 * 86400
@@ -180,11 +184,12 @@ def node_condition(state: str) -> str:
     """Sort a Slurm node state the same way as the screens do."""
     # A node that Slurm switched off to save power is resting, not broken.
     state = re.sub(r"power(ed|ing)?_down", "", state.lower())
-    if "down" in state or "not_responding" in state or state.endswith("*"):
+    # One that it wakes up does not answer until it has started. If it never does, Slurm itself calls it down.
+    if "down" in state or not re.search("power(ing)?_up", state) and ("not_responding" in state or state.endswith("*")):
         return "down"
     if "drain" in state or "fail" in state:
         return "warn"
-    return "busy" if state.startswith(("alloc", "mix", "comp")) else "idle"
+    return "busy" if state.startswith(("alloc", "mix")) or "completing" in state else "idle"
 
 
 def judge_nodes(rows: Iterable[dict[str, Any]]) -> Findings:
@@ -263,8 +268,9 @@ def judge_targets(targets: Iterable[dict[str, Any]], names: dict[str, str], sile
     """
     found = Findings()
     for host, items in by_host(targets).items():
-        name = names.get(host) or host
         stopped = [item for item in items if item.get("health") == "down" and item.get("answered", True)]
+        behind = {names.get(str(item.get("instance")), "") for item in stopped}  # Several servers may stand behind one address, each with a port of its own.
+        name = (behind.pop() if len(behind) == 1 else "") or names.get(host) or host
         if not stopped:
             if all(item.get("health") in {"up", "down"} for item in items):
                 found.good.add(f"target.down:{host}")
@@ -380,16 +386,21 @@ def judge_file_systems(filesystems: Iterable[dict[str, Any]], limits: Limits = L
         if full and item["usage_percent"] < limits.storage:
             most_full = listed([f"{name} {disks[name]:.0f}%" for name in full])
             found.bad.append(Problem("disk.full", f"{place} OST", f"{place} 일부 디스크(OST) {disks[full[0]]:.0f}% 사용", f"{most_full}. 다른 디스크는 비어 있어도 여기에 있는 파일은 늘어나지 못합니다."))
-        elif max(disks.values(), default=0) < limits.storage_end or item["usage_percent"] >= limits.storage:
+        elif max(disks.values(), default=0) < limits.storage_end:  # While the whole is full as well nothing is said: that is told already.
             found.good.add(f"disk.full:{place} OST")
         found.add(judge_files(place, item.get("files_percent", 0), limits))
     return found
 
 
-def judge_bays(boxes: Iterable[dict[str, Any]]) -> Findings:
-    """Look at every disk. One that gets worse is told once more: a sign of trouble is not yet the end."""
-    found = Findings()
+def judge_bays(boxes: Iterable[dict[str, Any]], pools: dict[str, list[dict[str, Any]] | None] | None = None, known: dict[str, bool] | None = None) -> Findings:
+    """Look at every disk. One that gets worse is told once more: a sign of trouble is not yet the end.
+
+    pools: what disks.pools_of() found. known: the problems with disks that are remembered, and whether they are open."""
+    found, boxes, pools, known = Findings(), list(boxes), pools or {}, known or {}
+    # A server that starts over the network has forgotten its dead disk, and its bay looks empty. While a pool misses a disk, that is not the end of the alarm.
+    missing = {server for server, its in pools.items() if any(pool["short"] or pool["pool"] in {"zfs", "md"} for pool in its or ())}
     for box in boxes:
+        judge_together(box, found)
         for bay in box["slots"]:
             place, state = f"{box['id']}:{bay['slot']}", bay["state"]
             weak = f"{place} weak"
@@ -400,11 +411,49 @@ def judge_bays(boxes: Iterable[dict[str, Any]]) -> Findings:
                 else:
                     title = f"{box['name']} {bay['slot']}번 디스크 고장" if state == "failed" else f"{box['name']} {bay['slot']}번 디스크 이상 징후"
                 found.bad.append(Problem("disk.failed", place if state == "failed" else weak, title, " · ".join(filter(None, what)) or "디스크를 확인하세요.", server=box.get("host") or ""))
+            if state == "empty" and box.get("host") in missing and known.get(f"disk.failed:{place}"):
+                continue
             if state not in {"failed", "unknown"}:
                 found.good.add(f"disk.failed:{place}")
                 if state != "warn":
                     found.good.add(f"disk.failed:{weak}")
+    for server, its in pools.items():
+        if its is not None:
+            judge_pools(server, its, [box for box in boxes if box.get("host") == server], known, found)
     return found
+
+
+def judge_together(box: dict[str, Any], found: Findings) -> None:
+    """Many disks of one box that fell at the same time are one problem, and seldom one of the disks."""
+    place, lost, many = f"{box['id']}:together", [bay for bay in box["slots"] if bay.get("lost")], sum(1 for bay in box["slots"] if bay.get("lost"))
+    if box.get("old"):  # What was seen last neither begins nor ends anything.
+        return
+    if not lost:
+        if {bay["state"] for bay in box["slots"]} - {"empty"} != {"unknown"}:
+            found.good |= {f"disk.failed:{place}", f"disk.failed:{place} weak"}
+    elif all(bay["lost"] == "taken" for bay in lost):
+        found.bad.append(Problem("disk.failed", f"{place} weak", f"{box['name']} 디스크 {many}개가 한꺼번에 빠짐", "일부러 뺀 것이 아니면 케이블, 모듈, 전원을 확인하세요.", server=box.get("host") or ""))
+        found.good.add(f"disk.failed:{place}")
+    else:
+        found.bad.append(Problem("disk.failed", place, f"{box['name']} 디스크 {many}개에 한꺼번에 문제가 생김", "디스크보다 케이블, 모듈, 전원의 문제일 때가 많습니다. 그것부터 확인하세요.", server=box.get("host") or ""))
+
+
+def judge_pools(server: str, pools: list[dict[str, Any]], boxes: list[dict[str, Any]], known: dict[str, bool], found: Findings) -> None:
+    """The pools of a server that miss a disk, when no bay tells which one. A disk that people heard of already is not told once more."""
+    bays = {f"{box['id']}:{bay['slot']}": bay for box in boxes for bay in box["slots"]}
+    for pool in pools:
+        if pool["short"]:
+            told = any(bay["state"] in {"failed", "rebuild"} and (not bay["group"] or f", {pool['name']} / " in f", {bay['group']} / ") for bay in bays.values()) or any(
+                key.startswith(f"disk.failed:{server}/") and not key.endswith((" weak", ":together")) and bays.get(key.partition(":")[2], {"state": "empty"})["state"] == "empty"
+                for key, is_open in known.items() if is_open)
+            if not told:
+                found.bad.append(Problem(
+                    "disk.failed", f"{server}:{pool['pool']} pool", f"{server} 디스크 묶음에서 디스크가 빠져 있음: {pool['name']}",
+                    "있어야 할 디스크가 없는데, 어느 칸의 디스크인지는 알 수 없습니다. 하나가 더 고장 나면 파일을 잃을 수 있으니 그 서버에서 확인하고 새 디스크를 넣으세요.", server=server))
+    for key in known:
+        name = key.removeprefix(f"disk.failed:{server}:").removesuffix(" pool")
+        if key == f"disk.failed:{server}:{name} pool" and not any(f"{name} ".startswith(f"{pool['pool']} ") for pool in pools):
+            found.good.add(key)
 
 
 def judge_clusters(rows: Iterable[dict[str, Any]], known: dict[str, bool], when: Callable[[float], str], patience: float) -> Findings:
@@ -426,8 +475,11 @@ def judge_clusters(rows: Iterable[dict[str, Any]], known: dict[str, bool], when:
             told = {key: problem for key, problem in told.items() if known.get(f"cluster.problem:{key}")}
         else:
             found.good.add(f"cluster.silent:{place}")
-            if row["problems_all"] <= len(row["problems"]):  # Otherwise one that is missing may only have found no room.
-                found.good |= {key for key in known if key.startswith(f"cluster.problem:{place}:")} - {f"cluster.problem:{key}" for key in told}
+            # One that found no room in the message is not over. An older version does not name those.
+            # When nobody wants to hear of its problems here any more, nothing is known to be over.
+            if row["tell"] and (row.get("more") is not None or row["problems_all"] <= len(row["problems"])):
+                going_on = {*told, *(f"{place}:{key}" for key in row.get("more") or ())}
+                found.good |= {key for key in known if key.startswith(f"cluster.problem:{place}:")} - {f"cluster.problem:{key}" for key in going_on}
         found.bad += [Problem("cluster.problem", key, f"{row['name']} · {problem['title']}", problem.get("detail") or "", problem.get("since")) for key, problem in told.items()]
     return found
 
@@ -528,6 +580,7 @@ class Retry:
         self._waits: dict[str, tuple[int, float]] = {}
         self.last: dict[str, dict[str, Any]] = {}
         self.failing: dict[str, float] = {}  # Since when nothing got out this way. Only for messages that are tried again until they do.
+        self.no_way: set[str] = set()  # Those whose last failure would have been the same for everybody.
 
     def record(self, name: str, now: float, error: str = "") -> None:
         self.last[name] = {"time": now, "ok": not error, "detail": error}
@@ -540,6 +593,7 @@ class Retry:
 
     def note(self, name: str, now: float, error: str = "") -> None:
         self.record(name, now, error)
+        self.no_way.discard(name)
         if not error:
             self._waits.pop(name, None)
             return
@@ -555,6 +609,12 @@ class Retry:
         for name in changed:
             self.last.pop(name, None)
             self.failing.pop(name, None)
+
+    def set_back(self, now: float, by: float) -> None:
+        """See ProblemBook.set_back."""
+        self._waits = {name: (count, until - by) for name, (count, until) in list(self._waits.items())}
+        self.failing = {name: since - by if since > now else since for name, since in list(self.failing.items())}
+        self.last = {name: {**last, "time": min(last["time"], now)} for name, last in list(self.last.items())}
 
     def works(self, name: str) -> None:
         """Something got out again after a while. What held it up may have held up the others, so they are tried at once."""
@@ -572,16 +632,52 @@ def _base(key: str) -> str:
     return key.removesuffix(" weak").removesuffix(" severe")
 
 
+def _worse(key: str) -> str:
+    """What the same thing is called once it gets worse."""
+    return _base(key) if key.endswith(" weak") else f"{key} severe"
+
+
+Row = tuple[str, dict[str, Any]]
+
+
+def things(rows: Iterable[Row]) -> list[list[Row]]:
+    """Put together what is one thing for people: a disk that showed signs and then failed, at the same time. The worst stands first in each. rows: (key, something with since and ended)."""
+    known: dict[str, list[list[Row]]] = {}
+    for key, row in sorted(rows, key=lambda row: row[1]["since"]):
+        same = known.setdefault(_base(key), [])
+        # They come in the order of their beginning, so what has ended before this one began is another time.
+        if same and any(row["since"] <= (other.get("ended") or row["since"]) for _key, other in same[-1]):
+            same[-1].append((key, row))
+        else:
+            same.append([(key, row)])
+    found = [sorted(group, key=lambda row: (row[0].endswith(" weak"), not row[0].endswith(" severe"))) for same in known.values() for group in same]
+    return sorted(found, key=lambda group: min(row["since"] for _key, row in group))
+
+
+def as_one(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows of ProblemBook.history() with every thing only once: as bad as it was, from its first sign to its last. For whoever counts problems or adds up their time."""
+    found = []
+    for group in things((f"{row['kind']}:{row['place']}", row) for row in rows):
+        ends = [row["ended"] for _key, row in group]
+        found.append({**group[0][1], "since": min(row["since"] for _key, row in group), "ended": None if None in ends else max(ends)})
+    return found
+
+
 class ProblemBook:
-    """Remembers every problem from its first sign until people were told that it is over."""
+    """Remembers every problem from its first sign until people were told that it is over.
+
+    It is opened once it lasted for long enough, and from then on only two things end it: a look that says that all is well ("good"), or that
+    there is nothing to look at any more ("gone"). While nobody can tell, it goes on. "told" holds the ways on which people heard of its
+    start and not yet of its end, "missed" those that could not be reached when it started.
+    """
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self._lock = threading.RLock()  # Somebody can take a problem on the settings screen while the watcher looks.
+        self._saving = threading.Lock()  # One at a time. A disk that hangs must not hold up those who only read.
         self.hushed: Callable[[float], Callable[[str], bool]] = lambda _now: lambda _server: False  # For which servers nobody wants messages, see care.py.
         data = _load(path)
-        # Signs from before a restart are too old to count on. Real problems show again.
-        self.items: dict[str, dict[str, Any]] = {key: item for key, item in (data.get("problems") or {}).items() if item.get("opened")}
+        self.items: dict[str, dict[str, Any]] = dict(data.get("problems") or {})
         self.seen: set[str] = set(data.get("seen") or [])
         self.past: list[dict[str, Any]] = data.get("past") or []  # What is over, the newest at the end. Nobody is told about these any more.
         reminded = data.get("reminded")
@@ -591,14 +687,24 @@ class ProblemBook:
                 item.pop("taken", None)
             if not isinstance(item.get("heard"), dict):
                 item.pop("heard", None)
+            for name, inside in (("missed", str), ("before", dict)):
+                if not isinstance(item.get(name), list) or not all(isinstance(one, inside) for one in item[name]):
+                    item.pop(name, None)
+        for row in (*(one for item in self.items.values() for one in (item, *item.get("before", ()))), *(row for row in self.past if isinstance(row, dict))):
+            row["story"] = care.checked_story(row.get("story"))
+        # Signs from before a restart are too old to count on. Real problems show again.
+        for key in [key for key, item in self.items.items() if not item.get("opened")]:
+            self._let_go(key)
         self._ended: dict[str, float] = {}
+        self._first = 0.0  # When it looked for the first time since the start,
+        self._looked = 0.0  # and for the last time.
         self._saved = ""
 
     def save(self) -> None:
-        with self._lock:
-            data = {"problems": self.items, "seen": sorted(self.seen), "past": self.past, "reminded": self.reminded}
-            text = json.dumps(data)
-            if text != self._saved and _save(self.path, data):
+        with self._saving:
+            with self._lock:
+                text = json.dumps({"problems": self.items, "seen": sorted(self.seen), "past": self.past, "reminded": self.reminded})
+            if text != self._saved and _save(self.path, json.loads(text)):
                 self._saved = text
 
     def update(self, found: Findings, now: float) -> None:
@@ -606,36 +712,94 @@ class ProblemBook:
             self._update(found, now)
 
     def _update(self, found: Findings, now: float) -> None:
+        # Only the time in which it looked counts. After a look that hung for long, or a sleep, a sign is as good as before.
+        looked, self._looked, self._first = self._looked, now, self._first or now
+        for key in [key for key, item in self.items.items() if not item["opened"] and looked - item["seen"] > SIGN_KEPT]:
+            self._let_go(key)
         for problem in found.bad:
-            if problem.key not in self.items:
-                taken = next((item["taken"] for key, item in self.items.items() if item.get("taken") and _base(key) == _base(problem.key)), None)
-                self.items[problem.key] = {"kind": problem.kind, "since": problem.since or now, "opened": None, "told": [], **({"taken": taken} if taken else {})}
-            item = self.items[problem.key]
-            if item.get("closed"):  # Its end was not told yet, and now it goes on.
+            item = self.items.get(problem.key)
+            if item and item.get("closed") and now - item["closed"] <= UNSTEADY_WITHIN:  # Its end was not told yet, and now it goes on.
                 self.past = [row for row in self.past if (row["kind"], row["place"], row["since"]) != (problem.kind, problem.place, item["since"])]
-            item.update(title=problem.title, detail=problem.detail, server=problem.server, seen=now, ended=None, closed=None)
+            about = {"title": problem.title, "detail": problem.detail, "server": problem.server, "seen": now, "ended": None, "closed": None}
+            if not item or item.get("closed") and now - item["closed"] > UNSTEADY_WITHIN:
+                item = self.items[problem.key] = self._begun(problem, now, item) | about
+                if item.get("taken"):
+                    self._step(problem.key, item, "taken", now, item["taken"]["by"])
+            item.update(about)
+            item.pop("how", None)
             if not item["opened"] and now - item["since"] >= START_AFTER_KIND.get(problem.kind, START_AFTER):
                 item["opened"] = now
+                self._step(problem.key, item, "noticed", now)
                 item["unsteady"] = now - self._ended.get(problem.key, 0) < UNSTEADY_WITHIN
         bad = {problem.key for problem in found.bad}
         for key, item in list(self.items.items()):
-            if key in bad:
-                continue
-            if key not in found.good | found.gone:
-                if now - item["seen"] > FORGET_AFTER:
-                    del self.items[key]
-            elif not item["opened"]:
-                del self.items[key]
-            else:
-                item["seen"] = now
-                item["ended"] = item.get("ended") or now
-                # What was taken out does not come and go any more.
-                if not item.get("closed") and now - item["ended"] >= (END_AFTER_UNSTEADY if item.get("unsteady") and key not in found.gone else END_AFTER):
-                    item["closed"] = now
-                    item.pop("taken", None)
-                    self._ended[key] = now
-                    self.past = [*self.past, self._row(key, item, item["ended"])]
+            if key not in bad:
+                self._not_bad(key, item, "good" if key in found.good else "gone" if key in found.gone else "", now)
         self.past = [row for row in self.past if now - row["ended"] < REMEMBER][-MOST_REMEMBERED:]
+
+    def _begun(self, problem: Problem, now: float, before: dict[str, Any] | None) -> dict[str, Any]:
+        """A new problem. before: it was there some time ago, and a way that does not work has still to hear that it was over."""
+        taken = next((item["taken"] for key, item in self.items.items() if item.get("taken") and _base(key) == _base(problem.key)), None)
+        waiting = [*before.pop("before", ()), before] if before else []
+        return {"kind": problem.kind, "since": problem.since or now, "opened": None, "told": [], **({"taken": taken} if taken else {}), **({"before": waiting} if waiting else {})}
+
+    def _let_go(self, key: str) -> None:
+        """Forget a first sign, or what everybody was told of. The time before it may still wait to be told."""
+        waiting = self.items.pop(key).get("before") or []
+        if waiting:
+            self.items[key] = {**waiting[-1], **({"before": waiting[:-1]} if waiting[1:] else {})}
+
+    def _not_bad(self, key: str, item: dict[str, Any], says: str, now: float) -> None:
+        """says: "good" or "gone", "" when nobody can tell."""
+        if item.get("closed"):
+            return
+        if not item["opened"]:
+            if says:
+                self._let_go(key)
+            return
+        if says:
+            item["seen"] = now
+            item["ended"] = item.get("ended") or now
+            if says == "good":
+                item.pop("how", None)
+            elif item["ended"] == now:
+                item["how"] = "gone"
+        elif not item.get("ended"):
+            # No look knows its server or its disk any more. After a start the slow ones need a while.
+            if now - item["seen"] <= GIVEN_UP_AFTER or now - self._first <= FORGET_AFTER:
+                return
+            item.update(ended=now - END_AFTER, how="unknown")
+        elif now - item["ended"] < END_AFTER_UNSTEADY:
+            return  # All was well the last time that anybody could tell. If that stays the last word, it counts.
+        # What was taken out does not come and go any more.
+        if now - item["ended"] >= (END_AFTER_UNSTEADY if item.get("unsteady") and says != "gone" else END_AFTER):
+            item["closed"] = now
+            item.pop("taken", None)
+            self._ended[key] = now
+            self.past = [*self.past, {**self._row(key, item, item["ended"]), "story": item.get("story") or []}]
+
+    def newest(self) -> float:
+        """The latest time that is written down here."""
+        with self._lock:
+            return max((item["seen"] for item in self.items.values()), default=0.0)
+
+    def set_back(self, now: float, by: float) -> None:
+        """The clock was wrong until now, and showed a later time. Whatever lies in the future was written down with it."""
+        def right(value: Any) -> Any:
+            return value - by if isinstance(value, (int, float)) and value > now else value
+
+        with self._lock:
+            rows = [one for item in self.items.values() for one in (item, *item.get("before", ()))]
+            for row in (*rows, *self.past):
+                row["since"] = right(row["since"])
+                row.update({name: max(right(row[name]), row["since"]) for name in ("opened", "seen", "ended", "closed") if row.get(name)})
+                if row.get("story"):
+                    row["story"] = [{**step, **{name: right(step[name]) for name in ("time", "until") if name in step}} for step in row["story"]]
+            for row in rows:
+                row.update({name: {**row[name], "since": right(row[name].get("since"))} for name in ("taken",) if row.get(name)})
+                row.update({name: {way: right(when) for way, when in row[name].items()} for name in ("heard",) if row.get(name)})
+            self._ended = {key: right(when) for key, when in self._ended.items()}
+            self._first, self._looked = right(self._first), right(self._looked)
 
     @staticmethod
     def _row(key: str, item: dict[str, Any], ended: float | None = None) -> dict[str, Any]:
@@ -643,34 +807,141 @@ class ProblemBook:
 
     def history(self) -> list[dict[str, Any]]:
         """Every problem of the last days, those that go on as well. What goes on has not ended."""
-        return [*self.past, *(self._row(key, item) for key, item in list(self.items.items()) if item["opened"] and not item.get("closed"))]
+        with self._lock:
+            past = ({name: value for name, value in row.items() if name != "story"} for row in self.past)
+            return [*past, *(self._row(key, item) for key, item in self.items.items() if item["opened"] and not item.get("closed"))]
+
+    def _step(self, key: str, item: dict[str, Any], what: str, now: float, who: str = "", **more: Any) -> None:
+        """What people did about a problem, and what they were told. It stays with the problem, for the report about it (incident.py)."""
+        story = item.setdefault("story", [])
+        story.append({"time": now, "what": what, "who": who, **more})
+        del story[1:-care.LONGEST_STORY]
+        if item.get("closed"):  # Told after the end. Read from the file, the two are not the same list.
+            for row in self.past:
+                if (row["kind"], row["place"], row["since"]) == (item["kind"], key.split(":", 1)[1], item["since"]):
+                    row["story"] = story
+
+    def stories(self) -> list[dict[str, Any]]:
+        """What people did about every problem of the last days."""
+        with self._lock:
+            rows = [(row["kind"], row["place"], row["since"], row.get("story")) for row in self.past]
+            rows += [(item["kind"], key.split(":", 1)[1], item["since"], item.get("story")) for key, item in self.items.items() if item["opened"] and not item.get("closed")]
+            return [{"kind": kind, "place": place, "since": since, "story": [dict(step) for step in story]} for kind, place, since, story in rows if story]
+
+    def note_pauses(self, pauses: list[dict[str, Any]], now: float) -> None:
+        """Which pause covered which problem. One that somebody ended early did not last as long as it was meant to."""
+        going_on = {pause["id"] for pause in pauses}
+        with self._lock:
+            for key, item in self.items.items():
+                if not item["opened"] or item.get("ended"):
+                    continue
+                noted = [step for step in item.get("story") or [] if step["what"] == "paused"]
+                for step in noted:
+                    if step["until"] > now and step["pause"] not in going_on:
+                        step["until"] = now
+                for pause in pauses:
+                    mine = not pause["server"] or (item.get("server") and care.one_name(pause["server"]) == care.one_name(item["server"]))
+                    if mine and all(step["pause"] != pause["id"] for step in noted):
+                        self._step(key, item, "paused", max(pause["since"], item["since"]), pause["by"], until=pause["until"], pause=pause["id"])
 
     def of_others(self, kinds: set[str], there: set[str]) -> set[str]:
         """The problems of these kinds whose server is not among those that are there. It left, so nobody has to look after it."""
         return {key for key in list(self.items) if key.split(":", 1)[0] in kinds and key.split(":", 1)[1] not in there}
 
     def news(self, channel: str, kinds: Iterable[str], now: float, urgent: bool = False, leave: Iterable[str] = ()) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Return the problems whose start, and those whose end, should be told through this channel now. urgent: nothing else is wanted there. leave: the keys of those whose start is not for this channel now."""
-        items, hushed = self.items.values(), self.hushed(now)
-        wanted = [item for key, item in self.items.items() if item["kind"] in kinds and key not in leave and (not urgent or is_urgent(key))]
-        started = [item for item in wanted if item["opened"] and not item.get("ended") and channel not in item["told"] and not hushed(item.get("server") or "")]
-        if started and any(not item["opened"] for item in items) and now - min(item["opened"] for item in started) < SHARE_WAIT:
-            started = []
-        ended = [item for item in items if item.get("closed") and channel in item["told"]]
-        if ended and any(item.get("ended") and not item.get("closed") for item in items) and now - min(item["closed"] for item in ended) < SHARE_WAIT:
-            ended = []
-        return started, ended
+        """Return the problems whose start, and those whose end, should be told through this channel now. urgent: nothing else is wanted there. leave: the keys of those whose start is not for this channel now.
+
+        A thing that got worse is told once, as bad as it is. An end stands for everything in its "items". "late": this channel never heard of
+        its start. "now": how it goes on, when only the worst of it is over.
+        """
+        with self._lock:
+            return self._started(channel, kinds, now, urgent, leave), self._over(channel, now)
+
+    def _started(self, channel: str, kinds: Iterable[str], now: float, urgent: bool, leave: Iterable[str]) -> list[dict[str, Any]]:
+        hushed = self.hushed(now)
+        going_on = {key: item for key, item in self.items.items() if item["opened"] and not item.get("ended")}
+        wanted = {key for key, item in going_on.items() if item["kind"] in kinds and key not in leave and (not urgent or is_urgent(key)) and not hushed(item.get("server") or "")}
+        found = []
+        for key in (key for key in going_on if key in wanted and channel not in going_on[key]["told"]):
+            item, worse = going_on[key], going_on.get(_worse(key))
+            if worse and channel in worse["told"]:
+                item["told"].append(channel)  # Whoever heard the worst knows this as well.
+            elif not worse or _worse(key) not in wanted:
+                found.append(item)
+        fresh = any(not item["opened"] and now - item["seen"] <= 2 * INTERVAL for item in self.items.values())
+        return [] if found and fresh and now - min(item["opened"] for item in found) < SHARE_WAIT else found
+
+    def _over(self, channel: str, now: float) -> list[dict[str, Any]]:
+        hushed, rows = self.hushed(now), []
+        mine = {key: item for key, item in self.items.items() if channel in item["told"] or channel in item.get("missed", ())}
+        for key, item in mine.items():
+            rows += [(key, one) for one in item.get("before", ())]
+            others = [other for name, other in mine.items() if name != key and _base(name) == _base(key)]
+            # When a thing gets well, each of its problems ends in its own time. They wait for the last one.
+            if item.get("closed") and not any(other.get("ended") and not other.get("closed") for other in others) and not self._goes_on(mine.get(_worse(key))):
+                rows.append((key, item))
+        rows = [(key, one) for key, one in rows if channel in one["told"] or channel in one.get("missed", ()) and not hushed(one.get("server") or "")]
+        found = []
+        for group in things(rows):
+            (key, worst), *_milder = group
+            left = [item for name, item in self.items.items() if _base(name) == _base(key) and self._goes_on(item) and item["since"] <= worst["ended"]]
+            found.append({**worst, "items": [one for _key, one in group], "late": channel not in worst["told"], "now": left[0]["title"] if left else ""})
+        ending = any(item.get("ended") and not item.get("closed") for item in self.items.values())
+        return [] if found and ending and now - min(row["closed"] for row in found) < SHARE_WAIT else found
+
+    @staticmethod
+    def _goes_on(item: dict[str, Any] | None) -> bool:
+        return bool(item and item["opened"] and not item.get("ended"))
 
     def told(self, items: list[dict[str, Any]], channel: str, now: float) -> None:
         with self._lock:
             for item in items:
                 item["told"].append(channel)
                 item.setdefault("heard", {})[channel] = now
+                self._heard(item, channel)
+            self._note_told(items, "told", channel, now)
+
+    def told_the_end(self, rows: list[dict[str, Any]], channel: str, now: float) -> None:
+        with self._lock:
+            items = [item for row in rows for item in row["items"]]
+            for item in items:
+                item["told"] = [name for name in item["told"] if name != channel]
+                self._heard(item, channel)
+            self._note_told(items, "told-over", channel, now)
+
+    def _note_told(self, items: list[dict[str, Any]], what: str, channel: str, now: float) -> None:
+        for key, item in self.items.items():
+            for one in (item, *item.get("before", ())):
+                if any(one is told for told in items):
+                    self._step(key, one, what, now, channel)
+
+    @staticmethod
+    def _heard(item: dict[str, Any], channel: str) -> None:
+        missed = [name for name in item.pop("missed", ()) if name != channel]
+        if missed:
+            item["missed"] = missed
+
+    def not_told(self, items: list[dict[str, Any]], channel: str) -> None:
+        """This channel does not work right now. If they are over before it does, they are told late, start and end together."""
+        with self._lock:
+            for item in items:
+                item["missed"] = sorted({*item.get("missed", ()), channel})
 
     def paused(self, now: float) -> int:
         """How many go on of which nobody hears because of a pause."""
-        hushed = self.hushed(now)
-        return sum(1 for item in self.items.values() if item["opened"] and not item.get("ended") and hushed(item.get("server") or ""))
+        with self._lock:
+            hushed = self.hushed(now)
+            return len(things((key, item) for key, item in self.items.items() if self._goes_on(item) and hushed(item.get("server") or "")))
+
+    def going_on(self, channel: str, now: float, new: Iterable[dict[str, Any]] = ()) -> tuple[int, int, bool]:
+        """How many things this channel was told of that go on, how many more there are, and whether one of those is urgent. new: what is told right now counts for neither."""
+        with self._lock:
+            hushed, own = self.hushed(now), f"aquila.trouble:channel:{channel}"
+            here = {key: item for key, item in self.items.items() if item["opened"] and not item.get("closed") and key != own}
+            leave = {_base(key) for key, item in here.items() if any(item is one for one in new)}
+            told = {_base(key) for key, item in here.items() if channel in item["told"]} - leave
+            others = {key for key, item in here.items() if _base(key) not in told | leave and not hushed(item.get("server") or "")}
+            return len(told), len({_base(key) for key in others}), any(map(is_urgent, others))
 
     def left(self, channel: str, kinds: Iterable[str], morning: float, now: float) -> list[dict[str, Any]]:
         """What this channel told long before this morning, cannot wait, and nobody looks after."""
@@ -680,11 +951,12 @@ class ProblemBook:
             heard = (item.get("heard") or {}).get(channel)
             return heard if isinstance(heard, (int, float)) else item["opened"]  # An older version did not write it down.
 
-        rows = without_milder(
-            (key, item) for key, item in self.items.items()
-            if item["kind"] in kinds and item["opened"] and not item.get("ended") and is_urgent(key) and channel in item["told"]
-            and told(item) <= morning - REMIND_AFTER and not item.get("taken") and not hushed(item.get("server") or "")
-        )
+        with self._lock:
+            rows = without_milder(
+                (key, item) for key, item in self.items.items()
+                if item["kind"] in kinds and item["opened"] and not item.get("ended") and is_urgent(key) and channel in item["told"]
+                and told(item) <= morning - REMIND_AFTER and not item.get("taken") and not hushed(item.get("server") or "")
+            )
         return sorted((item for _key, item in rows), key=lambda item: item["since"])
 
     def take(self, key: str, by: str | None, now: float) -> bool:
@@ -692,40 +964,52 @@ class ProblemBook:
         with self._lock:
             if key not in self.items or self.items[key].get("ended"):
                 return False
-            same = [item for name, item in self.items.items() if _base(name) == _base(key) and not item.get("closed")]
-            taken = next((item["taken"] for item in same if item.get("taken")), None) or {"by": by, "since": now}
-            for item in same:
-                if by is None:
-                    item.pop("taken", None)
-                else:
+            same = {name: item for name, item in self.items.items() if _base(name) == _base(key) and not item.get("closed")}
+            taken = next((item["taken"] for item in same.values() if item.get("taken")), None) or {"by": by, "since": now}
+            for name, item in same.items():
+                before = (item.pop("taken", None) or {}).get("by")
+                if by is not None:
                     item["taken"] = taken
-            self.save()
+                if by is None and before:
+                    self._step(name, item, "released", now, before)
+                elif by is not None and not before:
+                    self._step(name, item, "taken", now, taken["by"])
+        self.save()
         return True
 
-    def clean(self, channels: Iterable[str]) -> None:
-        """Drop problems that are over once nobody is left to be told."""
+    def clean(self, channels: Iterable[str], now: float) -> None:
+        """Drop problems that are over once nobody is left to be told. Whoever could not be told of the start hears of both for a day."""
         in_use = set(channels)
+
+        def waits(item: dict[str, Any]) -> bool:
+            return bool(in_use & set(item["told"]) or in_use & set(item.get("missed", ())) and now - item["closed"] < FORGET_AFTER)
+
         with self._lock:
             for key, item in list(self.items.items()):
-                if item.get("closed") and not in_use & set(item["told"]):
-                    del self.items[key]
+                if item.get("before"):
+                    item["before"] = [one for one in item["before"] if waits(one)]
+                if item.get("closed") and not waits(item):
+                    self._let_go(key)
 
     def known(self, kinds: set[str]) -> dict[str, bool]:
         """The remembered problems of these kinds, and whether they are open."""
-        return {key: bool(item["opened"] and not item.get("closed")) for key, item in list(self.items.items()) if item["kind"] in kinds}
+        with self._lock:
+            return {key: bool(item["opened"] and not item.get("closed")) for key, item in self.items.items() if item["kind"] in kinds}
 
     def open_problems(self) -> list[dict[str, Any]]:
-        return self._shown(item for item in list(self.items.items()) if item[1]["opened"] and not item[1].get("closed"))
+        with self._lock:
+            return self._shown((key, item) for key, item in self.items.items() if item["opened"] and not item.get("closed"))
 
     def now(self, now: float | None = None) -> list[dict[str, Any]]:
         """What is wrong at this moment, also what has only just begun. It is sure once it went on for so long that people are told."""
-        return self._shown((item for item in list(self.items.items()) if not item[1].get("ended")), now)
+        with self._lock:
+            return self._shown(((key, item) for key, item in self.items.items() if not item.get("ended")), now)
 
     def _shown(self, rows: Iterable[tuple[str, dict[str, Any]]], now: float | None = None) -> list[dict[str, Any]]:
         hushed = self.hushed(time.time() if now is None else now)
         return [
             {
-                "key": key, "kind": item["kind"], "urgent": is_urgent(key), "sure": bool(item["opened"]), "server": item.get("server") or "",
+                "key": key, "report": care.report_id(item["kind"], key.split(":", 1)[1], item["since"]), "kind": item["kind"], "urgent": is_urgent(key), "sure": bool(item["opened"]), "server": item.get("server") or "",
                 "title": item["title"], "detail": item["detail"], "since": item["since"], "taken": item.get("taken"), "paused": hushed(item.get("server") or ""),
             }
             for key, item in sorted(without_milder(rows), key=lambda row: row[1]["since"])
@@ -771,19 +1055,36 @@ class Writer:
             lines += [say("해결되면 한 번 더 알려 드립니다."), self.footer()]
         return f"{say('장애')}: {say(_several(items))}", "\n".join(lines)
 
-    def ended(self, items: list[dict[str, Any]], others: int, short: bool = False, paused: int = 0) -> tuple[str, str]:
+    def ended(self, items: list[dict[str, Any]], others: int, short: bool = False, paused: int = 0, more: int = 0, only_urgent: bool = False) -> tuple[str, str]:
+        """others: how many go on that were told in the same way. more: and how many that were not, which are not urgent when only_urgent."""
         say = self.say
-        lines = [say(f"{self.place}에서 장애 {len(items)}건이 해결됐습니다."), ""]
-        shown = items[:MOST_ON_A_PHONE] if short else items
-        for item in shown:
-            lasted = span_text(item["ended"] - item["since"])
-            lines += [f"- {say(item['title'])}", "  " + say(f"{self.when(item['since'])}부터 {self.when(item['ended'])}까지, {lasted}"), ""]
+        solved, dropped = [item for item in items if not item.get("how")], [item for item in items if item.get("how")]
+        shown = [*solved, *dropped][:MOST_ON_A_PHONE if short else None]
+        lines = []
+        if solved:
+            lines += [say(f"{self.place}에서 장애 {len(solved)}건이 해결됐습니다."), ""]
+        for item in (item for item in shown if not item.get("how")):
+            lines += [*self._over(item), *([f"  {say('지금 상태')}: {say(item['now'])}"] if item.get("now") else []), ""]
+        if dropped:
+            lines += [say(f"{self.place}에서 장애 {len(dropped)}건의 알림을 끝냅니다. 고쳐졌다는 뜻은 아닙니다."), ""]
+        for item in (item for item in shown if item.get("how")):
+            why = "없어졌거나, 다른 알림이 대신하거나, 이제 지켜보지 않습니다." if item["how"] == "gone" else f"{GIVEN_UP_AFTER // 86400}일 동안 어떤 상태인지 확인하지 못했습니다."
+            lines += [*self._over(item), "  " + say(why), ""]
         lines += self._more(len(items) - len(shown))
-        if others or not paused:
-            lines += [say(f"아직 남은 장애가 {others}건 있습니다." if others else "지금 남은 장애는 없습니다.")]
+        if others:
+            lines += [say(f"아직 남은 장애가 {others + more}건 있습니다.")]
+        elif more:
+            lines += [say(f"급한 장애는 모두 끝났습니다. 다른 장애가 {more}건 있습니다." if only_urgent else f"알려 드린 장애는 모두 끝났습니다. 다른 장애가 {more}건 있습니다.")]
+        elif not paused:
+            lines += [say("지금 남은 장애는 없습니다.")]
         if paused:
             lines += [say(f"알림을 잠시 멈춘 장애가 {paused}건 있습니다.")]
-        return f"{say('해결')}: {say(_several(items))}", "\n".join(lines + ([] if short else [self.footer()]))
+        return f"{say('해결' if solved else '알림 끝')}: {say(_several(solved or dropped))}", "\n".join(lines + ([] if short else [self.footer()]))
+
+    def _over(self, item: dict[str, Any]) -> list[str]:
+        say, lasted = self.say, span_text(item["ended"] - item["since"])
+        lines = [f"- {say(item['title'])}", "  " + say(f"{self.when(item['since'])}부터 {self.when(item['ended'])}까지, {lasted}")]
+        return [*lines, *([f"  {say(item['detail'])}"] if item["detail"] else []), "  " + say("그때 알림을 보내지 못해 이제 알려 드립니다.")] if item.get("late") else lines
 
     def still(self, items: list[dict[str, Any]], now: float, short: bool = False) -> tuple[str, str]:
         say = self.say
@@ -973,6 +1274,8 @@ class JobBook:
         with self._lock:
             for key, item in list(self.items.items()):
                 waiting = item.get("lost") or set(item["failed"]) - set(item["told"])
+                if item["ended"] and item["ended"] > now:  # The clock was put right.
+                    item["ended"] = now
                 if item["ended"] and (not waiting or now - item["ended"] > FORGET_AFTER):
                     del self.items[key]
 
@@ -988,12 +1291,14 @@ class Look:
     def __init__(self, check: Callable[[], Findings], stuck: Problem | None = None) -> None:
         self.check = check
         self.stuck = stuck
+        self.seen = time.monotonic()  # When it came to an end for the last time.
         self._thread: threading.Thread | None = None
         self._result: Findings | None = None
 
     def _work(self) -> None:
         try:
             self._result = self.check()
+            self.seen = time.monotonic()
         except Exception:  # noqa: BLE001 - one failed look must not stop the watching.
             log.exception("Could not check the cluster for problems")
             self._result = Findings()
@@ -1008,6 +1313,19 @@ class Look:
             return Findings(bad=[self.stuck] if self.stuck else [])
         self._thread = None
         return self._result or Findings()
+
+
+class Vanished:
+    """Knows since when something that had a problem is not on any list any more. Lists can have gaps, so it has to be missing for a while."""
+
+    AFTER = 3600.0
+
+    def __init__(self) -> None:
+        self.since: dict[str, float] = {}
+
+    def gone(self, missing: Iterable[str], now: float) -> set[str]:
+        self.since = {key: self.since.get(key, now) for key in missing}
+        return {key for key, since in self.since.items() if now - since >= self.AFTER}
 
 
 def started_at() -> float:
@@ -1138,8 +1456,53 @@ class Pulse:
             log.warning("Could not send the sign of life: %s", error)
         self.last = {"time": now, "ok": not error, "detail": error}
 
+    def set_back(self, now: float, _by: float) -> None:
+        self.last = self.last and {**self.last, "time": min(self.last["time"], now)}
+
+
+class LateNews:
+    """What people did and others have to hear of, such as a request for approval, for the ways on which it did not get out. A file keeps it, and it is tried again for a day."""
+
+    MOST = 200
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._lock = threading.Lock()  # What people do is told in another thread.
+        saved = _load(path).get("news")
+        fields = {"event": str, "subject": str, "text": str, "payload": dict, "time": (int, float), "channels": list}
+        self.items: list[dict[str, Any]] = [item for item in saved if isinstance(item, dict) and all(isinstance(item.get(name), kind) for name, kind in fields.items())] if isinstance(saved, list) else []
+
+    def _keep(self, items: list[dict[str, Any]]) -> None:
+        if items != self.items:
+            self.items = items
+            _save(self.path, {"news": items})
+
+    def add(self, item: dict[str, Any]) -> None:
+        with self._lock:
+            self._keep([*self.items, item][-self.MOST:])
+
+    def of(self, channel: str) -> list[dict[str, Any]]:
+        return [item for item in self.items if channel in item["channels"]]
+
+    def told(self, item: dict[str, Any], channel: str) -> None:
+        with self._lock:
+            self._keep([{**one, "channels": [name for name in one["channels"] if name != channel]} if one == item else one for one in self.items])
+
+    def clean(self, channels: Iterable[str], now: float) -> None:
+        in_use = set(channels)
+        with self._lock:
+            old = [item for item in self.items if now - item["time"] >= FORGET_AFTER and in_use & set(item["channels"])]
+            for item in old:
+                log.warning("Could not tell for a whole day, and gave up: %s", item["subject"])
+            self._keep([item for item in self.items if in_use & set(item["channels"]) and item not in old])
+
+    def set_back(self, now: float, by: float) -> None:
+        with self._lock:
+            self._keep([{**item, "time": item["time"] - by} if item["time"] > now else item for item in self.items])
+
 
 WAYS = {**messages.CHANNELS, "mail": "메일"}
+JOB_MAILS = "mails about jobs"  # They share one wait while the mail server is away.
 
 
 class Watcher:
@@ -1151,6 +1514,7 @@ class Watcher:
         self.absence = Absence(folder / "last-seen")
         self.pulse = Pulse()
         self.jobs = JobBook(folder / "job-alerts.json")
+        self.late = LateNews(folder / "late-news.json")
         self.looks = looks
         self.settings = settings
         self.writer = writer
@@ -1163,17 +1527,23 @@ class Watcher:
 
     def step(self, now: float | None = None, wait: float = 20) -> None:
         now = time.time() if now is None else now
+        ahead = max(self.looked or 0.0, self.problems.newest()) - now
+        if ahead > 0:  # The clock of the server was wrong, and somebody has put it right. Or nothing would be told until it has caught up.
+            for book in (self.problems, self.retry, self.pulse, self.late):
+                book.set_back(now, ahead)
         found = Findings()
         for look in self.looks:
             found.add(look.take(wait))
         found.add(self.look_at_ways(now))
         self.problems.update(found, now)
+        self.problems.note_pauses(self.pauses.now(now), now)
         self.looked = now
         away = self.absence.here(now)
         if away:
             self.problems.past = [*self.problems.past, {"place": "", **{key: away[key] for key in ("kind", "title", "detail", "since", "ended")}}]
         self.tell_absence(now)
         self.tell_problems(now)
+        self.tell_late(now)
         self.remind(now)
         self.problems.save()
         self.tell_warranties(now)
@@ -1229,19 +1599,51 @@ class Watcher:
         for channel in channels:
             short = channel in messages.MESSENGERS
             started, ended = self.problems.news(channel, settings.get("enabled_events") or [], now, channel in (settings.get("urgent_only") or []), self.not_through(channel))
-            if not (started or ended) or not self.retry.ready(channel, now):
+            if not (started or ended):
                 continue
-            going_on = sum(1 for item in self.problems.items.values() if item["opened"] and not item.get("closed") and channel in item["told"])
+            if not self.retry.ready(channel, now):
+                self.problems.not_told(started, channel)
+                continue
             if started:
-                subject, text = writer.started(started, going_on, short)
+                subject, text = writer.started(started, self.problems.going_on(channel, now, started)[0], short)
                 if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.started", {"problems": self._payload(started, writer)})):
                     self.problems.told(started, channel, now)
+                else:
+                    self.problems.not_told(started, channel)
             if ended and self.retry.ready(channel, now):
-                subject, text = writer.ended(ended, going_on + len(started), short, self.problems.paused(now))
-                if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.ended", {"problems": self._payload(ended, writer)})):
-                    for item in ended:
-                        item["told"].remove(channel)
-        self.problems.clean(channels)
+                others, more, urgent = self.problems.going_on(channel, now)
+                subject, text = writer.ended(ended, others, short, self.problems.paused(now), more, channel in (settings.get("urgent_only") or []) and not urgent)
+                over = [item for row in ended for item in row["items"]]
+                if self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.ended", {"problems": self._payload(over, writer)})):
+                    self.problems.told_the_end(ended, channel, now)
+        self.problems.clean(channels, now)
+
+    def tell_event(self, event: str, subject: str, text: str, payload: dict[str, Any], settings: dict[str, Any], now: float) -> None:
+        """Tell the operators about something that a person did. Whoever wants only what is urgent does not hear of it."""
+        away = []
+        for channel in messages.channels_in_use(settings):
+            if channel in (settings.get("urgent_only") or []):
+                continue
+            # Behind those that wait already.
+            if self.late.of(channel) or not self.retry.ready(channel, now) or not self._send(channel, now, lambda: messages.send(channel, settings, subject, text, event, payload)):
+                away.append(channel)
+        if away:
+            self.late.add({"event": event, "subject": subject, "text": text, "payload": payload, "time": now, "channels": away})
+
+    def tell_late(self, now: float) -> None:
+        if not self.late.items:
+            return
+        settings, writer = self.settings(), self.writer()
+        writer.language = settings.get("language") or "ko"
+        channels = [name for name in messages.channels_in_use(settings) if name not in (settings.get("urgent_only") or [])]
+        self.late.clean(channels, now)
+        for channel in channels:
+            for item in self.late.of(channel):
+                text = f"{item['text']}\n\n{writer.say('그때 알림을 보내지 못해 이제 알려 드립니다.')} ({writer.when(item['time'])})"
+                if not self.retry.ready(channel, now) or not self._send(channel, now, lambda: messages.send(channel, settings, item["subject"], text, item["event"], item["payload"])):
+                    break
+                self.late.told(item, channel)
+        self.late.clean(channels, now)
 
     def remind(self, now: float) -> None:
         """What is urgent and still there is told once more in the morning, unless somebody looks after it."""
@@ -1297,6 +1699,8 @@ class Watcher:
             self.retry.record(name, now, str(exc))
         except messages.SendError as exc:
             self.retry.note(name, now, str(exc))
+            if isinstance(exc, messages.NoWay):
+                self.retry.no_way.add(name)
             return False
         else:
             self.retry.works(name)
@@ -1312,7 +1716,7 @@ class Watcher:
 
     def tell_jobs(self, now: float) -> None:
         settings = self.settings()
-        if not messages.mail_ready(settings):
+        if not messages.mail_ready(settings) or not self.retry.ready(JOB_MAILS, now):
             return
         for address, items in self.jobs.news().items():
             if not self.retry.ready(address, now):
@@ -1326,10 +1730,15 @@ class Watcher:
             subject, text = writer.jobs(items)
             if self._send(address, now, lambda: messages.send_mail(settings, [address], f"[D-aquila] {subject}", text)):
                 self.jobs.told(items)
+                self.retry.record(JOB_MAILS, now)
+            elif address in self.retry.no_way:  # It is the mail server and not this address. One try is enough: each can take half a minute, and nobody watches the cluster meanwhile.
+                self.retry.note(JOB_MAILS, now, self.retry.last[address]["detail"])
+                break
         # Nobody needs to see who gets mail about jobs.
         for address in [name for name in list(self.retry.last) if name not in messages.CHANNELS]:
             self.retry.last.pop(address, None)
             self.retry.failing.pop(address, None)
+            self.retry.no_way.discard(address)
 
     def status(self) -> dict[str, Any]:
         return {"problems": self.problems.open_problems(), "last": dict(self.retry.last), "alive": self.pulse.last, "watched_jobs": len(self.jobs.items)}

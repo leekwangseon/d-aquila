@@ -190,9 +190,10 @@ class Together(unittest.TestCase):
     def test_every_core_counts_the_same(self):
         small = {"cores": 8, "cpu": 100, "memory_total": 10, "memory_free": 0, "net_rx": 1, "net_tx": 2}
         large = {"cores": 56, "cpu": 0, "memory_total": 90, "memory_free": 90, "net_rx": 10, "net_tx": 20}
-        found = {name: round(value, 6) for name, value in live.of_the_cluster([small, large]).items()}
+        found = {name: round(value, 6) for name, value in live.of_the_cluster({"small": small, "large": large}).items()}
         self.assertEqual(found, {"cpu": 12.5, "memory": 10, "net_rx": 11, "net_tx": 22})
-        self.assertEqual(live.of_the_cluster([]), {})
+        self.assertEqual(live.of_the_cluster({"small": small, "large": large}, {"small"})["cpu"], 100)  # The large one is no node of Slurm.
+        self.assertEqual(live.of_the_cluster({}), {})
 
 
 class Seconds(unittest.TestCase):

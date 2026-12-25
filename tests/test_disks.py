@@ -1468,8 +1468,8 @@ class ABmc(AskingBmcs):
         for later in (300, 3 * DAY):
             self.look(later)
             self.assertEqual(self.shown(), {f"{front} {one}": "oF" + "." * 22, f"{front} {two}": ".oo" + "." * 21})
-        self.look(8 * DAY)  # Nobody has claimed the same bay for a week, and nobody misses the dead one any more. So it is one front again.
-        self.assertEqual(self.shown(), {front: "ooo" + "." * 21})
+        self.look(8 * DAY)  # Nobody has claimed the same bay for a week. So it is one front again, and the dead one is still missed where it was.
+        self.assertEqual(self.shown(), {front: "ooo" + "." * 21, f"{front} {one}": ".F" + "." * 22})
 
     def test_two_disks_of_one_controller_in_one_bay(self):
         """Then nobody knows where they are. The bay is an unknown one, and both disks are still there to see, with the names that the BMC has for them."""
@@ -1483,7 +1483,7 @@ class ABmc(AskingBmcs):
         self.look(300)
         self.assertEqual(self.shown(), {XCC: "o?o", f"{XCC} loose": "Fo"})
         self.look(8 * DAY)
-        self.assertEqual(self.shown(), {XCC: "ooo"})
+        self.assertEqual(self.shown(), {XCC: "ooo", f"{XCC} loose": "F"})  # Two places are clear again, and the dead one is still missed.
 
     def test_disks_without_a_number(self):
         """The numbers are made up, so they must not change: the one that died is red, and the others stay where they are."""
@@ -1540,7 +1540,11 @@ class ABmc(AskingBmcs):
         self.take(0)
         self.look(300)
         self.assertEqual(self.shown(), {XCC: "Foo????F"})
-        self.look(8 * DAY)  # Nobody misses the two any more, but the other disks are still in the second and the third bay.
+        self.look(8 * DAY)  # Nobody put another one in, so both are still missed.
+        self.assertEqual(self.shown(), {XCC: "Foo????F"})
+        for number in ("0", "7"):
+            self.memory["disks"][XCC]["disks"][number]["left_empty"] = True
+        self.look(300)  # Now nobody misses the two any more, but the other disks are still in the second and the third bay.
         box = self.seen()[XCC]
         self.assertEqual((picture(box), box["slots"][0]["slot"]), ("?oo", 0))
 
@@ -1759,6 +1763,24 @@ class Servers(unittest.TestCase):
         self.assertEqual(picture(of_servers(*series, now=NOW - 1)[0]), "Fo")
         self.assertEqual(said(of_servers(disk_row(0))[0]["slots"][0]), ("unknown", "no news"))
 
+    def test_disks_that_fell_together(self):
+        """Each of them is unknown, but that they fell is known. When their server is silent, nobody knows even that."""
+        gone, taken = "gone since 2026-12-24 00:00, at the same time as 3 others", "taken out, at the same time as 3 others"
+        series = [*a_shelf(bays=4), disk_row(0, state="unknown", why=gone), disk_row(1, state="unknown", why=taken), disk_row(2, state="unknown", why="the whole box is gone since 2026-12-24 00:00"), disk_row(3, state="unknown", why="zpool has not answered since 2026-12-24 00:00")]
+        for now, marks in ((NOW, ["gone", "taken", "gone", None]), (NOW + 600, [None] * 4)):
+            box, = disks.together(of_servers(*series, now=now), {}, UTC)
+            self.assertEqual([one.get("lost") for one in box["slots"]], marks)
+
+    def test_pools_that_miss_a_disk(self):
+        """A server with an older program says nothing of them, and one that is silent is not the same as one that misses nothing."""
+        pool = lambda name, state="short", called="", server="oss01": row("d_aquila_disk_pool", server=server, pool=name, called=called, missing="1", state=state)  # noqa: E731
+        series = [
+            *a_shelf(bays=1), disk_row(0), pool("md md0", called="md0 / raid1"), pool("zfs", "unknown"), pool("", "short"), *a_shelf("oss02.example.org"), pool("zfs tank", server="oss03"),
+            row("d_aquila_disks_read_seconds", NOW - 301, "oss04"), pool("zfs tank", server="oss04")]
+        self.assertEqual(disks.pools_of(series, NOW), {
+            "oss01": [{"pool": "md md0", "name": "md0 / raid1", "short": True}, {"pool": "zfs", "name": "zfs", "short": False}], "oss02": [], "oss04": None})
+        self.assertEqual(picture(of_servers(*series)[0]), "o")
+
     def test_the_same_number_at_two_servers(self):
         """A shelf has one name wherever it is seen. What is inside a server is a matter of its own."""
         nothing = "0x0000000000000000"
@@ -1848,7 +1870,15 @@ class ADiskThatVanished(Together):
         self.assertEqual(picture(box), "ooooooo" + "F" + "o" * 20 + "." * 56)
         self.assertEqual((said(bay(box, 7)), bay(box, 7)["serial"], bay(box, 7)["size"]), (("failed", "gone since 2026-12-24 14:31"), "S0DUMMY0X000007", 7681501126656))
         self.assertEqual(said(bay(self.together(an_array([slot for slot in range(28) if slot != 7]), later=6 * DAY)[0], 7)), ("failed", "gone since 2026-12-24 14:31"))
-        self.assertEqual(said(bay(self.together(an_array([slot for slot in range(28) if slot != 7]), later=DAY + 1)[0], 7)), ("empty", ""))
+        # A spare disk may take weeks to arrive. That time passes mends nothing.
+        self.assertEqual(said(bay(self.together(an_array([slot for slot in range(28) if slot != 7]), later=30 * DAY)[0], 7)), ("failed", "gone since 2026-12-24 14:31"))
+
+    def test_somebody_said_that_the_bay_stays_empty(self):
+        self.together(an_array())
+        less = an_array([slot for slot in range(28) if slot != 7])
+        self.together(less, later=600)
+        self.memory["disks"]["me5-1/0"]["disks"]["7"]["left_empty"] = True
+        self.assertEqual(said(bay(self.together(less, later=60)[0], 7)), ("empty", ""))
         self.assertNotIn("7", self.memory["disks"]["me5-1/0"]["disks"])
 
     def test_the_bay_gets_another_one(self):
@@ -1926,7 +1956,10 @@ class ADiskThatVanished(Together):
         self.together(front, shelf)
         self.assertEqual([picture(box)[:5] for box in self.together(front, later=300)], ["oo...", "????."])
         self.assertEqual([picture(box)[:5] for box in self.together(front, later=1800)], ["oo...", "FFFF."])
-        self.assertEqual([picture(box)[:5] for box in self.together(front, later=8 * DAY)], ["oo..."])
+        self.assertEqual([picture(box)[:5] for box in self.together(front, later=8 * DAY)], ["oo...", "FFFF."])
+        for disk in self.memory["disks"][shelf["id"]]["disks"].values():
+            disk["left_empty"] = True  # Somebody took it away for good, and said so.
+        self.assertEqual([picture(box)[:5] for box in self.together(front, later=60)], ["oo..."])
         self.assertEqual(list(self.memory["disks"]), [front["id"]])
 
     @staticmethod
@@ -2123,7 +2156,7 @@ class OneShelf(Together):
         less = [{**box, "slots": [*box["slots"][:3], disks.make_bay(3, "empty")]} for box in (one, two)]
         self.assertEqual([(box["id"], picture(box)) for box in self.together(one, two)], [(one["id"], "oooo")])
         self.assertEqual([picture(box) for box in self.together(less[0], two, later=60)], ["oooo"])  # They are not asked at the same time.
-        for later, seen in ((300, "oooF"), (2 * DAY, "oooF"), (4 * DAY, "oooF"), (2 * DAY, "ooo.")):
+        for later, seen in ((300, "oooF"), (2 * DAY, "oooF"), (4 * DAY, "oooF"), (2 * DAY, "oooF")):
             self.assertEqual([(box["id"], picture(box)) for box in self.together(*less, later=later)], [(one["id"], seen)])
 
     def test_two_shelves_with_the_same_number(self):
@@ -2203,6 +2236,26 @@ class OneFront(Together):
             box, = self.together(board, server)
             self.assertEqual((box["id"], box["model"], picture(box)), ("oss01/bmc/Enclosure.Internal.0-1", "PowerEdge R740xd", "ooFo" + "." * 20))
             self.assertEqual((said(bay(box, 2)), bay(box, 2)["group"], bay(box, 2)["heat"], bay(box, 2)["size"]), (("failed", "12 media errors"), "VD 0", 30, 16000900661248))
+
+    def test_a_board_that_has_not_answered_since_the_start(self):
+        """After every update the word of the server is there minutes before that of its BMC. The front keeps its name and its numbers all the same, or people would hear of a broken disk once more."""
+        board, broken = ADiskThatVanished.bmc(range(4)), dict(state="failed", why="12 media errors")
+        for name, first in (("raid0-32", 0), ("raid0-32", 1), ("inside", 2)):  # The last one counts plain disks that are at no enclosure.
+            self.memory = {}
+            server = self.server(range(4), name, first=first)
+            server["slots"][[one["serial"] for one in server["slots"]].index("XIDUMMY002")].update(broken)
+            before = self.together(board, server)
+            self.memory = json.loads(json.dumps(self.memory))
+            after = self.together(server, later=3 * DAY)
+            self.assertEqual([(box["id"], picture(box)[:4]) for box in after], [(box["id"], picture(box)[:4]) for box in before], name)
+            self.assertEqual((said(bay(after[0], 2)), bay(after[0], 2)["serial"]), (("failed", "12 media errors"), "XIDUMMY002"))
+            # What was changed meanwhile, the server knows.
+            server["slots"][[one["serial"] for one in server["slots"]].index("XIDUMMY002")].update(serial="ZZDUMMY777", state="rebuild", why="")
+            if name != "inside":
+                self.assertEqual((picture(self.together(server, later=60)[0])[:4], bay(self.together(server)[0], 2)["serial"]), ("ooro", "ZZDUMMY777"))
+        # Nobody speaks for a server without the program, and what is older than a week counts no more.
+        self.assertEqual(self.together(later=60), [])
+        self.assertEqual([box["id"] for box in self.together(server, later=8 * DAY)], ["oss01/inside"])
 
     def test_the_only_disk_died(self):
         """The BMC counts from 0 and the server from 1, so only the serial number that the BMC once said tells which bay it is."""

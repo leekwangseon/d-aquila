@@ -4,7 +4,8 @@
 const careData = {}; // the last answers of the server, by name
 const careForms = {};
 let carePage = "checks";
-let careTurn = 0;
+let careTurn = 0; // goes up with every change that is saved here
+const careAsked = {}; // the questions that are on their way, by name
 
 // --- pieces that every part uses --------------------------------------------------------------
 
@@ -50,18 +51,39 @@ function put(id, html) {
 
 // --- forms: what stands in them, and what the server has --------------------------------------
 
-function careForm(id, page, { data, fill, read, send }) {
+// What a form is made of:
+//   data()        what the server says, as it is filled in with fill(data). read() is what stands in the form, as it is sent.
+//   path, take    where it is saved, and what becomes of the answer. The server answers the same when two people changed the same thing.
+//   after(answer, was)   what else happens when it is saved. was: the data from before.
+// Only where the usual is not right:
+//   from          the name of the answer (careData) that says why there is nothing to fill in
+//   check()       what is wrong with it, in words, before anything is sent
+//   pay, before   what is sent instead of read(), and what the form was filled with, in the same shape
+//   onto          the data with other values of read() in it. refill(values): what fill does not show, such as a password that was just typed.
+//   about, settle how a clash is said and settled (clash.js)
+//   refused(error)   something else was in the way than a clash
+function careForm(id, page, parts) {
   const form = element(id);
   const bar = document.createElement("div");
   bar.className = "save-bar";
   bar.hidden = true;
-  bar.innerHTML = `<p role="status"></p><button class="ghost-action" type="button">${t("되돌리기")}</button><button class="primary-action" type="submit">${t("저장")}</button>`;
-  (form.querySelector("fieldset[data-manage]") || form).append(bar);
-  const entry = { form, page, bar, data, fill, read, send, source: "", saved: null, busy: false, timer: 0 };
+  bar.innerHTML = `<p role="status"></p><div class="clashes" hidden></div><button class="ghost-action" type="button"></button><button class="primary-action" type="submit">${t("저장")}</button>`;
+  const end = form.querySelector(".dialog-actions");
+  if (end) end.before(bar);
+  else (form.querySelector("fieldset[data-manage]") || form).append(bar);
+  const entry = {
+    onto: (data, values) => ({ ...data, ...values }), pay: (values) => values, before: (values) => values, about: {}, settle: settleClash, ...parts,
+    form, page, bar, id, source: "", saved: null, filled: null, clashes: [], busy: false, timer: 0
+  };
   careForms[id] = entry;
   form.addEventListener("input", () => showChange(entry));
   form.addEventListener("change", () => showChange(entry));
-  bar.querySelector("button").addEventListener("click", () => fillForm(entry, true));
+  bar.querySelector(".clashes").addEventListener("change", ({ target }) => {
+    const [clash, values] = [entry.clashes[target.dataset.clash], entry.read()];
+    entry.settle(values, clash, clash[target.value]);
+    showValues(entry, values);
+  });
+  bar.querySelector(".ghost-action").addEventListener("click", () => fillForm(entry, true));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (isChanged(entry) && !entry.busy) saveForm(entry);
@@ -69,48 +91,110 @@ function careForm(id, page, { data, fill, read, send }) {
 }
 
 function isChanged(entry) {
+  if (entry.dialog && !entry.dialog.open) return false; // It was closed, and whoever closed it was asked.
   return entry.saved !== null && JSON.stringify(entry.read()) !== entry.saved;
 }
 
 // The answers come again every 15 seconds. What somebody is typing survives that.
 function fillForm(entry, again = false) {
   const data = entry.data();
-  if (data === undefined) return;
+  const empty = data === undefined || data === null;
+  entry.form.inert = empty; // What is typed now would be gone as soon as the answer is there.
+  if (empty) {
+    const failed = careData[entry.from]?.failed;
+    if (failed) showChange(entry, t`설정을 불러오지 못했습니다: ${failed}`, "bad");
+    return;
+  }
   const source = JSON.stringify(data);
   if (!again && (source === entry.source || isChanged(entry))) return;
-  entry.source = source;
+  Object.assign(entry, { source, filled: data });
   entry.fill(data);
   entry.saved = JSON.stringify(entry.read());
+  setClashes(entry, []);
   if (again || !entry.timer) showChange(entry); // The answer after a save does not take "saved" away.
 }
 
+// Puts these values into the form. They count as typed.
+function showValues(entry, values) {
+  entry.fill(entry.onto(entry.data(), values));
+  entry.refill?.(values);
+}
+
+function setClashes(entry, clashes) {
+  entry.clashes = clashes;
+  const box = entry.bar.querySelector(".clashes");
+  box.hidden = !clashes.length;
+  box.innerHTML = clashRows(entry.id, clashes, entry.about);
+}
+
 async function saveForm(entry) {
+  const wrong = entry.check?.();
+  if (wrong) return showChange(entry, wrong, "bad");
+  const values = entry.read();
+  const [sent, was, shown] = [JSON.stringify(values), entry.filled, JSON.parse(entry.saved)];
   entry.busy = true;
   showChange(entry, t("저장하는 중"));
   careTurn += 1; // An answer that is on its way was asked before this change.
+  let answer;
   try {
-    await entry.send(entry.read());
+    answer = await apiPost(entry.path, { ...entry.pay(values, shown, was), before: entry.before(shown, was) });
+  } catch (error) {
     entry.busy = false;
+    if (!error.answer?.clash) {
+      entry.refused?.(error);
+      return showChange(entry, error.message, "bad");
+    }
+    if (JSON.stringify(entry.read()) !== sent) return saveForm(entry); // Somebody typed on. The question is about what stands there now.
+    return showClash(entry, values, error.answer);
+  }
+  careTurn += 1; // So was one that was asked while this was on its way.
+  entry.busy = false;
+  entry.take(answer);
+  if (JSON.stringify(entry.read()) === sent) {
     fillForm(entry, true);
     showChange(entry, t("저장했습니다."), "ok");
     clearTimeout(entry.timer);
     entry.timer = setTimeout(() => { entry.timer = 0; showChange(entry); }, 4000);
-    loadCare();
-  } catch (error) {
-    entry.busy = false;
-    showChange(entry, error.message, "bad");
+  } else { // Somebody typed on while it was saved.
+    Object.assign(entry, { saved: sent, filled: entry.data(), source: "" });
+    setClashes(entry, []);
+    showChange(entry, t("저장했습니다. 그 뒤에 적은 내용은 아직 저장하지 않았습니다."));
   }
+  Promise.resolve(entry.after?.(answer, was)).catch(console.error); // It is saved, whatever else happens.
+  return loadCare();
+}
+
+// The form is filled with what the other one saved, and then with everything that was typed here. Saving it again is a choice.
+function showClash(entry, values, { clash, mine, now, detail }) {
+  careTurn += 1;
+  entry.take(now);
+  fillForm(entry, true);
+  showValues(entry, { ...values, ...mine });
+  // A password does not come back from the server, only that one was "typed".
+  const typed = (fields) => Object.fromEntries(Object.entries(fields).map(([field, value]) => [field, value === "typed" ? values[field] : value]));
+  setClashes(entry, clash.map((item) => (item.at.length || !item.mine ? item : { ...item, mine: typed(item.mine) })));
+  showChange(entry, fromServer(detail), "clash");
+  entry.bar.scrollIntoView({ block: "nearest" });
+}
+
+// A form in a window of its own. What was typed there is not thrown away by one press beside it.
+function careDialog(id, entry) {
+  const dialog = entry.dialog = element(id);
+  const stays = () => entry.busy || (isChanged(entry) && !window.confirm(t("저장하지 않은 내용이 있습니다. 버리고 닫을까요?")));
+  dialog.addEventListener("cancel", (event) => { if (event.target === dialog && stays()) event.preventDefault(); });
+  dialog.addEventListener("click", (event) => { if (event.target.closest("[data-close-dialog]") && stays()) event.stopPropagation(); }, true);
 }
 
 function showChange(entry, note = "", tone = "") {
-  const changed = isChanged(entry);
-  entry.bar.hidden = !changed && !note;
-  entry.bar.className = `save-bar ${tone}`;
-  entry.bar.querySelector("p").textContent = note || t("저장하지 않은 내용이 있습니다.");
-  entry.bar.querySelectorAll("button").forEach((button) => {
-    button.hidden = !changed;
-    button.disabled = entry.busy;
-  });
+  const [changed, clashes] = [isChanged(entry), entry.clashes.length > 0];
+  entry.bar.hidden = !changed && !note && !clashes;
+  entry.bar.className = `save-bar ${tone || (clashes ? "clash" : "")}`;
+  entry.bar.querySelector("p").textContent = note || (!clashes ? t("저장하지 않은 내용이 있습니다.") : changed ? t("고른 뒤에 저장을 누르세요.") : t("다른 사람이 저장한 내용 그대로입니다. 더 할 일이 없습니다."));
+  const [back, save] = entry.bar.querySelectorAll("button");
+  back.textContent = changed ? t("되돌리기") : t("닫기");
+  back.hidden = !changed && !clashes;
+  save.hidden = !changed;
+  [back, save].forEach((button) => { button.disabled = entry.busy; });
   const pages = new Set(Object.values(careForms).filter(isChanged).map((form) => form.page));
   document.querySelectorAll("[data-care]").forEach((item) => {
     item.classList.toggle("changed", pages.has(item.dataset.care));
@@ -147,8 +231,9 @@ window.addEventListener("beforeunload", (event) => {
 const CHECKS = {
   "nodes-up": {
     name: t("노드 상태"), go: ["view:nodes", t("노드 보기")],
-    ok: ({ count }) => t`노드 ${count}대가 모두 정상입니다.`,
-    warn: ({ wrong }) => t`꺼졌거나 점검 중인 노드가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`,
+    // of: "servers" where there is no Slurm that could say more about them.
+    ok: ({ count, of }) => (of ? t`서버 ${count}대가 모두 켜져 있습니다.` : t`노드 ${count}대가 모두 정상입니다.`),
+    warn: ({ wrong, of }) => (of ? t`꺼졌거나 답하지 않는 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}` : t`꺼졌거나 점검 중인 노드가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`),
     todo: () => t("Slurm에서 받은 노드 정보가 없습니다. Slurm을 쓰지 않으면 이 점검을 끄세요.")
   },
   "storage-up": {
@@ -243,10 +328,16 @@ async function changeAtOnce(control, before, path, payload) {
   careTurn += 1;
   try {
     careData.admin = await apiPost(path, payload);
+    careTurn += 1;
     drawCare();
   } catch (error) {
     Object.assign(control, before);
-    alert(t`바꾸지 못했습니다: ${error.message}`);
+    if (error.answer?.clash) {
+      careTurn += 1;
+      careData.admin = error.answer.now;
+      drawCare();
+    }
+    alert(t`바꾸지 못했습니다: ${error.answer?.clash ? t("그 사이에 다른 사람이 바꿨습니다. 이제 그것이 보입니다. 확인하고 다시 고르세요.") : error.message}`);
   }
   control.disabled = false;
 }
@@ -264,22 +355,23 @@ element("checkAgain").addEventListener("click", async ({ currentTarget: button }
 // --- versions ---------------------------------------------------------------------------------
 
 const VERSION_NAMES = { kernel: t("리눅스 커널"), os: t("운영체제"), nvidia_driver: t("GPU 드라이버"), slurm: "Slurm", bios: "BIOS", bmc: t("원격 관리(BMC) 펌웨어") };
-const othersOf = (row) => row.versions.filter((found) => found.version !== row.right);
+const othersOf = (row) => row.versions.flatMap((found) => found.wrong);
 const groupOf = (row) => (row.kind === "kernel" || row.kind === "os" ? (row.model ? t("저장소 서버") : "") : row.model);
 
 function versionCard(row, index) {
   const total = row.versions.reduce((sum, found) => sum + found.servers.length, 0);
-  const others = othersOf(row).reduce((sum, found) => sum + found.servers.length, 0);
+  const others = othersOf(row).length;
   const known = row.versions.map((found) => found.version);
-  const note = [groupOf(row), others ? t`${others}대가 다릅니다` : total > 1 ? t`${total}대가 모두 같습니다` : t`서버 ${total}대`].filter(Boolean).join(" · ");
+  const note = [groupOf(row), others ? t`${others}대가 다릅니다` : known.length > 1 ? t`서버 ${total}대, 버전 ${known.length}가지. 하는 일이 다른 서버라서 괜찮습니다.` : total > 1 ? t`${total}대가 모두 같습니다` : t`서버 ${total}대`].filter(Boolean).join(" · ");
   const name = `${careMark(others ? "warn" : "ok")}<div><strong>${escapeHtml(VERSION_NAMES[row.kind])}</strong><small>${escapeHtml(note)}</small></div>`;
   if (known.length === 1 && !row.chosen) return `<section class="version-card"><header>${name}<b>${escapeHtml(known[0])}</b></header></section>`;
   const options = [["", t("가장 많은 버전 (자동)")], ...(known.includes(row.chosen) || !row.chosen ? known : [row.chosen, ...known]).map((version) => [version, version])];
-  const lines = row.versions.map(({ version, servers }) => {
-    const right = version === row.right;
-    const names = right ? "" : servers.length > 6
-      ? `<details><summary>${t`서버 ${servers.length}대 보기`}</summary>${escapeHtml(servers.join(", "))}</details>`
-      : `<small>${escapeHtml(servers.join(", "))}</small>`;
+  const lines = row.versions.map(({ version, servers, wrong }) => {
+    const right = !wrong.length;
+    const named = right ? servers : wrong;
+    const names = version === row.right && right ? "" : named.length > 6
+      ? `<details><summary>${t`서버 ${named.length}대 보기`}</summary>${escapeHtml(named.join(", "))}</details>`
+      : `<small>${escapeHtml(named.join(", "))}</small>`;
     return `<li class="${right ? "right" : "other"}"><span>${escapeHtml(version)}</span><i style="--part:${(servers.length / total) * 100}%"></i><b>${t`${servers.length}대`}</b>${names}</li>`;
   }).join("");
   return `
@@ -294,8 +386,8 @@ function versionCard(row, index) {
 }
 
 function drawVersions() {
-  const { versions } = careData.admin || {};
-  if (!versions) return put("versionList", careVerdict("off", t("확인하는 중"), t("잠시만 기다리세요.")));
+  const { versions, failed } = careData.admin || {};
+  if (!versions) return put("versionList", careVerdict("off", failed ? t("확인할 수 없음") : t("확인하는 중"), failed || t("잠시만 기다리세요.")));
   // Where servers differ comes first.
   const cards = versions.map((row, index) => [othersOf(row).length ? 0 : 1, versionCard(row, index)]).sort((a, b) => a[0] - b[0]).map(([, card]) => card);
   return put("versionList", cards.join("") || careRow({
@@ -305,7 +397,7 @@ function drawVersions() {
 
 element("versionList").addEventListener("change", ({ target }) => {
   const row = careData.admin.versions[target.dataset.version];
-  changeAtOnce(target, { value: row.chosen }, "/api/admin/version", { kind: row.kind, model: row.model, version: target.value });
+  changeAtOnce(target, { value: row.chosen }, "/api/admin/version", { kind: row.kind, model: row.model, version: target.value, before: { version: row.chosen } });
 });
 
 // --- warranties -------------------------------------------------------------------------------
@@ -432,8 +524,19 @@ addField("warrantyNew", "warrantyAdd", () => {
 });
 
 careForm("warrantyForm", "warranty", {
-  data: () => careData.admin?.warranty, fill: fillWarranty, read: readWarranty,
-  send: async (payload) => { careData.admin = await apiPost("/api/admin/warranty", payload); }
+  from: "admin", data: () => careData.admin?.warranty, fill: fillWarranty, read: readWarranty,
+  path: "/api/admin/warranty", take: (answer) => { careData.admin = answer; },
+  onto: (data, { servers, others }) => {
+    const typed = new Map(servers.map((row) => [row.name, row]));
+    return { servers: data.servers.map((row) => ({ ...row, ...typed.get(row.name) })), others: others.map((row) => ({ label: row.name, ...row })) };
+  },
+  about: { names: { tag: t("서비스 태그"), until: t("보증이 끝나는 날") }, where: ([name]) => careData.admin.warranty.servers.find((row) => row.name === name)?.label || name },
+  settle: (values, { at: [name] }, fields) => {
+    const row = [...values.servers, ...values.others].find((item) => item.name === name);
+    if (!fields) values.others = values.others.filter((item) => item.name !== name);
+    else if (row) Object.assign(row, fields);
+    else values.others.push({ name, tag: "", until: "", ...fields });
+  }
 });
 
 // --- connections ------------------------------------------------------------------------------
@@ -444,7 +547,7 @@ function slurmLink() {
   if (latestNodes.length) return { ...state, tone: "ok", detail: t`노드 ${latestNodes.length}대의 상태와 작업 목록을 받고 있습니다.` };
   if (!Object.values(commands).some(Boolean)) {
     const gone = careData.admin?.checks?.some((check) => check.on && check.away === "slurm");
-    if (gone) return { ...state, tone: "bad", detail: t("전에 쓰던 Slurm 명령을 찾을 수 없습니다. Slurm을 지웠다면 '점검 결과'에서 '노드 상태' 점검을 끄세요.") };
+    if (gone) return { ...state, tone: "bad", detail: t("전에 쓰던 Slurm 명령을 찾을 수 없습니다. Slurm을 지웠다면 하루 뒤에 저절로 목록에서 빠집니다. 바로 빼려면 아래의 단추를 누르세요.") };
     return { ...state, tone: "off", detail: t("이 서버에는 Slurm이 없습니다. 서버 상태와 그래프만 볼 수 있습니다.") };
   }
   const advice = munge.length ? t("서버에서 slurmctld가 켜져 있는지 확인하세요.") : t("서버에서 munge 서비스가 켜져 있는지 확인하세요.");
@@ -457,11 +560,17 @@ function storageLink() {
   if (!filesystems.length && !servers.length) return null;
   const state = { title: t("저장소 (Lustre)") };
   const cut = cutOff();
+  if (latestStorage.last_answer) return { ...state, tone: "warn", detail: storageUnseen() };
   if (cut.length) return { ...state, tone: "bad", detail: t`이 서버에 연결(마운트)되어 있지 않은 저장소가 있습니다: ${manyNames(cut.map(folderOf))}` };
   const wrong = servers.filter((server) => isTroubled({ ...server, kind: "storage" }));
   if (wrong.length) return { ...state, tone: wrong.some((server) => server.state === "away") ? "bad" : "warn", detail: t`연결이 끊겼거나 제대로 답하지 않습니다: ${manyNames(wrong.map((server) => server.name))}` };
+  if (servers.length && servers.every((server) => server.state === "unknown")) return { ...state, tone: "warn", detail: t("저장소 서버의 상태를 아직 읽지 못했습니다.") };
   return { ...state, tone: "ok", detail: t`저장소 서버 ${servers.length}대의 상태와 남은 공간을 받고 있습니다.` };
 }
+
+// Something that was taken away for good would be missed forever. Only what does not answer now can be let go.
+const letGo = (name, title) => ((troubleAnswer?.problems || []).some((row) => row?.key === { slurm: "slurm.down:slurm", prometheus: "target.down:prometheus" }[name]) && can("admin.manage")
+  ? careRow({ tone: "off", title: t`${title}, 이제 쓰지 않나요?`, detail: t("서버에서 지웠다면 목록에서 빼세요. 장애 알림이 끝나고, 다시 답하면 저절로 돌아옵니다."), after: `<button class="ghost-action" type="button" data-let-go="${name}">${t("목록에서 빼기")}</button>` }) : "");
 
 function prometheusLink() {
   const { ready, problem } = careData.links.prometheus;
@@ -469,7 +578,7 @@ function prometheusLink() {
   if (!ready) return { ...state, tone: "bad", detail: fromServer(problem) || t("Prometheus가 답하지 않습니다.") };
   if (!latestTargets.length) return { ...state, tone: "warn", detail: t("Prometheus는 켜져 있지만 값을 모으는 서버가 없습니다.") };
   const [silent, missing] = [silentTargets().length, missingTargets().length];
-  if (silent) return { ...state, tone: "warn", detail: t`값을 보내 주는 프로그램 ${latestTargets.length}개 중 ${silent}개가 답하지 않습니다.` };
+  if (silent) return { ...state, tone: "warn", detail: [t`값을 보내 주는 프로그램 ${latestTargets.length}개 중 ${silent}개가 답하지 않습니다.`, missing ? t`${missing}개는 아직 설치하지 않았습니다.` : ""].filter(Boolean).join(" ") };
   if (missing === latestTargets.length) return { ...state, tone: "todo", detail: t("서버의 값을 보내 주는 프로그램을 아직 설치하지 않았습니다. 아래 '지켜볼 서버'에 방법이 있습니다.") };
   if (missing) return { ...state, tone: "todo", detail: t`서버의 값을 보내 주는 프로그램 ${latestTargets.length - missing}개가 답합니다. ${missing}개는 아직 설치하지 않았습니다.` };
   return { ...state, tone: "ok", detail: t`서버의 값을 보내 주는 프로그램 ${latestTargets.length}개가 모두 답합니다.` };
@@ -493,6 +602,7 @@ function diskLink() {
   if (!latestDisks.count) return { ...state, tone: "todo", detail: t("디스크가 고장 나면 랙 그림에서 그 디스크만 붉게 보여 줄 수 있습니다. 저장소 장비는 아래에서 더하고, 서버의 디스크는 서버에 측정 프로그램을 설치하면 나옵니다.") };
   const servers = new Set([...found.bmc, ...found.server]).size;
   const parts = [found.array.length && t`저장소 장비 ${found.array.length}대`, servers && t`서버 ${servers}대`].filter(Boolean);
+  if (latestDisks.unseen) return { ...state, tone: "warn", detail: t`디스크 ${latestDisks.count}개의 상태를 지금은 알 수 없습니다. D-aquila가 설치된 서버가 너무 바쁘거나 멈춘 디스크가 없는지 확인하세요.` };
   return { ...state, tone: "ok", detail: t`디스크 ${latestDisks.count}개의 상태를 받고 있습니다. (${parts.join(", ")})` };
 }
 
@@ -544,10 +654,11 @@ function targetTiles() {
     const tone = !quiet.length ? "ok" : quiet.some((target) => target.answered !== false) ? "warn" : "todo";
     return `<div class="link-tile ${tone}"><span>${escapeHtml(name)}</span><strong>${targets.length - quiet.length}<small>/${targets.length}</small></strong></div>`;
   });
-  const silent = silentTargets();
+  const silent = [...silentTargets(), ...missingTargets()];
+  const why = (target) => (target.answered === false ? t("아직 설치하지 않았습니다") : wordFor(SILENT_REASONS, target.lastError) || target.lastError);
   return `
     ${tiles.length ? `<div class="link-tiles">${tiles.join("")}</div>` : ""}
-    ${silent.length ? `<details class="advanced-fields"><summary>${t`답하지 않는 프로그램 ${silent.length}개 보기`}</summary>${silent.map((target) => `<div class="config-row" title="${escapeHtml(target.lastError)}"><strong>${escapeHtml(target.instance)}</strong><span>${escapeHtml([kindOf(target), wordFor(SILENT_REASONS, target.lastError) || target.lastError].filter(Boolean).join(": "))}</span></div>`).join("")}</details>` : ""}`;
+    ${silent.length ? `<details class="advanced-fields"><summary>${t`값을 보내지 않는 프로그램 ${silent.length}개 보기`}</summary>${silent.map((target) => `<div class="config-row" title="${escapeHtml(target.lastError)}"><strong>${escapeHtml(target.instance)}</strong><span>${escapeHtml([kindOf(target), why(target)].filter(Boolean).join(": "))}</span></div>`).join("")}</details>` : ""}`;
 }
 
 function drawLinks() {
@@ -561,7 +672,7 @@ function drawLinks() {
   put("linkVerdict", wrong.length
     ? careVerdict(wrong.some((link) => link.tone === "bad") ? "bad" : "warn", t`${wrong.map((link) => link.title).join(", ")}: 확인이 필요합니다`, t("아래에 이유와 할 일이 적혀 있습니다."))
     : careVerdict("ok", t("모두 잘 연결되어 있습니다"), t("값이 15초마다 새로 들어옵니다.")));
-  put("slurmLink", careRow(slurmLink()));
+  put("slurmLink", careRow(slurmLink()) + letGo("slurm", "Slurm"));
   element("storageLink").hidden = !storage;
   // One that is gone for good would be missed forever.
   put("storageLink", storage ? careRow(storage) + cutOff().map((item) => careRow({
@@ -569,7 +680,8 @@ function drawLinks() {
     after: can("admin.manage") ? `<button class="ghost-action" type="button" data-forget="${escapeHtml(item.name)}">${t("목록에서 지우기")}</button>` : ""
   })).join("") : "");
   drawDiskLink();
-  put("prometheusLink", careRow(prometheusLink()) + targetTiles());
+  // The one of D-aquila itself is not taken away, it has to be mended.
+  put("prometheusLink", careRow(prometheusLink()) + (careData.watched?.read === false ? letGo("prometheus", "Prometheus") : "") + targetTiles());
   put("loginLink", careRow(loginLink()));
   put("ondemandLink", careRow({ title: "Open OnDemand", ...(installed.ondemand_url
     ? { tone: "ok", detail: t("위쪽의 '작업 제출' 버튼이 이 주소를 엽니다.") }
@@ -593,6 +705,7 @@ function drawLinks() {
   const missing = elsewhere ? [] : serversToEquip();
   element("watchedMissing").hidden = !missing.length;
   put("watchedMissing", missing.length ? howToEquip(missing) : "");
+  if (watched.node_targets) drawWatched(); // Slurm may have found a node since.
   ["addressForm", "ondemandForm", "watchedForm"].forEach((id) => fillForm(careForms[id]));
 }
 
@@ -632,6 +745,19 @@ element("storageLink").addEventListener("click", async ({ target }) => {
   }
   target.disabled = false;
 });
+
+["slurmLink", "prometheusLink"].forEach((id) => element(id).addEventListener("click", async ({ target }) => {
+  const name = target.dataset.letGo;
+  if (!name || !window.confirm(t("정말 이제 쓰지 않나요? 잠깐 멈춘 것이라면 그대로 두세요."))) return;
+  target.disabled = true;
+  try {
+    await apiPost("/api/programs/forget", { name });
+    target.textContent = t("뺐습니다. 1분 안에 바뀝니다");
+  } catch (error) {
+    alert(t`빼지 못했습니다: ${error.message}`);
+    target.disabled = false;
+  }
+}));
 
 element("diskLink").addEventListener("click", async ({ target }) => {
   if ("copy" in target.dataset) return copyBeside(target);
@@ -676,15 +802,18 @@ function typedAddress(id, scheme) {
   return !typed || typed.includes("://") ? typed : `${scheme}://${typed}`;
 }
 
+const ADDRESS = { onto: (_, { url }) => url, about: { names: { url: t("주소") } } };
+
 careForm("addressForm", "links", {
-  data: () => careData.links?.prometheus?.url, fill: (url) => { element("prometheusAddress").value = url; }, read: () => typedAddress("prometheusAddress", "http"),
-  send: async (url) => { careData.links.prometheus.url = (await apiPost("/api/prometheus/address", { url })).url; }
+  ...ADDRESS, from: "links", data: () => careData.links?.prometheus?.url, fill: (url) => { element("prometheusAddress").value = url; }, read: () => ({ url: typedAddress("prometheusAddress", "http") }),
+  path: "/api/prometheus/address", take: ({ url }) => { careData.links.prometheus.url = url; }
 });
 
 careForm("ondemandForm", "links", {
-  data: () => installed.ondemand_url || "", fill: (url) => { element("ondemandUrl").value = url; }, read: () => typedAddress("ondemandUrl", "https"),
-  send: async (url) => {
-    installed.ondemand_url = (await apiPost("/api/ondemand", { url })).ondemand_url;
+  ...ADDRESS, data: () => installed.ondemand_url || "", fill: (url) => { element("ondemandUrl").value = url; }, read: () => ({ url: typedAddress("ondemandUrl", "https") }),
+  path: "/api/ondemand",
+  take: ({ ondemand_url: url }) => {
+    installed.ondemand_url = url;
     showSubmitButtons(!element("openSubmit").hidden);
   }
 });
@@ -695,7 +824,6 @@ const WATCHED = [
   ["ipmi_targets", t("전원과 온도"), t("서버 전체의 전력과 흡기 온도를 봅니다. 이미 ipmi_exporter를 쓰고 있을 때만 적으세요."), null]
 ];
 let watched = {};
-let watchedBefore = {}; // The lists as they were shown. Nodes that came in by themselves since then are not taken out again.
 
 const serverPart = (target) => target.replace(/:\d+$/, "");
 const watchedName = (key, target) => (target.endsWith(`:${careData.watched.ports[key]}`) ? serverPart(target) : target);
@@ -706,7 +834,6 @@ const missingNodes = (key, wanted) => {
 
 function fillWatched({ prometheus }) {
   watched = { ...prometheus };
-  watchedBefore = prometheus;
   element("watchedLists").innerHTML = WATCHED.map(([key, name, help]) => `
     <section class="watched-list" data-watched="${key}">
       <h4>${name}</h4>
@@ -728,15 +855,19 @@ function fillWatched({ prometheus }) {
   drawWatched();
 }
 
+const withPort = (key, name) => (/:\d+$/.test(name) ? name : `${name}:${careData.watched.ports[key]}`);
+
 function watch(key, names) {
-  watched = { ...watched, [key]: [...new Set([...watched[key], ...names.map((name) => (/:\d+$/.test(name) ? name : `${name}:${careData.watched.ports[key]}`))])] };
+  watched = { ...watched, [key]: [...new Set([...watched[key], ...names.map((name) => withPort(key, name))])] };
   drawWatched();
 }
 
 function drawWatched() {
   WATCHED.forEach(([key, , , wanted]) => {
     const box = document.querySelector(`[data-watched="${key}"]`);
-    box.querySelector(".chips").innerHTML = watched[key].map((target) => chip(watchedName(key, target))).join("") || `<p class="care-hint">${t("아직 없습니다.")}</p>`;
+    const [chips, html] = [box.querySelector(".chips"), watched[key].map((target) => chip(watchedName(key, target))).join("") || `<p class="care-hint">${t("아직 없습니다.")}</p>`];
+    if (written.get(chips) !== html) chips.innerHTML = html;
+    written.set(chips, html);
     const missing = missingNodes(key, wanted);
     box.querySelector("[data-missing]").hidden = !missing.length;
     box.querySelector("[data-missing]").textContent = t`빠진 Slurm 노드 ${missing.length}대 넣기`;
@@ -753,9 +884,13 @@ element("watchedLists").addEventListener("click", ({ target }) => {
 });
 
 careForm("watchedForm", "links", {
-  data: () => (careData.watched?.prometheus ? careData.watched : undefined), fill: fillWatched,
-  read: () => Object.fromEntries(WATCHED.map(([key]) => [key, [...(watched[key] || []), element(`add-${key}`)?.value.trim()].filter(Boolean)])),
-  send: async (payload) => { careData.watched = await apiPost("/api/prometheus/config", { ...payload, before: watchedBefore }); }
+  // Nodes that came in by themselves since the lists were shown are not taken out again: the server compares with what the form was filled with.
+  from: "watched", data: () => (careData.watched?.prometheus ? careData.watched : undefined), fill: fillWatched,
+  read: () => Object.fromEntries(WATCHED.map(([key]) => {
+    const typed = element(`add-${key}`)?.value.trim();
+    return [key, [...new Set([...(watched[key] || []), ...(typed ? [withPort(key, typed)] : [])])]];
+  })),
+  path: "/api/prometheus/config", take: (answer) => { careData.watched = answer; }
 });
 
 // --- alarms -----------------------------------------------------------------------------------
@@ -781,7 +916,7 @@ const PROBLEM_NOTES = {
   "link.down": t("연결되어 있던 InfiniBand나 네트워크 포트가 끊기거나 느려졌을 때"),
   "clock.wrong": t("서버의 시각이 30초 넘게 다를 때. 작업과 로그인이 안 될 수 있습니다."),
   "target.down": t("서버나 GPU의 값이 더 들어오지 않을 때"),
-  "aquila.trouble": t("D-aquila가 기록이나 사본을 남기지 못할 때, 알림이나 리포트가 나가지 못할 때, 접속 암호화가 꺼지거나 인증서가 끝날 때"),
+  "aquila.trouble": t("D-aquila가 기록이나 사본을 남기지 못할 때, 서버나 저장소를 확인하지 못하고 있을 때, 알림이나 리포트가 나가지 못할 때, 접속 암호화가 꺼지거나 인증서가 끝날 때"),
   "cluster.silent": t("연결된 클러스터에서 5분 동안 소식이 없을 때"),
   "cluster.problem": t("연결된 클러스터가 장애를 전해 올 때. 전할 클러스터는 클러스터 목록에서 고릅니다."),
   "aquila.off": t("다시 켜지면 언제부터 꺼져 있었는지 알려 줍니다"),
@@ -822,7 +957,7 @@ const chosenProvider = () => document.querySelector("#alarmProviders input:check
 
 function switchRows(id, names, labels, chosen, urgent = []) {
   element(id).innerHTML = names.map((name) => `
-    <label class="switch-row"><input class="switch" type="checkbox" role="switch" value="${escapeHtml(name)}" ${chosen.includes(name) ? "checked" : ""} /><span><strong>${escapeHtml(fromServer(labels[name]))}${urgent.includes(name) ? ` <em>${t("급함")}</em>` : ""}</strong><small>${escapeHtml(PROBLEM_NOTES[name] || "")}</small></span></label>`).join("");
+    <label class="switch-row${/^(node|slurm|job)\./.test(name) ? " needs-slurm" : ""}"><input class="switch" type="checkbox" role="switch" value="${escapeHtml(name)}" ${chosen.includes(name) ? "checked" : ""} /><span><strong>${escapeHtml(fromServer(labels[name]))}${urgent.includes(name) ? ` <em>${t("급함")}</em>` : ""}</strong><small>${escapeHtml((name === "server.down" && !usesSlurm() && t("서버가 꺼졌거나 네트워크가 끊겼을 때")) || PROBLEM_NOTES[name] || "")}</small></span></label>`).join("");
 }
 
 // Every way can tell everything, or only what cannot wait. What went wrong with it stands there as well.
@@ -839,7 +974,7 @@ alarmWays.forEach((name) => {
 
 const ALARM_LIMITS = { gpu: ["limitGpu", "°C"], storage: ["limitStorage", "%"], room: ["limitRoom", "°C"] };
 
-function fillAlarms({ alert_channels: channels, in_use: used, events, problem_events: problems, urgent_events: urgent, limits }) {
+function fillAlarms({ alert_channels: channels, ways, events, problem_events: problems, urgent_events: urgent, limits }) {
   alarmPeople = [...channels.email_recipients];
   drawAlarmPeople();
   element("alarmPerson").value = "";
@@ -851,7 +986,7 @@ function fillAlarms({ alert_channels: channels, in_use: used, events, problem_ev
     alarmHost: channels.smtp_host, alarmPort: channels.smtp_port, alarmUser: channels.smtp_username, alarmPassword: "", alarmFrom: channels.smtp_from, alarmLanguage: channels.language,
     alarmSlack: channels.slack_webhook_url, alarmTeams: channels.teams_webhook_url, alarmWebhook: channels.webhook_url, alarmBot: "", alarmAlive: channels.alive_url,
     // Whoever sets this up for the first time gets the address that is in use right now. One for this computer alone is of no use on a phone.
-    alarmPage: channels.page_url || (used.length || LOCAL_ONLY ? "" : window.location.origin)
+    alarmPage: channels.page_url || (Object.keys(ways).length || LOCAL_ONLY ? "" : window.location.origin)
   };
   Object.entries(values).forEach(([id, value]) => { element(id).value = value; });
   element("alarmTls").checked = channels.smtp_tls;
@@ -885,12 +1020,14 @@ function filledIn(name, form) {
 }
 
 function wayState(name, form) {
-  const { in_use: used, status } = careData.alarms;
-  const [filled, on] = [filledIn(name, form), used.includes(name)];
+  const { ways, status } = careData.alarms;
+  const [filled, on] = [filledIn(name, form), name in ways];
   if (filled === "part") return ["warn", t("덜 채움")];
   if (filled === "nothing") return on ? ["warn", t("저장하면 꺼짐")] : ["off", t("쓰지 않음")];
   if (!on) return ["todo", t("저장하면 켜짐")];
+  if (!ways[name]) return ["warn", t("받을 알림이 꺼져 있음")];
   if (status.last[name] && !status.last[name].ok) return ["bad", t("보내지 못함")];
+  if (ways[name] === "events") return ["ok", t("켜짐: 작업과 승인만")];
   return ["ok", t`켜짐: ${form.urgent_only.includes(name) ? t("급한 장애만") : t("모든 장애")}`];
 }
 
@@ -972,7 +1109,14 @@ function readAlarms() {
   };
 }
 
-const brokenAlarms = ({ in_use: used, status }) => used.filter((name) => status.last[name] && !status.last[name].ok);
+// ways: what each way that is set up is used for: "all" or "urgent" problems, "events" for jobs and approvals alone, "" for nothing.
+const brokenAlarms = ({ ways, status }) => Object.keys(ways).filter((name) => ways[name] && status.last[name] && !status.last[name].ok);
+
+function quietVerdict(ways) {
+  const events = Object.keys(ways).filter((name) => ways[name]).map((name) => CHANNEL_NAMES[name]).join(", ");
+  if (events) return careVerdict("todo", t("작업과 승인만 알리고 있습니다"), t`${events}. 장애가 나도 아무에게도 알리지 않습니다. 장애도 받으려면 아래 2번에서 켜세요.`);
+  return careVerdict("todo", t("아직 아무에게도 알리지 않습니다"), Object.keys(ways).length ? t("받을 곳은 있지만 받을 알림이 모두 꺼져 있습니다. 아래 2번에서 켜세요.") : t("아래 1번부터 차례로 채우고 저장하면 켜집니다."));
+}
 
 function drawAlarms() {
   drawOpenTroubles();
@@ -984,9 +1128,8 @@ function drawAlarms() {
   const counted = { mail: () => t`메일 ${channels.email_recipients.length}명`, telegram: () => t`텔레그램 ${channels.telegram_chats.length}곳` };
   const ways = used.map((name) => `${counted[name]?.() || CHANNEL_NAMES[name]}${channels.urgent_only.includes(name) ? ` (${t("급한 장애만")})` : ""}`).join(" · ");
   const broken = brokenAlarms(careData.alarms);
-  const verdict = !used.length ? careVerdict("todo", t("아직 아무에게도 알리지 않습니다"), t("아래 1번부터 차례로 채우고 저장하면 켜집니다."))
-    : broken.length ? careVerdict("bad", t`${broken.map((name) => CHANNEL_NAMES[name]).join(", ")} 알림을 보내지 못했습니다`, fromServer(status.last[broken[0]].detail))
-      : careVerdict("ok", t("장애 알림이 켜져 있습니다"), ways);
+  const verdict = broken.length ? careVerdict("bad", t`${broken.map((name) => CHANNEL_NAMES[name]).join(", ")} 알림을 보내지 못했습니다`, fromServer(status.last[broken[0]].detail))
+    : !used.length ? quietVerdict(careData.alarms.ways) : careVerdict("ok", t("장애 알림이 켜져 있습니다"), ways);
   put("alarmVerdict", verdict);
   const { alive } = status;
   put("aliveState", !alive || !channels.alive_url ? "" : careRow(alive.ok ? { tone: "ok", title: t("신호를 보내고 있습니다"), detail: t`마지막 신호: ${formatWhen(alive.time * 1000)}` }
@@ -1081,8 +1224,31 @@ element("alarmTest").addEventListener("click", async ({ currentTarget: button })
 });
 
 careForm("alarmForm", "alarms", {
-  data: () => (careData.alarms?.alert_channels ? { ...careData.alarms, status: null } : undefined), fill: fillAlarms, read: readAlarms,
-  send: async (payload) => { careData.alarms = await apiPost("/api/alert-channels", payload); }
+  from: "alarms", data: () => (careData.alarms?.alert_channels ? { ...careData.alarms, status: null } : undefined), fill: fillAlarms, read: readAlarms,
+  path: "/api/alert-channels", take: (answer) => { careData.alarms = answer; },
+  // marks: they tell the server whether somebody else saved another password meanwhile. The address of the page may only be a proposal that nobody saved.
+  before: (values, { alert_channels: { marks, page_url } }) => ({ ...values, marks, page_url }),
+  onto: (data, values) => ({
+    ...data, alert_channels: { ...data.alert_channels, ...values }, limits: Object.fromEntries(Object.entries(data.limits).map(([name, limit]) => [name, { ...limit, value: values.limits[name] ?? limit.value }]))
+  }),
+  refill: ({ smtp_password: password, telegram_token: token, page_url: page }) => {
+    [element("alarmPassword").value, element("alarmBot").value, element("alarmPage").value] = [password, token || "", page];
+    telegramForgotten = token === null;
+    drawTelegram();
+    drawWays();
+  },
+  about: {
+    names: {
+      smtp_host: t("메일 서버 주소"), smtp_port: t("포트"), smtp_username: t("계정"), smtp_password: t("비밀번호"), smtp_from: t("보내는 주소"), smtp_tls: t("암호화해서 보내기"), smtp_verify: t("메일 서버의 인증서 확인"),
+      teams_webhook_url: "Teams", slack_webhook_url: "Slack", webhook_url: t("다른 프로그램"), telegram_token: t("봇 토큰"), telegram_chats: t("대화방"), language: t("알림을 쓰는 언어"),
+      page_url: t("알림을 누르면 열릴 주소"), alive_url: t("신호를 보낼 주소"), remind: t("매일 아침 9시에 다시 알리기"), gpu: t("GPU 온도"), storage: t("저장 공간"), room: t("서버실 온도")
+    },
+    many: (fields) => (fields.includes("telegram_chats") ? t("텔레그램") : t("메일 서비스")),
+    words: {
+      smtp_password: (value) => (value ? t("새로 적은 것") : t("저장되어 있는 것")), telegram_token: (value) => (value ? t("새로 적은 것") : value === null ? t("지움") : t("저장되어 있는 것")),
+      language: (value) => [...element("alarmLanguage").options].find((option) => option.value === value)?.text
+    }
+  }
 });
 
 // --- people and what they may do --------------------------------------------------------------
@@ -1151,11 +1317,18 @@ function drawAbilities() {
   drawRoleCards();
 }
 
+// Whoever stood in another list leaves it. In two of them the higher role would count, not the chosen one.
+function putRole(lists, kind, name, role) {
+  if (people.some((person) => person.kind === kind && person.name === name && person.locked)) return;
+  Object.keys(ROLES).forEach((other) => { lists[`${other}_${kind}s`] = lists[`${other}_${kind}s`].filter((item) => item !== name); });
+  if (role) lists[`${role}_${kind}s`] = [...lists[`${role}_${kind}s`], name].sort();
+}
+
 function readPeople() {
   const names = (role, kind) => people.filter((person) => person.listed && person.role === role && person.kind === kind).map((person) => person.name).sort();
   const typed = element("personName").value.trim();
   const lists = Object.fromEntries(Object.keys(ROLES).flatMap((role) => ["user", "group"].map((kind) => [`${role}_${kind}s`, names(role, kind)])));
-  if (typed) lists[`${element("personRole").value}_${element("personKind").value}s`].push(typed);
+  if (typed) putRole(lists, element("personKind").value, typed, element("personRole").value);
   return { ...lists, permissions: abilities };
 }
 
@@ -1221,27 +1394,28 @@ element("roleTable").addEventListener("change", ({ target }) => {
 });
 
 careForm("peopleForm", "people", {
-  data: () => (careData.access?.access_model ? careData.access : undefined), fill: fillPeople, read: readPeople,
-  send: async (payload) => {
-    careData.access = await apiPost("/api/access-model", payload);
-    showApp(await apiGet("/api/auth/me")); // The change may be about whoever made it.
+  from: "access", data: () => (careData.access?.access_model ? careData.access : undefined), fill: fillPeople, read: readPeople,
+  path: "/api/access-model", take: (answer) => { careData.access = answer; },
+  onto: (data, values) => ({ ...data, access_model: { ...data.access_model, ...values } }),
+  about: { names: { role: t("역할") }, words: { role: (role) => ROLES[role] }, where: ([kind, name]) => (kind === "group" ? `${name} (${t("그룹")})` : name) },
+  settle: (values, { at: [kind, name] }, fields) => putRole(values, kind, name, fields?.role),
+  after: async () => {
     refreshData();
+    showApp(await apiGet("/api/auth/me")); // The change may be about whoever made it.
   }
 });
 
 // --- name and place ---------------------------------------------------------------------------
 
 careForm("placeForm", "place", {
-  data: () => careData.admin?.site,
+  from: "admin", data: () => careData.admin?.site,
   fill: ({ name, facility }) => {
     element("placeName").value = name;
     element("placeRoom").value = facility;
   },
   read: () => ({ name: element("placeName").value.trim(), facility: element("placeRoom").value.trim() }),
-  send: async (payload) => {
-    careData.admin.site = (await apiPost("/api/site", payload)).site;
-    refreshData();
-  }
+  path: "/api/site", take: ({ site }) => { careData.admin.site = site; }, after: () => refreshData(),
+  about: { names: { name: t("클러스터 이름"), facility: t("장소") } }
 });
 
 element("arrangeRacks").addEventListener("click", async () => {
@@ -1291,7 +1465,8 @@ function gigabytesOf(memory) {
 function askedFor(job) {
   const minutes = minutesOf(job.time);
   const time = [Math.floor(minutes / 60) ? t`${Math.floor(minutes / 60)}시간` : "", minutes % 60 ? t`${minutes % 60}분` : ""].filter(Boolean).join(" ");
-  return [job.partition, `CPU ${job.cpu}`, job.gpu ? `GPU ${job.gpu}` : "", `${gigabytesOf(job.memory)} GB`, time].filter(Boolean).join(" · ");
+  const per = { cpu: ` (${t("CPU당")})`, gpu: ` (${t("GPU당")})` }[job.memory_per] || "";
+  return [job.partition, `CPU ${job.cpu}`, job.gpu ? `GPU ${job.gpu}` : "", `${gigabytesOf(job.memory)} GB${per}`, time].filter(Boolean).join(" · ");
 }
 
 function templateRow(item) {
@@ -1346,12 +1521,16 @@ function drawJobSettings() {
 
 careForm("policyForm", "jobs", {
   // The names of the partitions come from Slurm. Without them there would be nothing to choose.
-  data: () => (careData.policy?.policy && careData.partitions ? { policy: careData.policy.policy, partitions: partitionNames() } : undefined),
+  from: "policy", data: () => (careData.policy?.policy && careData.partitions ? { policy: careData.policy.policy, partitions: partitionNames() } : undefined),
   fill: ({ policy }) => fillPolicy(policy), read: readPolicy,
-  send: async (payload) => {
-    if (!element("policyForm").reportValidity()) throw new Error(t("빈 칸이 있거나 숫자가 맞지 않습니다."));
-    careData.policy = await apiPost("/api/job-policy", payload);
-    refreshData();
+  check: () => (element("policyForm").reportValidity() ? "" : t("빈 칸이 있거나 숫자가 맞지 않습니다.")),
+  path: "/api/job-policy", take: (answer) => { careData.policy = answer; }, after: () => refreshData(),
+  onto: (data, values) => ({ ...data, policy: { ...data.policy, ...values } }),
+  about: {
+    names: {
+      enabled: t("여기에서 작업 제출하기"), max_cpu: "CPU", max_gpu: "GPU", max_memory_gb: t("메모리"), max_time_hours: t("실행 시간"), allow_custom_script: t("직접 쓴 스크립트 허용"), auto_submit_approved: t("승인하면 바로 제출하기")
+    },
+    words: { max_memory_gb: (value) => `${value} GB`, max_time_hours: (value) => t`${value}시간` }
   }
 });
 
@@ -1367,25 +1546,62 @@ element("approvalList").addEventListener("click", async ({ target }) => {
   await refreshData();
 });
 
-function openTemplate(item) {
+let openedTemplate = null; // as the server has it. Without an id: a new one.
+
+function fillTemplate(item) {
   const fields = element("templateForm").elements;
-  const minutes = minutesOf(item?.time || "01:00:00");
-  setText("#templateTitle", item ? t("템플릿 고치기") : t("새 템플릿"));
-  setText("#templateError", "");
+  const minutes = minutesOf(item.time || "01:00:00");
   const names = partitionNames();
-  fields.partition.innerHTML = [...new Set([...names, ...(item ? [item.partition] : [])])].map((name) => `<option>${escapeHtml(name)}</option>`).join("");
+  fields.partition.innerHTML = [...new Set([...names, ...(item.partition ? [item.partition] : [])])].map((name) => `<option>${escapeHtml(name)}</option>`).join("");
   const values = {
-    name: item ? ownName(item.name) : "", partition: item?.partition || names[0] || "", cpu: item?.cpu ?? 4, gpu: item?.gpu ?? 0, memory: gigabytesOf(item?.memory || "16G"),
-    hours: Math.floor(minutes / 60), minutes: minutes % 60, script: item?.script || "#!/bin/bash\n"
+    name: item.name ? ownName(item.name) : "", partition: item.partition || names[0] || "", cpu: item.cpu ?? 4, gpu: item.gpu ?? 0, memory: gigabytesOf(item.memory || "16G"),
+    hours: Math.floor(minutes / 60), minutes: minutes % 60, script: item.script || "#!/bin/bash\n"
   };
   Object.entries(values).forEach(([name, value]) => { fields[name].value = value; });
-  fields.requires_approval.checked = item?.requires_approval ?? false;
-  element("templateForm").dataset.template = item?.id || "";
+  fields.requires_approval.checked = item.requires_approval ?? false;
+}
+
+function readTemplate() {
+  const fields = element("templateForm").elements;
+  const memory = Number(fields.memory.value);
+  return {
+    name: fields.name.value.trim(), partition: fields.partition.value, cpu: Number(fields.cpu.value), gpu: Number(fields.gpu.value),
+    memory: Number.isInteger(memory) ? `${memory}G` : `${Math.round(memory * 1024)}M`,
+    time: [fields.hours, fields.minutes].map((field) => field.value.padStart(2, "0")).concat("00").join(":"),
+    script: fields.script.value, requires_approval: fields.requires_approval.checked
+  };
+}
+
+careForm("templateForm", "jobs", {
+  data: () => openedTemplate, fill: fillTemplate, read: readTemplate,
+  check: () => (readTemplate().time === "00:00:00" ? t("제한 시간을 1분 이상으로 적으세요.") : ""),
+  path: "/api/job-templates",
+  // What nobody touched goes back as it was written: the names that D-aquila gave are shown in the language of the reader, and "1-00:00:00" as 24 hours.
+  pay: (values, shown, was) => ({ ...values, ...Object.fromEntries(Object.keys(values).filter((name) => name in was && values[name] === shown[name]).map((name) => [name, was[name]])), id: was.id || "" }),
+  before: (_, was) => (was.id ? was : null),
+  take: (answer) => {
+    careData.templates = answer;
+    openedTemplate = answer.templates.find((item) => item.id === openedTemplate.id) || openedTemplate;
+  },
+  after: () => { if (!isChanged(careForms.templateForm)) element("templateDialog").close(); },
+  // Somebody else deleted it. Saving once more makes a new one.
+  refused: ({ status }) => { if (status === 409) careForms.templateForm.filled = openedTemplate = { ...openedTemplate, id: "" }; },
+  about: {
+    names: {
+      name: t("템플릿 이름"), partition: t("파티션"), cpu: t("CPU 코어"), gpu: t("GPU 개수"), memory: t("메모리"), time: t("제한 시간"), script: t("실행할 명령"), requires_approval: t("승인을 받아야 실행하기")
+    }
+  }
+});
+careDialog("templateDialog", careForms.templateForm);
+
+function openTemplate(item) {
+  openedTemplate = item || {};
+  setText("#templateTitle", item ? t("템플릿 고치기") : t("새 템플릿"));
+  fillForm(careForms.templateForm, true);
   element("templateDialog").showModal();
 }
 
 element("templateNew").addEventListener("click", () => openTemplate(null));
-document.querySelectorAll("[data-close-template]").forEach((button) => button.addEventListener("click", () => element("templateDialog").close()));
 
 element("templateList").addEventListener("click", async ({ target }) => {
   const item = careData.templates?.templates.find((template) => template.id === target.dataset.template);
@@ -1398,30 +1614,6 @@ element("templateList").addEventListener("click", async ({ target }) => {
   } catch (error) {
     alert(t`템플릿을 지우지 못했습니다: ${error.message}`);
   }
-});
-
-element("templateForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const fields = event.target.elements;
-  const id = event.target.dataset.template;
-  const before = careData.templates?.templates.find((template) => template.id === id);
-  const memory = Number(fields.memory.value);
-  const name = fields.name.value.trim();
-  if (!Number(fields.hours.value) && !Number(fields.minutes.value)) return setText("#templateError", t("제한 시간을 1분 이상으로 적으세요."));
-  try {
-    careData.templates = await apiPost("/api/job-templates", {
-      // The names that D-aquila gave are shown in the language of the reader, and stay what they are.
-      id, name: before && name === ownName(before.name) ? before.name : name, partition: fields.partition.value, cpu: Number(fields.cpu.value), gpu: Number(fields.gpu.value),
-      memory: Number.isInteger(memory) ? `${memory}G` : `${Math.round(memory * 1024)}M`,
-      time: [fields.hours, fields.minutes].map((field) => field.value.padStart(2, "0")).concat("00").join(":"),
-      script: fields.script.value, requires_approval: fields.requires_approval.checked
-    });
-    element("templateDialog").close();
-    drawCare();
-  } catch (error) {
-    setText("#templateError", error.message);
-  }
-  return undefined;
 });
 
 // --- copies of everything, and which D-aquila this is ----------------------------------------
@@ -1557,11 +1749,11 @@ function careStates() {
   const states = {};
   if (admin?.checks) {
     const [wrong, missing, unknown] = ["warn", "todo", "unknown"].map(checksIn);
-    const different = new Set(admin.versions.flatMap(othersOf).flatMap((found) => found.servers)).size;
+    const different = new Set(admin.versions.flatMap(othersOf)).size;
     const dated = [...admin.warranty.servers, ...admin.warranty.others].filter((row) => row.days !== null);
     const ending = dated.filter((row) => row.days <= admin.warranty.soon).length;
     states.checks = wrong ? ["warn", t`확인할 것 ${wrong}가지`] : missing ? ["todo", t`설정할 것 ${missing}가지`] : unknown ? ["off", t("확인할 수 없음")] : ["ok", t("모두 정상")];
-    states.versions = !admin.versions.length ? ["off", t("정보 없음")] : different ? ["warn", t`다른 서버 ${different}대`] : ["ok", t("모두 같음")];
+    states.versions = !admin.versions.length ? ["off", t("정보 없음")] : different ? ["warn", t`다른 서버 ${different}대`] : ["ok", admin.versions.some((row) => row.versions.length > 1) ? t("이상 없음") : t("모두 같음")];
     states.warranty = ending ? ["warn", t`확인할 장비 ${ending}대`] : dated.length ? ["ok", t`${dated.length}대 적음`] : ["todo", t("날짜 없음")];
     states.place = admin.site.name ? ["ok", admin.site.name] : ["todo", t("이름 없음")];
   }
@@ -1569,7 +1761,7 @@ function careStates() {
     const wrong = allLinks().filter((link) => ["warn", "bad"].includes(link.tone));
     states.links = wrong.length ? [wrong.some((link) => link.tone === "bad") ? "bad" : "warn", t`${wrong[0].title} 확인`] : ["ok", t("모두 연결됨")];
   }
-  if (alarms?.in_use) states.alarms = !alarms.in_use.length ? ["todo", t("꺼져 있음")] : brokenAlarms(alarms).length ? ["bad", t("보내지 못함")] : ["ok", t`켜짐: ${alarms.in_use.map((name) => CHANNEL_NAMES[name]).join(", ")}`];
+  if (alarms?.in_use) states.alarms = brokenAlarms(alarms).length ? ["bad", t("보내지 못함")] : !alarms.in_use.length ? ["todo", Object.values(alarms.ways).includes("events") ? t("작업과 승인만") : t("꺼져 있음")] : ["ok", t`켜짐: ${alarms.in_use.map((name) => CHANNEL_NAMES[name]).join(", ")}`];
   if (access?.access_model) {
     const { access_model: model } = access;
     const users = new Set([...model.installed_admins.users, ...Object.keys(ROLES).flatMap((role) => model[`${role}_users`])]).size;
@@ -1589,6 +1781,9 @@ function careStates() {
   return states;
 }
 
+// Which answer each part lives on.
+const CARE_ANSWERS = { checks: "admin", versions: "admin", warranty: "admin", place: "admin", links: "links", alarms: "alarms", people: "access", private: "way", clusters: "clusterSetup", jobs: "policy", backup: "backups" };
+
 const CARE_PAGES = {
   checks: drawChecks, versions: drawVersions, warranty: () => { drawWarrantyNews(); fillForm(careForms.warrantyForm); }, links: drawLinks, alarms: drawAlarms,
   people: drawPeoplePage, private: drawPrivate, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings, backup: drawBackups
@@ -1598,7 +1793,7 @@ function drawCare() {
   const states = careStates();
   drawVersion();
   document.querySelectorAll("[data-care]").forEach((item) => {
-    const [tone, text] = states[item.dataset.care] || ["off", t("확인하는 중")];
+    const [tone, text] = states[item.dataset.care] || ["off", careData[CARE_ANSWERS[item.dataset.care]]?.failed ? t("확인할 수 없음") : t("확인하는 중")];
     item.dataset.tone = tone;
     item.querySelector("small").textContent = text;
   });
@@ -1639,9 +1834,12 @@ function resetCare() {
   Object.keys(careData).forEach((name) => { delete careData[name]; });
   Object.values(careForms).forEach((entry) => {
     entry.form.reset();
-    Object.assign(entry, { source: "", saved: null });
+    Object.assign(entry, { source: "", saved: null, filled: null });
+    setClashes(entry, []);
     showChange(entry);
   });
+  [watched, openedTemplate] = [{}, null];
+  Object.keys(careAsked).forEach((name) => { delete careAsked[name]; });
   element("arrayForm").reset();
   element("clusterAddForm").reset();
   element("clusterAddForm").hidden = true;
@@ -1651,21 +1849,33 @@ function resetCare() {
   put("troubleRows", "");
   [alarmPeople, telegramChats] = [[], []];
   put("aliveState", "");
-  ["warrantyNews", "warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions", "clusterSentRows", "privateState", "backupVerdict", "backupRows", "backupSay"].forEach((id) => { element(id).innerHTML = ""; });
+  ["warrantyNews", "warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions", "clusterSentRows", "privateState", "backupVerdict", "backupRows", "backupSay"].forEach((id) => {
+    written.delete(element(id)); // Otherwise the next person gets nothing when the same stands there again.
+    element(id).innerHTML = "";
+  });
   carePage = "checks";
 }
 
+// On a server where something does not answer, one of these can take longer than the 15 seconds until the page asks again. The question that is on
+// its way counts then. Only what was asked before a change is thrown away.
 async function loadCare(again = false) {
   if (!can("ops.view")) return;
-  const turn = ++careTurn;
   const [linux, jobsHere] = [!onWindows(), !onWindows() && !onlyWatches()];
-  const ask = async (name, path, there = true) => {
-    if (!there) return;
-    const answer = await apiGet(path, 30000).catch((error) => ({ failed: error.message }));
-    // One answer that got lost is no reason to take away what is on the screen.
-    if (turn !== careTurn || (answer.failed && careData[name])) return;
-    careData[name] = answer;
-    drawCare();
+  const ask = (name, path, there = true) => {
+    if (!there) return undefined;
+    const asked = careAsked[name];
+    if (asked?.turn === careTurn && (asked.again || !again)) return asked.answer;
+    const own = { again, turn: careTurn };
+    careAsked[name] = own;
+    own.answer = apiGet(path, 30000).catch((error) => ({ failed: error.message })).then((answer) => {
+      if (careAsked[name] !== own) return;
+      delete careAsked[name];
+      // One answer that got lost is no reason to take away what is on the screen.
+      if (own.turn !== careTurn || (answer.failed && careData[name] && !careData[name].failed)) return;
+      careData[name] = answer;
+      drawCare();
+    });
+    return own.answer;
   };
   await Promise.all([
     ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("problems", "/api/problems"), ask("clusterSetup", "/api/clusters/settings"), ask("backups", "/api/backups", can("admin.manage")), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux), ask("way", "/api/tls", linux),

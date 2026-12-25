@@ -35,6 +35,7 @@ log = logging.getLogger("uvicorn.error")
 KINDS = ("fan", "power", "temperature", "processor", "memory", "card", "network", "battery", "voltage", "intrusion", "other")
 # What a kind is called in the report, which has fewer of them.
 IN_REPORT = {"voltage": "other", "intrusion": "other"}
+MOST_NAMED = 8  # On the overview nobody reads more names of one server. How many there are stands beside them.
 WORST_FIRST = ("bad", "warn", "note", "ok", "unknown", "empty")
 TROUBLES = ("bad", "warn")
 DAY = 86400.0
@@ -52,6 +53,8 @@ SERVER_OFF, NO_NEWS = "서버가 꺼져 있음", "새 소식 없음"
 WHOLE, COVER, BATTERIES = "서버 전체", "서버 덮개", "배터리"
 SPARES = {"fan": "팬 예비", "power": "전원 예비"}
 SOMEWHERE = "원격 관리 보드가 이상을 알리지만 어느 부품인지는 말하지 않음"
+STORAGE, NO_SUCH_DISK = "저장소", "원격 관리 보드가 저장소에 문제가 있다고 알리지만 어느 디스크인지는 찾지 못함"
+STORAGE_LATE = 900.0
 
 
 # ---------------------------------------------------------------------------
@@ -83,6 +86,7 @@ INLET = re.compile(r"inlet|ambient|intake", re.I)
 # A distance to a limit is no temperature.
 MARGIN = re.compile(r"margin|\bdts\b|headroom", re.I)
 # The insides of every board, and what stands in another list already.
+NETWORK_CARD = re.compile(r"ethernet|network|infiniband|connectx|\bnic\b", re.I)
 NO_CARD = re.compile(
     r"chipset|bridge|controller hub|root port|aspeed|matrox|graphics engine|virtual|ahci|sata|\busb|\bpch\b|lpc|smbus|ioapic|\bdma\b|\bnull\b|ethernet|network|infiniband|connectx|\bnic\b|\braid\b|\bperc\b|smart ?array|\bboss\b|nvme|\bssd\b|\bpm9|embedded",
     re.I,
@@ -188,9 +192,9 @@ def voltage_of(row: dict[str, Any]) -> Part | None:
     name, volts = tidy(label_of(row, "Name", "MemberId", "Id")), number(row.get("ReadingVolts", row.get("Reading")))
     if level_of(row.get("Status")) == "empty" or (volts is None and level_of(row.get("Status")) not in {"ok", *TROUBLES}):
         return None
-    if volts is not None and volts >= 1000:
-        volts /= 1000  # Some count in millivolts.
     limits = limits_of(row)
+    if volts is not None and (volts >= 1000 or (not 0 < volts < 100 and any(line and line >= 1000 for line in limits.values()))):  # Some count in millivolts, and their limits do too.
+        volts, limits = volts / 1000, {name: line and line / 1000 for name, line in limits.items()}
     level, why = by_limits(row.get("Status"), volts, limits, " V")
     return make_part(name, level, why, volts=volts, **limits)
 
@@ -205,7 +209,8 @@ def without_current(row: dict[str, Any], level: str) -> bool:
 
 def supply_of(row: dict[str, Any], place: int) -> Part:
     metrics, hpe = part(row, "metrics"), part(row, "Oem", "Hpe")
-    count = whole(hpe.get("BayNumber")) or last_number(row.get("Name"), row.get("MemberId") if not str(row.get("MemberId")).isdigit() else "")
+    count = whole(hpe.get("BayNumber")) or last_number(  # Some boards count from 0, and so does the metal.
+        row.get("Name"), row.get("MemberId") if not str(row.get("MemberId")).isdigit() else "")
     said, level = plain(part(hpe, "PowerSupplyStatus").get("State")), level_of(row.get("Status"))
     if plain(part(row, "Status").get("State")) == "unavailableoffline" and level == "ok":
         level = "warn"
@@ -217,7 +222,7 @@ def supply_of(row: dict[str, Any], place: int) -> Part:
     taken = number(row.get("PowerInputWatts")) if row.get("PowerInputWatts") is not None else number(part(metrics, "InputPowerWatts").get("Reading"))
     most = number(row.get("PowerCapacityWatts")) or number(next(iter(rows(row.get("InputRanges"))), {}).get("OutputWattage"))
     return make_part(
-        f"PSU {count or place}", "warn" if dark else level, NO_CURRENT if dark else HPE_SUPPLY.get(said, ""),
+        f"PSU {place if count is None else count}", "warn" if dark else level, NO_CURRENT if dark else HPE_SUPPLY.get(said, ""),
         watts=given, watts_in=taken, most=most or None, volts=volts, maker=label_of(row, "Manufacturer"), model=label_of(row, "Model", "PartNumber"), serial=label_of(row, "SerialNumber"),
         firmware=label_of(row, "FirmwareVersion"), doubt=dark or None,
     )
@@ -238,7 +243,7 @@ def processor_of(row: dict[str, Any]) -> Part:
     count = last_number(row.get("Socket"), row.get("Id"))
     return make_part(
         f"CPU {count}" if count is not None else "CPU", level_of(row.get("Status")), model=label_of(row, "Model", "Version"), maker=label_of(row, "Manufacturer"), cores=whole(row.get("TotalCores")),
-        threads=whole(row.get("TotalThreads")), mhz=whole(row.get("OperatingSpeedMHz")) or whole(row.get("MaxSpeedMHz")), serial=label_of(row, "SerialNumber"),
+        threads=whole(row.get("TotalThreads")), mhz=whole(row.get("MaxSpeedMHz")) or whole(row.get("OperatingSpeedMHz")), serial=label_of(row, "SerialNumber"),
     )
 
 
@@ -256,6 +261,13 @@ def memory_of(row: dict[str, Any]) -> Part:
         size=(whole(row.get("CapacityMiB")) or 0) * 1048576 or None, mhz=whole(row.get("OperatingSpeedMhz")) or None, type=label_of(row, "MemoryDeviceType"), maker=label_of(row, "Manufacturer"),
         model=label_of(row, "PartNumber"), serial=label_of(row, "SerialNumber"),
     )
+
+
+def is_card(row: dict[str, Any]) -> bool:
+    """Whether a PCIe device is one that nobody else tells about. A network card has its ports for that, but only it knows that it is broken itself."""
+    said = " ".join(words(row.get(name)) for name in ("Name", "Model", "Description"))
+    broken = level_of(row.get("Status")) == "bad" and label_of(row, "SerialNumber")
+    return not NO_CARD.search(NETWORK_CARD.sub("", said) if broken else said)
 
 
 def card_of(row: dict[str, Any]) -> Part:
@@ -581,7 +593,7 @@ class Bmc(disks.Redfish):
         listed = system.get("PCIeDevices")
         places = [link(one) for one in rows(listed) if link(one)]
         devices = [self.peek(place) for place in places[:40]] if places else self.each(link(listed) or next((link(box.get("PCIeDevices")) for box in boxes if link(box.get("PCIeDevices"))), ""), 40)
-        found = [card_of(one) for one in devices if one and not NO_CARD.search(f"{words(one.get('Name'))} {words(one.get('Model'))} {words(one.get('Description'))}")]
+        found = [card_of(one) for one in devices if one and is_card(one)]
         return {"card": [one for one in found if one["name"]]}
 
     def controllers(self, storage: str) -> dict[str, list[Part]]:
@@ -776,8 +788,12 @@ class Servers(disks.Sources):
             parts = resting(parts)
         report["parts"] = self.book.calm(server, parts, looked)
         # Whatever the BMC means that has no part here. Disks have a place of their own.
-        if health in TROUBLES and not any(one["level"] in {*TROUBLES, "note"} for several in parts.values() for one in several) and not self._only_disks(system):
-            parts["other"] = [make_part(WHOLE, "warn", SOMEWHERE, quiet=True)]
+        if health in TROUBLES and not any(one["level"] in {*TROUBLES, "note"} for several in parts.values() for one in several):
+            storage = self._storage(system)
+            if storage in TROUBLES:
+                report["storage"] = storage  # Whether a disk that disks.py knows is the reason, only with_storage() can say.
+            else:
+                parts["other"] = [make_part(WHOLE, "warn", SOMEWHERE, quiet=True)]
         self._read_logs(bmc, server, [system, manager, *boxes[:1]], looked, bool(report["clock"]))
         return [report]
 
@@ -801,11 +817,11 @@ class Servers(disks.Sources):
         return HEALTH.get(plain(hpe.get("AggregateServerHealth"))) or HEALTH.get(plain(status.get("HealthRollup"))) or HEALTH.get(plain(status.get("Health")), "unknown")
 
     @staticmethod
-    def _only_disks(system: dict[str, Any]) -> bool:
-        """Whether the BMC says itself that its trouble is with the storage."""
+    def _storage(system: dict[str, Any]) -> str:
+        """How the storage of the server is, where the BMC sums it up."""
         dell = ROLLUP.get(plain(part(system, "Oem", "Dell", "DellSystem").get("StorageRollupStatus")))
         hpe = HEALTH.get(plain(part(system, "Oem", "Hpe", "AggregateHealthStatus", "Storage", "Status").get("Health")))
-        return bool({dell, hpe} & set(TROUBLES))
+        return next((level for level in TROUBLES if level in {dell, hpe}), "")
 
     @staticmethod
     def _others(system: dict[str, Any], boxes: list[dict[str, Any]]) -> dict[str, list[Part]]:
@@ -843,14 +859,21 @@ def gathered(groups: Iterable[Mapping[str, list[Part]] | None]) -> dict[str, lis
     for group in groups:
         for kind, several in (group or {}).items():
             (summed if kind == "summed battery" else found[kind]).extend(dict(one) for one in several)
-    known: set[str] = set()
+    known: dict[str, Part] = {}
     cards = []
-    adapters = {one["serial"] for one in found["network"] if one.get("serial")}
+    ports: dict[str, list[str]] = {}
+    for one in found["network"]:
+        ports.setdefault(one.get("serial") or "", []).append(one["level"])
     for card in found["card"]:  # A graphics card is a processor and a PCIe card at once.
-        serial = card.get("serial")
-        if not serial or serial not in known | adapters:
+        serial = card.get("serial") or ""
+        if serial in known:
+            first = known[serial]
+            if card["level"] in TROUBLES and WORST_FIRST.index(card["level"]) < WORST_FIRST.index(first["level"]):
+                first.update(level=card["level"], why=card["why"])  # The board finds it bad in one of its two lists only.
+        # The ports of a network card stand for it, as long as they are not better than the card.
+        elif not serial or serial not in ports or (card["level"] in TROUBLES and card["level"] not in ports[serial] and "bad" not in ports[serial]):
             cards.append(card)
-        known |= {serial} if serial else set()
+            known.update({serial: card} if serial else {})
     if any(card.get("gpu") for card in cards):
         models = {card.get("model") for card in cards if card.get("gpu")}
         cards = [card for card in cards if card.get("gpu") or card.get("serial") or card.get("model") not in models]
@@ -1107,6 +1130,19 @@ class Book:
             return {server: min(there["since"] for there in marks.values()) for server, marks in self.marks.items() if marks}
 
 
+def with_storage(report: Report, explained: bool, since: dict[str, float], now: float) -> Report:
+    """The report with the trouble that a BMC has with its storage, when nobody knows a disk that is the reason: a RAID that already missed one before anybody looked.
+
+    since: when this was first so. The disks are read at another moment than the parts, so for a while it may only be that one of the two is late.
+    """
+    server, level = report["server"], report.get("storage")
+    if not level or explained:
+        since.pop(server, None)
+        return report
+    late = now - since.setdefault(server, now) < STORAGE_LATE
+    return {**report, "parts": {**report["parts"], "other": [make_part(STORAGE, level, NO_SUCH_DISK, quiet=late or level != "bad" or None)]}}
+
+
 def levels(report: Report) -> list[Any]:
     return [report.get("power"), report.get("bios"), [(kind, one["name"], one["level"]) for kind, several in report["parts"].items() for one in several]]
 
@@ -1146,16 +1182,15 @@ def counted(several: Iterable[Part]) -> dict[str, Any]:
 
 
 def troubled(parts: Mapping[str, list[Part]]) -> list[dict[str, Any]]:
-    """The parts that somebody has to look at, by their names and with the reason, the broken ones first. Nobody reads more than some of them at once."""
-    found = [{"kind": kind, **{key: one.get(key, "") for key in ("name", "level", "why", "said")}, "quiet": bool(one.get("quiet"))} for level in TROUBLES for kind, several in parts.items() for one in several if one["level"] == level and not (one.get("spare") and one.get("quiet"))]
-    return found[:8]
+    """The parts that somebody has to look at, by their names and with the reason, the broken ones first."""
+    return [{"kind": kind, **{key: one.get(key, "") for key in ("name", "level", "why", "said")}, "quiet": bool(one.get("quiet"))} for level in TROUBLES for kind, several in parts.items() for one in several if one["level"] == level and not (one.get("spare") and one.get("quiet"))]
 
 
 def said_about(one: Part, kind: str, entries: list[dict[str, Any]]) -> str:
     """The last bad word of the hardware log that names this part."""
     figure = lambda text: re.sub(r"[\W_]+", "", text).lower()
     names = {figure(one["name"])}
-    if kind == "power" and (place := last_number(one["name"])):
+    if kind == "power" and (place := last_number(one["name"])) is not None:
         names |= {f"powersupply{place}", f"psu{place}", f"ps{place}", f"powersupplybay{place}"}
     for entry in entries:
         text = figure(entry["text"])

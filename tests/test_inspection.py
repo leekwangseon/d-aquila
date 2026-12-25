@@ -1,0 +1,254 @@
+"""Checks of the inspection report: every area, and above all that nothing is called fine that nobody could see."""
+
+from __future__ import annotations
+
+import time
+import unittest
+from datetime import timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from backend import alerts, d_aquila, inspection, language, ledger
+from backend.inspection import Facts
+
+
+NOW = 1_800_000_000.0
+SEOUL = timezone(timedelta(hours=9))
+
+
+def server(name="n1", **more):
+    return {"name": name, "label": name, "on": True, "own": False, "virtual": False, "gpu_total": 0, "gpus": 0, "asleep": False, "planned": False, "hottest": None, **more}
+
+
+def problem(key, title="something", **more):
+    return {"key": key, "kind": key.split(":")[0], "urgent": alerts.is_urgent(key), "sure": True, "server": "", "title": title, "detail": "", "since": NOW - 7200, "taken": None, "paused": False, **more}
+
+
+def disk(state="ok", place="b:1", **more):
+    return {"place": place, "box": "b", "name": f"b {place[-1]}", "state": state, "why": "", "server": "n1", "looked": NOW - 60, **more}
+
+
+def facts(**more):
+    """A small cluster of which everything is known, and all is well."""
+    return Facts(**{
+        "now": NOW, "zone": SEOUL, "looked": 30.0, "problems": [], "servers": [server("n1", own=True), server("n2")], "prometheus": "ok", "slurm": "ok",
+        "nodes": [{"name": name, "condition": "idle", "planned": False} for name in ("n1", "n2")], "links": 2, "links_known": 2, "clocks": 2,
+        "spaces": [{"name": "/", "percent": 40.0, "silent": False}, {"name": "n2 /", "percent": 71.0, "silent": False}], "spaces_of": {"n1", "n2"}, "storage": [],
+        "disks": [disk(), disk(place="b:2", server="n2")], "parts": [{"name": name, "label": name, "count": 10, "old": False, "bad": [], "warn": []} for name in ("n1", "n2")],
+        "air": {"n1": 22.0, "n2": 24.0}, "watts": 1234.0, "programs": [{"name": "n1", "up": True, "answered": True}, {"name": "n2", "up": True, "answered": True}],
+        "ways": ["mail"], "ways_last": {"mail": {"time": NOW - 999, "ok": True, "detail": ""}}, "copies": [{"time": NOW - 3600}], "warranty": [{"label": "n1", "until": "2030-01-01", "days": 900}], **more,
+    })
+
+
+def rows(given):
+    return [row for group in inspection.make(given)["groups"] for row in group["rows"]]
+
+
+def states(given, area):
+    return [row["state"] for row in rows(given) if row["id"] == area]
+
+
+class SheetTests(unittest.TestCase):
+    def test_a_good_day(self):
+        made = inspection.make(facts())
+        self.assertEqual((made["result"]["state"], made["result"]["unknown"]), ("ok", 0))
+        self.assertEqual({row["state"] for row in rows(facts())}, {"ok"})
+        self.assertIn("서버 2대가 모두 켜져 있고 응답합니다.", [text for row in rows(facts()) for text in row["says"]])
+        self.assertEqual([group["id"] for group in made["groups"]], ["cluster", "storage", "room", "aquila"])
+
+    def test_what_is_not_there_has_no_line(self):
+        there = {row["id"] for row in rows(facts(slurm="none", nodes=[]))}
+        self.assertFalse(there & {"slurm", "gpus", "storage"})
+        self.assertNotIn("slurm", {row["id"] for row in rows(facts(nodes=[]))})  # It has nothing but login servers.
+
+    def test_nothing_known_is_never_fine(self):
+        """Every question went wrong. No area may say that it is fine."""
+        empty = Facts(now=NOW, prometheus="away", slurm="away")
+        self.assertNotIn("ok", {row["state"] for row in rows(empty)})
+        self.assertEqual(inspection.make(empty)["result"]["state"], "unknown")
+
+    def test_two_servers_with_nothing_but_node_exporter(self):
+        given = facts(slurm="none", nodes=[], disks=[], parts=[{"name": name, "label": name, "count": 0, "old": False, "bad": [], "warn": []} for name in ("n1", "n2")], air={}, watts=None, warranty=[], undated=2)
+        made = inspection.make(given)
+        unknown = {row["id"] for row in rows(given) if row["state"] == "unknown"}
+        self.assertEqual(unknown, {"disks", "parts", "room", "warranty"})
+        self.assertTrue(all(row["needs"] for row in rows(given) if row["state"] == "unknown"))
+        # What was never set up is told, but it does not raise the alarm every morning.
+        self.assertEqual((made["result"]["state"], made["result"]["unknown"]), ("ok", 4))
+
+    def test_prometheus_away(self):
+        """What it told before is not known now. That must not look like a good day."""
+        given = facts(
+            prometheus="away", programs=None, slurm="none", nodes=[], servers=[server("n1", own=True)], noted=["n2"], spaces=[{"name": "/", "percent": 40.0, "silent": False}], spaces_of=set(),
+            links=None, clocks=None, gpus={"n2": 4}, disks=[disk(looked=NOW - 60), disk(place="b:2", server="n2", looked=NOW - 86400)],
+        )
+        made = inspection.make(given)
+        for area in ("links", "clocks", "collecting"):
+            self.assertEqual(states(given, area), ["unknown"], area)
+        for area in ("servers", "space", "disks"):
+            self.assertEqual(states(given, area), ["ok", "unknown"], area)
+        self.assertEqual(states(given, "gpus"), ["unknown"])
+        self.assertEqual(made["result"]["state"], "unknown")
+        self.assertTrue(inspection.short_form(made, "Demo", "ko", SEOUL)[0].startswith("[확인 필요] "))
+
+    def test_a_problem_stands_in_one_line_only(self):
+        given = facts(
+            servers=[server("n1"), server("n2", on=False), server("n3")], nodes=[{"name": "n1", "condition": "idle", "planned": False}, {"name": "n2", "condition": "down", "planned": False}, {"name": "n3", "condition": "down", "planned": False}],
+            problems=[problem("node.down:n2", "n2 꺼짐", server="n2"), problem("node.down:n3", "n3 Slurm", server="n3"), problem("aquila.trouble:channel:mail", "메일"), problem("brand.new:x", "모르는 것")], spaces_of={"n1", "n2", "n3"},
+        )
+        told = [(row["id"], one["title"]) for row in rows(given) for one in row["wrong"]]
+        self.assertEqual(told, [("servers", "n2 꺼짐"), ("slurm", "n3 Slurm"), ("slurm", "작업에 쓸 수 없는 노드 1개"), ("watching", "모르는 것"), ("alarms", "메일")])
+        self.assertEqual(inspection.make(given)["result"]["state"], "bad")
+
+    def test_a_server_that_is_off_before_any_alarm(self):
+        self.assertEqual(states(facts(servers=[server("n1"), server("n2", on=False)]), "servers"), ["bad"])
+        self.assertEqual(states(facts(servers=[server("n1"), server("n2", on=False, asleep=True)]), "servers"), ["ok"])
+        self.assertEqual(states(facts(servers=[server("n1"), server("n2", on=False, planned=True)]), "servers"), ["ok"])
+        self.assertEqual(states(facts(servers=[server("n1"), server("n2", on=None)]), "servers"), ["ok", "unknown"])
+
+    def test_what_has_just_begun_says_so(self):
+        """Otherwise a server is broken before the first alarm, only to be watched right after it, and broken again."""
+        told = [(row["state"], row["wrong"][0]["new"]) for row in rows(facts(problems=[problem("server.down:n2", server="n2", sure=False)])) if row["wrong"]]
+        self.assertEqual(told, [("bad", True)])
+
+    def test_gpus(self):
+        eight = server("n1", gpu_total=8, gpus=8, hottest=61.0)
+        self.assertEqual(states(facts(servers=[eight]), "gpus"), ["ok"])
+        self.assertEqual(states(facts(servers=[eight, server("n2", gpu_total=8)]), "gpus"), ["ok", "unknown"])
+        self.assertEqual(states(facts(servers=[eight, server("n2", gpu_total=8, on=False)]), "gpus"), ["ok", "unknown"])
+        lost = facts(servers=[server("n1", gpu_total=8, gpus=7)], gpus={"n1": 8}, problems=[problem("gpu.failed:n1", server="n1")])
+        self.assertEqual(states(lost, "gpus"), ["bad"])
+
+    def test_disks(self):
+        self.assertEqual(states(facts(disks=[disk("failed"), disk(place="b:2", server="n2")]), "disks"), ["bad"])
+        told = facts(disks=[disk("warn"), disk(place="b:2", server="n2")], problems=[problem("disk.failed:b:1 weak")])
+        self.assertEqual([row["count"] for row in rows(told) if row["id"] == "disks"], [1])
+        self.assertEqual(states(facts(disks=[disk("unknown"), disk(place="b:2", server="n2")]), "disks"), ["ok", "unknown"])
+        self.assertEqual(states(facts(disks=[disk("unknown", looked=NOW - 9000), disk(place="b:2", server="n2")]), "disks"), ["ok", "unknown"])
+
+    def test_space(self):
+        full = [{"name": "/scratch", "percent": 97.0, "silent": False}, {"name": "/home", "percent": None, "silent": True}]
+        self.assertEqual(states(facts(spaces=full), "space"), ["warn", "unknown"])
+
+    def test_nobody_hears_of_an_alarm(self):
+        self.assertEqual(states(facts(ways=[]), "alarms"), ["warn"])
+        self.assertEqual(states(facts(ways_last={}), "alarms"), ["unknown"])
+        self.assertEqual(states(facts(ways_last={"mail": {"time": NOW, "ok": False, "detail": "no"}}), "alarms"), ["warn"])
+
+    def test_a_copy_that_is_old(self):
+        self.assertEqual(states(facts(copies=[{"time": NOW - 5 * 86400}]), "copies"), ["warn"])
+        self.assertEqual(states(facts(copies=[]), "copies"), ["unknown"])
+
+    def test_what_was_bought_together_is_one_line(self):
+        ended = [{"label": f"n{number}", "until": "2026-01-01", "days": -5} for number in range(1, 5)]
+        self.assertEqual([(one["title"], one["detail"]) for row in rows(facts(warranty=ended)) for one in row["wrong"]], [("보증이 끝남: 2026-01-01", "n1, n2, n3, n4")])
+
+    def test_right_after_the_start_nobody_is_sent_to_check_a_program(self):
+        early = facts(looked=None, links=None, clocks=None)
+        self.assertEqual({row["needs"] for row in rows(early) if row["state"] == "unknown"}, {inspection.IN_A_MOMENT})
+
+    def test_the_watching_that_stands_still(self):
+        for looked in (None, 4000.0):
+            self.assertEqual(inspection.make(facts(looked=looked))["result"]["state"], "unknown")
+
+    def test_a_strange_value_costs_one_area_only(self):
+        with self.assertLogs("uvicorn.error", "ERROR"):
+            made = rows(facts(warranty=[{"label": "n1", "until": "x", "days": None}]))
+        self.assertEqual([row["state"] for row in made if row["id"] == "warranty"], ["unknown"])
+        self.assertEqual({row["state"] for row in made if row["id"] != "warranty"}, {"ok"})
+
+    def test_a_long_list_is_cut_but_counted(self):
+        many = facts(warranty=[{"label": f"n{number}", "until": f"{number}", "days": -5} for number in range(300)])
+        row = next(row for row in rows(many) if row["id"] == "warranty")
+        self.assertEqual((len(row["wrong"]), row["count"], inspection.make(many)["result"]["warn"]), (inspection.MOST_WRONG, 300, 300))
+
+
+class PastTests(unittest.TestCase):
+    def test_what_broke_and_what_was_mended(self):
+        begin = NOW - 86400
+        troubles = [
+            {"title": "a", "reason": "", "since": begin - 500, "ended": begin + 500}, {"title": "b", "reason": "", "since": begin + 100, "ended": None}, {"title": "c", "reason": "", "since": begin + 200, "ended": begin + 900},
+        ]
+        disks = [{"name": "box", "slot": 3, "what": "replaced", "time": begin + 5}, {"name": "box", "slot": 4, "what": "failed", "time": begin + 5}]
+        past = inspection.past(troubles, disks, begin, NOW, 0, begin)
+        self.assertEqual(past["says"], ["새로 생긴 장애 2건, 해결된 장애 2건, 아직 이어지는 장애 1건입니다."])
+        self.assertEqual(([row["title"] for row in past["rows"]], [row["title"] for row in past["disks"]], past["whole"]), (["b", "c", "a"], ["box 3: 디스크를 바꿈"], True))
+
+    def test_a_time_in_which_nobody_watched(self):
+        begin = NOW - 86400
+        self.assertIn("5시간", inspection.past([], [], begin, NOW, 5, begin)["says"][1])
+        for known in (None, NOW - 3600):
+            past = inspection.past([], [], begin, NOW, 0, known)
+            self.assertEqual((past["whole"], len(past["says"])), (False, 2))
+
+
+class MailTests(unittest.TestCase):
+    def test_the_subject_tells_the_result(self):
+        subject, text = inspection.short_form(inspection.make(facts()), "Demo", "ko", SEOUL)
+        self.assertEqual(subject, "[정상] Demo 점검 보고서 2027-01-15")
+        self.assertIn("서버 2대가 모두", text)
+        subject, text = inspection.short_form(inspection.make(facts(copies=[])), "Demo", "ko", SEOUL)
+        self.assertEqual(subject, "[정상] Demo 점검 보고서 2027-01-15 (확인 못 함 1)")
+
+    def test_what_was_never_set_up_is_short(self):
+        """The same nine things every morning. What was lost says what to do."""
+        _, text = inspection.short_form(inspection.make(facts(air={}, looked=9000.0)), "Demo", "ko", SEOUL)
+        self.assertNotIn("BMC", text)
+        self.assertIn("- 서버실 온도와 전력: 서버실의 온도를 볼 수 없습니다.", text)
+        self.assertIn("D-aquila를 다시 켜고", text)
+
+    def test_english(self):
+        begin = NOW - 86400
+        given = facts(problems=[problem("server.down:n2", "n2 서버 응답 없음", server="n2")], copies=[], undated=3, disks=[], ways=[], air={}, spaces=[{"name": "/x", "percent": 99.0, "silent": False}, {"name": "/y", "percent": None, "silent": True}])
+        made = inspection.make(given) | {"past": inspection.past([{"title": "n2 서버 응답 없음", "reason": "", "since": begin + 5, "ended": None}], [], begin, NOW, 3, begin)}
+        subject, text = inspection.short_form(made, "Demo", "en", SEOUL)
+        self.assertTrue(subject.startswith("[Needs a look] Demo inspection"), subject)
+        self.assertEqual([line for line in text.splitlines() if language.KOREAN.search(line)], [])
+
+
+class AddressTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        book = ledger.Ledger(Path(folder.name) / "ledger.sqlite3", SEOUL)
+        self.addCleanup(book.close)
+        roles = {"root": "admin", "op": "operator", "alice": "user"}
+        for name, value in {"LEDGER": book, "INSPECTED": {}, "session_user": lambda cookie: cookie, "user_role": lambda user: roles.get(user, "user")}.items():
+            patch = mock.patch.object(d_aquila, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.client = TestClient(d_aquila.app)
+
+    def ask(self, user="op", query="days=1"):
+        return self.client.get(f"/api/inspection?{query}", headers={"Cookie": f"{d_aquila.SESSION_COOKIE}={user}"})
+
+    def test_who_may_see_it(self):
+        with mock.patch.object(d_aquila, "inspection_facts", lambda: facts(now=time.time())):
+            self.assertEqual([self.ask(user).status_code for user in ("root", "op", "alice")], [200, 200, 403])
+            self.assertEqual(self.ask(query="days=5").status_code, 422)
+            self.assertEqual(self.ask().json()["result"]["state"], "ok")
+
+    def test_on_a_server_where_nothing_answers(self):
+        """The real gathering, with every question going wrong."""
+        def broken(*_args, **_more):
+            raise HTTPException(status_code=503, detail="no")
+
+        def strange(*_args, **_more):
+            raise ValueError("strange")
+
+        with mock.patch.multiple(d_aquila, prometheus=broken, run_command=broken, upkeep_servers=strange, every_disk=strange, disks_view=strange, parts_view=strange, storage_view=strange, alarms_in_use=strange):
+            answer = self.ask(query="days=7&fresh=true")
+        self.assertEqual(answer.status_code, 200, answer.text)
+        made = answer.json()
+        self.assertEqual(made["result"]["state"] in {"unknown", "warn", "bad"}, True)
+        told = {row["id"]: row["state"] for group in made["groups"] for row in group["rows"]}
+        for area in ("servers", "space", "storage", "disks", "parts", "alarms"):
+            self.assertEqual(told.get(area), "unknown", area)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,9 @@ LOGIN_HELPER = Path(__file__).resolve().with_name("host_login.py")
 LOOKUP_TIMEOUT = 20
 LOGIN_TIMEOUT = 60
 CACHE_SECONDS = 60
+PATIENCE = 3  # How long a request waits for news about somebody who is known already.
+# How long somebody stays who they were while the directory (LDAP) is out of reach: the length of a session, or less where that is not sure.
+KEPT_SECONDS, UNSURE_SECONDS = 8 * 3600, 15 * 60
 
 # Names may look like alice, alice@example.com or DOMAIN\alice.
 NAME = re.compile(r"[^\s:/+\-\x00-\x1f\x7f][^:/\x00-\x1f\x7f]{0,119}")
@@ -97,9 +101,6 @@ def on_server(command: list[str], request: bytes = b"", timeout: int = LOOKUP_TI
 # ---------------------------------------------------------------------------
 
 
-_cache: dict[str, tuple[float, Account]] = {}
-
-
 def _answer(command: list[str]) -> str:
     return on_server(command).stdout.decode("utf-8", errors="replace").strip()
 
@@ -136,17 +137,107 @@ def _find(name: str) -> Account | None:
     )
 
 
-def find(name: str, fresh: bool = False) -> Account | None:
-    """Look an account up. Answers are kept for a minute, because every request needs them."""
-    known = _cache.get(name)
-    if known and known[0] > time.monotonic() and not fresh:
-        return known[1]
-    account = _find(name)
-    if account:
-        _cache[name] = _cache[account.name] = (time.monotonic() + CACHE_SECONDS, account)
-    else:
+@dataclass
+class Known:
+    """What the server said about an account, and when."""
+
+    account: Account
+    asked: float  # Since then a new question waits for CACHE_SECONDS.
+    here: bool  # An account of the server itself, in /etc/passwd, and not of a directory.
+    away: float | None = None  # Since when it says less than before, which may only mean that the directory is out of reach.
+
+
+_cache: dict[str, Known] = {}
+_asking: dict[str, threading.Thread] = {}
+_asking_lock = threading.Lock()
+
+
+def _own_names(file: str) -> set[str]:
+    """The names in /etc/passwd or /etc/group of the server. What a directory (LDAP) knows is not in there."""
+    try:
+        lines = Path(f"{host_root()}/etc/{file}").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return set()
+    return {line.split(":")[0] for line in lines if ":" in line}
+
+
+def _answers(group: str) -> bool:
+    try:
+        return bool(find_group(group))
+    except HTTPException:
+        return False
+
+
+def _kept_for(known: Known, now: Account | None) -> int:
+    """How long the last answer goes on counting although this one says less, in seconds. 0: the account did change.
+
+    getent says "nobody" in both cases: somebody was taken out of the directory, or the directory is out of reach. In the
+    second one all of its groups are gone as well.
+    """
+    if not now and known.here:
+        return 0
+    own = _own_names("group")
+    lost = set(known.account.group_names) - set(now.group_names if now else ()) - own
+    if now and (not lost or set(now.group_names) - own):
+        return 0
+    if any(_answers(group) for group in lost):
+        return 0
+    # Many people have a group of their own name, which goes with them. It says nothing about the directory. One thing alone may
+    # have been deleted. When several are gone at the same moment, it is the directory.
+    gone = len(lost - {known.account.name}) + (not now)
+    return KEPT_SECONDS if gone > 1 else UNSURE_SECONDS
+
+
+def _ask_again(name: str) -> None:
+    """Ask about somebody who is known already. While the directory does not answer, they stay who they were."""
+    known, silent, account = _cache.get(name), False, None
+    if not known:
+        return
+    try:
+        account = _find(name)
+    except Exception:
+        silent = True
+    now = time.monotonic()
+    keep = KEPT_SECONDS if silent else _kept_for(known, account) if account != known.account else 0
+    if keep and (known.away is None or now - known.away < keep):
+        known.asked, known.away = now, now if known.away is None else known.away
+        return
+    _remember(name, account)
+
+
+def _remember(name: str, account: Account | None) -> None:
+    if not account:
         _cache.pop(name, None)
-    return account
+        return
+    now = time.monotonic()
+    _cache[name] = _cache[account.name] = Known(account, now, account.name in _own_names("passwd"))
+
+
+def find(name: str, fresh: bool = False) -> Account | None:
+    """Look an account up. Answers are kept for a minute, because every request needs them.
+
+    An account server that is out of reach for a while must not throw out whoever is signed in: just then
+    somebody has to look. So the last answer goes on counting (see _kept_for), and nobody waits long for a new one.
+    """
+    known = _cache.get(name)
+    if fresh or not known:
+        account = _find(name)
+        # Whoever signs in is asked about anew. When nobody is found, that alone does not end the sessions of this person.
+        if account or not known:
+            _remember(name, account)
+        return account
+    if time.monotonic() - known.asked < CACHE_SECONDS:
+        return known.account
+    with _asking_lock:
+        thread = _asking.get(name)
+        if not thread or not thread.is_alive():
+            thread = _asking[name] = threading.Thread(target=_ask_again, args=(name,), daemon=True)
+            thread.start()
+    thread.join(PATIENCE)
+    if thread.is_alive():
+        known.asked = time.monotonic()  # The others need not wait as well.
+    known = _cache.get(name)
+    return known.account if known else None
 
 
 def find_group(name: str) -> str:

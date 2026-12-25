@@ -383,10 +383,14 @@ class Requests(WithABook):
         """Silence is measured without it: a cluster that says nothing any more must not look fine because the clock went back."""
         self.send(as_bytes())
         row = d_aquila.connected_clusters()[0]
-        def quiet(clock, waited):  # noqa: E306
-            now, self.book._taken[ONE] = time.time() + clock, time.monotonic() - waited
-            about = d_aquila.heard_of(row, now)
+        at, since = d_aquila.heard_of(row, time.time())["heard"], time.monotonic()
+
+        def quiet(clock, waited):
+            now, self.book._taken[ONE] = at + clock, since - waited
+            with mock.patch.object(time, "monotonic", return_value=since):  # A busy computer needs a second for this now and then.
+                about = d_aquila.heard_of(row, now)
             return about["quiet"] and round(about["quiet"]), round(now - about["heard"])
+
         self.assertEqual(quiet(30, 30), (30, 30))
         self.assertEqual(quiet(-86400 * 365, 400), (400, 400))
         self.assertEqual(quiet(-86400 * 365, 20), (20, 20))

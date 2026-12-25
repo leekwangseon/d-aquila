@@ -19,7 +19,7 @@ function pausedRow({ id, server, until, by, why }) {
 }
 
 function troubleRow(row, pauses) {
-  const { key, urgent, sure, server, title, detail, since, taken, paused } = row;
+  const { key, report, urgent, sure, server, title, detail, since, taken, paused } = row;
   const resting = paused && !pauses.some((pause) => !pause.server || oneName(pause.server) === oneName(server));
   const words = [
     sure ? t`${formatWhen(since * 1000)}부터` : t("방금 시작됨"), taken && t`${taken.by} 님이 보고 있습니다`,
@@ -27,9 +27,10 @@ function troubleRow(row, pauses) {
   ];
   return careRow({
     tone: urgent ? "bad" : "warn", title: fromServer(title), detail: words.filter(Boolean).join(" · "),
-    after: mayCare() ? does(
-      taken ? doButton("release", key, t("맡기 취소")) : doButton("take", key, t("제가 볼게요")), server && !paused && doButton("pause", server, t("알림 멈추기"))
-    ) : ""
+    after: does(
+      mayCare() && (taken ? doButton("release", key, t("맡기 취소")) : doButton("take", key, t("제가 볼게요"))), mayCare() && server && !paused && doButton("pause", server, t("알림 멈추기")),
+      sure && report && can("ops.view") && doButton("incident", report, t("보고서"))
+    )
   });
 }
 
@@ -55,6 +56,7 @@ async function careFor(what, payload, control) {
   if (control) control.disabled = true;
   try {
     const answer = await apiPost(`/api/problems/${what}`, payload);
+    careTurn += 1; // So was one that was asked while this was on its way.
     careData.problems = answer;
     troubleTurn += 1; // The overview shows the same list.
     keepTroubles(answer);
@@ -71,10 +73,11 @@ async function careFor(what, payload, control) {
 element("troubleRows").addEventListener("click", ({ target }) => {
   const button = target.closest("button");
   if (!button) return;
-  const { take, release, resume, pause } = button.dataset;
+  const { take, release, resume, pause, incident } = button.dataset;
   if (take || release) careFor("take", { key: take || release, on: !!take }, button);
   if (resume) careFor("resume", { id: resume }, button);
   if (pause) openPause(pause);
+  if (incident) openIncident(incident);
 });
 
 // --- the form for a pause ---------------------------------------------------------------------

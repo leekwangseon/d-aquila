@@ -47,16 +47,20 @@ EXPLAINED = {
     "Slurm 기록 서비스(slurmdbd) 응답 없음": "끝난 작업과 사용량을 적어 두는",
     "디스크 고장": "디스크 하나가 고장 났습니다",
     "디스크 이상 징후": "곧 고장 날 수 있다는 신호",
+    " 디스크 1개에 한꺼번에 문제가 생김": "케이블이 빠졌거나",
+    " 디스크 1개가 한꺼번에 빠짐": "사람이 뺐을 때",
+    " 디스크 묶음에서 디스크가 빠져 있음: 1": "어느 칸인지는 알 수 없습니다",
     "부품 고장: 1": "관리 보드(BMC)가 고장이라고",
     "부품 이상 징후: 1": "평소와 다르다고",
     "1 알림이 나가지 않습니다": "보내는 길 하나가 30분 넘게",
     "D-aquila 서버가 꺼졌다 켜졌습니다": "다른 서버들을 살피지 못했고",
     "D-aquila가 멈췄다가 다시 시작했습니다": "D-aquila가 멈춰 있었습니다",
     "D-aquila가 기록을 남기지 못함": "자기 폴더에 아무것도 쓰지 못하고",
+    "D-aquila가 확인하지 못함: 1": "15분 넘게 새로 확인하지",
     "D-aquila 설정이 사라짐": "새로 설치한 것처럼",
     "D-aquila 설정을 사본으로 되살림": "사본으로 켰습니다",
     "D-aquila 자료의 사본을 만들지 못함": "매일 밤 만드는데",
-    "월간 리포트 메일이 나가지 않음": "하루가 넘도록 보내지 못했습니다",
+    "리포트 메일이 나가지 않음": "하루가 넘도록 보내지 못했습니다",
     "D-aquila 접속이 암호화되지 않음": "암호화 없이 켜졌습니다",
     "D-aquila 인증서가 끝남": "끝나는 날이 있습니다",
     "D-aquila 인증서가 곧 끝남": "끝나는 날이 있습니다",
@@ -189,6 +193,12 @@ class LogPage(unittest.TestCase):
 
         self.assertLessEqual(set(happened.KINDS), set(re.findall(r"^  (\w+): \{$", list_in_script("LOG_KINDS"), re.M)))
         self.assertLessEqual({topic for topic, *_ in happened.KINDS.values()}, set(re.findall(r"(\w+): \[", list_in_script("LOG_TOPICS"))))
+
+    def test_a_folder_that_is_not_connected_is_no_file_server(self):
+        words = [(re.compile(pattern), text) for pattern, text in re.findall(r'\[/((?:\\.|[^/])+)/, t\("([^"]+)"\)\]', list_in_script("LOG_SERVICES"))]
+        for service, fits in (("data-lab.mount", "폴더에 연결"), ("nfs-data.mount", "폴더에 연결"), ("nfs-server", "파일을 함께"), ("lustre", "파일을 함께")):
+            with self.subTest(service):
+                self.assertIn(fits, next((text for pattern, text in words if pattern.search(service)), "nothing"))
 
     def test_a_sign_out_takes_every_line_off_the_page(self):
         filled = EmptyBoxes().names

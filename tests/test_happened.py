@@ -83,13 +83,18 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("login", "sshd", 6, "Accepted password for alice from 10.0.0.5 port 51234 ssh2", {"user": "alice", "from": "10.0.0.5", "how": "password"}),
     ("login", "sshd-session", 6, "Accepted publickey for alice from 2001:db8::5 port 51234 ssh2: ED25519 SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG", {"user": "alice", "from": "2001:db8::5", "how": "key"}),
     ("login", "sshd", 6, "Accepted keyboard-interactive/pam for alice from 10.0.0.5 port 51234 ssh2", {"user": "alice", "from": "10.0.0.5", "how": "password"}),
-    ("login", "sshd", 6, "Accepted gssapi-with-mic for alice from 10.0.0.5 port 51234 ssh2: alice@EXAMPLE.COM", {"user": "alice", "from": "10.0.0.5", "how": "key"}),
+    ("login", "sshd", 6, "Accepted gssapi-with-mic for alice from 10.0.0.5 port 51234 ssh2: alice@EXAMPLE.COM", {"user": "alice", "from": "10.0.0.5", "how": "kerberos"}),
+    ("login", "sshd", 6, "Accepted hostbased for alice from 10.0.0.5 port 51234 ssh2: RSA SHA256:abc", {"user": "alice", "from": "10.0.0.5", "how": "host"}),
+    ("login", "sshd", 6, "Accepted none for alice from 10.0.0.5 port 51234 ssh2", {"user": "alice", "from": "10.0.0.5"}),
     ("admin_command", "sudo", 5, "   alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/systemctl restart slurmd", {"user": "alice", "as": "root", "command": "/usr/bin/systemctl restart slurmd"}),
     ("admin_command", "sudo", 5, "    root : PWD=/root ; USER=slurm ; COMMAND=/bin/bash scripts/install.sh", {"user": "root", "as": "slurm", "command": "/bin/bash scripts/install.sh"}),
     ("admin_refused", "sudo", 1, "     bob : user NOT in sudoers ; TTY=pts/1 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/cat /etc/shadow", {"user": "bob", "why": "not_allowed"}),
     ("admin_refused", "sudo", 1, "     bob : command not allowed ; TTY=pts/1 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/su", {"user": "bob", "why": "not_allowed"}),
     ("admin_refused", "sudo", 1, "     bob : 1 incorrect password attempt ; TTY=pts/1 ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/su", {"user": "bob", "why": "password"}),
-    ("admin_refused", "sudo", 1, "     bob : a password is required ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/true", {"user": "bob", "why": "password"}),
+    ("admin_refused", "sudo", 1, "     bob : a password is required ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/true", {"user": "bob", "why": "nobody"}),
+    ("admin_refused", "sudo", 1, "     bob : no tty present and no askpass program specified ; TTY=unknown ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/true", {"user": "bob", "why": "nobody"}),
+    ("admin_refused", "sudo", 1, "     bob : a terminal is required to read the password ; TTY=unknown ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/true", {"user": "bob", "why": "nobody"}),
+    ("admin_refused", "sudo", 1, "     bob : sorry, you must have a tty to run sudo ; TTY=unknown ; PWD=/home/bob ; USER=root ; COMMAND=/usr/bin/true", {"user": "bob", "why": "nobody"}),
     ("admin_refused", "su", 5, "FAILED SU (to root) bob on pts/1", {"user": "bob", "why": "password"}),
     ("account_changed", "useradd", 6, NEW_USER, {"user": "dave", "what": "made"}),
     ("account_changed", "useradd", 6, f"{NEW_USER}, from=/dev/pts/0", {"user": "dave", "what": "made"}),
@@ -108,6 +113,7 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("out_of_memory", "systemd", 5, "munge.service: A process of this unit has been killed by the OOM killer.", {"program": "munge"}),
     ("out_of_memory", "slurmstepd", 6, "slurmstepd: error: Detected 1 oom_kill event in StepId=4711.0. Some of the step tasks have been OOM Killed.", {"job": "4711"}),
     ("out_of_memory", "slurmstepd", 3, "error: Detected 1 oom-kill event(s) in step 4711.0 cgroup. Some of your processes may have been killed by the cgroup out-of-memory handler.", {"job": "4711"}),
+    ("out_of_memory", "kernel", 3, "Out of memory (oom_kill_allocating_task): Killed process 4242 (python) total-vm:123kB, anon-rss:1kB, file-rss:0kB, shmem-rss:0kB, UID:1000 pgtables:12kB oom_score_adj:0", {"program": "python"}),
     ("program_crashed", "kernel", 6, "python[4242]: segfault at 0 ip 00007f3c2a1b4c5d sp 00007ffd1e2f3a40 error 4 in libc-2.28.so[7f3c2a000000+1bc000]", {"program": "python"}),
     ("program_crashed", "kernel", 6, "python3.12[4242]: segfault at 10 ip 00007f3c2a1b4c5d sp 00007ffd1e2f3a40 error 4 in libpython3.12.so.1.0[7f3c2a000000+1bc000] likely on CPU 3 (core 3, socket 0)", {"program": "python3.12"}),
     ("program_crashed", "kernel", 6, "traps: node[4242] trap invalid opcode ip:55d0c1a2b3c4 sp:7ffd1e2f3a40 error:0 in node[55d0c1000000+1000]", {"program": "node"}),
@@ -128,6 +134,9 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("kernel_trouble", "kernel", 0, "Kernel panic - not syncing: Fatal exception", {"what": "Kernel panic - not syncing: Fatal exception"}),
     ("kernel_trouble", "kernel", 4, "general protection fault, probably for non-canonical address 0xdead000000000100: 0000 [#1] SMP NOPTI",
      {"what": "general protection fault, probably for non-canonical address 0xdead000000000100: 0000 [#1] SMP NOPTI"}),
+    ("kernel_trouble", "kernel", 0, "LustreError: 4242:0:(osd_handler.c:1234:osd_trans_start()) LBUG", {"what": "LustreError: 4242:0:(osd_handler.c:1234:osd_trans_start()) LBUG"}),
+    ("kernel_trouble", "kernel", 0, "VERIFY3(0 == dmu_bonus_hold(os, object, tag, &db)) failed (0 == 5)", {"what": "VERIFY3(0 == dmu_bonus_hold(os, object, tag, &db)) failed (0 == 5)"}),
+    ("kernel_trouble", "kernel", 0, "PANIC at dmu.c:1234:dmu_write()", {"what": "PANIC at dmu.c:1234:dmu_write()"}),
     ("clock_wrong", "chronyd", 4, "System clock wrong by 187.427582 seconds", {"seconds": 187.4}),
     ("clock_wrong", "chronyd", 4, "System clock wrong by -1.827582 seconds, adjustment started", {"seconds": -1.8}),
     ("clock_wrong", "chronyd", 4, "System clock was stepped by 1.627582 seconds", {"seconds": 1.6}),
@@ -146,12 +155,22 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("service_failed", "systemd", 4, "slurmd.service: Failed with result 'core-dump'.", {"service": "slurmd", "why": "crash"}),
     ("service_failed", "systemd", 4, "slurmd.service: Failed with result 'protocol'.", {"service": "slurmd"}),
     ("service_failed", "systemd", 4, "home.mount: Failed with result 'timeout'.", {"service": "home.mount", "why": "time"}),
+    ("service_failed", "systemd", 4, "Dependency failed for home.mount - /home.", {"service": "home.mount", "name": "/home"}),
     ("service_failed", "systemd", 3, "Failed to start slurmd.service - Slurm node daemon.", {"service": "slurmd", "name": "Slurm node daemon"}),
 
     ("disk_error", "kernel", 3, f"blk_update_request: I/O error, dev sdb, {SECTOR}", {"disk": "sdb", "what": "read"}),
     ("disk_error", "kernel", 3, f"I/O error, dev sdb, {SECTOR.replace('0x0:(READ)', '0x1:(WRITE)')}", {"disk": "sdb", "what": "write"}),
     ("disk_error", "kernel", 2, f"critical medium error, dev nvme0n1, {SECTOR}", {"disk": "nvme0n1", "what": "read"}),
     ("disk_error", "kernel", 3, "print_req_error: I/O error, dev sdb, sector 123456", {"disk": "sdb"}),
+    ("disk_error", "kernel", 3, f"device offline error, dev sdb, {SECTOR}", {"disk": "sdb", "what": "read"}),
+    ("disk_error", "kernel", 3, "sd 0:0:1:0: rejecting I/O to offline device", {}),
+    ("disk_error", "kernel", 6, "sd 0:0:1:0: Device offlined - not ready after error recovery", {}),
+    ("disk_error", "kernel", 3, "nvme1n1: I/O Cmd(0x2) @ LBA 1234, 8 blocks, I/O Error (sct 0x3 / sc 0x71)", {"disk": "nvme1n1"}),
+    ("disk_error", "kernel", 3, "ata3: COMRESET failed (errno=-16)", {"disk": "ata3"}),
+    ("disk_error", "kernel", 4, "ata3.00: disable device", {"disk": "ata3.00"}),
+    ("disk_error", "kernel", 4, "md: super_written gets error=-5", {"what": "write"}),
+    ("disk_error", "systemd", 3, "Timed out waiting for device dev-sdb1.device - /dev/sdb1.", {"disk": "/dev/sdb1", "what": "missing"}),
+    ("disk_error", "systemd", 3, "Timed out waiting for device /dev/disk/by-uuid/1a2b-3c4d.", {"disk": "/dev/disk/by-uuid/1a2b-3c4d", "what": "missing"}),
     ("disk_error", "kernel", 3, "Buffer I/O error on dev sdb1, logical block 15432, lost async page write", {"disk": "sdb1", "what": "write"}),
     ("disk_error", "kernel", 6, "sd 0:0:1:0: [sdb] tag#12 Sense Key : Medium Error [current] ", {"disk": "sdb"}),
     ("disk_error", "kernel", 4, "nvme nvme0: I/O 123 QID 4 timeout, aborting", {"disk": "nvme0", "what": "timeout"}),
@@ -186,6 +205,9 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("device_error", "kernel", 4, "pcieport 0000:00:1c.0: AER: Multiple Uncorrected (Non-Fatal) error message received from 0000:3b:00.0", {"place": "0000:3b:00.0", "corrected": False}),
     ("device_error", "kernel", 3, "nvme 0000:3b:00.0: AER: PCIe Bus Error: severity=Uncorrected (Fatal), type=Transaction Layer, (Requester ID)", {"place": "0000:3b:00.0", "corrected": False}),
     ("device_error", "kernel", 4, "nvme 0000:3b:00.0: PCIe Bus Error: severity=Corrected, type=Physical Layer, (Receiver ID)", {"place": "0000:3b:00.0", "corrected": True}),
+    ("device_error", "kernel", 4, "pcieport 0000:80:01.0: DPC: containment event, status:0x1f01 source:0x0000", {"place": "0000:80:01.0", "corrected": False}),
+    ("device_error", "kernel", 3, "mpt3sas_cm0: SAS host is non-operational !!!!", {"place": "mpt3sas_cm0", "corrected": False}),
+    ("device_error", "kernel", 4, "megaraid_sas 0000:18:00.0: Found FW in FAULT state, will reset adapter scsi0.", {"place": "0000:18:00.0", "corrected": False}),
     ("gpu_error", "kernel", 4, "NVRM: Xid (PCI:0000:3b:00): 79, pid='<unknown>', name=<unknown>, GPU has fallen off the bus.", {"xid": 79, "place": "PCI:0000:3b:00"}),
     ("gpu_error", "kernel", 3, "NVRM: GPU 0000:3b:00.0: GPU has fallen off the bus.", {"xid": 79, "place": "PCI:0000:3b:00"}),
     ("gpu_error", "kernel", 3, "NVRM: The NVIDIA GPU 0000:3b:00.0 (PCI ID: 10de:2330)\nNVRM: installed in this system has fallen off the bus and is not responding to commands.", {"xid": 79, "place": "PCI:0000:3b:00"}),
@@ -193,13 +215,27 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("gpu_error", "kernel", 3, "NVRM: installed in this system has fallen off the bus and is not responding to commands.", {"xid": 79}),
     ("gpu_error", "kernel", 4, "NVRM: GPU 0000:3b:00.0: RmInitAdapter failed! (0x62:0xffff:2412)", {"place": "PCI:0000:3b:00"}),
     ("gpu_error", "kernel", 4, "NVRM: rm_init_adapter failed, device minor number 0", {}),
+    ("gpu_error", "kernel", 4, "NVRM: Xid (PCI:0000:3b:00): 154, GPU recovery action changed from 0x0 (None) to 0x1 (GPU Reset Required)", {"xid": 154, "place": "PCI:0000:3b:00"}),
+    ("gpu_error", "kernel", 3, "nvidia-nvswitch3: SXid (PCI:0000:c4:00.0): 20034, Fatal, Link 33 LTSSM Fault Up", {"place": "PCI:0000:c4:00.0", "sxid": 20034, "what": "switch"}),
+    ("gpu_error", "kernel", 3, "amdgpu 0000:83:00.0: amdgpu: device lost from bus!", {"place": "0000:83:00.0"}),
+    ("gpu_error", "kernel", 3, "amdgpu 0000:83:00.0: amdgpu: GPU reset(4) failed", {"place": "0000:83:00.0"}),
+    ("gpu_error", "kernel", 6, "amdgpu 0000:83:00.0: amdgpu: 1 uncorrectable hardware errors detected in umc block", {"place": "0000:83:00.0", "what": "memory"}),
+    ("gpu_error", "kernel", 6, "amdgpu 0000:83:00.0: amdgpu: socket: 0, die: 0, 12 new uncorrectable hardware errors detected in umc block", {"place": "0000:83:00.0", "what": "memory"}),
+    ("gpu_error", "kernel", 3, "[drm:amdgpu_job_timedout [amdgpu]] *ERROR* ring gfx_0.0.0 timeout, signaled seq=2331, emitted seq=2333", {"what": "hang"}),
     ("too_hot", "kernel", 2, "mce: CPU7: Package temperature above threshold, cpu clock throttled (total events = 123)", {"what": "CPU7"}),
     ("too_hot", "kernel", 4, "CPU7: Core temperature is above threshold, cpu clock is throttled (total events = 1)", {"what": "CPU7"}),
-    ("too_hot", "smartd", 2, "Device: /dev/sda [SAT], Temperature 56 Celsius reached critical limit of 55 Celsius (Min/Max 20/56!)", {"what": "sda"}),
+    ("too_hot", "smartd", 2, "Device: /dev/sda [SAT], Temperature 56 Celsius reached critical limit of 55 Celsius (Min/Max 20/56!)", {"disk": "sda"}),
+    ("too_hot", "kernel", 0, "thermal thermal_zone0: acpitz: critical temperature reached, shutting down", {"off": True}),
+    ("too_hot", "kernel", 0, "thermal thermal_zone0: critical temperature reached", {"off": True}),
+    ("too_hot", "kernel", 0, "reboot: HARDWARE PROTECTION shutdown (Temperature too high)", {"off": True}),
     ("file_system_error", "kernel", 2, "EXT4-fs error (device sda1): ext4_lookup:1851: inode #2: comm ls: deleted inode referenced: 12", {"device": "sda1"}),
     ("file_system_error", "kernel", 2, "EXT4-fs (dm-0): Remounting filesystem read-only", {"device": "dm-0"}),
     ("file_system_error", "kernel", 3, "Aborting journal on device sda1-8.", {"device": "sda1"}),
     ("file_system_error", "kernel", 3, "BTRFS error (device sda2): bdev /dev/sda2 errs: wr 0, rd 1, flush 0, corrupt 0, gen 0", {"device": "sda2"}),
+    ("file_system_error", "kernel", 2, "BTRFS error (device sda1: state EA): forced readonly", {"device": "sda1"}),
+    ("file_system_error", "kernel", 2, "BTRFS: error (device sda1: state A) in cleanup_transaction:1983: errno=-5 IO failure", {"device": "sda1"}),
+    ("file_system_error", "kernel", 2, "BTRFS: error (device dm-0) in btrfs_commit_transaction:2460: errno=-5 IO failure (Error while writing out transaction)", {"device": "dm-0"}),
+    ("file_system_error", "kernel", 1, "XFS (sda1): Metadata I/O Error (0x1) detected at xfs_trans_read_buf_map+0x1b0/0x2f0 [xfs] (fs/xfs/xfs_trans_buf.c:296).  Shutting down filesystem.", {"device": "sda1"}),
     ("file_system_error", "kernel", 1, "XFS (sda1): Metadata corruption detected at xfs_agi_read_verify+0x5e/0x110 [xfs], xfs_agi block 0x2", {"device": "sda1"}),
     ("file_system_error", "kernel", 1, "XFS (sda1): Internal error xfs_trans_cancel at line 954 of file fs/xfs/xfs_trans.c", {"device": "sda1"}),
     ("file_system_error", "kernel", 1, "XFS (sda1): Filesystem has been shut down due to log error (0x2).", {"device": "sda1"}),
@@ -218,6 +254,7 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("storage_silent", "kernel", 3, "LustreError: 166-1: MGC10.0.0.20@tcp: Connection to MGS (at 10.0.0.20@tcp) was lost; in progress operations using this service will fail", {"server": "MGC10.0.0.20@tcp"}),
     ("storage_silent", "kernel", 3, f"LustreError: 11-0: {OST}: operation ost_connect to node 10.0.0.21@tcp failed: rc = -114", {"server": "scratch-OST0001"}),
     ("storage_silent", "kernel", 3, f"LustreError: 11-0: {OST}: operation ost_write to node 10.0.0.21@tcp failed: rc = -107", {"server": "scratch-OST0001"}),
+    ("storage_silent", "kernel", 3, "CIFS: VFS: \\\\nas01 has not responded in 180 seconds. Reconnecting...", {"server": "nas01"}),
     ("storage_evicted", "kernel", 3, "LustreError: 167-0: scratch-MDT0000-mdc-ffff8c5d5e5d8000: This client was evicted by scratch-MDT0000; in progress operations using this service will fail.", {"target": "scratch-MDT0000"}),
     ("cable_out", "kernel", 6, "mlx5_core 0000:5e:00.0 ens1f0np0: Link down", {"card": "ens1f0np0", "times": 1}),
     ("cable_out", "kernel", 6, "igb 0000:01:00.0 eno1: igb: eno1 NIC Link is Down", {"card": "eno1", "times": 1}),
@@ -231,8 +268,42 @@ SENTENCES: list[tuple[str, str, int, str, dict]] = [
     ("node_silent", "slurmctld", 6, "slurmctld: error: Nodes node[02-05] not responding", {"nodes": ["node02", "node03", "node04", "node05"], "node_count": 4}),
     ("node_silent", "slurmctld", 3, "error: Nodes oss01 not responding, setting DOWN", {"nodes": ["oss01"], "node_count": 1}),
     ("other_error", "sssd_be", 3, "Could not start TLS encryption.", {"program": "sssd_be", "text": "Could not start TLS encryption."}),
-    ("other_error", "kernel", 4, "nf_conntrack: nf_conntrack: table full, dropping packet", {"program": "kernel", "text": "nf_conntrack: nf_conntrack: table full, dropping packet"}),
-    ("other_error", "kernel", 4, "device-mapper: multipath: 253:3: Failing path 8:16.", {"program": "kernel", "text": "device-mapper: multipath: 253:3: Failing path 8:16."}),
+    ("other_error", "kernel", 4, "device-mapper: thin: 253:4: switching pool to out-of-data-space (queue IO) mode", {"program": "kernel", "text": "device-mapper: thin: 253:4: switching pool to out-of-data-space (queue IO) mode"}),
+    ("table_full", "kernel", 4, "nf_conntrack: nf_conntrack: table full, dropping packet", {"what": "connections"}),
+    ("table_full", "kernel", 6, "neighbour: arp_cache: neighbor table overflow!", {"what": "neighbours"}),
+    ("path_lost", "kernel", 4, "device-mapper: multipath: 253:3: Failing path 8:16.", {}),
+    ("path_lost", "multipathd", 5, "mpatha: remaining active paths: 0", {}),
+    ("card_trouble", "kernel", 6, "NETDEV WATCHDOG: eno1 (tg3): transmit queue 0 timed out", {"card": "eno1"}),
+    ("card_trouble", "kernel", 2, "eno1: NETDEV WATCHDOG: CPU: 3: transmit queue 0 timed out 5120 ms", {"card": "eno1"}),
+    ("card_trouble", "kernel", 3, "e1000e 0000:00:1f.6 eno1: Detected Hardware Unit Hang:\n  TDH                  <0>", {"card": "eno1"}),
+    ("card_trouble", "kernel", 4, "igb 0000:01:00.0 eno1: PCIe link lost", {"card": "eno1"}),
+    ("card_trouble", "kernel", 3, "mlx5_core 0000:5e:00.0: poll_health:739:(pid 0): device's health compromised - reached miss count", {"card": "0000:5e:00.0"}),
+    ("card_trouble", "kernel", 3, "mlx5_core 0000:5e:00.0: Port module event[error]: module 0, Cable error, High Temperature", {"card": "0000:5e:00.0", "what": "cable"}),
+    ("accounts_silent", "sssd_be", 6, "Backend is offline", {}),
+    ("accounts_silent", "nslcd", 3, '[7b23c6] <passwd="alice"> no available LDAP server found: Can\'t contact LDAP server', {}),
+    ("client_dropped", "kernel", 3, "LustreError: 4242:0:(ldlm_lockd.c:257:expired_lock_main()) ### lock callback timer expired after 102s: evicting client at 10.0.0.12@o2ib  ns: mdt-scratch-MDT0000_UUID",
+     {"clients": ["10.0.0.12@o2ib"], "client_count": 1}),
+    ("client_dropped", "kernel", 4, "Lustre: scratch-OST0001: haven't heard from client 5f1c0a7e-1b2c-4d3e-9f00-a1b2c3d4e5f6 (at 10.0.0.12@o2ib) in 227 seconds. I think it's dead, and I am evicting it. exp 00000000a1b2c3d4",
+     {"clients": ["10.0.0.12@o2ib"], "client_count": 1}),
+    ("driver_mismatch", "kernel", 3, "NVRM: API mismatch: the client has the version 550.90.07, but\nNVRM: this kernel module has the version 535.183.01.  Please", {}),
+    ("node_out", "slurmctld", 3, "error: Node node03 has low real_memory size (191000 < 192000)", {"nodes": ["node03"], "node_count": 1, "what": "memory"}),
+    ("node_out", "slurmctld", 6, "slurmctld: error: Setting node node03 state to INVAL with reason:Low RealMemory (reported:120000 < 100.00% of configured:128000)", {"nodes": ["node03"], "node_count": 1, "what": "memory"}),
+    ("node_out", "slurmctld", 3, "error: Setting node gpu02 state to INVAL with reason:gres/gpu count reported lower than configured (3 < 4)", {"nodes": ["gpu02"], "node_count": 1, "what": "gpu"}),
+    ("node_out", "slurmctld", 3, "error: Setting node node03 state to INVAL with reason:Low CPUs", {"nodes": ["node03"], "node_count": 1, "what": "cpu"}),
+    ("node_out", "slurmctld", 6, "update_node: node node03 reason set to: Kill task failed", {"nodes": ["node03"], "node_count": 1, "what": "stuck"}),
+    ("node_out", "slurmctld", 6, "update_node: node node03 reason set to: Prolog error", {"nodes": ["node03"], "node_count": 1, "what": "prolog"}),
+    ("node_out", "slurmd", 3, "error: [job 4711] prolog failed status=1:0", {"nodes": ["master"], "node_count": 1, "job": "4711", "what": "prolog"}),
+    ("node_out", "slurmd", 6, "slurmd: error: [job 4711] epilog failed status=1:0", {"nodes": ["master"], "node_count": 1, "job": "4711", "what": "epilog"}),
+    ("node_out", "slurmstepd", 3, "error: *** JOB 4711 STEPD TERMINATED ON node03 AT 2026-12-24T10:00:00 DUE TO JOB NOT ENDING WITH SIGNALS ***", {"nodes": ["node03"], "node_count": 1, "job": "4711", "what": "stuck"}),
+    ("conf_differs", "slurmctld", 3, "error: Node gpu01 appears to have a different slurm.conf than the slurmctld.  This could cause issues with communication and functionality.", {"nodes": ["gpu01"], "node_count": 1}),
+    ("slurm_apart", "slurmctld", 3, "error: slurm_persist_conn_open_without_init: failed to open persistent connection to host:localhost:6819: Connection refused", {"what": "accounts"}),
+    ("slurm_apart", "slurmctld", 3, "error: slurmdbd: Sending PersistInit msg: Connection refused", {"what": "accounts"}),
+    ("slurm_apart", "slurmctld", 6, "slurmctld: error: agent queue filling (5000), MaxDBDMsgs=10000, RESTART SLURMDBD NOW", {"what": "accounts"}),
+    ("slurm_apart", "slurmdbd", 6, "slurmdbd: error: mysql_real_connect failed: 2002 Can't connect to local MySQL server through socket '/var/run/mysqld/mysqld.sock' (2)", {"what": "database"}),
+    ("slurm_apart", "slurmd", 3, "error: Unable to register: Unable to contact slurm controller (connect failure)", {"what": "controller"}),
+    ("trust_lost", "slurmctld", 3, "error: Munge decode failed: Expired credential", {"what": "clock"}),
+    ("trust_lost", "slurmd", 3, "error: Munge decode failed: Invalid credential", {"what": "key"}),
+    ("trust_lost", "slurmd", 6, "slurmd: error: Munge encode failed: Failed to access \"/run/munge/munge.socket.2\": No such file or directory (Did you start munged?)", {"what": "off"}),
     ("other_warning", "kernel", 4, "FAT-fs (vda2): Volume was not properly unmounted. Some data may be corrupt. Please run fsck.",
      {"program": "kernel", "text": "FAT-fs (vda2): Volume was not properly unmounted. Some data may be corrupt. Please run fsck."}),
 ]
@@ -266,7 +337,19 @@ LOOK_ALIKES: list[tuple[str, int, str, str | None]] = [
     ("systemd", 4, "run-u253.service: Failed with result 'exit-code'.", "other_warning"),
     ("systemd", 4, "user@1000.service: Failed with result 'exit-code'.", "other_warning"),
     ("systemd", 4, "Dependency failed for sssd-nss.socket - SSSD NSS Service responder socket.", None),
-    ("systemd", 3, "Timed out waiting for device dev-sdb1.device - /dev/sdb1.", "other_error"),
+    ("systemd", 3, "Timed out waiting for device dev-ttyS0.device - /dev/ttyS0.", "other_error"),
+    ("sssd_be", 6, "Backend is online", None),
+    ("nslcd", 6, "[7b23c6] <passwd=\"alice\"> connected to LDAP server ldap://10.0.0.1/", None),
+    ("multipathd", 5, "mpatha: remaining active paths: 2", None),
+    ("slurmctld", 6, "accounting_storage/slurmdbd: clusteracct_storage_p_register_ctld: Registering slurmctld at port 6817 with slurmdbd", None),
+    ("slurmctld", 6, "update_node: node node03 state set to IDLE", None),
+    ("slurmctld", 6, "update_node: node node03 reason set to: new memory on Friday", None),
+    ("slurmdbd", 6, "slurmdbd version 23.11.4 started", None),
+    ("slurmstepd", 3, "error: *** JOB 4711 ON node03 CANCELLED AT 2026-12-24T10:00:00 DUE TO NODE FAILURE, SEE SLURMCTLD LOG FOR DETAILS ***", "other_error"),
+    ("kernel", 4, "NVRM: Xid (PCI:0000:3b:00): 154, GPU recovery action changed from 0x1 (GPU Reset Required) to 0x0 (None)", None),
+    ("kernel", 6, "amdgpu 0000:83:00.0: amdgpu: 0 uncorrectable hardware errors detected in umc block", None),
+    ("kernel", 6, "amdgpu 0000:83:00.0: amdgpu: GPU reset(2) succeeded!", None),
+    ("kernel", 3, f"critical nexus error, dev sdc, {SECTOR}", "other_error"),
     ("systemd", 3, "/etc/systemd/system/x.service:8: Executable path is not absolute: python3", "other_error"),
     ("systemd", 4, "Configuration file /etc/systemd/system/x.service is marked world-writable. Please remove world writability permission bits. Proceeding anyway.", "other_warning"),
     ("dockerd", 4, "failed to create fsnotify watcher: inotify_add_watch /sys/fs/cgroup/memory/docker: no space left on device", "other_warning"),
@@ -313,6 +396,44 @@ LOOK_ALIKES: list[tuple[str, int, str, str | None]] = [
 HARMLESS: list[tuple[str, int, str]] = [
     ("kernel", 2, "Warning: Deprecated Driver is detected: nft_compat will not be maintained in a future major release and may be disabled"),
     ("kernel", 2, "Warning: Unmaintained driver is detected: ip_set"),
+    ("kernel", 3, "ata3: exception Emask 0x10 SAct 0x0 SErr 0x4050002 action 0xe frozen"),
+    ("kernel", 3, "ata3: irq_stat 0x00400040, connection status changed"),
+    ("kernel", 3, "ata3: SError: { RecovComm PHYRdyChg CommWake DevExch }"),
+    ("kernel", 3, "x86/cpu: SGX disabled by BIOS."),
+    ("kernel", 3, "sd 0:0:0:0: [sda] No Caching mode page found"),
+    ("kernel", 3, "sd 0:0:0:0: [sda] Assuming drive cache: write through"),
+    ("kernel", 3, "Error: Driver 'pcspkr' is already registered, aborting..."),
+    ("kernel", 3, "piix4_smbus 0000:00:07.3: SMBus Host Controller not enabled!"),
+    ("kernel", 3, "nvidia-gpu 0000:3b:00.3: i2c timeout error e0000000"),
+    ("kernel", 3, "ucsi_ccg 0-0008: ucsi_ccg_init failed - -110"),
+    ("kernel", 4, "nvme nvme0: missing or invalid SUBNQN field."),
+    ("kernel", 4, "nvme nvme0: using unchecked data buffer"),
+    ("kernel", 3, "ipmi_si dmi-ipmi-si.0: IRQ index 0 not found"),
+    ("kernel", 4, "i2c i2c-0: Systems with more than 4 memory slots not supported yet, not instantiating SPD"),
+    ("kernel", 4, "usb: port power management may be unreliable"),
+    ("kernel", 4, "No Local Variables are initialized for Method [_PMM]"),
+    ("kernel", 4, "ACPI: \\_SB_.PMI0: _PMC evaluation failed: AE_NOT_EXIST"),
+    ("kernel", 4, "ENERGY_PERF_BIAS: Set to 'normal', was 'performance'"),
+    ("kernel", 3, "integrity: Problem loading X.509 certificate -65"),
+    ("kernel", 3, "blacklist: Problem blacklisting hash (-13)"),
+    ("kernel", 3, "Couldn't get size: 0x800000000000000e"),
+    ("kernel", 3, "MODSIGN: Couldn't get UEFI db list"),
+    ("kernel", 4, "perf: interrupt took too long (2503 > 2500), lowering kernel.perf_event_max_sample_rate to 79000"),
+    ("kernel", 4, "workqueue: psi_avgs_work hogged CPU for >10000us 4 times, consider switching to WQ_UNBOUND"),
+    ("kernel", 4, "process 'python' launched '/bin/sh' with NULL argv: empty string added"),
+    ("kernel", 4, "NVRM: A GPU crash dump has been created. If possible, please run"),
+    ("kernel", 4, "Lustre: scratch-OST0001: Will be in recovery for at least 2:30, or until 12 clients reconnect"),
+    ("kernel", 3, "LustreError: 137-5: scratch-OST0003_UUID: not available for connect from 10.0.0.12@o2ib (no target). If you are running an HA pair check that the target is mounted on the other server."),
+    ("systemd-networkd-wait-online", 3, "Timeout occurred while waiting for network connectivity."),
+    ("systemd-networkd-wait-online", 3, "Event loop failed: Connection timed out"),
+    ("systemd-udevd", 3, "event4: Failed to call EVIOCSKEYCODE with scan code 0x7c, and key code 190: Invalid argument"),
+    ("systemd-journald", 4, "Under memory pressure, flushing caches."),
+    ("slurmstepd", 3, "error: *** JOB 4711 ON node03 CANCELLED AT 2026-12-24T10:00:00 DUE TO TIME LIMIT ***"),
+    ("slurmstepd", 3, "error: *** STEP 4711.0 ON node03 CANCELLED AT 2026-12-24T10:00:00 ***"),
+    ("slurmstepd", 3, "error: *** JOB 4711 ON node03 CANCELLED AT 2026-12-24T10:00:00 DUE TO PREEMPTION ***"),
+    ("sshd", 3, "error: ssh_msg_send: write: Broken pipe"),
+    ("sshd", 3, "error: Could not load host key: /etc/ssh/ssh_host_dsa_key"),
+    ("sshd", 2, "fatal: Read from socket failed: Connection reset by peer [preauth]"),
     ("kernel", 4, "mtrr: your CPUs had inconsistent fixed MTRR settings"),
     ("kernel", 4, "mtrr: your CPUs had inconsistent MTRRdefType settings"),
     ("kernel", 4, "amd_pstate: the _CPC object is not present in SBIOS or ACPI disabled"),
@@ -405,7 +526,7 @@ class SentenceTests(unittest.TestCase):
     def test_what_does_not_work_any_more_is_never_called_a_small_matter(self) -> None:
         """Of a small matter the page says that nobody has to do anything."""
         for kind, program, priority, text, _ in SENTENCES:
-            if kind in {"disk_full", "disk_error", "memory_error", "device_error", "gpu_error", "too_hot", "file_system_error", "storage_silent", "storage_evicted", "cable_out", "node_silent", "other_error"}:
+            if kind in {"disk_full", "disk_error", "memory_error", "device_error", "gpu_error", "too_hot", "file_system_error", "storage_silent", "storage_evicted", "path_lost", "card_trouble", "table_full", "node_out", "trust_lost", "cable_out", "node_silent", "other_error"}:
                 with self.subTest(text):
                     self.assertIn(events(entry(program, text, priority=priority))[0]["level"], {"bad", "warn"})
 
@@ -664,7 +785,7 @@ class KernelTests(unittest.TestCase):
 
     def test_what_follows_a_cut_is_told_once(self) -> None:
         found = events(*kernel(*WARNING, "Something else that this list does not know"))
-        self.assertEqual([event["facts"]["text"] for event in found], ["Something else that this list does not know", WARNING[1]])
+        self.assertEqual([(event["kind"], event["count"]) for event in found], [("other_warning", 1), ("card_trouble", 1)])
         self.assertIn(f"{WARNING[1]}\n{WARNING[2]}\n", found[1]["lines"][0]["text"])
 
     def test_what_nobody_knows_in_the_middle_of_a_report_belongs_to_it(self) -> None:
@@ -704,6 +825,14 @@ class KernelTests(unittest.TestCase):
                  "Memory cgroup out of memory: Kill process 4242 (python) score 1003 or sacrifice child", "Killed process 4242 (python) total-vm:4938268kB, anon-rss:4194304kB, file-rss:0kB, shmem-rss:0kB",
                  "oom_reaper: reaped process 4242 (python), now anon-rss:0kB, file-rss:0kB, shmem-rss:0kB"]
         self.assertEqual([(event["kind"], event["level"], event["count"], event["facts"]) for event in events(*kernel(*texts, priority=3))], [("out_of_memory", "info", 1, {"program": "python", "job": "4711"})])
+
+    def test_many_jobs_that_want_too_much_memory(self) -> None:
+        lines = [line for number in range(20) for line in (
+            entry("kernel", f"oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),cpuset=x,mems_allowed=0-1,oom_memcg=/slurm/job_{4700 + number},task_memcg=/slurm/job_{4700 + number}/step_0,task=python,pid={5000 + number},uid=1000", number * 60),
+            entry("kernel", f"Memory cgroup out of memory: Killed process {5000 + number} (python) total-vm:4938268kB, anon-rss:4194304kB", number * 60 + 0.01, 3),
+            entry("slurmstepd", f"error: Detected 1 oom_kill event in StepId={4700 + number}.0. Some of the step tasks have been OOM Killed.", number * 60 + 1, 3))]
+        event, = events(*lines)
+        self.assertEqual((event["topic"], event["count"], event["facts"]), ("jobs", 20, {"program": "python", "jobs": [str(number) for number in range(4710, 4720)], "job_count": 20}))
 
     def test_memory_that_is_short_for_a_service_is_bad(self) -> None:
         found = events(entry("kernel", "oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),cpuset=/,mems_allowed=0,global_oom,task_memcg=/system.slice/myapp.service,task=java,pid=4242,uid=990", 0),
@@ -804,6 +933,56 @@ class HardwareTests(unittest.TestCase):
         for number, level in ((79, "bad"), (48, "bad"), (63, "warn"), (94, "warn"), (154, "warn"), (13, "info"), (31, "info"), (43, "info")):
             found = events(entry("kernel", f"NVRM: Xid (PCI:0000:3b:00): {number}, pid=4242, name=python, Ch 00000008", priority=4))
             self.assertEqual([(event["kind"], event["level"], event["topic"]) for event in found], [("gpu_error", level, "hardware")])
+
+    def test_a_card_that_the_server_was_started_anew_for(self) -> None:
+        """Nobody says that it helped, so it is not called over. But somebody has seen to it."""
+        anew = entry("kernel", "Linux version 5.14.0-427.el9.x86_64", 300, 5, _BOOT_ID="b2")
+        for text, over in (("NVRM: Xid (PCI:0000:3b:00): 79, pid='<unknown>', name=<unknown>, GPU has fallen off the bus.", False), ("EXT4-fs error (device sda2): ext4_lookup:1785: inode #131: comm ls: x", False),
+                           ("BUG: kernel NULL pointer dereference, address: 0000000000000010", True), ("INFO: task python:4242 blocked for more than 120 seconds.", True),
+                           ("NVRM: API mismatch: the client has the version 535.183.01, but", True)):
+            with self.subTest(text):
+                before, = events(entry("kernel", text, priority=3))
+                after, = (event for event in events(entry("kernel", text, priority=3), anew) if event["kind"] == before["kind"])
+                self.assertEqual((before["over"], after["level"], after["over"], after["ended"]), (False, "warn", over, START + 300 if over else None))
+
+    def test_a_card_that_says_itself_that_it_is_well_again(self) -> None:
+        said = "NVRM: Xid (PCI:0000:3b:00): 154, GPU recovery action changed from "
+        event, = events(entry("kernel", f"{said}0x0 (None) to 0x1 (GPU Reset Required)", 0, 4), entry("kernel", f"{said}0x1 (GPU Reset Required) to 0x0 (None)", 90, 4))
+        self.assertEqual((event["kind"], event["ended"], event["count"]), ("gpu_error", START + 90, 1))
+
+    def test_a_program_that_reads_where_nothing_is_on_a_card_of_amd(self) -> None:
+        event, = events(*kernel("amdgpu 0000:83:00.0: amdgpu: [gfxhub0] no-retry page fault (src_id:0 ring:24 vmid:3 pasid:32769, for process python pid 4242 thread python pid 4242)",
+                                "amdgpu 0000:83:00.0: amdgpu:   in page starting at address 0x00007f0000000000 from IH client 0x1b (UTCL2)", "amdgpu 0000:83:00.0: amdgpu: VM_L2_PROTECTION_FAULT_STATUS:0x00301031",
+                                "amdgpu 0000:83:00.0: amdgpu: \t Faulty UTCL2 client ID: TCP (0x8)", "amdgpu 0000:83:00.0: amdgpu: \t MORE_FAULTS: 0x1", priority=3))
+        self.assertEqual((event["kind"], event["level"], event["count"], event["facts"]), ("gpu_error", "info", 1, {"place": "0000:83:00.0", "what": "program"}))
+
+    def test_the_port_behind_which_a_broken_card_is(self) -> None:
+        event, = events(*kernel("pcieport 0000:80:01.0: AER: Uncorrectable (Fatal) error message received from 0000:81:00.0", "nvidia 0000:81:00.0: PCIe Bus Error: severity=Uncorrectable (Fatal), type=Transaction Layer, (Receiver ID)",
+                                "nvidia 0000:81:00.0: AER: can't recover (no error_detected callback)", "pcieport 0000:80:01.0: AER: Root Port link has been reset (0)", "pcieport 0000:80:01.0: AER: device recovery failed", priority=3))
+        self.assertEqual((event["kind"], event["level"], event["count"], event["facts"]), ("device_error", "bad", 1, {"place": "0000:81:00.0", "corrected": False}))
+
+    def test_a_disk_that_is_taken_out_and_one_that_is_put_in(self) -> None:
+        put_in = kernel("ata3: exception Emask 0x10 SAct 0x0 SErr 0x4050002 action 0xe frozen", "ata3: irq_stat 0x00400040, connection status changed", "ata3: SError: { RecovComm PHYRdyChg CommWake DevExch }", priority=3)
+        self.assertEqual(events(*put_in, *kernel("ata3: hard resetting link", "ata3: SATA link up 6.0 Gbps (SStatus 133 SControl 300)", at=1, priority=6)), [])
+        self.assertEqual([event["kind"] for event in events(*put_in, *kernel("ata3.00: disable device", at=1))], ["disk_error"])
+
+    def test_a_hot_disk_is_not_a_hot_processor(self) -> None:
+        def disk(at: float) -> dict[str, object]:
+            return entry("smartd", "Device: /dev/sda [SAT], Temperature 46 Celsius reached critical limit of 45 Celsius (Min/Max 20/46)", at, 2)
+
+        hot, cool = entry("kernel", "CPU7: Core temperature is above threshold, cpu clock is throttled (total events = 1)", 600, 4), entry("kernel", "CPU7: Core temperature/speed normal", 660)
+        found = {tuple(event["facts"].items()): event["over"] for event in events(disk(0), hot, cool)}
+        self.assertEqual(found, {(("disk", "sda"),): False, (("what", "CPU7"),): True})
+        # It is asked every half hour, and says it every time that it is still too hot.
+        for now, over in ((START + 2 * happened.HOUR, False), (START + 4 * happened.HOUR, True)):
+            self.assertEqual([event["over"] for event in events(disk(0), now=now)], [over])
+
+    def test_a_server_that_became_so_hot_that_it_went_off(self) -> None:
+        hot = kernel("thermal thermal_zone0: acpitz: critical temperature reached, shutting down", "reboot: HARDWARE PROTECTION shutdown (Temperature too high)", priority=0)
+        event, = events(*hot)
+        self.assertEqual((event["kind"], event["level"], event["count"], event["over"]), ("too_hot", "bad", 1, False))
+        after = next(event for event in events(*hot, entry("kernel", "Linux version 5.14.0-427.el9.x86_64", 900, 5, _BOOT_ID="b2")) if event["kind"] == "too_hot")
+        self.assertEqual((after["level"], after["ended"], after["facts"]), ("warn", START + 900, {"off": True}))
 
     def test_a_hot_processor_cools_down_again(self) -> None:
         hot = [entry("kernel", f"CPU{core}: Package temperature is above threshold, cpu clock is throttled (total events = 1)", core * 0.001, 4) for core in range(32)]
@@ -1015,7 +1194,7 @@ class LastWordsTests(unittest.TestCase):
         found = events(self.said("error: something else", 100 - 121), self.said("error: something else", 101, "slurmctld", "slurmctld.service"), self.said("error: something else", 104),
                        self.said("error: something else", 101, "app", "session-3.scope"), entry("slurmd", "error: something else", 101, 3, _UID="1000", _COMM="logger"), *self.failure)
         self.assertEqual(sorted((event["kind"], event["facts"].get("program", ""), event["count"]) for event in found),
-                         [("other_error", "app", 1), ("other_error", "slurmctld", 1), ("other_error", "slurmd", 3), ("service_failed", "", 1)])
+                         [("other_error", "app", 1), ("other_error", "logger", 1), ("other_error", "slurmctld", 1), ("other_error", "slurmd", 2), ("service_failed", "", 1)])
         after, failure = events(self.said("error: something else", 101), self.said("error: something else", 104), *self.failure)
         self.assertEqual((after["kind"], after["count"], len(after["lines"]), len(failure["lines"])), ("other_error", 1, 1, 4))
 
@@ -1096,6 +1275,55 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual([(event["level"], event["over"]) for event in events(lost, unmounted)], [("warn", False)])
         self.assertEqual([(event["level"], event["ended"]) for event in events(lost, unmounted, mounted)], [("warn", START + 1200)])
         self.assertEqual((events(lost, unmounted, **later), events(lost, unmounted, mounted, **later)), ([], []))
+
+    def test_a_way_to_the_storage_that_is_lost_and_found(self) -> None:
+        def path(text: str, at: float) -> dict[str, object]:
+            return entry("kernel", f"device-mapper: multipath: 253:3: {text}", at, 4)
+
+        lost, back = [path("Failing path 8:16.", 0), path("Failing path 8:32.", 1)], [path("Reinstating path 8:16.", 60), path("Reinstating path 8:32.", 90)]
+        none = entry("multipathd", "mpatha: remaining active paths: 0", 2, 5)
+        for lines, expected in ((lost, ("warn", None)), ([*lost, back[0]], ("warn", None)), ([*lost, *back], ("warn", START + 90)), ([*lost, none], ("bad", None)),
+                                ([*lost, none, entry("multipathd", "mpatha: remaining active paths: 1", 60, 5), *back], ("warn", START + 90))):
+            event, = events(*lines)
+            self.assertEqual((event["kind"], event["count"], (event["level"], event["ended"])), ("path_lost", 2, expected))
+
+    def test_the_server_for_the_accounts(self) -> None:
+        silent = entry("sssd_be", "Backend is offline", 0)
+        for lines, expected in (([silent], ("warn", False)), ([silent, entry("sssd_be", "Backend is online", 60)], ("info", True)), ([silent, entry("sssd_be", "Backend is online", 3000)], ("warn", True))):
+            event, = events(*lines)
+            self.assertEqual((event["kind"], event["level"], event["over"]), ("accounts_silent", *expected))
+        for name in ("be[example.com]", "sssd[be[example.com]]"):
+            self.assertEqual([event["kind"] for event in events(entry(name, "Backend is offline", _UID="990", _COMM="sssd_be", _EXE="/usr/libexec/sssd/sssd_be"))], ["accounts_silent"])
+        self.assertEqual([event["kind"] for event in written("Dec 24 20:00:00 node01 sssd[be[example.com]][812]: Backend is offline").tell(NOW, 24)["events"]], ["accounts_silent"])
+
+    def test_clients_that_the_storage_gave_up(self) -> None:
+        dead = [entry("kernel", f"Lustre: scratch-OST0001: haven't heard from client 5f1c (at 10.0.0.{number}@o2ib) in 227 seconds. I think it's dead, and I am evicting it.", number, 4) for number in range(12)]
+        event, = events(*dead)
+        self.assertEqual((event["level"], event["count"], event["facts"]["client_count"], len(event["facts"]["clients"])), ("info", 12, 12, 10))
+        stuck = entry("kernel", "LustreError: 4242:0:(ldlm_lockd.c:257:expired_lock_main()) ### lock callback timer expired after 102s: evicting client at 10.0.0.12@o2ib  ns: x", 60, 3)
+        self.assertEqual([event["level"] for event in events(*dead, stuck)], ["warn"])
+
+    def test_a_node_that_gets_work_again(self) -> None:
+        out = entry("slurmctld", "error: Setting node node03 state to INVAL with reason:Low RealMemory (reported:120000 < 100.00% of configured:128000)", 0, 3)
+        same = entry("slurmctld", "error: Node node03 has low real_memory size (120000 / 128000) < 100.00%", 0.01, 3)
+        for text, over in (("Node node03 now responding", False), ("node_did_resp: node node03 returned to service", True), ("update_node: node node03 state set to IDLE", True), ("node_did_resp: node node04 returned to service", False)):
+            with self.subTest(text):
+                event, = events(out, same, entry("slurmctld", text, 60))
+                self.assertEqual((event["kind"], event["count"], event["over"]), ("node_out", 1, over))
+
+    def test_nodes_with_another_setting(self) -> None:
+        event, = events(*(entry("slurmctld", f"error: Node node{number:02} appears to have a different slurm.conf than the slurmctld.", number, 3) for number in (3, 1, 2, 1)))
+        self.assertEqual((event["kind"], event["count"], event["facts"]), ("conf_differs", 4, {"nodes": ["node01", "node02", "node03"], "node_count": 3}))
+
+    def test_slurm_that_finds_its_accounts_again(self) -> None:
+        away, back = entry("slurmctld", "error: Sending PersistInit msg: Connection refused", 0, 3), entry("slurmctld", "accounting_storage/slurmdbd: clusteracct_storage_p_register_ctld: Registering slurmctld at port 6817 with slurmdbd", 60)
+        self.assertEqual([(event["kind"], event["over"]) for event in events(away, back)], [("slurm_apart", True)])
+
+    def test_the_lines_after_a_signature_that_does_not_fit(self) -> None:
+        texts = ["error: Munge decode failed: Expired credential", "auth/munge: _print_cred: ENCODED: Thu Dec 24 09:00:00 2026", "auth/munge: _print_cred: DECODED: Thu Dec 24 10:00:00 2026", "error: Check for out of sync clocks",
+                 "error: slurm_unpack_received_msg: [[node03]:51234] auth_g_verify: REQUEST_PING has authentication error: Unspecified error", "error: slurm_unpack_received_msg: Protocol authentication error"]
+        event, = events(*(entry("slurmctld", text, place * 0.001, 3) for place, text in enumerate(texts)))
+        self.assertEqual((event["kind"], event["count"], event["facts"]), ("trust_lost", 1, {"what": "clock"}))
 
     def test_nodes_that_fell_silent_together(self) -> None:
         silent = [entry("slurmctld", "error: Nodes node[02-05] not responding", at, 3) for at in range(0, 1500, 300)]
@@ -1233,7 +1461,7 @@ class FileTests(unittest.TestCase):
             "Dec 24 20:00:07 node02 myapp[78]: nothing special, 0 errors",
         ]
         found = {event["host"]: event for event in written(*lines).tell(NOW, 24)["events"]}
-        self.assertEqual({host: (event["kind"], event["count"]) for host, event in found.items()}, {"oss01": ("disk_error", 2), "node01": ("login_refused", 5), "node02": ("other_error", 1)})
+        self.assertEqual({host: (event["kind"], event["count"]) for host, event in found.items()}, {"oss01": ("disk_error", 2), "node01": ("login_refused", 5), "node02": ("slurm_apart", 1)})
         self.assertEqual((found["oss01"]["facts"], found["node02"]["topic"]), ({"disk": "sdc", "what": "read"}, "jobs"))
 
     def test_signs_that_rsyslog_cannot_write(self) -> None:

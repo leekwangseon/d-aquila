@@ -412,12 +412,17 @@ def name_boxes(boxes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows
 
 
+def has_disk(bay: dict[str, Any]) -> bool:
+    """Of a server that is silent nobody knows which bays are empty. Only one with a model or a number surely has a disk."""
+    return bool(bay.get("model") or bay.get("serial")) if bay["state"] == "unknown" else bay["state"] != "empty"
+
+
 def shelf(box: dict[str, Any], group: dict[str, Any] | None) -> dict[str, Any]:
     """A box in the form of a server, so that it gets a place in the racks like one: at first next to the server whose disks it holds."""
     heard = any(bay["state"] not in {"unknown", "empty"} for bay in box["slots"])
     return {
         **NO_SERVER, **{key: box[key] for key in ("host", "called", "vendor", "model", "units", "units_from")},
-        "name": box["id"], "group": group, "condition": "linked" if heard else "unknown", "disks": sum(1 for bay in box["slots"] if bay["state"] != "empty"), "boxes": [box],
+        "name": box["id"], "group": group, "condition": "linked" if heard else "unknown", "disks": sum(map(has_disk, box["slots"])), "boxes": [box],
     }
 
 

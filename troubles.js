@@ -52,7 +52,7 @@ document.addEventListener("visibilitychange", () => {
 // How far the last look at the cluster can be trusted.
 function troubleLook() {
   if (!arrived) return "asking";
-  if (!latestSystem && !latestSummary) return "away";
+  if (!serverAnswers) return "away";
   if (!troubleAnswer) return "unasked";
   if (!troubleAnswer.looked) return "first";
   return serverSeconds() - troubleAnswer.looked > TROUBLES_OLD ? "old" : "fresh";
@@ -62,7 +62,7 @@ function lookRow(look) {
   return {
     fresh: () => null,
     asking: () => ({ level: "unknown", title: t("확인하는 중"), detail: "" }),
-    away: () => ({ level: "unknown", sign: t("연결 안 됨"), title: t("서버에 연결하지 못했습니다"), detail: t("D-aquila가 실행 중인지 확인하세요.") }),
+    away: () => ({ level: "unknown", sign: t("연결 안 됨"), title: t("서버에 연결하지 못했습니다"), detail: inSentences([t("D-aquila가 실행 중인지 확인하세요."), oldValue("nodes") && t`지금 보이는 것은 ${oldValue("nodes").text}입니다.`].filter(Boolean)) }),
     unasked: () => ({ level: "unknown", title: t("지금 있는 문제를 불러오지 못했습니다"), detail: t("저절로 다시 시도합니다. 그때까지는 이 화면이 아는 것만 보여 드립니다.") }),
     first: () => ({ level: "unknown", title: t("서버들을 처음 살펴보는 중입니다"), detail: t("D-aquila가 방금 시작했습니다. 1~2분 안에 결과가 나옵니다.") }),
     old: () => ({
@@ -96,16 +96,16 @@ function toServer(name) {
 
 function toDisk(place) {
   const cut = place.lastIndexOf(":");
-  const [box, slot] = [place.slice(0, cut), Number.parseInt(place.slice(cut + 1), 10)];
+  const [box, bay] = [place.slice(0, cut), Number.parseInt(place.slice(cut + 1), 10)];
   return toView("hardware", t("랙에서 보기"), async () => {
     hardTab = "racks";
     openHardware();
-    const holder = () => rackData?.servers.find((server) => (server.boxes || []).some((item) => item.id === box));
+    const holder = () => rackData?.servers.find((server) => server.name === box || (server.boxes || []).some((item) => item.id === box));
     if (!holder()) await loadRacks();
     const server = holder();
     if (!server || !inRacks() || inParts()) return;
     if (shownRacks().length > 1) chooseRack(shownServers().find((item) => item.name === server.name)?.rack);
-    pickServer(server.name, { box, slot });
+    pickServer(server.name, Number.isNaN(bay) ? null : { box, slot: bay });
     element("rackFronts").scrollIntoView({ block: "center" });
   });
 }
@@ -121,6 +121,7 @@ function troubleWay({ kind, place, server }) {
   if (kind === "part.failed" && !can("ops.view")) return null;
   if (kind === "part.failed") return toView("hardware", t("부품 상태 보기"), () => openPartServer(first, second || null));
   if (kind === "target.down") return toSettings("links");
+  if (kind === "aquila.trouble" && place.startsWith("sight ")) return toSettings("links");
   if (kind === "aquila.trouble") return toSettings({ certificate: "checks", copy: "backup" }[mildestKey(place)] || "alarms");
   if (kind === "slurm.down") return toSettings("checks") || toView("nodes", t("노드에서 보기"));
   if (kind === "room.hot") return toView("power", t("전력/온도 보기"));
@@ -130,7 +131,7 @@ function troubleWay({ kind, place, server }) {
 }
 
 // What to do next, for people who look after the servers. Left out where the problem itself says it.
-function troubleNext({ kind, title, place }) {
+function troubleNext({ kind, title, place, detail }) {
   const cooler = t("냉방 장치와 서버의 팬, 바람길이 막히지 않았는지 확인하세요.");
   return {
     "node.down": /Slurm에서만/.test(title) ? t("그 서버에서 slurmd 서비스가 돌고 있는지 확인하세요.") : t("서버의 전원과 네트워크부터 확인하세요."),
@@ -139,7 +140,7 @@ function troubleNext({ kind, title, place }) {
     "node.drain": t("점검이 끝났으면 Slurm에서 다시 작업을 받게 하세요."),
     "slurm.down": t("Slurm을 관리하는 서버에서 slurmctld 서비스가 돌고 있는지 확인하세요."),
     "disk.full": place === "?" ? t("저장소 서버의 전원과 네트워크부터 확인하세요.") : /파일 수/.test(title) ? t("작은 파일이 아주 많은 폴더를 찾아 묶거나 정리하세요.") : t("오래된 큰 파일을 옮기거나 저장 공간을 늘리세요."),
-    "disk.failed": place.endsWith(" weak") ? t("고장 나기 전에 바꿀 디스크를 준비하세요.") : t("디스크를 새것으로 바꾸세요."),
+    "disk.failed": /( pool|:together( weak)?)$/.test(place) ? "" : /부터 보이지 않음/.test(detail) ? t("디스크를 다시 꽂거나 새것으로 바꾸세요. 일부러 뺐고 랙 그림의 그 자리에 '이 자리는 비워 두기'가 있으면 누르세요.") : place.endsWith(" weak") ? t("고장 나기 전에 바꿀 디스크를 준비하세요.") : t("디스크를 새것으로 바꾸세요."),
     "part.failed": /^[^:]*:power/.test(place) ? t("전원 케이블과 콘센트부터 확인하세요.") : /^[^:]*:temperature/.test(place) ? cooler : t("서버 제조사에 점검이나 교체를 문의하세요."),
     "gpu.hot": cooler,
     "room.hot": cooler,
@@ -161,7 +162,7 @@ function readTrouble(row) {
   const since = Number(row?.since);
   const by = plainText(row?.taken?.by);
   return {
-    key, kind: key.slice(0, cut), place: key.slice(cut + 1), server: plainText(row?.server), title: plainText(row?.title) || key, detail: plainText(row?.detail),
+    key, report: plainText(row?.report), kind: key.slice(0, cut), place: key.slice(cut + 1), server: plainText(row?.server), title: plainText(row?.title) || key, detail: plainText(row?.detail),
     since: Number.isFinite(since) && since > 0 ? since : null, bad: row?.urgent === true, sure: row?.sure !== false, paused: row?.paused === true, takenBy: by
   };
 }
@@ -215,7 +216,7 @@ function toldTroubles() {
       id, level: first.bad ? "bad" : "warn", title: others.length ? t`${title} 외 ${others.length}건` : title,
       short: title, detail: inSentences([troubleDetail(first.detail), fillsUp(first), together].filter(Boolean)),
       next, raw: `${first.title}\n${first.detail}`, since: first.since, sure: first.sure, paused: all.every(({ paused }) => paused), server: first.server,
-      takenBy: all.every(({ takenBy }) => takenBy) ? first.takenBy : "", keys: all.map(({ key }) => key), way: troubleWay(first)
+      takenBy: all.every(({ takenBy }) => takenBy) ? first.takenBy : "", keys: all.map(({ key }) => key), report: first.sure ? first.report : "", way: troubleWay(first)
     };
   });
 }
@@ -258,8 +259,18 @@ function ownTroubles(fresh) {
     }
     troubleSilent(add, isTold);
   }
-  troubleHints(add, kindIsTold("slurm.down"));
+  troubleLate(add, isTold);
+  troubleHints(add, expectsSlurm());
   return rows;
+}
+
+// Answers that did not come. The screens go on with the last ones for a while, and here stands why.
+function troubleLate(add, isTold) {
+  const old = oldValue("nodes");
+  if (isUnknown("nodes")) add("late", "unknown", t("서버들이 지금 어떤지 알 수 없습니다"), inSentences([whyLate("nodes"), t("저절로 다시 시도합니다.")]));
+  else if (isAway("nodes")) add("late", "info", t("서버 목록을 새로 받지 못했습니다"), inSentences([old.why, t`지금 보이는 것은 ${old.text}입니다.`]));
+  // Until the alarms have it, which takes up to half a minute.
+  if (isLate("slurm") && expectsSlurm() && !isTold("slurm.down:slurm")) add("slurm silent", isAway("slurm") ? "bad" : "warn", t("Slurm 응답 없음"), whyLate("slurm"), toSettings("checks"), { since: serverSeconds() - ageOf("slurm") });
 }
 
 function troubleNodes(add, isTold) {
@@ -330,7 +341,7 @@ function troubleSilent(add, isTold) {
 }
 
 // Nothing of this is broken, but it is good to know.
-function troubleHints(add, slurmIsDown) {
+function troubleHints(add, hasSlurm) {
   const { memory, pending } = currentNumbers();
   const missing = serversToEquip();
   if (memory >= 80) {
@@ -342,7 +353,7 @@ function troubleHints(add, slurmIsDown) {
     add("missing", "info", t`측정 프로그램이 아직 없는 서버 ${missing.length}대`, how, toSettings("links"));
   }
   if (pending) add("pending", "info", t`작업 ${pending}개가 기다리는 중`, t("자원이 비면 순서대로 시작합니다."), toView("jobs", t("작업 목록 보기")));
-  if (!latestNodes.length && !jobs.length && !onWindows() && !slurmIsDown) {
+  if (!latestNodes.length && !jobs.length && usesSlurm() && !hasSlurm) {
     const left = latestOthers.length > 1 ? t("작업과 노드 할당은 보이지 않습니다.") : t("이 서버의 상태만 표시합니다.");
     add("slurm", "info", t("Slurm이 연결되지 않음"), left, toSettings("checks"));
   }
@@ -352,8 +363,8 @@ function troubleRows() {
   const look = troubleLook();
   const honest = lookRow(look);
   const first = honest ? [{ id: "look", ...honest }] : [];
-  if (look === "away" || look === "asking") return first;
-  const place = (row) => (row.paused ? 2 : { bad: 0, warn: 1 }[row.level] ?? 3);
+  if (look === "asking" || (look === "away" && isUnknown("nodes"))) return first;
+  const place = (row) => (row.paused ? 2 : { unknown: 0, bad: 0, warn: 1 }[row.level] ?? 3);
   const rows = [...toldTroubles(), ...ownTroubles(look === "fresh")].sort((a, b) => place(a) - place(b) || (b.since || 0) - (a.since || 0));
   return [...first, ...rows];
 }
@@ -436,6 +447,7 @@ function troubleLine(row) {
       <${text} class="event-text" title="${escapeHtml(about)}">${inside}</${row.way ? "button" : "div"}>
       ${takes ? `<button type="button" class="ghost-action" id="take ${id}" data-take="${id}" title="${why}" ${troubleBusy === row.id ? "disabled" : ""}>
         ${mine ? t("그만 보기") : t("제가 볼게요")}</button>` : ""}
+      ${row.report && can("ops.view") ? `<button type="button" class="event-report" data-incident="${escapeHtml(row.report)}">${t("보고서 쓰기")} ›</button>` : ""}
     </div>`;
 }
 
@@ -480,6 +492,7 @@ element("alerts").addEventListener("click", ({ target }) => {
     if (!troublesOpen) element("troublesMore")?.scrollIntoView({ block: "nearest" });
     return;
   }
+  if (button.dataset.incident) openIncident(button.dataset.incident);
   const row = troubleRowsNow.get(button.dataset.trouble ?? button.dataset.take);
   if (!row) return;
   if (button.dataset.take !== undefined) takeTrouble(row);
@@ -499,7 +512,7 @@ const SLURM_WORDS = [
   [["FAIL", "FAILING", "ERROR", "INVAL", "INVALID_REG"], t("오류"), t("Slurm이 이 서버에서 문제를 찾아 새 작업을 보내지 않습니다.")],
   [["DRAINING", "DRNG"], t("새 작업을 받지 않음"), t("실행 중인 작업은 끝까지 돌고, 새 작업은 받지 않습니다.")],
   [["DRAIN", "DRAINED"], t("새 작업을 받지 않음"), t("다시 작업을 받게 할 때까지 쉽니다.")],
-  [["POWERING_UP"], t("켜지는 중"), t("다 켜지면 작업을 시작합니다.")],
+  [["POWERING_UP", "POWER_UP"], t("켜지는 중"), t("다 켜지면 작업을 시작합니다.")],
   [["POWERED_DOWN", "POWERING_DOWN", "POWER_DOWN", "POWER_SAVING"], t("절전으로 꺼 둠"), t("작업이 오면 저절로 켜집니다.")],
   [["COMPLETING", "COMP"], t("작업 마무리 중"), t("끝난 작업을 정리하고 있습니다.")],
   [["ALLOCATED", "ALLOC"], t("모두 사용 중"), t("CPU가 모두 쓰이고 있어 새 작업은 기다립니다.")],
@@ -514,8 +527,10 @@ const SLURM_BUSY = ["ALLOCATED", "ALLOC", "MIXED", "MIX", "COMPLETING", "COMP"];
 // What a state is called, and what it means for jobs. on: whether the server itself runs, where somebody knows that.
 function slurmWord(state, on = null) {
   const raw = String(state ?? "");
-  const words = raw.toUpperCase().split(/[+*~#!%$@\s-]+/).filter(Boolean);
+  let words = raw.toUpperCase().split(/[+*~#!%$@\s-]+/).filter(Boolean);
   if (raw.includes("*")) words.push("NOT_RESPONDING");
+  // While it is woken up it cannot answer yet.
+  if (words.some((word) => ["POWERING_UP", "POWER_UP"].includes(word))) words = words.filter((word) => word !== "NOT_RESPONDING");
   // It still has jobs, which go on to their end.
   if (words.includes("DRAIN") && words.some((word) => SLURM_BUSY.includes(word))) words.push("DRAINING");
   const [, word, means] = SLURM_WORDS.find(([names]) => names.some((name) => words.includes(name))) || [[], raw || "-", ""];

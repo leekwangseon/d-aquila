@@ -11,7 +11,9 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
+import sys
 import threading
 import time
 import zlib
@@ -241,18 +243,32 @@ def memory_percent() -> float:
     return 100 * (memory.total - memory.available) / memory.total if memory.total else 0.0
 
 
+BLOCKS = Path("/sys/block")
+LIES_ON_DISKS = re.compile(r"(loop|z?ram|dm-|md|zd|bcache)\d")
+
+
+def disk_counters() -> dict[str, int]:
+    """What the disks of this server count since it started. A volume (LVM, a RAID of Linux, a file that serves as a disk) lies on disks that count the same bytes already."""
+    every = psutil.disk_io_counters(perdisk=True) or {}
+    if sys.platform == "linux":
+        whole = {name: count for name, count in every.items() if (BLOCKS / name.replace("/", "!")).exists()}  # Without the parts of a disk.
+        real = {name: count for name, count in whole.items() if (BLOCKS / name.replace("/", "!") / "device").exists()}
+        every = real or {name: count for name, count in whole.items() if not LIES_ON_DISKS.match(name)}
+    return {key: sum(getattr(count, key) for count in every.values()) for key in ("read_bytes", "write_bytes", "read_count", "write_count")}
+
+
 def server_counters() -> dict[str, float]:
     """What this server counts since it started."""
     cpu = psutil.cpu_times()
     # Guest time is part of user time on Linux.
     total = sum(cpu) - getattr(cpu, "guest", 0) - getattr(cpu, "guest_nice", 0)
     idle = cpu.idle + getattr(cpu, "iowait", 0)
-    disk = psutil.disk_io_counters()
+    disk = disk_counters()
     received, sent = network.counters()
     return {
         "cpu_total": total, "cpu_idle": idle,
         "net_rx": received, "net_tx": sent,
-        "disk_read": disk.read_bytes if disk else 0, "disk_write": disk.write_bytes if disk else 0,
+        "disk_read": disk["read_bytes"], "disk_write": disk["write_bytes"],
     }
 
 

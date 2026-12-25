@@ -5,7 +5,7 @@ const LANGUAGE = /(?:^|;\s*)d_aquila_language=ko(?:;|$)/.test(document.cookie) ?
 const LOCALE = LANGUAGE === "en" ? "en-US" : "ko-KR";
 const KOREAN = /[가-힣]/;
 // What stands before one of these is a number: "{}일" are days, while a job can be called "매월 1일".
-const UNITS = /^(?:일|시간|분|개|건|대|장|GB|%|°C)/;
+const UNITS = /^(?:일|시간|분|개|건|대|장|번|GB|%|°C)/;
 
 function fillIn(sentence, values) {
   return sentence.replace(/\{(\d)(?::([^|}]*)\|([^}]*))?\}/g, (_, index, one, many) => {

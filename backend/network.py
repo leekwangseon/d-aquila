@@ -79,6 +79,6 @@ def rate_query(way: str, window: str) -> str:
 
 # Nodes with InfiniBand have cards named ib0 and so on. Without one the ports are RoCE, which the network cards already cover.
 LINK_QUERY = (
-    f'sum((node_network_speed_bytes{{device!~"{NOT_REAL}"}} > 0 and node_network_up{{device!~"{NOT_REAL}"}} == 1)'
+    f'sum by (instance, job) ((node_network_speed_bytes{{device!~"{NOT_REAL}"}} > 0 and node_network_up{{device!~"{NOT_REAL}"}} == 1)'
     ' or (node_infiniband_rate_bytes_per_second and on (instance) node_network_info{device=~"ib.*"}))'
 )

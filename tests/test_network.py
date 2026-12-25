@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend import d_aquila, network  # noqa: E402
+from backend import d_aquila, network, sums  # noqa: E402
 
 
 Bytes = namedtuple("Bytes", "bytes_recv bytes_sent")
@@ -89,11 +89,9 @@ class NetworkTests(unittest.TestCase):
             self.assertIsNone(re.fullmatch(network.NOT_REAL, name), name)
 
     def test_the_cluster(self):
-        answers = iter((2_000_000, 1_000_000, 125_000_000))
-        with mock.patch.object(d_aquila, "prom_value", side_effect=lambda query, default=0.0: next(answers)):
-            self.assertEqual(d_aquila.cluster_network(), {"rx_bytes_per_sec": 2_000_000, "tx_bytes_per_sec": 1_000_000, "link_bytes_per_sec": 125_000_000})
-        with mock.patch.object(d_aquila, "prom_value", side_effect=lambda query, default=0.0: default):
-            self.assertIsNone(d_aquila.cluster_network())
+        servers = {"n1": {"rx": 1_500_000, "tx": 1_000_000, "link": 125_000_000}, "n2": {"rx": 500_000, "tx": 0}}
+        self.assertEqual(d_aquila.cluster_network(sums.together(servers)), {"rx_bytes_per_sec": 2_000_000, "tx_bytes_per_sec": 1_000_000, "link_bytes_per_sec": 125_000_000})
+        self.assertIsNone(d_aquila.cluster_network(sums.together({})))
 
 
 if __name__ == "__main__":

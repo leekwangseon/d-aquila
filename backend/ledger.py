@@ -29,7 +29,7 @@ from datetime import time as clock
 from pathlib import Path
 from typing import Any, TypeVar
 
-from backend import own_files
+from backend import disks, own_files
 from backend.hardware import expand_hosts
 
 
@@ -43,6 +43,8 @@ LONGEST_LOOK = 180
 LOOK_EVERY = 60
 WRITE_EVERY = 300
 DISKS_EVERY = 600
+# A RAID controller and the management controller see a new disk at different moments, and so long the old one may still turn up.
+SAME_CHANGE = 1800
 STORAGE_EVERY = 3600
 # A day that is over is asked for a little later. Slurm sums up its hours in the hour after.
 SETTLED = 2 * 3600
@@ -53,9 +55,19 @@ MINUTES = ("seen", "up", "off", "usable", "drained", "down", "planned")
 MEANS = ("cpu", "memory", "gpu", "gpu_given", "watts", "network")
 # The highest of the hour, and what it is the highest of. The last three are °C.
 HIGHEST = {"cpu_max": "cpu", "memory_max": "memory", "gpu_max": "gpu", "watts_max": "watts", "gpu_heat": "gpu_heat", "cpu_heat": "cpu_heat", "air": "air"}
+# How often it stopped being usable in this hour, how often it fell and was not only drained, and how many minutes the stop had lasted that was the longest by then.
+# The minutes alone cannot tell a server that was away for an hour from one that fell again and again.
+STOPS = ("stops", "fell", "stopped")
 # The order in which they are written. New ones go to the end, then old days stay readable.
-FIELDS = (*MINUTES, *MEANS, *HIGHEST)
+FIELDS = (*MINUTES, *MEANS, *HIGHEST, *STOPS)
 OF_SLURM = ("usable", "drained", "down", "planned")
+# The kinds of servers that Slurm gives no jobs.
+BESIDE_SLURM = {"watched", "self", "storage"}
+SIZES = ("cores", "memory_mb", "gpus")
+# When Slurm does not answer, its nodes look like any other server. After so long without a single node there is no Slurm here any more.
+SLURM_GONE = 7 * 86400
+# A trouble that nobody looked at for longer than this may have ended at any time in between.
+UNSEEN = 900
 UNKNOWN = -(2**31)
 SCALE = 10
 
@@ -66,6 +78,9 @@ TABLES = """
 CREATE TABLE IF NOT EXISTS servers (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, kind TEXT, first REAL, last REAL, about TEXT);
 CREATE TABLE IF NOT EXISTS hours (day TEXT, server INTEGER, data BLOB NOT NULL, PRIMARY KEY (day, server)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS troubles (kind TEXT, place TEXT, since REAL, ended REAL, seen REAL, server TEXT, title TEXT, detail TEXT, PRIMARY KEY (kind, place, since));
+CREATE TABLE IF NOT EXISTS stories (kind TEXT, place TEXT, since REAL, data TEXT, PRIMARY KEY (kind, place, since));
+CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY, since REAL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS incident_facts (id TEXT PRIMARY KEY, since REAL, time REAL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS slurm (server TEXT, since REAL, ended REAL, state TEXT, reason TEXT, PRIMARY KEY (server, since));
 CREATE TABLE IF NOT EXISTS storage (day TEXT, place TEXT, label TEXT, kind TEXT, total REAL, used REAL, PRIMARY KEY (day, place));
 CREATE TABLE IF NOT EXISTS bays (box TEXT, slot INTEGER, serial TEXT, state TEXT, model TEXT, PRIMARY KEY (box, slot));
@@ -75,6 +90,7 @@ CREATE TABLE IF NOT EXISTS changes (time REAL, server TEXT, what TEXT, before TE
 CREATE TABLE IF NOT EXISTS filled (kind TEXT, day TEXT, found INTEGER, PRIMARY KEY (kind, day));
 CREATE TABLE IF NOT EXISTS notes (begin TEXT, until TEXT, text TEXT, user TEXT, time REAL, PRIMARY KEY (begin, until));
 CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS latest (kind TEXT, place TEXT, since REAL, latest REAL, PRIMARY KEY (kind, place, since));
 """
 
 
@@ -110,8 +126,12 @@ def usable_number(value: Any) -> float | None:
     return float(value)
 
 
-def put(cells: Cells, hour: int, row: dict[str, Any], minutes: float) -> None:
-    """Add what one look showed to the hour. The look stands for the minutes since the one before."""
+def put(cells: Cells, hour: int, row: dict[str, Any], minutes: float, lengths: dict[str, float] | None = None) -> None:
+    """Add what one look showed to the hour. The look stands for the minutes since the one before.
+
+    lengths: for how many minutes of this hour each mean is known. After a restart nobody remembers that, and all minutes count.
+    """
+    lengths = {} if lengths is None else lengths
     before = cells["seen"][hour] or 0.0
     total = before + minutes
     cells["seen"][hour] = total
@@ -124,11 +144,33 @@ def put(cells: Cells, hour: int, row: dict[str, Any], minutes: float) -> None:
     for field in MEANS:
         value, old = usable_number(row.get(field)), cells[field][hour]
         if value is not None:
-            cells[field][hour] = value if old is None else (old * before + value * minutes) / total
+            known = 0.0 if old is None else lengths.get(field, before)
+            cells[field][hour] = value if old is None else (old * known + value * minutes) / (known + minutes)
+            lengths[field] = known + minutes
     for field, of in HIGHEST.items():
         value, old = usable_number(row.get(of)), cells[field][hour]
         if value is not None:
             cells[field][hour] = value if old is None else max(old, value)
+
+
+def stop_of(row: dict[str, Any]) -> str | None:
+    """"down", "drained" or "" when it could be used. For a node counts what Slurm says, for the others whether they were on. None: nobody knows, or it was planned."""
+    if row.get("slurm") in OF_SLURM:
+        return {"usable": "", "planned": None}.get(row["slurm"], row["slurm"])
+    return ("" if row["on"] else "down") if isinstance(row.get("on"), bool) else None
+
+
+def put_stop(cells: Cells, hour: int, row: dict[str, Any], minutes: float, before: tuple[str | None, float]) -> tuple[str | None, float]:
+    """Count the stops of one server. before: how it was at the look before, and for how many minutes it had been away by then. Returns the same for the next look."""
+    state, (was, lasted) = stop_of(row), before
+    if state is None:
+        return before
+    lasted = lasted + minutes if state else 0.0
+    # What nobody saw begin is no stop of this hour: D-aquila was started again while the server was away.
+    for field, begins in (("stops", bool(state) and was == ""), ("fell", state == "down" and was in {"", "drained"})):
+        cells[field][hour] = (cells[field][hour] or 0.0) + begins
+    cells["stopped"][hour] = max(cells["stopped"][hour] or 0.0, lasted)
+    return state, lasted
 
 
 def filled_in(cells: Cells, more: Cells) -> bool:
@@ -181,6 +223,12 @@ class Ledger:
         self._today: dict[str, Cells] = {}
         self._touched: set[str] = set()
         self._last: float | None = None
+        self._hour: tuple[date, int] | None = None
+        self._lengths: dict[str, dict[str, float]] = {}  # See put(), for the hour that goes on.
+        self._stops: dict[str, tuple[str | None, float]] = {}  # See put_stop().
+        self._slurm_at: float | None = None  # When Slurm named a node for the last time.
+        self._names: dict[str, str] | None = None
+        self._apart: set[str] = set()  # Places in the storage that are none of the disks of today under another name.
         self._written = 0.0
         self._warned = -math.inf
 
@@ -281,6 +329,23 @@ class Ledger:
     def remember(self, name: str, value: Any) -> bool:
         return self.write(lambda db: db.execute("INSERT OR REPLACE INTO facts VALUES (?, ?)", (name, json.dumps(value, ensure_ascii=False)))) is not None
 
+    def names(self) -> dict[str, str]:
+        """Address -> name of every server that was ever met. Prometheus forgets the name of one that is off, and it is off all the same."""
+        with self._lock:
+            if self._names is None:
+                found = self.fact("names")
+                self._names = {str(host): str(name) for host, name in found.items()} if isinstance(found, dict) else {}
+            return dict(self._names)
+
+    def keep_names(self, fresh: dict[str, str]) -> None:
+        """What Prometheus knows right now. A server that has another address now is not at the old one any more."""
+        with self._lock:
+            old, here = self.names(), set(fresh.values())
+            new = {**{host: name for host, name in old.items() if name not in here}, **{host: name for host, name in fresh.items() if host and name}}
+            if new != old:
+                self._names = new
+                self.remember("names", new)
+
     # --- the servers, hour by hour ---
 
     def _number_of(self, db: sqlite3.Connection, name: str, kind: str, when: float) -> int:
@@ -307,29 +372,39 @@ class Ledger:
                 self._day, self._today = middle.date(), {}
             rows = list(rows)
             self.write(lambda db: self._meet(db, rows, now))
+            if (self._day, middle.hour) != self._hour:
+                self._hour, self._lengths = (self._day, middle.hour), {}
             for row in rows:
-                if row["name"] not in self._ids:
+                name, minutes = row["name"], (now - last) / 60
+                if name not in self._ids:
                     continue
-                if row["name"] not in self._today:
-                    self._today[row["name"]] = self._load(self._open(), self._day, row["name"])
-                put(self._today[row["name"]], middle.hour, row, (now - last) / 60)
-                self._touched.add(row["name"])
+                if name not in self._today:
+                    self._today[name] = self._load(self._open(), self._day, name)
+                put(self._today[name], middle.hour, row, minutes, self._lengths.setdefault(name, {}))
+                self._stops[name] = put_stop(self._today[name], middle.hour, row, minutes, self._stops.get(name, (None, 0.0)))
+                self._touched.add(name)
             if now - self._written >= WRITE_EVERY:
                 self._written = now
                 self.flush()
 
     def _meet(self, db: sqlite3.Connection, rows: list[dict[str, Any]], now: float) -> None:
         """Note servers that are new, and what is another version or size than it was."""
+        answers = any(row.get("kind") == "slurm" for row in rows)
+        if answers or self._slurm_at is None:
+            self._slurm_at = now
+        silent = not answers and now - self._slurm_at < SLURM_GONE
         for row in rows:
             name, kind = row["name"], str(row.get("kind") or "")
             number = self._number_of(db, name, kind, now)
             known = self._known[name]
             old = known["about"]
-            new = {**old, **{key: value for key, value in (row.get("about") or {}).items() if value not in (None, "", 0, {})}}
+            stays = silent and known["kind"] == "slurm" and kind != "slurm"
+            new = {**old, **{key: value for key, value in (row.get("about") or {}).items() if value not in (None, "", 0, {}) and not (stays and key in SIZES and old.get(key))}}
             new["versions"] = {**(old.get("versions") or {}), **(new.get("versions") or {})}
             if new != old:
-                for what in ("cores", "memory_mb", "gpus"):
-                    if old.get(what) and new.get(what) != old[what]:
+                for what in SIZES if kind == known["kind"] else ():  # Slurm and the server itself measure the same memory differently.
+                    # What the kernel leaves of the memory is a little more or less in every version of it.
+                    if old.get(what) and (abs(new[what] - old[what]) > old[what] / 50 if what == "memory_mb" else new[what] != old[what]):
                         db.execute("INSERT INTO changes VALUES (?, ?, ?, ?, ?)", (now, name, what, str(old[what]), str(new[what])))
                 for what, version in new["versions"].items():
                     before = (old.get("versions") or {}).get(what)
@@ -337,7 +412,7 @@ class Ledger:
                         db.execute("INSERT INTO changes VALUES (?, ?, ?, ?, ?)", (now, name, what, before, version))
                 known["about"] = new
                 db.execute("UPDATE servers SET about = ? WHERE id = ?", (json.dumps(new, ensure_ascii=False), number))
-            if kind and kind != known["kind"]:
+            if kind and kind != known["kind"] and not stays:
                 known["kind"] = kind
                 db.execute("UPDATE servers SET kind = ? WHERE id = ?", (kind, number))
             known["last"] = now
@@ -367,6 +442,9 @@ class Ledger:
                     continue
                 number = self._number_of(db, name, (kinds or {}).get(name, ""), begin)
                 known = self._known[name]
+                if not known["kind"] and (kinds or {}).get(name):
+                    known["kind"] = kinds[name]
+                    db.execute("UPDATE servers SET kind = ? WHERE id = ?", (known["kind"], number))
                 if day == self._day and name in self._today:
                     if filled_in(self._today[name], more):
                         self._touched.add(name)
@@ -406,11 +484,20 @@ class Ledger:
         rows = list(rows)
 
         def work(db: sqlite3.Connection) -> None:
+            open_ones = {tuple(key): seen for *key, seen in db.execute("SELECT kind, place, since, seen FROM troubles WHERE ended IS NULL")}
+            ends = {tuple(key): ended for *key, ended in db.execute("SELECT kind, place, since, ended FROM troubles NATURAL JOIN latest")}
             for row in rows:
+                key, ended = (row["kind"], row["place"], row["since"]), row["ended"]
+                if key in ends:
+                    ended = ends[key]
+                elif ended is not None and ended - open_ones.get(key, ended) > UNSEEN:
+                    # It was over when D-aquila came back. When it ended nobody saw, only that it was still there at the last look.
+                    db.execute("INSERT OR REPLACE INTO latest VALUES (?, ?, ?, ?)", (*key, ended))
+                    ended = open_ones[key]
                 db.execute(
                     "INSERT INTO troubles VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET ended = excluded.ended, seen = excluded.seen, title = excluded.title, detail = excluded.detail"
                     " WHERE ended IS NOT excluded.ended OR title != excluded.title OR detail != excluded.detail OR (excluded.ended IS NULL AND excluded.seen - seen > 600)",
-                    (row["kind"], row["place"], row["since"], row["ended"], now, server_in_trouble(row), str(row["title"])[:200], str(row["detail"])[:500]),
+                    (*key, ended, now, server_in_trouble(row), str(row["title"])[:200], str(row["detail"])[:500]),
                 )
             there = {(row["kind"], row["place"], row["since"]) for row in rows}
             # Nobody knows about these any more, for example because the server was taken away. They ended when they were seen last.
@@ -421,8 +508,14 @@ class Ledger:
         self.write(work)
 
     def troubles(self, begin: float, end: float) -> list[dict[str, Any]]:
-        names = ("kind", "place", "since", "ended", "server", "title", "detail")
-        return [dict(zip(names, row)) for row in self.read(f"SELECT {', '.join(names)} FROM troubles WHERE since < ? AND (ended IS NULL OR ended > ?) ORDER BY since", (end, begin))]
+        """latest: nobody saw it end. It was still there at "ended", and over at "latest"."""
+        names = ("kind", "place", "since", "ended", "server", "title", "detail", "latest")
+        return [dict(zip(names, row)) for row in self.read(f"SELECT {', '.join(names)} FROM troubles NATURAL LEFT JOIN latest WHERE since < ? AND (ended IS NULL OR ended > ?) ORDER BY since", (end, begin))]
+
+    def keep_stories(self, rows: Iterable[dict[str, Any]]) -> None:
+        """What alerts.ProblemBook.stories() gives: what people did about each problem. Beside the problems, because an older version of D-aquila knows their columns."""
+        values = [(row["kind"], row["place"], row["since"], json.dumps(row["story"], ensure_ascii=False)) for row in rows]
+        self.write(lambda db: db.executemany("INSERT INTO stories VALUES (?, ?, ?, ?) ON CONFLICT DO UPDATE SET data = excluded.data WHERE data != excluded.data", values))
 
     # --- what Slurm remembers of its nodes ---
 
@@ -441,6 +534,34 @@ class Ledger:
         values = [(day.isoformat(), row["place"], row["label"], row["kind"], row["total"], row["used"]) for row in rows if row["total"]]
         self.write(lambda db: db.executemany(f"INSERT OR {'REPLACE' if again else 'IGNORE'} INTO storage VALUES (?, ?, ?, ?, ?, ?)", values))
 
+    def mend_storage(self, rows: Iterable[dict[str, Any]]) -> None:
+        """Bring the days that an older version wrote down in line with those of today. rows: what is there now, with "size", the whole of the disk.
+
+        They have the whole size as the total, also what only root may use, so that they were less full than every screen said. And a folder on a disk
+        that has another folder as well was a second storage.
+        """
+        rows = [row for row in rows if row["total"]]
+
+        def work(db: sqlite3.Connection) -> None:
+            # The days before the first look of the ledger were filled in together, in the first of these rows. There the room of root counts as used on top.
+            before = db.execute("SELECT COALESCE(MAX(day), '') FROM (SELECT day FROM filled WHERE kind = 'storage' ORDER BY rowid LIMIT 30)").fetchone()[0]
+            for row in rows:
+                size, total = row.get("size") or 0, row["total"]
+                if size > total:
+                    # Out of the graphs came percent of the wrong total. Only such a number of bytes is not a whole one.
+                    db.execute("UPDATE storage SET total = ?, used = CASE WHEN used != CAST(used AS INTEGER) THEN used * ? / ? WHEN day <= ? THEN MAX(0, used - ?) ELSE MIN(used, ?) END WHERE place = ? AND total = ?", (total, total, size, before, size - total, total, row["place"], size))
+            here = {row["place"] for row in rows}
+            others = [place for (place,) in db.execute("SELECT DISTINCT place FROM storage") if place not in here | self._apart]
+            days_of = {place: {day: (total, used) for day, total, used in db.execute("SELECT day, total, used FROM storage WHERE place = ?", (place,))} for place in (*others, *here)} if others else {}
+            for place in others:
+                if any(all(day in days_of[one] and same_disk(numbers, days_of[one][day]) for day, numbers in days_of[place].items()) for one in here):
+                    db.execute("DELETE FROM storage WHERE place = ?", (place,))
+                else:
+                    self._apart.add(place)
+
+        if rows:
+            self.write(work)
+
     def storage(self, begin: date, end: date) -> list[dict[str, Any]]:
         names = ("day", "place", "label", "kind", "total", "used")
         return [dict(zip(names, row)) for row in self.read("SELECT day, place, label, kind, total, used FROM storage WHERE day >= ? AND day <= ? ORDER BY day", (begin.isoformat(), end.isoformat()))]
@@ -448,8 +569,11 @@ class Ledger:
     def keep_disks(self, boxes: Iterable[dict[str, Any]], now: float) -> None:
         """Compare every bay with what was in it: another serial number is another disk."""
         boxes = list(boxes)
+        since = self.disks_since(now) if any(box["slots"] for box in boxes) else None
 
         def work(db: sqlite3.Connection) -> None:
+            if since is not None:
+                db.execute("INSERT OR IGNORE INTO facts VALUES ('disks_since', ?)", (json.dumps(since),))
             for box in boxes:
                 known = {slot: (serial, state, model) for slot, serial, state, model in db.execute("SELECT slot, serial, state, model FROM bays WHERE box = ?", (box["id"],))}
                 in_box = {serial for serial, *_ in known.values() if serial}
@@ -458,15 +582,29 @@ class Ledger:
 
         self.write(work)
 
+    def disks_since(self, now: float | None = None) -> float | None:
+        """Since when the disks are looked at. Before that nobody knows whether one broke. An older version did not write it down: then it is the first day that was not filled in."""
+        if isinstance(since := self.fact("disks_since"), (int, float)):
+            return since
+        if not self.read("SELECT 1 FROM bays LIMIT 1"):
+            return now
+        filled = next((day for (day,) in self.read("SELECT MAX(day) FROM (SELECT day FROM filled WHERE kind = 'storage' ORDER BY rowid LIMIT 30)")), None)
+        known = [start_of(date.fromisoformat(filled) + timedelta(days=1), self.zone)] if filled else []
+        return min(known + [row[0] for row in self.read("SELECT MIN(time) FROM disks") if row[0]], default=now)
+
     @staticmethod
     def _compare_bay(db: sqlite3.Connection, box: dict[str, Any], bay: dict[str, Any], old: tuple[str, str, str] | None, in_box: set[str], now: float) -> None:
-        serial, state = str(bay.get("serial") or ""), str(bay.get("state") or "unknown")
+        serial, state = disks.serial_of({"serial": str(bay.get("serial") or "")}), str(bay.get("state") or "unknown")
         if state == "unknown":
             return
         was, before, model = old or ("", "", "")
-        what = ""
+        what, slot = "", bay.get("called") or bay["slot"]
+        if disks.one_serial(serial, was):
+            serial = was = max(serial, was, key=len)  # Whoever speaks today may print only the beginning of it.
+        elif serial and was and any(disks.one_serial(serial, taken) for taken, in db.execute("SELECT before FROM disks WHERE box = ? AND slot = ? AND what = 'replaced' AND time > ?", (box["id"], slot, now - SAME_CHANGE))):
+            return  # The disk from before is back: one of those who know this bay has not looked again since the change.
         # A server that started again can count its disks in another order. Then the disk is known, only its bay is not.
-        if serial and was and serial != was and serial not in in_box:
+        if serial and was and serial != was and not any(disks.one_serial(serial, other) for other in in_box):
             what = "replaced"
         elif state in {"failed", "warn"} and state != before:
             what = state if old else f"{state}-already"
@@ -475,7 +613,7 @@ class Ledger:
         elif state == "empty" and before not in {"", "empty"}:
             what = "taken-out"
         if what:
-            db.execute("INSERT INTO disks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (now, box["id"], box.get("name") or box["id"], bay.get("called") or bay["slot"], what, str(bay.get("model") or model), serial or was, was if what == "replaced" else "", str(bay.get("why") or "")[:200]))
+            db.execute("INSERT INTO disks VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", (now, box["id"], box.get("name") or box["id"], slot, what, str(bay.get("model") or model), serial or was, was if what == "replaced" else "", str(bay.get("why") or "")[:200]))
         if old != (serial or was, state, str(bay.get("model") or model)):
             # An empty bay keeps the number of its last disk, so that the next one is seen as a new one.
             db.execute("INSERT OR REPLACE INTO bays VALUES (?, ?, ?, ?, ?)", (box["id"], bay["slot"], serial or was, state, str(bay.get("model") or model)))
@@ -535,10 +673,29 @@ class Ledger:
                 db.execute(f"DELETE FROM {table} WHERE day < ?", (day,))
             for table in ("troubles", "slurm"):
                 db.execute(f"DELETE FROM {table} WHERE ended < ?", (moment,))
+            db.execute("DELETE FROM latest WHERE latest < ?", (moment,))
             for table in ("disks", "changes"):
                 db.execute(f"DELETE FROM {table} WHERE time < ?", (moment,))
+            db.execute("DELETE FROM stories WHERE since < ?", (moment - 366 * 86400,))
+            # The reports that somebody wrote stay for good, and so does what D-aquila knew about their troubles.
+            db.execute("DELETE FROM incident_facts WHERE since < ? AND id NOT IN (SELECT id FROM incidents)", (moment,))
 
         self.write(work)
+
+
+def same_disk(one: tuple[float, float], other: tuple[float, float]) -> bool:
+    """(total, used) of two places on the same day. Either as much is used or as much is left: one of them may count what only root may use."""
+    whole = max(one[0], other[0])
+    return min(one[0], other[0]) > whole * 0.7 and (abs(one[1] - other[1]) <= whole / 1e5 or abs((one[0] - one[1]) - (other[0] - other[1])) <= whole / 1e5)
+
+
+OF_A_NAME = re.compile("의$")
+
+
+def in_title(title: str) -> str:
+    """The name that a title begins with. Some begin with what is broken."""
+    word = OF_A_NAME.sub("", title.split(" ")[0])
+    return "" if word in {"NFS", "GPU", "BeeGFS", "Lustre"} else word
 
 
 def server_in_trouble(row: dict[str, Any]) -> str:
@@ -549,9 +706,9 @@ def server_in_trouble(row: dict[str, Any]) -> str:
     if kind in {"gpu.failed", "link.down", "clock.wrong"}:
         return str(row.get("server") or "")
     if kind in {"node.down", "node.drain", "gpu.hot"}:
-        return place
+        return re.sub(" (weak|severe)$", "", place)
     if kind in {"disk.failed", "target.down", "server.down", "storage.down", "part.failed"} and not title.startswith("/") and not place.startswith("share "):
-        return title.split(" ")[0]
+        return in_title(title)
     return ""
 
 
@@ -734,6 +891,8 @@ class Sources:
     old_storage: Callable[[date, date], dict[date, list[dict[str, Any]]]]
     # A question to Slurm and how long it may take. Raises when there is no answer.
     slurm: Callable[[list[str], int], str]
+    # What people did about the problems, see alerts.ProblemBook.stories().
+    stories: Callable[[], list[dict[str, Any]]] = list
 
 
 class Keeper:
@@ -765,12 +924,18 @@ class Keeper:
         now = time.time() if now is None else now
         self._try("servers", lambda: self.ledger.add(self.sources.servers(), now))
         self._try("troubles", lambda: self.ledger.keep_troubles(self.sources.troubles(), now))
+        self._try("stories", lambda: self.ledger.keep_stories(self.sources.stories()))
         if self._now_and_then("disks", now, DISKS_EVERY):
             self._try("disks", lambda: self.ledger.keep_disks(self.sources.disks(), now))
         if self._now_and_then("storage", now, STORAGE_EVERY):
-            self._try("storage", lambda: self.ledger.keep_storage(day_of(now, self.ledger.zone), self.sources.storage()))
+            self._try("storage", lambda: self._look_at_storage(now))
         if self._now_and_then("clean", now, 86400):
             self.ledger.clean(now)
+
+    def _look_at_storage(self, now: float) -> None:
+        rows = self.sources.storage()
+        self.ledger.mend_storage(rows)
+        self.ledger.keep_storage(day_of(now, self.ledger.zone), rows)
 
     def start(self) -> None:
         def look() -> None:
@@ -902,6 +1067,9 @@ class Past:
             raise LookupError("no accounting")
         begin, end = start_of(day, self.ledger.zone), start_of(day + timedelta(days=1), self.ledger.zone)
         found = slurm_minutes(day, self.ledger.zone, [tuple(row) for row in periods], self.ledger.slurm(begin, end), now)
+        # A server that Slurm has in its list but that is not there for jobs, such as one to sign in, counts by whether it is on.
+        others = {name for name, known in self.ledger.servers().items() if known["kind"] in BESIDE_SLURM}
+        found = {name: cells for name, cells in found.items() if name not in others}
         self.ledger.fill(day, found, dict.fromkeys(found, "slurm"))
         return bool(found)
 

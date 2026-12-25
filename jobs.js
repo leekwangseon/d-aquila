@@ -79,10 +79,14 @@ function jobSize(job) {
   return parts.join(" · ");
 }
 
+function megabytesOf(value) {
+  const match = String(value ?? "").match(/^([\d.]+)([KMGT]?)/i);
+  return match ? Number(match[1]) * { K: 1 / 1024, "": 1, M: 1, G: 1024, T: 1024 * 1024 }[match[2].toUpperCase()] : 0;
+}
+
 function formatSlurmMemory(value) {
-  const match = String(value).match(/^([\d.]+)([KMGT]?)/i);
-  if (!match) return value;
-  const megabytes = Number(match[1]) * { K: 1 / 1024, "": 1, M: 1, G: 1024, T: 1024 * 1024 }[match[2].toUpperCase()];
+  const megabytes = megabytesOf(value);
+  if (!megabytes) return value;
   return megabytes >= 1024 ? `${Math.round((megabytes / 1024) * 10) / 10}GB` : `${Math.round(megabytes)}MB`;
 }
 
@@ -121,7 +125,7 @@ function matchesSearch(job, query) {
 }
 
 function jobNameCell(job) {
-  return `<td><button class="job-link" type="button" data-job-id="${escapeHtml(job.id)}"><strong>${escapeHtml(job.name || t("(이름 없음)"))}</strong><small>${escapeHtml(job.id)}</small></button></td>`;
+  return `<td><button class="job-link" type="button" data-job-id="${escapeHtml(job.id)}" title="${escapeHtml(job.name || "")}"><strong>${escapeHtml(job.name || t("(이름 없음)"))}</strong><small>${escapeHtml(job.id)}</small></button></td>`;
 }
 
 function jobWhereabouts(job) {
@@ -150,7 +154,7 @@ function renderJobs(query = "") {
 function renderMyJobs(query) {
   const mine = jobs.filter((job) => job.mine);
   const running = mine.filter((job) => job.status === "running").length;
-  const pending = mine.filter((job) => job.status === "pending").length;
+  const pending = countJobs(mine.filter((job) => job.status === "pending"));
   setText("#myJobSummary", mine.length ? t`실행 중 ${running}개, 대기 중 ${pending}개` : t("지금 실행 중이거나 대기 중인 작업이 없습니다."));
   const rows = mine.filter((job) => matchesSearch(job, query));
   const table = document.querySelector("#myJobTable");
@@ -218,13 +222,12 @@ function renderJobFilters() {
 
 async function loadPastJobs() {
   if (document.body.classList.contains("windows-edition") || onlyWatches()) return;
+  const whose = currentUser.username;
   pastJobs = pastJobs || { jobs: [], loading: true };
   const days = document.querySelector("#pastJobDays")?.value || "7";
-  try {
-    pastJobs = await apiGet(`/api/jobs/history?days=${days}`, 30000);
-  } catch (error) {
-    pastJobs = { jobs: [], error: error.message };
-  }
+  const answer = await apiGet(`/api/jobs/history?days=${days}`, 30000).catch((error) => ({ jobs: [], error: error.message }));
+  if (whose !== currentUser.username) return; // Somebody else has signed in since.
+  pastJobs = answer;
   renderPastJobs(searchInput.value);
 }
 
@@ -274,6 +277,20 @@ function renderMyApprovals() {
   `).join("");
 }
 
+// Nothing of one person stays for the next one who signs in on the same page: not their jobs, their script, their folder or their mail address.
+function resetJobs() {
+  [jobs, latestApprovals, pastJobs, myJobIds, submitOptions, openJob, pickerPath, jobDraft] = [[], [], null, new Set(), null, null, "", false];
+  clearTimeout(outputTimer);
+  clearTimeout(jupyterTimer);
+  submitForm().reset();
+  typedFields.clear();
+  forgetScript();
+  document.querySelector("#advancedFields").open = false;
+  ["#myJobTable", "#jobTable", "#pastJobTable", "#myApprovals", "#jobDialogState", "#jobDialogFacts", "#jobDialogActions", "#jobDialogTasks", "#pickerList", "#accountChoices", "#qosChoices"]
+    .forEach((selector) => { document.querySelector(selector).innerHTML = ""; });
+  ["#jobDialogTitle", "#jobDialogId", "#jobDialogError", "#jobOutput", "#jobOutputPath", "#pickerPath", "#submitError", "#submitNotice"].forEach((selector) => setText(selector, ""));
+}
+
 function selectJobTab(tab) {
   jobTab = tab;
   document.querySelectorAll("[data-job-tab]").forEach((button) => {
@@ -292,7 +309,8 @@ function cleanOutput(text) {
   return text
     .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
     .replace(/\r\n/g, "\n")
-    .replace(/[^\n]*\r/g, ""); // A progress bar rewrites its line. Keep the latest version.
+    .replace(/[^\n]*\r(?=[^\r\n])/g, "") // A progress bar rewrites its line. Keep the latest version.
+    .replace(/\r/g, "");
 }
 
 async function showJob(jobId) {
@@ -342,11 +360,17 @@ async function refreshJobDetail() {
   }
 }
 
+// "0:9" is a program that signal 9 ended, and not one that ended well.
+function exitText(code) {
+  const [, status, signal] = String(code).match(/^(\d+):(\d+)$/) || [];
+  return Number(signal) ? t`종료 신호 ${signal}` : t`종료 코드 ${status ?? code}`;
+}
+
 function renderJobDetail({ job, actions }) {
   const active = ACTIVE_STATES.includes(job.status);
   setText("#jobDialogTitle", job.name || job.id);
   setText("#jobDialogId", t`작업 ${job.id}${job.mine ? "" : ` · ${job.user}`}`);
-  const reason = job.status === "pending" ? pendingReason(job.reason) : job.status === "failed" && job.exit_code ? t`종료 코드 ${job.exit_code.split(":")[0]}` : "";
+  const reason = job.status === "pending" ? pendingReason(job.reason) : job.status === "failed" && job.exit_code ? exitText(job.exit_code) : "";
   document.querySelector("#jobDialogState").innerHTML = `${jobStateLabel(job.status)}<span>${escapeHtml(reason)}</span>`;
 
   const facts = [
@@ -368,7 +392,7 @@ function renderJobDetail({ job, actions }) {
   const buttons = actions.map((action) => `<button class="${action === "cancel" ? "danger-action" : "ghost-action"}" type="button" data-job-action="${action}">${ACTION_LABELS[action]}</button>`);
   if (job.mine && can("jobs.submit")) {
     buttons.push(`<button class="ghost-action" type="button" data-job-resubmit>${t("같은 설정으로 새로 제출")}</button>`);
-    if (job.workdir) buttons.push(`<button class="ghost-action" type="button" data-job-folder>${t("작업 폴더 열기")}</button>`);
+    if (job.workdir && opensFiles()) buttons.push(`<button class="ghost-action" type="button" data-job-folder>${t("작업 폴더 열기")}</button>`);
   }
   document.querySelector("#jobDialogActions").innerHTML = buttons.join("");
 
@@ -501,97 +525,47 @@ async function runJobAction(action) {
 
 // --- Submit form ---------------------------------------------------------
 
-const DIRECTIVE_NAMES = {
-  A: "account", a: "array", c: "cpus-per-task", D: "chdir", d: "dependency", G: "gpus", J: "job-name",
-  N: "nodes", n: "ntasks", o: "output", p: "partition", q: "qos", t: "time"
-};
-const DIRECTIVE_FIELDS = {
-  "job-name": "name", partition: "partition", "cpus-per-task": "cpu", mem: "memory", time: "time", nodes: "nodes",
-  ntasks: "ntasks", array: "array", account: "account", qos: "qos", dependency: "dependency", chdir: "workdir", output: "output"
-};
-const NUMBER_FIELDS = ["cpu", "nodes", "ntasks"];
-
 function submitForm() {
   return document.querySelector("#jobForm");
 }
 
-// Move #SBATCH lines that have a field of their own into the form, so each value lives in one place.
-function moveDirectivesToForm() {
-  const form = submitForm();
-  const lines = form.elements.script.value.replace(/\r\n?/g, "\n").split("\n");
-  const kept = [];
-  const moved = [];
-  let memoryPerCpu = "";
-  let header = true;
-  lines.forEach((line, index) => {
-    if (index > 0 && line.trim() && !line.trim().startsWith("#")) header = false;
-    const match = header && line.match(/^#SBATCH\s+(?:--([a-z-]+)(?:=|\s+)|-([A-Za-z])\s*)("[^"]*"|'[^']*'|[^\s#]+)\s*(?:#.*)?$/);
-    const name = match && (match[1] || DIRECTIVE_NAMES[match[2]]);
-    if (name === "mem-per-cpu") {
-      memoryPerCpu = match[3];
-      moved.push(name);
-    } else if (match && fillFromDirective(name, match[3].replace(/^["']|["']$/g, ""))) {
-      moved.push(name);
-    } else {
-      kept.push(line);
-    }
-  });
-  if (memoryPerCpu) form.elements.memory.value = memoryPerNode(memoryPerCpu);
-  if (!moved.length) return;
-  form.elements.script.value = kept.join("\n").replace(/^(#!.*\n)\n+/, "$1\n");
-  setText("#scriptNote", t`스크립트의 #SBATCH 값 ${moved.length}개를 입력란으로 옮겼습니다: ${moved.join(", ")}`);
-}
-
-function memoryPerNode(perCpu) {
-  const form = submitForm();
-  const match = perCpu.match(/^(\d+)([KMGT]?)B?$/i);
-  if (!match) return perCpu;
-  const tasks = Math.ceil(Number(form.elements.ntasks.value || 1) / Number(form.elements.nodes.value || 1));
-  return `${Number(match[1]) * Number(form.elements.cpu.value || 1) * tasks}${match[2].toUpperCase() || "M"}`;
-}
-
-function fillFromDirective(name, value) {
-  const form = submitForm();
-  const gpu = name === "gres" ? value.match(/^gpu(?::([A-Za-z_][\w.-]*))?(?::(\d+))?$/)
-    : name === "gpus-per-node" || (name === "gpus" && Number(form.elements.nodes.value || 1) === 1) ? value.match(/^(?:([A-Za-z_][\w.-]*):)?(\d+)$/) : null;
-  if (gpu) {
-    form.elements.gpu.value = gpu[2] || 1;
-    form.dataset.gpuType = gpu[1] || "";
-    renderPartitionHelp();
-    return true;
-  }
-  const field = DIRECTIVE_FIELDS[name];
-  if (!field || (NUMBER_FIELDS.includes(field) && !/^\d+$/.test(value))) return false;
-  if (field === "partition") {
-    if (!selectPartition(value)) return false;
-  } else {
-    form.elements[field].value = value;
-  }
-  if (["nodes", "ntasks", "array", "account", "qos", "dependency", "output"].includes(field)) document.querySelector("#advancedFields").open = true;
-  return true;
-}
-
+// Slurm takes several partitions as well: "gpu,gpu-long". The job starts where there is room first.
 function selectPartition(name) {
   const select = submitForm().elements.partition;
-  if (!Array.from(select.options).some((option) => option.value === name)) return false;
+  const known = Array.from(select.options);
+  if (!known.some((option) => option.value === name)) {
+    const names = String(name || "").split(",");
+    if (names.length < 2 || !names.every((one) => known.some((option) => option.value === one))) return false;
+    select.add(new Option(name, name));
+  }
   select.value = name;
   renderPartitionHelp();
   return true;
 }
 
+function gpusOfPartition() {
+  const names = submitForm().elements.partition.value.split(",");
+  const chosen = (submitOptions?.partitions || []).filter((item) => names.includes(item.name));
+  return { chosen, cards: !chosen.length || chosen.some((item) => item.gpus), types: [...new Set(chosen.flatMap((item) => item.gpu_types || []))] };
+}
+
 function renderPartitionHelp() {
   const form = submitForm();
-  const partition = submitOptions?.partitions.find((item) => item.name === form.elements.partition.value);
-  const types = partition?.gpu_types || [];
+  const { chosen, cards, types } = gpusOfPartition();
+  const partition = chosen[0];
   const typeSelect = form.elements.gpu_type;
   const wanted = form.dataset.gpuType ?? typeSelect.value;
   typeSelect.innerHTML = `<option value="">${t("아무 GPU")}</option>${types.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(type)}</option>`).join("")}`;
   typeSelect.value = types.includes(wanted) ? wanted : "";
   delete form.dataset.gpuType;
   document.querySelector("#gpuTypeField").hidden = !types.length;
-  form.elements.gpu.disabled = !!partition && !partition.gpus;
+  form.elements.gpu.disabled = !cards;
   if (!partition) {
     setText("#partitionHelp", "");
+    return;
+  }
+  if (chosen.length > 1) {
+    setText("#partitionHelp", t("고른 파티션 가운데 먼저 자리가 나는 곳에서 실행됩니다."));
     return;
   }
   const parts = [t`빈 CPU ${partition.cpus_free}/${partition.cpus}`];
@@ -695,18 +669,32 @@ function fillJupyterForm(request) {
   if (!selectPartition(request.partition)) renderPartitionHelp();
 }
 
-function fillSubmitForm({ request, script }) {
+function fillFields(request) {
+  const form = submitForm();
+  SCRIPT_FIELDS.filter((name) => !["partition", "gpu_type"].includes(name) && request[name] !== undefined).forEach((name) => {
+    form.elements[name].value = request[name] ?? "";
+  });
+  if ("gpu_type" in request) form.dataset.gpuType = request.gpu_type || "";
+  if (!selectPartition(request.partition)) renderPartitionHelp();
+}
+
+function fillSubmitForm({ request, script, job }) {
   const form = submitForm();
   form.elements.template_id.value = "";
+  if (job) {
+    fillFromJob(job, script);
+    return;
+  }
+  if (script === undefined) { // Only a folder to start in.
+    form.elements.workdir.value = request.workdir;
+    typedFields.add("workdir");
+    return;
+  }
+  forgetScript();
   if (request) {
-    ["name", "cpu", "gpu", "memory", "time", "nodes", "ntasks", "array", "account", "qos", "dependency", "workdir", "output"].forEach((field) => {
-      if (field in request) form.elements[field].value = request[field] ?? "";
-    });
-    form.dataset.gpuType = request.gpu_type || "";
-    if ("notify_email" in request) setNotify(request.notify_email, !!request.notify_email);
-    if (!selectPartition(request.partition)) renderPartitionHelp();
     // An old dependency has usually finished, and would stop the new job from ever starting.
-    form.elements.dependency.value = "";
+    fillFields({ ...request, dependency: "" });
+    if ("notify_email" in request) setNotify(request.notify_email, !!request.notify_email);
   }
   form.elements.script.value = script;
   moveDirectivesToForm();
@@ -722,6 +710,7 @@ function submitPayload() {
     gpu: form.elements.gpu.disabled ? 0 : Number(value("gpu") || 0),
     gpu_type: form.elements.gpu.disabled ? "" : value("gpu_type"),
     memory: value("memory"),
+    memory_per: value("memory_per"),
     time: value("time"),
     nodes: value("nodes") ? Number(value("nodes")) : null,
     ntasks: value("ntasks") ? Number(value("ntasks")) : null,
@@ -759,6 +748,7 @@ async function sendSubmitForm(event) {
       ? await apiPost("/api/approvals", { template_id: payload.template_id, parameters: payload })
       : await apiPost("/api/jobs/submit", payload);
     jobDraft = false;
+    typedFields.clear();
     document.querySelector("#submitDialog").close();
     openView("jobs");
     selectJobTab("mine");
@@ -781,8 +771,8 @@ async function resubmitJob() {
       await openSubmitForm({ request: data.request }, "jupyter");
       return;
     }
-    await openSubmitForm({ request: data.request, script: data.script });
-    if (!data.request && current.job?.workdir) submitForm().elements.workdir.value = submitForm().elements.workdir.value || current.job.workdir;
+    typedFields.clear();
+    await openSubmitForm(data.request ? { request: data.request, script: data.script } : { job: current.job, script: data.script });
   } catch (error) {
     setText("#jobDialogError", error.message);
   }
@@ -827,10 +817,7 @@ async function browseTo(path) {
 async function openServerScript(path) {
   try {
     const data = await apiGet(`/api/files/script?path=${encodeURIComponent(path)}`, 30000);
-    const form = submitForm();
-    form.elements.script.value = data.script;
-    form.elements.workdir.value = data.folder;
-    moveDirectivesToForm();
+    bringScript(data.script, baseName(path), data.folder);
     document.querySelector("#pickerDialog").close();
   } catch (error) {
     setText(document.querySelector("#pickerDialog").open ? "#pickerError" : "#submitError", error.message);
@@ -895,8 +882,9 @@ document.querySelector("#openJupyter").addEventListener("click", () => openSubmi
 document.querySelector("#jobForm").addEventListener("submit", sendSubmitForm);
 // What somebody wrote stays in the form when it is closed, until the job is sent.
 let jobDraft = false;
-document.querySelector("#jobForm").addEventListener("input", () => {
+document.querySelector("#jobForm").addEventListener("input", (event) => {
   jobDraft = true;
+  if (SCRIPT_FIELDS.includes(event.target.name)) typedFields.add(event.target.name);
 });
 window.addEventListener("beforeunload", (event) => {
   if (jobDraft) event.preventDefault();
@@ -905,7 +893,14 @@ document.querySelector("#notifyFailure").addEventListener("change", (event) => {
   setNotify("", event.target.checked);
   if (event.target.checked) submitForm().elements.notify_email.focus();
 });
-document.querySelector("#jobForm").elements.partition.addEventListener("change", renderPartitionHelp);
+document.querySelector("#jobForm").elements.partition.addEventListener("change", () => {
+  renderPartitionHelp();
+  moveDirectivesToForm(); // GPUs that waited in the script for a partition that has some.
+});
+// Whoever pastes over everything brings another script.
+document.querySelector("#jobForm").elements.script.addEventListener("paste", ({ target }) => {
+  if (!target.readOnly && target.selectionStart === 0 && target.selectionEnd === target.value.length) forgetScript();
+});
 document.querySelector("#jobForm").elements.script.addEventListener("change", moveDirectivesToForm);
 document.querySelector("#jobForm").elements.template_id.addEventListener("change", () => {
   const template = selectedTemplate();
@@ -924,9 +919,7 @@ document.querySelector("#openLocalScript").addEventListener("change", async (eve
     setText("#scriptNote", t("파일이 너무 큽니다. 200KB 이하의 스크립트만 열 수 있습니다."));
     return;
   }
-  setText("#scriptNote", "");
-  submitForm().elements.script.value = await file.text();
-  moveDirectivesToForm();
+  bringScript(await file.text(), file.name);
 });
 document.querySelector("#openServerScript").addEventListener("click", () => openPicker("script"));
 document.querySelector("#browseWorkdir").addEventListener("click", () => openPicker("folder"));

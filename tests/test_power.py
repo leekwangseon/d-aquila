@@ -40,6 +40,13 @@ class ThisServer(unittest.TestCase):
         self.write(hwmon0__name="power_meter", hwmon0__power1_average=0)
         self.assertIsNone(power.meter(self.folder))
 
+    def test_a_meter_that_knows_nothing(self):
+        """0xFFFFFFFF would be four million watts."""
+        self.write(hwmon0__name="power_meter", hwmon0__power1_average=4_294_967_295_000)
+        self.assertIsNone(power.meter(self.folder))
+        for query in (d_aquila.NODE_QUERIES["power"][1], d_aquila.PAST_QUERIES["watts"], d_aquila.PAST_QUERIES["watts_max"]):
+            self.assertIn(f"({power.METERS} < 100000)[", query)
+
     def zone(self, name, kind, energy, most=1_000_000_000):
         for file, value in (("name", kind), ("energy_uj", energy), ("max_energy_range_uj", most)):
             path = self.folder / name / file
@@ -125,6 +132,14 @@ class Boards(unittest.TestCase):
             self.assertEqual(power.of_the_sensors("\n".join(lines)), watts, lines[0])
 
 
+    def test_sensors_that_prometheus_brings(self):
+        """The sum on the page: the same watts stand there two or three times."""
+        reading = lambda instance, name, watts: {"instance": instance, "name": name, "value": watts}
+        whole = [reading("a:9290", name, watts) for name, watts in (("Total_Power", 512), ("PSU0_PIN", 262), ("PSU1_PIN", 250), ("CPU_Power", 270), ("FAN_Power", 36))]
+        self.assertEqual(d_aquila.sum_of_sensors(whole), 512)
+        self.assertEqual(d_aquila.sum_of_sensors([*whole, reading("b:9290", "PSU0_PIN", 100), reading("b:9290", "PSU1_PIN", 90), reading("c:9290", "CPU_Power", 70)]), 702)
+
+
 OUTSIDE = "Error: Unable to establish IPMI v2 / RMCP+ session\n"
 
 
@@ -201,6 +216,21 @@ class Questions(unittest.TestCase):
         self.assertEqual((self.readings.watts(), self.readings.trouble()["silent"]), ({}, []))
 
 
+class Sensors(unittest.TestCase):
+    def test_every_sensor_says_whose_it_is(self):
+        """The exporter for the boards is known by an address or by a name of the board. People know the server."""
+        rows = [
+            {"metric": {"__name__": "ipmi_temperature_celsius", "instance": place, "name": name}, "value": value}
+            for place, name, value in (("10.0.0.1:9290", "01-Inlet Ambient", 21.0), ("gpu02-bmc", "Inlet Temp", 24.0), ("gpu02-bmc", "CPU1 Temp", 60.0), ("10.0.0.1:9290", "Inlet Temp 2", None))
+        ] + [{"metric": {"__name__": "ipmi_power_watts", "instance": "10.0.0.1:9290", "name": f"PSU{number}"}, "value": value} for number, value in ((1, 200.0), (2, 300.0))]
+        with mock.patch.object(d_aquila, "targets", return_value={"targets": []}), mock.patch.object(d_aquila, "prom_series_value", return_value=rows), mock.patch.object(
+            d_aquila, "hardware_names", return_value={"10.0.0.1": "gpu01"}), mock.patch.object(d_aquila, "server_watts", return_value={}), mock.patch.object(d_aquila, "boards_view", return_value={}):
+            said = d_aquila.ipmi_details()
+        self.assertEqual([(row["server"], row["value"]) for row in said["inlet_temperatures"]], [("gpu02", 24.0), ("gpu01", 21.0)])
+        self.assertEqual([(row["server"], row["name"]) for row in said["power_readings"]], [("gpu01", "PSU2"), ("gpu01", "PSU1")])
+        self.assertEqual((said["summary"]["inlets"], said["summary"]["meters"], said["summary"]["inlet_max"]), (2, 2, 24.0))
+
+
 class TheFile(unittest.TestCase):
     """It is read from the server, and only when nobody else can read it."""
 
@@ -211,8 +241,8 @@ class TheFile(unittest.TestCase):
         self.write("/usr/bin/ipmitool", "", 0o755)
         self.commands = []
         for where, name, value in (
-            (d_aquila, "IS_WINDOWS", False), (d_aquila.accounts, "host_root", lambda: folder.name), (d_aquila, "READINGS", power.Readings(d_aquila.ask_board)),
-            (d_aquila.accounts, "on_server", self.on_server), (d_aquila, "BOARDS", d_aquila.InTime(lambda: d_aquila.read_boards(), d_aquila.NO_BOARDS)),
+            (d_aquila, "IS_WINDOWS", False), (d_aquila, "BOARDS_AT", {"servers": {}}), (d_aquila.accounts, "host_root", lambda: folder.name), (d_aquila, "READINGS", power.Readings(d_aquila.ask_board)),
+            (d_aquila.accounts, "on_server", self.on_server), (d_aquila, "BOARDS", d_aquila.InTime(lambda: d_aquila.read_boards(), d_aquila.NO_BOARDS)), (d_aquila, "WATCHER", mock.Mock(problems=mock.Mock(seen=set()))),
         ):
             patch = mock.patch.object(where, name, value)
             patch.start()
@@ -234,6 +264,7 @@ class TheFile(unittest.TestCase):
         self.write(power.BMC_FILE, "user monitor\npassword secret\nmds01.example.org 10.0.0.1\nnonsense\n")
         self.assertEqual({key: value for key, value in d_aquila.read_boards().items() if key != "file"}, {"state": "ok", "count": 1, "wrong": [4]})
         (command, secrets), = self.commands
+        self.assertEqual(d_aquila.server_of({"instance": "10.0.0.1:9290"}, {}), "mds01")
         self.assertEqual((secrets, "secret" in " ".join(command)), ({"IPMI_PASSWORD": "secret"}, False))
         with mock.patch.object(power, "meter", return_value=None):
             self.assertEqual(d_aquila.server_watts(None), {"mds01": 358})

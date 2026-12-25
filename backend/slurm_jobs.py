@@ -7,6 +7,7 @@ the file system then apply their own rules, exactly as they do in a terminal.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shlex
@@ -166,9 +167,28 @@ def _execute(
 
 
 _client_cache: dict[str, Any] = {"name": None, "expires_at": 0.0}
+# A controller that hangs lets every command wait to its end. After one that did, the questions fail at once for a while, and then one of them tries again.
+SILENT_SECONDS = 15
+_silent: dict[str, Any] = {"until": -math.inf, "why": ""}
+_silent_lock = threading.Lock()
 
 
-def active_client() -> str:
+def clients() -> list[str]:
+    """The Slurm clients that are there. None of them: this server has no Slurm."""
+    candidates = []
+    if _host_binary("sinfo"):
+        candidates.append("host")
+    # A container that only watches does not get the key and the settings that its own client would need.
+    if shutil.which("sinfo") and not (MODE.monitor and host_root()):
+        candidates.append("local")
+    return candidates
+
+
+def too_late(command: str) -> str:
+    return f"{command} 응답이 늦어 중단했습니다."
+
+
+def active_client(question: bool = False) -> str:
     """Pick the Slurm client that can reach the controller: the host's through chroot, or the local one.
 
     The host's client comes first. It has the right version, and it knows the names of LDAP accounts.
@@ -179,26 +199,34 @@ def active_client() -> str:
     if _client_cache["name"] and _client_cache["expires_at"] > time.time():
         return str(_client_cache["name"])
 
-    candidates = []
-    if _host_binary("sinfo"):
-        candidates.append("host")
-    # A container that only watches does not get the key and the settings that its own client would need.
-    if shutil.which("sinfo") and not (MODE.monitor and host_root()):
-        candidates.append("local")
+    if question and _silent["why"]:
+        with _silent_lock:
+            if time.monotonic() < _silent["until"]:
+                raise HTTPException(status_code=504, detail=_silent["why"])
+            _silent["until"] = time.monotonic() + COMMAND_TIMEOUT + SILENT_SECONDS  # This one tries it. The others do not wait for that.
+
+    candidates = clients()
     if not candidates:
         raise HTTPException(status_code=503, detail="이 서버에서 Slurm 명령을 찾을 수 없습니다.")
 
-    detail = ""
+    detail, late = "", False
     for name in candidates:
         try:
             proc = _execute(name, ["sinfo", "-h", "-o", "%P"], None)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except subprocess.TimeoutExpired:
+            late = True
+            continue
+        except OSError as exc:
             detail = str(exc)
             continue
+        _silent["why"] = ""  # It answers, whatever it says.
         if proc.returncode == 0:
             _client_cache.update(name=name, expires_at=time.time() + CLIENT_CACHE_SECONDS)
             return name
         detail = proc.stderr.strip() or proc.stdout.strip()
+    if late and not detail:
+        _silent.update(until=time.monotonic() + SILENT_SECONDS, why=too_late("sinfo"))
+        raise HTTPException(status_code=504, detail=_silent["why"])
     raise HTTPException(status_code=502, detail=f"Slurm 컨트롤러에 연결할 수 없습니다. ({detail[:300]})")
 
 
@@ -219,13 +247,14 @@ def run_slurm(
     input_text: str | None = None,
     timeout: int | None = None,
 ) -> str:
-    client = active_client()
+    client = active_client(only_asks(args))
     try:
         proc = _execute(client, args, account, input_text, timeout)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=503, detail=f"이 서버에서 {args[0]} 명령을 찾을 수 없습니다.") from exc
     except subprocess.TimeoutExpired as exc:
-        raise HTTPException(status_code=504, detail=f"{args[0]} 응답이 늦어 중단했습니다.") from exc
+        _client_cache["expires_at"] = 0.0  # Only this command, or everything? The next one asks the short question first.
+        raise HTTPException(status_code=504, detail=too_late(args[0])) from exc
     if proc.returncode != 0:
         detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
         if CLIENT_FAILURE.search(detail):
@@ -406,6 +435,25 @@ def tres_gpus(tres: str) -> int:
     return sum(int(count) for count in re.findall(r"(?:^|,)gres/gpu:[^=,]+=(\d+)", tres or ""))
 
 
+def gpus_in_use(node: dict[str, str]) -> int:
+    """GPUs of a node that belong to jobs, from `scontrol show node -d`.
+
+    AllocTRES names GPUs only where slurm.conf counts them (AccountingStorageTRES=gres/gpu), which needs slurmdbd. GresUsed always does.
+    """
+    return max(tres_gpus(node.get("AllocTRES", "")), gres_gpus(node.get("GresUsed", "")))
+
+
+def gpus_asked(per_job: str, per_node: str, per_task: str, nodes: int, tasks: int) -> int:
+    """GPUs of a whole job, from what was asked for it, for each of its nodes or for each of its tasks."""
+    return gres_gpus(per_job) or gres_gpus(per_node) * max(nodes, 1) or gres_gpus(per_task) * max(tasks, 1)
+
+
+def first_number(text: str) -> int:
+    """The least number of nodes or tasks: 2 for "2-4"."""
+    match = re.match(r"\d+", text or "")
+    return int(match.group()) if match else 0
+
+
 def tres_value(tres: str, name: str) -> str:
     match = re.search(rf"(?:^|,){re.escape(name)}=([^,]+)", tres or "")
     return match.group(1) if match else ""
@@ -414,15 +462,16 @@ def tres_value(tres: str, name: str) -> str:
 def gres_gpus(gres: str) -> int:
     """Count GPUs in text such as gpu:2, gres/gpu:a100:2 or gpu:a100:4(S:0-1)."""
     total = 0
-    for item in re.sub(r"\([^)]*\)", "", gres or "").split(","):
-        match = re.match(r"(?:gres[/:])?gpu(?::[^:=,]*[A-Za-z_][^:=,]*)?(?:[:=](\d+))?$", item.strip())
+    # Slurm up to 22 writes gpu:(null):2(IDX:0-1) for cards without a type.
+    for item in re.sub(r"\([^)]*\)", "", (gres or "").replace(":(null)", "")).split(","):
+        match = re.match(r"(?:gres[/:])?gpu(?:[:=](\d+)|:[^:=,]+(?:[:=](\d+))?)?$", item.strip())
         if match:
-            total += int(match.group(1) or 1)
+            total += int(match.group(1) or match.group(2) or 1)
     return total
 
 
 def gpu_types(gres: str) -> list[str]:
-    return re.findall(r"gpu:([A-Za-z_][\w.\-]*):\d+", gres or "")
+    return re.findall(r"gpu:([\w.\-]+)[:=]\d+", gres or "")
 
 
 def clean_state(value: str) -> str:
@@ -459,6 +508,18 @@ SHORT_OPTIONS = {
     "q": "qos", "t": "time", "w": "nodelist", "x": "exclude", "C": "constraint",
 }
 GPU_OPTIONS = {"gres", "gpus", "gpus-per-node", "gpus-per-task", "gpus-per-socket", "tres-per-node", "tres-per-task", "tres-per-job"}
+MEMORY_OPTIONS = {"node": "mem", "cpu": "mem-per-cpu", "gpu": "mem-per-gpu"}
+# Options with a field in the form. sbatch takes a shortened name as well, as long as only one option begins like that.
+FORM_OPTIONS = {
+    "partition", "cpus-per-task", "time", "job-name", "nodes", "ntasks", "ntasks-per-node", "array", "account", "qos", "dependency", "output", "chdir",
+    "cpus-per-gpu", *MEMORY_OPTIONS.values(), *GPU_OPTIONS,
+}
+WITHOUT_VALUE = "HOQ"  # Short options that take none, so that another may follow in the same word: -Hp gpu
+
+
+def full_name(name: str) -> str:
+    longer = [option for option in FORM_OPTIONS if option.startswith(name)]
+    return longer[0] if len(longer) == 1 and len(name) > 2 else name
 
 
 def script_directives(script: str) -> dict[str, str]:
@@ -481,12 +542,16 @@ def script_directives(script: str) -> dict[str, str]:
             index += 1
             if word.startswith("--"):
                 name, separator, value = word[2:].partition("=")
+                name = full_name(name)
                 if not separator and following is not None:
                     value = following
                     index += 1
             elif word.startswith("-") and len(word) > 1:
-                name = SHORT_OPTIONS.get(word[1], word[1])
-                value = word[2:]
+                word = word[1:]
+                while word[0] in WITHOUT_VALUE and len(word) > 1:
+                    options[word[0]], word = "", word[1:]
+                name = SHORT_OPTIONS.get(word[0], word[0])
+                value = word[1:]
                 if not value and following is not None:
                     value = following
                     index += 1
@@ -564,16 +629,18 @@ def plan_submission(fields: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(status_code=400, detail=f"{label}에 쓸 수 없는 문자가 있습니다.")
 
     memory_mb, minutes = check_size(fields["memory"], fields["time"])
+    memory_per = fields.get("memory_per") or "node"
 
     script = normalize_script(fields["script"])
     options = script_directives(script)
     nodes = fields.get("nodes") or _count(options, "nodes", 1) or 1
     tasks = fields.get("ntasks") or _count(options, "ntasks") or nodes * (_count(options, "ntasks-per-node") or 1)
-    clash = sorted({"mem-per-cpu", "mem-per-gpu"} & options.keys())
+    # sbatch refuses two of these, also when one is on the command line.
+    clash = sorted(({*MEMORY_OPTIONS.values()} - {MEMORY_OPTIONS[memory_per]}) & options.keys())
     if clash:
         raise HTTPException(
             status_code=400,
-            detail=f"메모리를 입력란과 스크립트(#SBATCH --{clash[0]}) 두 곳에서 지정했습니다. 스크립트의 그 줄을 지우고 입력란에 노드당 메모리를 적어 주세요.",
+            detail=f"메모리를 입력란과 스크립트(#SBATCH --{clash[0]}) 두 곳에서 지정했습니다. 스크립트의 그 줄을 지우고 입력란에 적어 주세요.",
         )
     if fields["gpu"]:
         clash = sorted((GPU_OPTIONS - {"gres"}) & options.keys())
@@ -585,6 +652,15 @@ def plan_submission(fields: dict[str, Any]) -> dict[str, Any]:
         gpus = fields["gpu"] * nodes
     else:
         gpus = _script_gpus(options, nodes, tasks)
+    if memory_per == "gpu" and not gpus:
+        raise HTTPException(status_code=400, detail="GPU를 쓰지 않는 작업입니다. 메모리를 노드당이나 CPU당으로 정해 주세요.")
+    cpus = fields["cpu"] * max(tasks, nodes)
+    # sbatch refuses a number of CPUs for each task beside one for each GPU. One CPU is what the form says when nobody chose anything.
+    per_gpu = "cpus-per-gpu" in options
+    if per_gpu and fields["cpu"] > 1:
+        raise HTTPException(status_code=400, detail="CPU를 입력란과 스크립트(#SBATCH --cpus-per-gpu) 두 곳에서 지정했습니다. 입력란을 1로 두거나 스크립트의 그 줄을 지워 주세요.")
+    if per_gpu:
+        cpus = max(cpus, _count(options, "cpus-per-gpu") * gpus)
 
     args = [
         "sbatch",
@@ -593,8 +669,8 @@ def plan_submission(fields: dict[str, Any]) -> dict[str, Any]:
         "--propagate=NONE",
         f"--job-name={fields['name'].strip()}",
         f"--partition={fields['partition']}",
-        f"--cpus-per-task={fields['cpu']}",
-        f"--mem={fields['memory'].strip().upper().rstrip('B')}",
+        *([] if per_gpu else [f"--cpus-per-task={fields['cpu']}"]),
+        f"--{MEMORY_OPTIONS[memory_per]}={fields['memory'].strip().upper().rstrip('B')}",
         f"--time={fields['time'].strip()}",
     ]
     if fields["gpu"]:
@@ -608,12 +684,34 @@ def plan_submission(fields: dict[str, Any]) -> dict[str, Any]:
         "args": args,
         "script": script,
         "total": {
-            "cpu": fields["cpu"] * max(tasks, nodes),
+            "cpu": cpus,
             "gpu": gpus,
-            "memory_gb": memory_mb * nodes / 1024,
+            "memory_gb": memory_mb * {"node": nodes, "cpu": cpus, "gpu": gpus}[memory_per] / 1024,
             "hours": minutes / 60,
         },
     }
+
+
+def refuse_two_answers(fields: dict[str, Any]) -> None:
+    """The values of the form go on the command line and would overrule those of the script without a word.
+
+    The page moves what it understands out of the script into the form. What still stands in both is a misunderstanding,
+    such as a partition that the form does not offer.
+    """
+    options = script_directives(normalize_script(fields["script"]))
+    memory_per = fields.get("memory_per") or "node"
+    for name, label, value, read in (
+        ("partition", "파티션", fields["partition"], str),
+        ("cpus-per-task", "CPU 코어", fields["cpu"], str),
+        (MEMORY_OPTIONS[memory_per], "메모리", fields["memory"], parse_memory_mb),
+        ("time", "제한 시간", fields["time"], parse_minutes),
+        ("nodes", "노드 수", fields.get("nodes"), str),
+        ("ntasks", "태스크 수", fields.get("ntasks"), str),
+        ("array", "작업 배열", fields.get("array"), str),
+        ("gres", "GPU", fields["gpu"] and f"gpu:{fields['gpu_type']}:{fields['gpu']}".replace("::", ":"), str),
+    ):
+        if value and name in options and read(options[name].removeprefix("gres/")) != read(value):
+            raise HTTPException(status_code=400, detail=f"{label} 값이 입력란({value})과 스크립트(#SBATCH --{name}={options[name][:60]})에서 서로 다릅니다. 한 곳만 남겨 주세요.")
 
 
 def submit(account: Account, plan: dict[str, Any], fields: dict[str, Any]) -> dict[str, Any]:
@@ -637,6 +735,7 @@ def submit(account: Account, plan: dict[str, Any], fields: dict[str, Any]) -> di
         "job_id": job_id,
         "submitted_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "state": "pending",
+        "total": plan["total"],
         "request": {**{key: value for key, value in fields.items() if key not in {"template_id", "language"}}, "workdir": workdir, "script": plan["script"]},
     }
     if fields.get("array"):
@@ -737,7 +836,19 @@ def remember_states(account: Account, rows: list[dict[str, Any]]) -> None:
 QUEUE_FORMAT = "%i|%A|%F|%T|%u|%g|%P|%q|%a|%D|%C|%m|%b|%l|%L|%M|%Q|%V|%S|%e|%r|%N|%j"
 
 
-def queue(account: Account | None, extra: list[str] | None = None) -> list[dict[str, Any]]:
+def tasks_in(job_id: str) -> int:
+    """How many jobs one line of the queue stands for. The tasks of an array that wait have one line together: 7_[0-9,20-40:2%5]"""
+    match = JOB_ID.fullmatch(job_id)
+    count = 0
+    for part in (match[3] or "").split(",") if match else ():
+        tasks = re.fullmatch(r"(\d+)(?:-(\d+))?(?::(\d+))?", part)
+        if tasks:
+            first, last, step = tasks.groups()
+            count += max(int(last or first) - int(first), 0) // max(int(step or 1), 1) + 1
+    return max(count, 1)
+
+
+def queue(account: Account | None, extra: list[str] | None = None, sizes: bool = True) -> list[dict[str, Any]]:
     output = run_slurm(["squeue", "-h", "-o", QUEUE_FORMAT, *(extra or [])], account)
     rows = []
     for line in output.splitlines():
@@ -753,6 +864,7 @@ def queue(account: Account | None, extra: list[str] | None = None) -> list[dict[
                 "id": job_id,
                 "raw_id": raw_id,
                 "base_id": base_id,
+                "array_tasks": tasks_in(job_id),
                 "name": name,
                 "status": clean_state(state),
                 "user": user,
@@ -766,9 +878,8 @@ def queue(account: Account | None, extra: list[str] | None = None) -> list[dict[
                 "cpus": int(cpus) if cpus.isdigit() else 0,
                 "min_cpus": cpus,
                 "gpus": gpus,
-                "memory": memory,
+                "memory": known_memory(memory),
                 "tres": per_node,
-                "resource": f"GPU {gpus} / {cpus} CPU" if gpus else f"{cpus} CPU",
                 "limit": limit,
                 "time": left,
                 "elapsed": elapsed,
@@ -778,7 +889,37 @@ def queue(account: Account | None, extra: list[str] | None = None) -> list[dict[
                 "end_time": parse_when(ended),
             }
         )
+    whole = queue_sizes(account, extra) if sizes and rows else {}
+    for row in rows:
+        row.update(whole.get(row["raw_id"], {}))
+        row["resource"] = f"GPU {row['gpus']} / {row['cpus']} CPU" if row["gpus"] else f"{row['cpus']} CPU"
     return rows
+
+
+# How large a job is in all. The format above knows only what was asked for one node, and the memory of one node or one CPU without saying which.
+SIZE_FIELDS = ("JobID", "tres-alloc", "tres-per-job", "tres-per-node", "tres-per-task", "NumNodes", "NumTasks")
+
+
+def queue_sizes(account: Account | None, extra: list[str] | None = None) -> dict[str, dict[str, Any]]:
+    """GPUs and memory of whole jobs, by their number. Empty where squeue does not know these fields (before Slurm 20)."""
+    try:
+        output = run_slurm(["squeue", "-h", "-O", ",".join(f"{name}:|" for name in SIZE_FIELDS), *(extra or [])], account)
+    except HTTPException:
+        return {}
+    found = {}
+    for line in output.splitlines():
+        parts = [part.strip() for part in line.split("|")]
+        if len(parts) != len(SIZE_FIELDS) + 1 or not parts[0].isdigit() or "=" not in parts[1]:
+            continue
+        job_id, tres, per_job, per_node, per_task, nodes, tasks = parts[:-1]
+        gpus = tres_gpus(tres) or gpus_asked(per_job, per_node, per_task, first_number(nodes), first_number(tasks))
+        # Where Slurm does not count memory it says 0 or nothing.
+        found[job_id] = {"gpus": gpus, "memory": known_memory(tres_value(tres, "mem"))}
+    return found
+
+
+def known_memory(value: str) -> str:
+    return value if re.match(r"0*\.?0*[1-9]", value or "") else ""
 
 
 def _clean_path(value: str) -> str:
@@ -787,7 +928,7 @@ def _clean_path(value: str) -> str:
 
 def controller_jobs(job_id: str, account: Account | None) -> list[dict[str, Any]]:
     """Ask the controller about a job. It knows jobs that are waiting, running, or just finished."""
-    output = run_slurm(["scontrol", "show", "job", "-o", job_id], account)
+    output = run_slurm(["scontrol", "show", "job", "-d", "-o", job_id], account)
     rows = []
     for line in output.splitlines():
         item = parse_job_fields(line)
@@ -798,6 +939,8 @@ def controller_jobs(job_id: str, account: Account | None) -> list[dict[str, Any]
         tres = item.get("AllocTRES") or item.get("ReqTRES") or item.get("TRES") or ""
         if tres == "(null)":
             tres = item.get("ReqTRES", "")
+        nodes, tasks = first_number(item.get("NumNodes", "")), first_number(item.get("NumTasks", ""))
+        asked = [_clean_path(item.get(name, "")) for name in ("TresPerJob", "TresPerNode", "TresPerTask")]
         rows.append(
             {
                 "id": f"{base}_{task}" if task.isdigit() else f"{base}_[{task}]" if base and task else item["JobId"],
@@ -814,8 +957,11 @@ def controller_jobs(job_id: str, account: Account | None) -> list[dict[str, Any]
                 "nodes": item.get("NumNodes", ""),
                 "nodelist": _clean_path(item.get("NodeList", "")),
                 "cpus": int(re.sub(r"\D.*", "", item.get("NumCPUs", "")) or 0),
-                "gpus": tres_gpus(tres),
-                "memory": tres_value(tres, "mem"),
+                "gpus": max(tres_gpus(tres), gres_gpus(item.get("JOB_GRES", ""))) or gpus_asked(*asked, nodes, tasks),
+                "gpu_type": next(iter(gpu_types(",".join(asked))), ""),
+                "memory": known_memory(tres_value(tres, "mem")),
+                "tasks": tasks,
+                "cpus_per_task": first_number(item.get("CPUs/Task", "")),
                 "limit": item.get("TimeLimit", ""),
                 "elapsed": item.get("RunTime", ""),
                 "submit_time": parse_when(item.get("SubmitTime", "")),
@@ -870,7 +1016,8 @@ def accounting_jobs(account: Account | None, filters: list[str]) -> list[dict[st
                 # A job that never started has no allocation, so show what it asked for.
                 "cpus": int(item["AllocCPUS"] or 0) or int(tres_value(item["ReqTRES"], "cpu") or 0),
                 "gpus": tres_gpus(tres),
-                "memory": tres_value(tres, "mem") or item["ReqMem"],
+                "gpu_type": next(iter(re.findall(r"gres/gpu:([^=,]+)=", item["ReqTRES"])), ""),
+                "memory": known_memory(tres_value(tres, "mem") or item["ReqMem"]),
                 "limit": item["Timelimit"],
                 "elapsed": item["Elapsed"],
                 "submit_time": parse_when(item["Submit"]),
@@ -888,6 +1035,7 @@ def accounting_jobs(account: Account | None, filters: list[str]) -> list[dict[st
 
 def _submission_row(record: dict[str, Any], account: Account, in_queue: bool) -> dict[str, Any]:
     request = record.get("request") or {}
+    total = record.get("total") or {}
     state = record.get("state")
     return {
         "id": record["job_id"],
@@ -903,9 +1051,9 @@ def _submission_row(record: dict[str, Any], account: Account, in_queue: bool) ->
         "qos": request.get("qos", ""),
         "nodes": request.get("nodes") or 1,
         "nodelist": record.get("nodelist", ""),
-        "cpus": request.get("cpu", 0),
-        "gpus": request.get("gpu", 0),
-        "memory": request.get("memory", ""),
+        "cpus": total.get("cpu") or request.get("cpu", 0),
+        "gpus": total.get("gpu") or request.get("gpu", 0),
+        "memory": f"{total['memory_gb'] * 1024:.0f}M" if total.get("memory_gb") else request.get("memory", ""),
         "limit": request.get("time", ""),
         "elapsed": record.get("elapsed", ""),
         "submit_time": record.get("submitted_at"),
@@ -1118,14 +1266,14 @@ def partition_choices(account: Account | None) -> list[dict[str, Any]]:
             "gpu_types": [],
             "node_cpus": 0, "node_gpus": 0, "node_memory_mb": 0,
         }
-    for line in run_slurm(["scontrol", "show", "node", "-o"], account).splitlines():
+    for line in run_slurm(["scontrol", "show", "node", "-d", "-o"], account).splitlines():
         item = parse_job_fields(line)
         state = item.get("State", "").upper()
         ready = not re.search(r"DOWN|DRAIN|FAIL|MAINT|NOT_RESPONDING|UNKNOWN|POWERED_DOWN|REBOOT|INVAL|\*", state)
         cpus = int(item.get("CPUTot") or 0)
         used = int(item.get("CPUAlloc") or 0)
         gpus = gres_gpus(item.get("Gres", ""))
-        gpus_used = tres_gpus(item.get("AllocTRES", ""))
+        gpus_used = gpus_in_use(item)
         for name in item.get("Partitions", "").split(","):
             row = partitions.get(name.strip())
             if not row:

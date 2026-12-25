@@ -210,6 +210,13 @@ class SayTests(unittest.TestCase):
             self.assertIsNone(language.KOREAN.search(said), said)
             self.assertTrue(said.endswith(f" (Slurm: {needle})"), said)
 
+    def test_a_name_with_blanks_ends_before_the_number(self):
+        for text, said in (("oss01 ME484 (2) 7번 디스크 고장", "oss01 ME484 (2): disk 7 is broken"), ("저장 서버 1 (oss01) 3번 디스크 이상 징후", "저장 서버 1 (oss01): disk 3 may fail soon"),
+                           ("gpu server 2 0번 GPU 고장", "gpu server 2: GPU 0 is broken")):
+            self.assertEqual(language.say(text, "en"), said)
+        # The page does it by the same rule.
+        self.assertIn(f"const UNITS = /^(?:{language.UNITS.pattern})/;", (ROOT / "lang.js").read_text(encoding="utf-8"))
+
     def test_the_longer_of_two_sentences_wins(self):
         self.assertEqual(language.say("Slurm 응답 없음 (시각 초과)", "en"), "Slurm does not answer (시각 초과)")
         self.assertEqual(language.say("2일 3시간", "en"), "2 d 3 h")

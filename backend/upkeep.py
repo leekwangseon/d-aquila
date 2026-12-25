@@ -6,6 +6,8 @@ finds the words for what comes out here.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from datetime import date
 from typing import Any
 
@@ -74,8 +76,23 @@ def group_of(server: dict[str, Any], kind: str) -> str | None:
     return STORAGE if kind in OF_THE_STORAGE and server.get("kind") == STORAGE else ""
 
 
+def peers_of(server: dict[str, Any], kind: str) -> tuple[str, ...]:
+    """The servers that do the same work, so that a difference between them means something. A file server or the one where people log in
+    may well have another system than the nodes. The nodes of Slurm take the same jobs. Of others the model tells it, or the name without its number."""
+    if kind in OF_A_MODEL or kind == "slurm":
+        return ()
+    if server.get("kind") in {"slurm", STORAGE}:
+        same = (str(server["kind"]),)
+    elif server["model"] and not server.get("virtual"):
+        same = ("model", server["model"])
+    else:
+        same = ("name", re.sub(r"\d+", "", server["name"].split(".")[0]))
+    # Every system has kernels of its own.
+    return (*same, str(server["versions"].get("os") or "")) if kind == "kernel" else same
+
+
 def chosen_version(wanted: dict[str, Any], kind: str, group: str) -> str:
-    """The version that an administrator chose as the right one. Empty: the most common one is right."""
+    """The version that an administrator chose as the right one. Empty: the most common one among servers of the same work is right."""
     table = (wanted.get("models") or {}).get(group) or {} if kind in OF_A_MODEL else wanted.get(STORAGE) or {} if group == STORAGE else wanted
     return str(table.get(kind) or "")
 
@@ -90,25 +107,34 @@ def choose_version(wanted: dict[str, Any], kind: str, group: str, version: str) 
 
 
 def compare(servers: list[dict[str, Any]], wanted: dict[str, Any]) -> list[dict[str, Any]]:
-    """For every kind the versions that were found, the most common one first, and the one that is right."""
+    """For every kind the versions that were found, the most common one first, and who should have another one."""
+    def common_first(count: dict[str, int]) -> list[str]:
+        return sorted(count, key=lambda version: (count[version], natural(version)), reverse=True)
+
     rows = []
     for kind in VERSIONS:
-        groups: dict[str, dict[str, list[str]]] = {}
+        groups: dict[str, list[dict[str, Any]]] = {}
         for server in servers:
-            version, group = server["versions"].get(kind), group_of(server, kind)
-            if version and group is not None:
-                groups.setdefault(group, {}).setdefault(version, []).append(server["label"])
+            group = group_of(server, kind)
+            if server["versions"].get(kind) and group is not None:
+                groups.setdefault(group, []).append(server)
         for group in sorted(groups, key=natural):
-            found = groups[group]
-            order = sorted(found, key=lambda version: (len(found[version]), natural(version)), reverse=True)
+            found: dict[str, list[str]] = {}
+            among: dict[tuple[str, ...], Counter[str]] = {}
+            for server in groups[group]:
+                found.setdefault(server["versions"][kind], []).append(server["label"])
+                among.setdefault(peers_of(server, kind), Counter())[server["versions"][kind]] += 1
+            order = common_first({version: len(names) for version, names in found.items()})
             chosen = chosen_version(wanted, kind, group)
+            right = {peers: chosen or common_first(count)[0] for peers, count in among.items()}
+            wrong = {server["label"] for server in groups[group] if server["versions"][kind] != right[peers_of(server, kind)]}
             rows.append(
                 {
                     "kind": kind,
                     "model": group,
                     "chosen": chosen,
                     "right": chosen or order[0],
-                    "versions": [{"version": version, "servers": sorted(found[version], key=natural)} for version in order],
+                    "versions": [{"version": version, "servers": sorted(found[version], key=natural), "wrong": sorted(wrong.intersection(found[version]), key=natural)} for version in order],
                 }
             )
     return rows
@@ -116,7 +142,7 @@ def compare(servers: list[dict[str, Any]], wanted: dict[str, Any]) -> list[dict[
 
 def different(rows: list[dict[str, Any]]) -> list[str]:
     """The servers that have another version than they should, of anything."""
-    names = {name for row in rows for found in row["versions"] if found["version"] != row["right"] for name in found["servers"]}
+    names = {name for row in rows for found in row["versions"] for name in found["wrong"]}
     return sorted(names, key=natural)
 
 

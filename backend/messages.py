@@ -46,6 +46,10 @@ class SendError(Exception):
     """A message was not sent. The text is the reason, for the person who reads the screen."""
 
 
+class NoWay(SendError):
+    """It is the mail server or the way to it, and not the address. The next message would come no further."""
+
+
 class PartlySent(SendError):
     """Some of the addresses were refused. Sending again would give the others the same mail twice."""
 
@@ -117,6 +121,10 @@ def explain_mail_error(exc: Exception, host: str, port: int) -> str:
     return f"메일을 보내지 못했습니다. ({_said(exc)})"
 
 
+# Of what smtplib says, these have nothing to do with who gets the mail. Other errors than its own come from the network.
+SAME_FOR_ALL = (smtplib.SMTPAuthenticationError, smtplib.SMTPConnectError, smtplib.SMTPHeloError, smtplib.SMTPNotSupportedError, smtplib.SMTPSenderRefused, smtplib.SMTPServerDisconnected)
+
+
 def _connect(settings: dict[str, Any], host: str, port: int) -> smtplib.SMTP:
     context = ssl.create_default_context()
     if not settings.get("smtp_verify", True):
@@ -170,7 +178,8 @@ def send_mail(settings: dict[str, Any], to: list[str], subject: str, text: str, 
                 smtp.login(user, str(settings.get("smtp_password") or ""))
             refused = smtp.send_message(mail, from_addr=address, to_addrs=to)
     except (OSError, smtplib.SMTPException, UnicodeError, ValueError) as exc:
-        raise SendError(explain_mail_error(exc, host, port)) from exc
+        away = isinstance(exc, SAME_FOR_ALL) or isinstance(exc, OSError) and not isinstance(exc, smtplib.SMTPException)
+        raise (NoWay if away else SendError)(explain_mail_error(exc, host, port)) from exc
     if refused:
         names = ", ".join(refused)
         raise PartlySent(f"일부에게만 보냈습니다. 메일 서버가 거절한 주소: {names}")
@@ -185,6 +194,8 @@ def explain_web_error(exc: Exception, host: str) -> str:
             return f"받는 쪽에 이 주소가 없습니다. 채널이나 워크플로를 지웠다면 새 주소를 만드세요. (HTTP {exc.code})"
         if exc.code == 429:
             return "너무 자주 보내서 받는 쪽이 잠시 막았습니다. 조금 뒤에 다시 보냅니다. (HTTP 429)"
+        if exc.code in MOVED:
+            return f"이 주소는 다른 곳으로 넘어갑니다: {leads_to(exc)}. 넘어가면 내용이 사라지므로 보내지 않았습니다. 받는 쪽에서 새 주소를 받아 적으세요. (HTTP {exc.code})"
         return f"받는 쪽이 거절했습니다. (HTTP {exc.code})"
     reason = getattr(exc, "reason", exc)
     if isinstance(reason, ssl.SSLCertVerificationError):
@@ -202,9 +213,29 @@ def explain_web_error(exc: Exception, host: str) -> str:
     return f"보내지 못했습니다. ({_said(reason)})"
 
 
+class StayHere(urllib.request.HTTPRedirectHandler):
+    """A message that is sent on to another address would arrive there as an empty question, and nobody would notice."""
+
+    def redirect_request(self, *_: Any) -> None:
+        return None
+
+
+POST = urllib.request.build_opener(StayHere)
+MOVED = {301, 302, 303, 307, 308}
+
+
+def leads_to(exc: urllib.error.HTTPError) -> str:
+    """The server behind a redirection. The rest of an address can be a secret."""
+    try:
+        place = urllib.parse.urlsplit(urllib.parse.urljoin(exc.url or "", exc.headers.get("Location") or ""))
+        return _said(f"{place.scheme}://{place.hostname}{f':{place.port}' if place.port else ''}") if place.hostname else "?"
+    except ValueError:
+        return "?"
+
+
 def _ask(request: urllib.request.Request, host: str, timeout: float = TIMEOUT) -> bytes:
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as answer:
+        with (POST.open if request.data is not None else urllib.request.urlopen)(request, timeout=timeout) as answer:
             return answer.read(4 << 20)
     except (OSError, ValueError, http.client.HTTPException) as exc:
         raise SendError(explain_web_error(exc, host)) from exc
@@ -278,7 +309,7 @@ def telegram(token: str, method: str, **fields: Any) -> Any:
         answer = _ask(request, "api.telegram.org")
     except SendError as exc:
         refusal = exc.__cause__
-        if not isinstance(refusal, urllib.error.HTTPError):
+        if not isinstance(refusal, urllib.error.HTTPError) or refusal.code in MOVED:
             raise
         said = _object(refusal.read(65536))
         raise Refused(_telegram_says(refusal.code, str(said.get("description") or "")), (said.get("parameters") or {}).get("migrate_to_chat_id")) from None

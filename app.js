@@ -16,7 +16,7 @@ let approvalTrouble = "";
 let refreshTimer = null;
 let currentUser = { username: "", role: "", permissions: [] };
 // What this installation is: "monitor" only watches, "full" has jobs, files and Jupyter as well.
-let installed = { mode: "full", collects: true, admins_only: false, ondemand_url: "", clusters: false };
+let installed = { mode: "full", collects: true, admins_only: false, ondemand_url: "", clusters: false, slurm: true, asRoot: false };
 
 const loginScreen = document.querySelector("#loginScreen");
 const appShell = document.querySelector("#appShell");
@@ -41,7 +41,47 @@ const viewTitles = {
   settings: t("관리/설정")
 };
 
-function showLogin(message = "") {
+// Whoever only lost the session for a moment comes back without signing in again: the account server did not answer, or
+// D-aquila itself did not. A screen on the wall has nobody who presses a button.
+let returnTimer = null;
+
+function lookAgainSoon() {
+  clearTimeout(returnTimer);
+  returnTimer = setTimeout(async () => {
+    const auth = await apiGet("/api/auth/me").catch(() => null);
+    if (!isLocked()) return;
+    if (auth?.authenticated) startSession(auth);
+    else lookAgainSoon();
+  }, 20000);
+}
+
+function isLocked() {
+  return appShell.classList.contains("locked");
+}
+
+// An open window lies on top of the login page, with what somebody wrote or read in it. It comes back for the same person.
+let coveredWindows = [];
+
+function coverWindows() {
+  const open = [...document.querySelectorAll("dialog[open]")];
+  open.forEach((dialog) => {
+    dialog.dataset.covered = "";
+    dialog.close();
+  });
+  coveredWindows.push(...open);
+}
+
+function uncoverWindows(samePerson) {
+  coveredWindows.splice(0).forEach((dialog) => {
+    delete dialog.dataset.covered;
+    if (samePerson && dialog.id !== "jobDialog" && !dialog.open) dialog.showModal();
+  });
+}
+
+function showLogin(message = "", comesBack = false) {
+  clearTimeout(returnTimer);
+  if (comesBack) lookAgainSoon();
+  coverWindows();
   loginScreen?.classList.remove("hidden");
   appShell?.classList.add("locked");
   if (loginMessage && message) loginMessage.textContent = message;
@@ -62,7 +102,7 @@ function onlyWatches() {
 }
 
 function learnInstallation(auth) {
-  installed = { mode: auth.mode, collects: auth.collects, admins_only: auth.admins_only, ondemand_url: auth.ondemand_url, clusters: Boolean(auth.clusters) };
+  installed = { mode: auth.mode, collects: auth.collects, admins_only: auth.admins_only, ondemand_url: auth.ondemand_url, clusters: Boolean(auth.clusters), slurm: auth.slurm !== false, asRoot: auth.as_root === true };
   document.body.classList.toggle("monitor-mode", onlyWatches());
   document.body.classList.toggle("reads-prometheus", !installed.collects);
   document.body.classList.toggle("no-login", auth.auth_mode === "disabled");
@@ -70,6 +110,16 @@ function learnInstallation(auth) {
   link.hidden = !onlyWatches() || !installed.ondemand_url;
   link.href = installed.ondemand_url;
 }
+
+// Many clusters have no Slurm. There no page speaks of jobs and of servers that are given away.
+function showSlurm() {
+  document.body.classList.toggle("without-slurm", !onWindows() && !usesSlurm());
+  document.body.classList.toggle("one-server", !onWindows() && Boolean(lastGood("nodes")) && allServers().length < 2);
+  if (currentView === "jobs" && document.body.classList.contains("without-slurm")) openView("overview");
+}
+
+// Nobody opens files as root, so nothing on the page offers it there.
+const opensFiles = () => can("jobs.submit") && !installed.asRoot;
 
 // Jobs are submitted here, or there where the administrator says, or not at all.
 function showSubmitButtons(submitsHere) {
@@ -85,16 +135,21 @@ function showApp(auth) {
   currentUser = { username: auth.username || "", role: auth.role || "", permissions: auth.permissions || [] };
   loginScreen?.classList.add("hidden");
   appShell?.classList.remove("locked");
+  loginForm?.reset();
   setText("#userBadge", currentUser.username);
   document.querySelectorAll("[data-permission]").forEach((element) => {
     element.hidden = !can(element.dataset.permission);
   });
+  document.querySelectorAll(".own-files").forEach((element) => { element.hidden = !opensFiles(); });
   showSubmitButtons(can("jobs.submit"));
   showClusterMenu(installed.clusters);
+  showSlurm();
   // Settings that a person may see but not change.
   document.querySelectorAll("fieldset[data-manage]").forEach((fields) => { fields.disabled = !fields.dataset.manage.split(" ").some(can); });
   // Do not show one person's folder to the next one who logs in here.
-  if (isNewUser) filesData = null;
+  if (isNewUser) resetFiles();
+  if (isNewUser) resetJobs();
+  if (isNewUser) forgetAnswers();
   if (isNewUser) resetFind();
   if (isNewUser) resetRacks();
   if (isNewUser) resetParts();
@@ -104,8 +159,11 @@ function showApp(auth) {
   if (isNewUser) resetReportKinds();
   if (isNewUser) resetClusters();
   if (isNewUser) selectJobTab(onlyWatches() ? "queue" : "mine");
-  if (isNewUser) openView(startView());
-  else if (inLogs()) openLogs(); // They were taken off the page when the session ended.
+  if (isNewUser) {
+    openView(startView());
+    followIncidentLink(); // Somebody sent the address of a report about a trouble.
+  } else if (inLogs()) openLogs(); // They were taken off the page when the session ended.
+  uncoverWindows(!isNewUser);
 }
 
 // Changing the language loads the page again. It opens where the reader was.
@@ -125,6 +183,7 @@ async function startSession(auth) {
   showApp(auth);
   follow();
   await refreshData();
+  if (isLocked()) return; // The session ended again meanwhile.
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = setInterval(refreshData, 15000);
 }
@@ -198,12 +257,13 @@ async function apiGet(path, timeoutMs = 5000) {
     timeout = setTimeout(() => controller.abort(), Math.max(timeoutMs, 10000));
     checkPage(response);
     if (response.status === 401) {
-      showLogin(t("세션이 만료되었습니다. 다시 로그인하세요."));
+      showLogin(t("세션이 만료되었습니다. 다시 로그인하세요."), true);
       throw new Error(t("로그인이 필요합니다."));
     }
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(errorDetail(data));
+      // told: D-aquila itself has a reason. refused: this person may not see it. Both are answers, not silence.
+      throw Object.assign(new Error(errorDetail(data)), { told: Boolean(data?.detail), refused: [403, 404].includes(response.status) });
     }
     return await response.json();
   } catch (error) {
@@ -221,8 +281,9 @@ async function apiPost(path, payload) {
     body: JSON.stringify(payload)
   }).catch((error) => { throw connectionError(error); });
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401) showLogin(t("로그인이 필요합니다."));
-  if (!response.ok) throw new Error(errorDetail(data));
+  if (response.status === 401 && path !== "/api/auth/login") showLogin(t("로그인이 필요합니다."), true);
+  // Whoever saves a form wants to know what else the server said.
+  if (!response.ok) throw Object.assign(new Error(errorDetail(data)), { status: response.status, answer: data });
   return data;
 }
 
@@ -236,7 +297,7 @@ async function checkAuth() {
       showLogin(auth.auth_mode !== "pam" ? t("로그인이 필요합니다.") : installed.admins_only ? t("관리자 계정으로 로그인하세요.") : t("운영 노드 OS 계정으로 로그인하세요."));
     }
   } catch (error) {
-    showLogin(t("인증 상태를 확인할 수 없습니다."));
+    showLogin(t("인증 상태를 확인할 수 없습니다."), true);
   }
 }
 
@@ -244,12 +305,12 @@ async function loadOptional(path, fallback, timeoutMs = 5000) {
   try {
     return await apiGet(path, timeoutMs);
   } catch (error) {
-    return { ...fallback, unavailable: true, error: error.message };
+    return { ...fallback, unavailable: true, error: error.message, told: error.told, refused: error.refused };
   }
 }
 
-async function loadWhere(there, path, fallback) {
-  return there ? loadOptional(path, fallback) : { ...fallback, unavailable: true };
+async function loadWhere(there, path, fallback, timeoutMs) {
+  return there ? loadOptional(path, fallback, timeoutMs) : { ...fallback, unavailable: true, absent: true };
 }
 
 async function loadOps(path, fallback) {
@@ -259,8 +320,9 @@ async function loadOps(path, fallback) {
 function nodeHealthType(node) {
   // A node that Slurm switched off to save power is resting, not broken.
   const state = String(node.state || "").toLowerCase().replace(/power(ed|ing)?_down/g, "");
-  // Slurm before 21.08 marks a node that does not answer with a star.
-  if (state.includes("down") || state.includes("not_responding") || state.endsWith("*")) return "down";
+  // Slurm before 21.08 marks a node that does not answer with a star. One that it wakes up does not answer until it has started.
+  const waking = /power(ing)?_up/.test(state);
+  if (state.includes("down") || (!waking && (state.includes("not_responding") || state.endsWith("*")))) return "down";
   if (state.includes("drain") || state.includes("fail")) return "warn";
   if (state.includes("alloc") || state.includes("mix") || state.includes("completing")) return "busy";
   return "idle";
@@ -277,14 +339,14 @@ function renderNodeCards(nodes) {
   if (!nodes.length) {
     list.drawn = "";
     const some = allServers().length > 0;
-    renderEmptyInline("#nodeCardList", some ? t("해당하는 노드가 없습니다") : t("노드 데이터 없음"), some ? (searchInput.value.trim() ? t("검색하는 말을 바꾸거나 '모두 보기'를 누르세요.") : t("위에서 다른 조건을 고르세요.")) : t("Slurm이 연결되면 노드가 표시됩니다."));
+    renderEmptyInline("#nodeCardList", some ? t("해당하는 노드가 없습니다") : t("노드 데이터 없음"), some ? (searchInput.value.trim() ? t("검색하는 말을 바꾸거나 '모두 보기'를 누르세요.") : t("위에서 다른 조건을 고르세요.")) : whyLate("nodes", "slurm") || t("Slurm이 연결되면 노드가 표시됩니다."));
     return;
   }
   const bar = (name, note, percent, tone) => `
     <div class="node-bar"><span>${name}<em>${note}</em></span><i style="--part: ${Math.max(0, Math.min(100, percent))}%; --tone: ${tone}"></i></div>`;
   // These two change by the second. What they say is written by renderNodeUse, so that the cards stay.
   const usage = (name, node, key, tone) => (Number.isFinite(measured(node[key])) ? bar(name, "", 0, tone).replace('class="node-bar"', `class="node-bar" data-use="${key}"`) : "");
-  const titles = { login: t("로그인·관리 노드"), cpu: t("CPU 노드"), gpu: t("GPU 노드"), storage: t("저장소 서버"), other: t("Slurm 밖의 서버") };
+  const titles = { login: t("로그인·관리 노드"), cpu: t("CPU 노드"), gpu: t("GPU 노드"), storage: t("저장소 서버"), other: usesSlurm() ? t("Slurm 밖의 서버") : t("서버", "count") };
   // The fullest disks of a storage server. One can hold dozens of them.
   const disks = ({ storage }) => {
     const known = (storage?.disks || []).slice().sort((a, b) => (b.usage_percent ?? -1) - (a.usage_percent ?? -1));
@@ -305,23 +367,24 @@ function renderNodeCards(nodes) {
     return labels.map((label) => `<span>${escapeHtml(label)}</span>`).join("");
   };
   // A node of Slurm can hold a part of the storage as well.
-  const reason = (node) => (node.kind ? "" : [isTroubled(node) && slurmMeans(node), node.storage && isTroubled({ kind: "storage", ...node.storage }) && t`저장소: ${STORAGE_STATES[node.storage.state][1]}`].filter(Boolean).join(" · "));
+  const reason = (node) => (node.kind || node.unsure ? "" : [isTroubled(node) && slurmMeans(node), node.storage && isTroubled({ kind: "storage", ...node.storage }) && t`저장소: ${STORAGE_STATES[node.storage.state][1]}`].filter(Boolean).join(" · "));
   const cards = Object.keys(titles).map((type) => {
     const group = sortedNodes(nodes).filter((node) => nodeFarmType(node) === type);
     if (!group.length) return "";
     const gpus = sumOf(group, "gpu_total");
     return `
       <section class="node-group">
-        <h3>${titles[type]} <span>${group[0].kind ? t`${group.length}대` : t`${group.length}대 · CPU ${sumOf(group, "cpu_alloc")}/${sumOf(group, "cpu_total")}${gpus ? ` · GPU ${sumOf(group, "gpu_alloc")}/${gpus}` : ""}`}</span></h3>
+        <h3>${titles[type]} <span>${group[0].kind || group[0].unsure ? t`${group.length}대` : t`${group.length}대 · CPU ${sumOf(group, "cpu_alloc")}/${sumOf(group, "cpu_total")}${gpus ? ` · GPU ${sumOf(group, "gpu_alloc")}/${gpus}` : ""}`}</span></h3>
         <div class="node-cards">
           ${group.map((node) => `
               <article class="node-card ${conditionOf(node)}" data-node="${escapeHtml(node.name)}">
                 <header><strong title="${escapeHtml(node.name)}">${escapeHtml(shownName(node.name))}${shownName(node.name) === node.name ? "" : `<small>${escapeHtml(node.name)}</small>`}</strong><b title="${node.kind ? "" : escapeHtml(t`Slurm이 알려 준 상태: ${node.state || "-"}`)}">${escapeHtml(stateText(node))}</b></header>
                 ${uptimeText(node) ? `<small class="node-up ${node.on === false && conditionOf(node) === "down" ? "off" : node.on ? "on" : ""}" data-up></small>` : ""}
-                ${node.kind ? "" : bar(t("CPU 할당"), `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, nodeUsagePercent(node.cpu_alloc, node.cpu_total), TONE.cpu)}
+                ${node.kind || node.unsure ? "" : bar(t("CPU 할당"), `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, nodeUsagePercent(node.cpu_alloc, node.cpu_total), TONE.cpu)}
                 ${usage(t("CPU 사용률"), node, "cpu_usage_percent", TONE.receive)}
                 ${usage(t("메모리"), node, "memory_usage_percent", TONE.memory)}
-                ${Number(node.gpu_total || 0) ? bar(t("GPU 할당"), `${node.gpu_alloc || 0} / ${node.gpu_total}`, nodeUsagePercent(node.gpu_alloc, node.gpu_total), TONE.gpu) : ""}
+                ${Number(node.gpu_total || 0) && !node.kind && !node.unsure ? bar(t("GPU 할당"), `${node.gpu_alloc || 0} / ${node.gpu_total}`, nodeUsagePercent(node.gpu_alloc, node.gpu_total), TONE.gpu) : ""}
+                ${usage(t("GPU 사용률"), node, "gpu_usage_percent", TONE.gpu)}
                 ${disks(node)}
                 ${spaces(node)}
                 ${reason(node) ? `<p>${escapeHtml(reason(node))}</p>` : ""}
@@ -359,6 +422,9 @@ function statusLabel(status) {
   const cls = normalized.includes("run") || normalized === "r" ? "running" : normalized.includes("pend") || normalized === "pd" ? "pending" : normalized.includes("fail") ? "failed" : "completed";
   return `<span class="status-pill ${cls}">${String(status || "UNKNOWN").toUpperCase()}</span>`;
 }
+
+// The tasks of an array that wait stand in the queue as one line, but each of them is a job that waits. The graphs count them, too.
+const countJobs = (rows) => rows.reduce((sum, job) => sum + Number(job.array_tasks || 1), 0);
 
 function jobStatusType(status) {
   const normalized = String(status || "").toLowerCase();
@@ -426,6 +492,8 @@ function formatOs(osInfo) {
   return distro || [osInfo.system, osInfo.kernel_release].filter(Boolean).join(" ") || "-";
 }
 
+const SENSOR_ROWS = 12;
+
 function sensorRow(item, unit = "") {
   const value = Number(item?.value);
   const display = Number.isFinite(value) ? `${Math.round(value * 10) / 10}${unit}` : "N/A";
@@ -433,7 +501,7 @@ function sensorRow(item, unit = "") {
     <div class="sensor-row">
       <div>
         <strong>${escapeHtml(item?.name || "-")}</strong>
-        <span>${escapeHtml(item?.instance || item?.type || "-")}</span>
+        <span>${escapeHtml(shownName(item?.server || item?.instance || item?.type || "-"))}</span>
       </div>
       <b>${escapeHtml(display)}</b>
     </div>
@@ -448,36 +516,41 @@ function renderIpmiDetails(data = {}) {
     summaryTarget.innerHTML = `
       <div><span>${t("수집 대상")}</span><strong>${summary.targets ?? 0}</strong></div>
       <div><span>${t("흡기 최고")}</span><strong>${summary.inlet_max == null ? "N/A" : `${Math.round(summary.inlet_max)}°C`}</strong></div>
-      <div><span>${t("전력 합계")}</span><strong>${summary.power_sum ? `${Math.round(summary.power_sum)} W` : "N/A"}</strong></div>
+      <div><span>${t("전력 합계")}</span><strong>${summary.power_sum ? Charts.format(Math.round(summary.power_sum), "W") : "N/A"}</strong></div>
     `;
   }
   const inlet = data.inlet_temperatures || [];
   const power = data.power_readings || [];
+  const cut = (all) => (all > SENSOR_ROWS ? `<p class="chart-cut">${t`모두 ${all}개입니다. 값이 큰 ${SENSOR_ROWS}개만 보여 줍니다.`}</p>` : "");
   const inletTarget = document.querySelector("#ipmiInletList");
   const powerTarget = document.querySelector("#ipmiPowerList");
   if (inletTarget) {
     inletTarget.innerHTML = inlet.length
-      ? inlet.slice(0, 12).map((item) => sensorRow(item, "°C")).join("")
+      ? inlet.slice(0, SENSOR_ROWS).map((item) => sensorRow(item, "°C")).join("") + cut(summary.inlets)
       : `<div class="empty-inline"><strong>${t("흡기 온도 없음")}</strong><span>${t("IPMI exporter의 inlet/intake/ambient 센서가 감지되면 표시됩니다.")}</span></div>`;
   }
   if (powerTarget) {
     powerTarget.innerHTML = power.length
-      ? power.slice(0, 12).map((item) => sensorRow(item, " W")).join("")
+      ? power.slice(0, SENSOR_ROWS).map((item) => sensorRow(item, " W")).join("") + cut(summary.meters)
       : `<div class="empty-inline"><strong>${t("전력 센서 없음")}</strong><span>${t("IPMI power/watt 센서가 감지되면 표시됩니다.")}</span></div>`;
   }
 }
 
 let arrived = 0;
+let serverAnswers = false; // whether anything came the last time
+let [askedData, newestData] = [0, 0];
 
 async function refreshData() {
   let drawn = false;
+  const asker = currentUser.username;
+  const turnOfData = ++askedData;
   const history = fetchGraphs().then((fresh) => (fresh && drawn ? drawInPieces() : null));
-  const [summary, system, nodeData, jobData, targetData, ipmiData, policyData, approvalData, partsData] = await Promise.all([
+  const answers = await Promise.all([
     loadOptional("/api/summary", {}),
     loadOptional("/api/system", {}),
     // Slurm may take ten seconds for hundreds of nodes and thousands of jobs, and is asked again after fifteen.
     loadOptional("/api/nodes", { nodes: [] }, 11000),
-    loadOptional("/api/jobs", { jobs: [] }, 11000),
+    loadWhere(usesSlurm(), "/api/jobs", { jobs: [] }, 11000),
     loadOps("/api/targets", { targets: [] }),
     loadOps("/api/ipmi", { targets: [], sensors: [], inlet_temperatures: [], power_readings: [], servers: [], boards: {}, summary: {} }),
     loadWhere(!onlyWatches(), "/api/job-policy", { policy: {} }),
@@ -486,38 +559,50 @@ async function refreshData() {
     askForTroubles()
   ]);
 
-  latestSummary = summary.unavailable ? null : summary;
-  latestSystem = system.unavailable ? null : system;
-  learnServerClock(latestSystem?.time);
+  // Somebody else may sit here by now, and what was asked later may have come earlier.
+  if (!signedIn() || currentUser.username !== asker || turnOfData < newestData) return;
+  newestData = turnOfData;
+  const [summary, system, nodeData, jobData, targetData, ipmiData, policyData, approvalData, partsData] = answers;
+  serverAnswers = [summary, system, nodeData, jobData, targetData, ipmiData].some((answer) => !answer.unavailable);
+  // One that did not come this time is no reason to show nothing: see answers.js.
+  const [summaryNow, systemNow, serversNow] = [keepSummary(summary), keepAnswer("system", system), keepServers(nodeData)];
+  const [jobsNow, policyNow] = [keepAnswer("jobs", jobData, Array.isArray(jobData.jobs)), keepAnswer("policy", policyData)];
+  latestSummary = summaryNow.unavailable ? null : summaryNow;
+  latestSystem = systemNow.unavailable ? null : systemNow;
+  if (!system.unavailable) learnServerClock(system.time);
   const isWindowsEdition = latestSystem?.edition === "windows" || latestSummary?.edition === "windows";
   document.body.classList.toggle("windows-edition", isWindowsEdition);
-  const sentElsewhere = installed.ondemand_url && policyData.policy?.enabled === false;
+  const sentElsewhere = installed.ondemand_url && policyNow.policy?.enabled === false;
   showSubmitButtons(!isWindowsEdition && can("jobs.submit") && !sentElsewhere);
-  document.querySelector('[data-view="files"]').hidden = isWindowsEdition || !can("jobs.submit");
+  document.querySelector('[data-view="files"]').hidden = isWindowsEdition || !opensFiles();
   document.querySelectorAll(".brand small").forEach((item) => {
     item.textContent = isWindowsEdition ? "DASAN DATA Windows Server" : "DASAN DATA HPC";
   });
-  latestIpmi = ipmiData;
-  latestNodes = nodeData.nodes || [];
-  latestOthers = nodeData.others || [];
-  latestStorage = nodeData.storage || {};
-  latestDisks = nodeData.disks || {};
-  latestParts = partsData;
+  latestIpmi = keepAnswer("ipmi", ipmiData);
+  latestNodes = serversNow.nodes || [];
+  latestOthers = serversNow.others || [];
+  latestStorage = serversNow.storage || {};
+  latestDisks = serversNow.disks || {};
+  latestParts = keepAnswer("parts", partsData);
   latestNodeError = nodeData.error || "";
-  learnNames(nodeData.labels);
+  learnNames(serversNow.labels);
   learnLimits(troubleAnswer?.limits);
-  latestTargets = targetData.targets || [];
-  latestJobError = jobData.unavailable ? (jobData.error || t("Slurm이 응답하지 않습니다.")) : "";
-  jobs = jobData.jobs || [];
+  latestTargets = keepAnswer("targets", targetData).targets || [];
+  latestJobError = jobsNow.jobs && !jobsNow.unavailable ? "" : jobsNow.error || t("Slurm이 응답하지 않습니다.");
+  jobs = jobsNow.jobs || [];
   latestApprovals = approvalData.approvals || [];
   approvalTrouble = approvalData.error || "";
+  showSlurm();
   showNow();
   fetchStorageHistory();
   const turn = ++arrived;
   findAgain();
 
-  const connected = !summary.unavailable || !system.unavailable || !nodeData.unavailable || !jobData.unavailable || !targetData.unavailable || !ipmiData.unavailable;
-  setApiState(connected ? t("실시간 연결") : t("연결 끊김"), connected);
+  const connected = serverAnswers;
+  const old = oldValue("nodes", "slurm", "jobs", "summary", "system", "targets", "ipmi", "parts");
+  const unknown = ["nodes", "summary", "system", ...(expectsSlurm() ? ["slurm", "jobs"] : [])].find(isUnknown);
+  setApiState(!connected ? t("연결 끊김") : unknown ? t("일부는 알 수 없음") : old ? t`일부는 ${old.text}` : t("실시간 연결"), connected);
+  apiState.title = whyLate(unknown) || old?.why || "";
   // What answers right now. Whether Prometheus does is only known to people who may see its page.
   const answering = isWindowsEdition ? { Windows: connected } : { System: !system.unavailable, Slurm: !nodeData.unavailable && !nodeData.error, Prometheus: can("ops.view") && !targetData.unavailable };
   setText("#apiSources", Object.keys(answering).filter((name) => answering[name]).join(" / "));
@@ -564,7 +649,10 @@ function switchView(view) {
   if (view === "settings") showCareList();
   if (view === "logs") openLogs();
   if (view === "report") openReportKind();
-  else showReportPages(false);
+  else {
+    showReportPages(false);
+    leaveIncident();
+  }
   drawFindNote();
   if (view === "clusters") openClusters();
   // There is nothing to list before the first answers.
@@ -595,6 +683,7 @@ loginForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = new FormData(loginForm);
   loginMessage.textContent = t("로그인 확인 중입니다.");
+  clearTimeout(returnTimer);
   try {
     await apiPost("/api/auth/login", {
       username: data.get("username"),

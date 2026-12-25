@@ -24,7 +24,7 @@ class Versions(unittest.TestCase):
         servers = [server(f"n{number}", versions={"kernel": "5.14.0-503" if number < 4 else "5.14.0-427"}) for number in range(1, 5)]
         row, = upkeep.compare(servers, {})
         self.assertEqual((row["kind"], row["model"], row["chosen"], row["right"]), ("kernel", "", "", "5.14.0-503"))
-        self.assertEqual(row["versions"], [{"version": "5.14.0-503", "servers": ["n1", "n2", "n3"]}, {"version": "5.14.0-427", "servers": ["n4"]}])
+        self.assertEqual(row["versions"], [{"version": "5.14.0-503", "servers": ["n1", "n2", "n3"], "wrong": []}, {"version": "5.14.0-427", "servers": ["n4"], "wrong": ["n4"]}])
         self.assertEqual(upkeep.different([row]), ["n4"])
 
     def test_the_newer_one_is_right_when_two_are_as_common(self):
@@ -50,6 +50,31 @@ class Versions(unittest.TestCase):
         self.assertEqual(upkeep.choose_version(wanted, "bmc", "XE9680", "7.10"), {"models": {"XE9680": {"bios": "1.7", "bmc": "7.10"}}})
         self.assertEqual(upkeep.different(upkeep.compare(servers, wanted)), ["c"])
 
+    def test_servers_with_other_work_may_have_another_system(self):
+        """A file server, the one where people log in and an ARM server beside the nodes are not wrong, whatever is most common."""
+        rocky, ubuntu = {"os": "Rocky Linux 9.5", "kernel": "5.14.0-503"}, {"os": "Ubuntu 24.04.1 LTS", "kernel": "6.8.0-51"}
+        servers = [
+            *(server(f"n{number}", versions=rocky) for number in range(1, 4)), server("nas01", "RS4021xs+", kind="watched", versions={"os": "DSM 7.2", "kernel": "4.4.302+"}),
+            server("login", "R450", kind="self", versions=ubuntu), server("n4", "R152", versions=ubuntu),
+        ]
+        rows = {row["kind"]: row for row in upkeep.compare(servers, {})}
+        self.assertEqual(upkeep.different([rows["os"]]), ["n4"])  # This one takes jobs beside the other nodes.
+        self.assertEqual(upkeep.different([rows["kernel"]]), [])  # And no kernel of Rocky would run there.
+        self.assertEqual([found["version"] for found in rows["os"]["versions"]], ["Rocky Linux 9.5", "Ubuntu 24.04.1 LTS", "DSM 7.2"])
+        # What an administrator chose is meant for all.
+        self.assertEqual(upkeep.different(upkeep.compare(servers, {"os": "Rocky Linux 9.5"})), ["login", "n4", "nas01"])
+
+    def test_servers_without_slurm(self):
+        """The model tells which of them belong together, and where it is not known the name without its number."""
+        def alone(name, os, model="", **values):
+            return server(name, model, kind="watched", versions={"os": os}, **values)
+
+        servers = [
+            alone("a1", "Rocky 9", "SR675"), alone("b7", "Rocky 9", "SR675"), alone("c", "Rocky 8", "SR675"), alone("arm01", "Ubuntu", "R152"),
+            alone("web01.lab", "Debian 12"), alone("web02.lab", "Debian 12"), alone("web03.lab", "Debian 11"), alone("db", "Oracle 8"),
+            alone("vm-1", "Alma 9", "KVM", virtual=True), alone("proxy", "Alma 8", "KVM", virtual=True),
+        ]
+        self.assertEqual(upkeep.different(upkeep.compare(servers, {})), ["c", "web03.lab"])
 
     def test_the_servers_of_a_storage_have_a_kernel_of_their_own(self):
         """It is the one that their Lustre was made for. Compared with the nodes it would always be wrong."""
@@ -170,6 +195,15 @@ class Screen(unittest.TestCase):
             "nodes-up": ("warn", ["gpu03"]), "prometheus-targets-up": ("warn", ["gpu03"]), "ipmi-visible": ("warn", ["gpu01"]), "versions-match": ("warn", ["gpu03"]),
             "warranty-valid": ("todo", []), "alerts-ready": ("todo", []), "login-private": ("todo", []), "audit-enabled": ("ok", []),
         })
+
+    def test_without_slurm_every_server_is_looked_at(self):
+        self.servers = [server("a1", kind="watched", condition="watched"), server("a2", kind="watched", condition="down"), server("shelf", kind="box", condition="unknown")]
+        with mock.patch.object(d_aquila, "slurm_here", return_value=False):
+            row = next(row for row in self.ask()["checks"] if row["id"] == "nodes-up")
+            self.assertEqual((row["state"], row["count"], row["wrong"], row["of"]), ("warn", 2, ["a2"], "servers"))
+            # One alone is the one that D-aquila runs on. That it is on needs no line.
+            self.servers = self.servers[:1]
+            self.assertNotIn("nodes-up", self.checks(self.ask()))
 
     def test_a_silent_program_is_not_one_that_was_never_there(self):
         self.servers.clear()

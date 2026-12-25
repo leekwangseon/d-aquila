@@ -20,11 +20,11 @@ import threading
 import time
 import urllib.parse
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Container, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
-from backend import metrics_history, network
+from backend import metrics_history, network, sums
 
 
 # Seconds from one point of a graph to the next, and how many seconds the graph shows.
@@ -63,12 +63,13 @@ class Server(NamedTuple):
 def understand(text: str) -> dict[str, float]:
     """The counters in an answer of node_exporter: all processors together, and all real network cards."""
     times = [(mode, float(seconds)) for mode, seconds in CPU.findall(text)]
-    idle = [seconds for mode, seconds in times if mode == "idle"]
+    # A processor that waits for a disk rests, as in every other place here. See sums.py.
+    idle = [seconds for mode, seconds in times if mode in {"idle", "iowait"}]
     memory = {name: float(size) for name, size in MEMORY.findall(text)}
     cards = [(way, float(size)) for way, card, size in CARDS.findall(text) if not NOT_REAL.fullmatch(card)]
     ports = [(way, float(size)) for way, size in PORTS.findall(text)]
     return {
-        "cores": len(idle), "cpu_total": sum(seconds for _, seconds in times), "cpu_idle": sum(idle),
+        "cores": sum(mode == "idle" for mode, _ in times), "cpu_total": sum(seconds for _, seconds in times), "cpu_idle": sum(idle),
         "memory_total": memory.get("MemTotal", 0.0), "memory_free": memory.get("MemAvailable", 0.0),
         "rx": sum(size for way, size in cards if way == "receive"), "tx": sum(size for way, size in cards if way == "transmit"),
         "port_rx": sum(size for way, size in ports if way == "received"), "port_tx": sum(size for way, size in ports if way == "transmitted"),
@@ -148,16 +149,13 @@ class Exporter:
             self._line = None
 
 
-def of_the_cluster(answers: list[dict[str, float]]) -> dict[str, float]:
-    """The servers together. Every core counts the same, like in the graphs of Prometheus."""
-    cores, memory = sum(answer["cores"] for answer in answers), sum(answer["memory_total"] for answer in answers)
-    if not cores or not memory:
+def of_the_cluster(answers: dict[str, dict[str, float]], counts: Container[str] | None = None) -> dict[str, float]:
+    """The servers together, added up like the numbers of Prometheus."""
+    if not answers:
         return {}
-    return {
-        "cpu": sum(answer["cpu"] * answer["cores"] for answer in answers) / cores,
-        "memory": 100 * (1 - sum(answer["memory_free"] for answer in answers) / memory),
-        "net_rx": sum(answer["net_rx"] for answer in answers), "net_tx": sum(answer["net_tx"] for answer in answers),
-    }
+    now = sums.together(answers, counts)
+    values = {"cpu": now["cpu"], "memory": now["memory"], **{key: sum(answer[key] for answer in answers.values()) for key in ("net_rx", "net_tx")}}
+    return {key: value for key, value in values.items() if value is not None}
 
 
 def of_one(answer: dict[str, float]) -> Server:
@@ -241,10 +239,12 @@ def draw(grid: Grid, line: Line, smooth: bool = True) -> list[float | None]:
 
 
 class Live:
-    """`find` names the node_exporters that answer, {server: address}. `cards` reads the graphics cards of this server, where nobody else does."""
+    """`find` names the node_exporters that answer, {server: address}. `cards` reads the graphics cards of this server, where nobody else does.
+    `counts` names the servers of which the use of the cluster is the mean, see sums.py. None: all."""
 
-    def __init__(self, name: str, recent: metrics_history.Recent, find: Callable[[], dict[str, str]], cards: Callable[[], dict[str, float]]) -> None:
-        self.name, self.recent, self.find, self.cards = name, recent, find, cards
+    def __init__(self, name: str, recent: metrics_history.Recent, find: Callable[[], dict[str, str]], cards: Callable[[], dict[str, float]], counts: Callable[[], Container[str] | None] = lambda: None) -> None:
+        self.name, self.recent, self.find, self.cards, self.counts = name, recent, find, cards, counts
+        self._counts: Container[str] | None = None
         self._rows: deque[tuple[int, dict[str, float], dict[str, Server]]] = deque(maxlen=KEEP)
         self._lock = threading.Lock()
         self._wanted: dict[int, float] = {}  # When somebody last asked for this pace.
@@ -271,11 +271,18 @@ class Live:
         self._before = (moment, counters)
         return {f"server_{key}": value for key, value in values.items()}
 
+    def hears(self, name: str) -> bool:
+        """Whether this server answered a moment ago. Only while somebody looks."""
+        exporter = self._exporters.get(name)
+        return exporter is not None and time.monotonic() - exporter.when < 30
+
     def _learn(self) -> None:
         try:
             found = self.find()
-        except Exception:  # noqa: BLE001 - Prometheus is away or says something new. The page has the numbers of this server.
-            found = {}
+            self._counts = self.counts()
+        except Exception:  # noqa: BLE001 - Prometheus is away or says something new. The others are asked directly, so they go on.
+            self._found, self._finding = time.monotonic(), False
+            return
         old = self._exporters
         self._exporters = {name: old[name] if name in old and old[name].url == url else Exporter(url) for name, url in found.items()}
         self._found, self._finding = time.monotonic(), False
@@ -321,7 +328,7 @@ class Live:
             nodes = {name: of_one(exporter.now) for name, exporter in there.items() if exporter.fresh}
             # One that misses a question changes little. With many missing, the numbers would be those of another cluster.
             if nodes and len(there) >= 0.9 * len(self._exporters):
-                values.update(of_the_cluster([exporter.now for exporter in there.values()]))
+                values.update(of_the_cluster({name: exporter.now for name, exporter in there.items()}, self._counts))
             for exporter in there.values():
                 exporter.fresh = False
             cards, self._new_cards = self._new_cards, {}

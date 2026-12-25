@@ -234,8 +234,7 @@ def name_of(bay: Bay) -> str:
     return bay.get("called") or f"{bay['slot']}"
 
 
-def has_disk(bay: Bay) -> bool:
-    return bool(bay["model"] or bay["serial"]) if bay["state"] == "unknown" else bay["state"] != "empty"
+has_disk = hardware.has_disk
 
 
 NOT_LISTED, NO_NEWS, SERVER_OFF = "not listed", "no news", "the server is off"
@@ -372,8 +371,33 @@ def of_servers(series: Iterable[Mapping[str, Any]], now: float, zone: tzinfo | N
         # Every server that sees a shelf reads the same number from it. The front of a server often has one that its twin has as well.
         key = name.lower() if WORLD_WIDE.fullmatch(name.lower()) and not inside else f"{server}/{name}"
         one = make_box(key, "server", read.get(server, 0.0), slots, shape_of(vendor, model, len(slots)), vendor=vendor, model=model, host=server, inside=inside, gaps=gaps)
-        found.append(one if now - one["looked"] <= NEWS_FOR else outdated(one, now, zone))
+        found.append(with_the_lost(one) if now - one["looked"] <= NEWS_FOR else outdated(one, now, zone))
     return found
+
+
+TOGETHER = re.compile(r"the whole box is gone since |.*, at the same time as \d+ others?$")
+
+
+def with_the_lost(box: Box) -> Box:
+    """The disks that fell together are "unknown", because a cable or the power is broken and not each of them. "lost" keeps that apart from what nobody knows: "taken" where no pool misses them."""
+    for bay in box["slots"]:
+        if bay["state"] == "unknown" and TOGETHER.match(bay["why"]):
+            bay["lost"] = "taken" if bay["why"].startswith(TAKEN_OUT) else "gone"
+    return box
+
+
+def pools_of(series: Iterable[Mapping[str, Any]], now: float) -> dict[str, list[dict[str, Any]] | None]:
+    """The pools that miss a disk whose bay nobody knows, by server. "short" is False where nobody can say it, and then "pool" may be only the beginning of a name: "zfs" is every pool of ZFS.
+    None is a server that says nothing now. One whose program is older says nothing of pools, so it has none here."""
+    read: dict[str, float] = {}
+    found: dict[str, list[dict[str, Any]]] = {}
+    for row in series:
+        labels, server = row["metric"], short(row["metric"].get("server", ""))
+        if labels.get("__name__") == "d_aquila_disks_read_seconds":
+            read[server] = max(number(row["value"]) or 0.0, read.get(server, 0.0))
+        elif labels.get("__name__") == "d_aquila_disk_pool" and words(labels.get("pool")):
+            found.setdefault(server, []).append({"pool": words(labels["pool"]), "name": words(labels.get("called")) or words(labels["pool"]), "short": labels.get("state") == "short"})
+    return {server: found.get(server, []) if now - looked <= NEWS_FOR else None for server, looked in read.items()}
 
 
 # ---------------------------------------------------------------------------
@@ -560,6 +584,10 @@ class Sources:
             for box in known.answer[1] if known.answer else []:
                 found.append(box if self._fresh(known) else outdated(box, now, self.zone))
         return found
+
+    def never_answered(self) -> set[str]:
+        """Those that were not heard since this program was started."""
+        return {name for name, known in self._known.items() if known.answer is None}
 
     def trouble(self) -> dict[str, list[str]]:
         """Who says nothing: because nobody answers, because the account is not the right one, or because they do not know it.
@@ -1587,8 +1615,8 @@ def put_back(box: Box, shelf: dict[str, Any], seen: BySerial, named: BySerial | 
                 bays[int(slot)].update(_gone=disk["gone"], _before=f"{GONE} {clock(disk['gone'], zone)}")
             continue
         told = named is not None and bool(named.find(serial))
-        # Either the server has spoken of it and does not any more, or everybody knows by now that the bay is empty.
-        settled = not told and ((named is not None and disk.get("told")) or (disk.get("sure", False) and looked - disk["gone"] > WEEK))
+        # Either the server has spoken of it and does not any more, or somebody said that the bay is to stay empty. Time alone mends nothing.
+        settled = disk.get("left_empty", False) or (not told and named is not None and disk.get("told"))
         if settled or elsewhere:
             del disks[slot]
         else:
@@ -1810,6 +1838,35 @@ def one_shelf(boxes: list[Box], memory: dict[str, Any]) -> list[Box]:
     return [box for box in boxes if box["inside"] or box["source"] == "array"] + found
 
 
+def not_yet_heard(boxes: list[Box], memory: Mapping[str, Any], zone: tzinfo | None) -> list[Box]:
+    """The boxes of the BMCs that have not answered since the start of this program, as they were the last time.
+
+    The word of the server is there long before. Without this its front would have another name until then, and people would hear of the same broken disk once more.
+    """
+    heard = {box["host"] for box in boxes if box["source"] == "bmc"}
+    servers = {box["host"]: box["looked"] for box in boxes if box["source"] == "server"}
+    seen, found = BySerial(), []
+    for box in boxes:
+        for bay in filter(is_there, box["slots"]):
+            seen.add(serial_of(bay), box["host"])
+    for key, shelf in memory.get("disks", {}).items():
+        about = {"_gaps": "unknown", "_small": None, **shelf.get("box", {})}
+        host = about.get("host")
+        if about.get("source") != "bmc" or host in heard or not shelf.get("slots") or not 0 <= servers.get(host, 0.0) - shelf.get("seen", 0.0) < WEEK:
+            continue
+        why, bays = f"{NO_NEWS} since {clock(shelf['seen'], zone)}", []
+        for slot in shelf["slots"]:
+            disk = shelf["disks"].get(str(slot))
+            if not disk or any(other != host for other in seen.find(serial_of(disk))):
+                bays.append(make_bay(slot, "unknown", why))
+                continue
+            bays.append(make_bay(slot, "unknown", why, **{name: disk[name] for name in DESCRIBES}))
+            if disk.get("sure"):
+                bays[-1].update(_gone=disk["gone"], _before=f"{GONE} {clock(disk['gone'], zone)}")
+        found.append({**about, "looked": shelf["seen"], "slots": bays})
+    return found
+
+
 def in_their_shelves(boxes: list[Box]) -> list[Box]:
     """A server whose kernel knows nothing of enclosures lists the disks of a shelf like those in its own front. When only its BMC knows the shelf, they belong there."""
     found, views = list(boxes), {}
@@ -1879,6 +1936,7 @@ def finished(box: Box) -> Box:
 def together(boxes: Iterable[Box], memory: dict[str, Any], zone: tzinfo | None = None) -> list[Box]:
     """All boxes, each of them once. "memory" goes into a JSON file as it is and comes back with the next call, also after the program was started anew."""
     found = remembered([{**box, "slots": [dict(bay) for bay in box["slots"]]} for box in boxes], memory, zone)
+    found += not_yet_heard(found, memory, zone)
     for box in found:
         for bay in box["slots"]:
             bay.update(_from=box["source"], _looked=bay.get("_looked", box["looked"]))

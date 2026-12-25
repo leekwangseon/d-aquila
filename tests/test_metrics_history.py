@@ -192,6 +192,32 @@ class SamplerTests(unittest.TestCase):
             self.assertAlmostEqual(mh.memory_percent(), 1.643)
 
 
+@unittest.skipUnless(sys.platform == "linux", "Windows knows only whole disks")
+class DiskTests(unittest.TestCase):
+    """A disk counts once, whatever lies on it."""
+
+    def counted(self, there, real=()):
+        with tempfile.TemporaryDirectory() as name:
+            for disk in there:
+                (Path(name) / disk).mkdir()
+            for disk in real:
+                (Path(name) / disk / "device").mkdir()
+            count = mock.Mock(read_bytes=10, write_bytes=7, read_count=2, write_count=1)
+            with mock.patch.object(mh, "BLOCKS", Path(name)), mock.patch.object(mh.psutil, "disk_io_counters", return_value={disk.replace("!", "/"): count for disk in [*there, "sda1", "nvme0n1p2"]}):
+                return mh.disk_counters()["read_bytes"]
+
+    def test_volumes_and_parts_lie_on_disks(self):
+        self.assertEqual(self.counted(["sda", "nvme0n1", "cciss!c0d0", "dm-0", "dm-1", "md127", "loop0", "zram0"], real=["sda", "nvme0n1", "cciss!c0d0"]), 30)
+
+    def test_a_server_whose_disk_comes_over_the_network(self):
+        self.assertEqual(self.counted(["rbd0", "loop0", "dm-0"]), 10)
+        self.assertEqual(self.counted([]), 0)
+
+    def test_no_disk_at_all(self):
+        with mock.patch.object(mh.psutil, "disk_io_counters", return_value=None):
+            self.assertEqual(mh.disk_counters(), {"read_bytes": 0, "write_bytes": 0, "read_count": 0, "write_count": 0})
+
+
 class RecentTests(unittest.TestCase):
     """The numbers of the last seconds, for the page of this server."""
 

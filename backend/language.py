@@ -21,7 +21,7 @@ COOKIE = "d_aquila_language"
 ENGLISH = Path(__file__).resolve().parents[1] / "english.js"
 KOREAN = re.compile("[가-힣]")
 # What stands before one of these is a number: "{}일" are days, while a job can be called "매월 1일".
-UNITS = re.compile("일|시간|분|개|건|대|장|GB|%|°C")
+UNITS = re.compile("일|시간|분|개|건|대|장|번|GB|%|°C")
 
 
 def of_reader(cookies: Mapping[str, str]) -> Language:

@@ -290,6 +290,60 @@ class JudgeTests(unittest.TestCase):
         self.assertEqual([item.key for item in found.bad], ["node.down:n2", "node.drain:n3", "node.down:n6"])
         self.assertEqual(found.good, {"node.down:n1", "node.drain:n1", "node.down:n3", "node.down:n4", "node.drain:n4"})
 
+    @staticmethod
+    def box(*states, name="ME484", place="oss01/box", host="oss01", **about):
+        """`states`: one of each bay, or what is special about it."""
+        plain = {"why": "", "model": "", "serial": "", "group": "tank / raidz2-0"}
+        return {"id": place, "host": host, "name": name, "slots": [{"slot": slot, **plain, **(one if isinstance(one, dict) else {"state": one}), **about} for slot, one in enumerate(states)]}
+
+    def test_a_shelf_that_vanishes(self):
+        """One message for all of its disks. It is over when somebody hears of the shelf again, and not when its server is silent."""
+        gone, taken = {"state": "unknown", "lost": "gone"}, {"state": "unknown", "lost": "taken"}
+        key = "disk.failed:oss01/box:together"
+        for bays, bad, good in (
+            ([gone] * 4, [key], set()), (["ok", gone, gone, taken], [key], set()), ([taken] * 4, [f"{key} weak"], {key}), (["unknown"] * 4, [], set()), (["unknown", "ok"], [], {key, f"{key} weak"}),
+        ):
+            found = alerts.judge_bays([self.box(*bays)])
+            self.assertEqual(([one.key for one in found.bad], {one for one in found.good if "together" in one}), (bad, good))
+        found = alerts.judge_bays([self.box(*[gone] * 24)])
+        self.assertEqual((found.bad[0].title, found.bad[0].server, alerts.is_urgent(found.bad[0].key)), ("ME484 디스크 24개에 한꺼번에 문제가 생김", "oss01", True))
+
+    def test_a_pool_that_misses_a_disk(self):
+        short = {"pool": "zfs tank", "name": "tank", "short": True}
+        key = "disk.failed:oss01:zfs tank pool"
+
+        def judged(pools, *states, known=None, **about):
+            found = alerts.judge_bays([self.box(*states, **about)], {"oss01": pools}, known)
+            return [one.key for one in found.bad], found.good
+
+        self.assertEqual(judged([short], "ok", "empty")[0], [key], "no bay tells of it")
+        self.assertEqual(alerts.judge_bays([], {"oss01": [short]}).bad[0].title, "oss01 디스크 묶음에서 디스크가 빠져 있음: tank")
+        # A bay tells of it already, and a disk of another pool does not.
+        self.assertEqual(judged([short], "ok", "rebuild"), ([], {f"disk.failed:oss01/box:{slot}{more}" for slot in (0, 1) for more in ("", " weak")} | {"disk.failed:oss01/box:together", "disk.failed:oss01/box:together weak"}))
+        self.assertEqual(judged([short], "failed", group="")[0], ["disk.failed:oss01/box:0"], "only the management controller knows this disk")
+        self.assertEqual(judged([short], "failed", group="tank2 / mirror-0")[0], ["disk.failed:oss01/box:0", key])
+        # It ends when the pool is whole, and stays when nobody can say that.
+        for pools, over in (([], True), ([{"pool": "zfs other", "name": "other", "short": True}], True), ([{"pool": "zfs", "name": "zfs", "short": False}], False), ([{**short, "short": False}], False), (None, False)):
+            self.assertEqual(key in judged(pools, "ok", known={key: True})[1], over, pools)
+        self.assertNotIn(key, alerts.judge_bays([], {}, {key: True}).good, "an older program on the server says nothing of pools")
+
+    def test_a_server_that_forgets_its_dead_disk(self):
+        """It starts over the network and remembers nothing. The bay looks empty, but the pool still misses the disk: the alarm goes on, and there is no second one."""
+        short, bay = [{"pool": "zfs tank", "name": "tank", "short": True}], "disk.failed:oss01/box:1"
+        with tempfile.TemporaryDirectory() as folder:
+            book = alerts.ProblemBook(Path(folder) / "book.json")
+            looks = [(["ok", "failed"], []), *[(["ok", "empty"], short)] * 5, (["ok", "empty"], [{"pool": "zfs", "name": "zfs", "short": False}]), (["ok", "rebuild"], [])]
+            for minute, (states, pools) in enumerate([looks[0]] * 4 + looks[1:]):
+                book.update(alerts.judge_bays([self.box(*states)], {"oss01": pools}, book.known({"disk.failed"})), 1e9 + 60 * minute)
+                self.assertEqual([one["key"] for one in book.now()], [bay] if states[1] != "rebuild" else [], minute)
+            for minute in range(20, 40):
+                book.update(alerts.judge_bays([self.box("ok", "ok")], {"oss01": []}, book.known({"disk.failed"})), 1e9 + 60 * minute)
+            self.assertEqual(book.open_problems(), [])
+            # The bays of some servers have no numbers of their own. Then not even the bay is left.
+            book.update(alerts.Findings([Problem("disk.failed", "oss01/inside:7", "t", "")]), 1e9 + 5000)
+            book.update(alerts.Findings([Problem("disk.failed", "oss01/inside:7", "t", "")]), 1e9 + 5300)
+            self.assertEqual(alerts.judge_bays([self.box("ok")], {"oss01": short}, book.known({"disk.failed"})).bad, [])
+
     def test_a_node_that_is_down_in_slurm_only(self):
         rows = [{"name": "n1", "state": "DOWN", "on": True}, {"name": "n2", "state": "DOWN", "on": False}, {"name": "n3", "state": "DOWN", "on": None}]
         self.assertEqual([(item.key, item.title, item.detail) for item in alerts.judge_nodes(rows).bad], [
@@ -1146,7 +1200,7 @@ class StorageProblems(unittest.TestCase):
         severe = lambda **more: tuple([key for key in keys if key.endswith(" severe")] for keys in self.keys(alerts.judge_file_systems([self.filesystem(**more)])))  # noqa: E731
         mild = lambda **more: tuple([key for key in keys if not key.endswith(" severe")] for keys in self.keys(alerts.judge_file_systems([self.filesystem(**more)])))  # noqa: E731
         self.assertEqual(mild(), ([], every))
-        self.assertEqual(mild(used=93.0), (every[:1], every[1:]))
+        self.assertEqual(mild(used=93.0), (every[:1], every[2:]))  # Its disks are full as well, so nobody may say that they are fine.
         self.assertEqual(mild(OST0001=97.0), ([every[1]], [every[0], every[2]]))
         self.assertEqual(mild(files=99.0), ([every[2]], every[:2]))
         self.assertEqual(self.keys(alerts.judge_file_systems([self.filesystem(connected=False)])), ([], []))

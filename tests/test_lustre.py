@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -115,6 +117,20 @@ class Pictures(unittest.TestCase):
         self.assertEqual(states(look(who(second="REPLAY_WAIT")))["oss02"], "back")
         self.assertEqual(states(look(who(second="DISCONN", active="0")))["oss02"], "off")  # Somebody switched it off on purpose.
 
+    def test_a_disk_that_two_servers_can_hold(self):
+        """While nobody answers, the client tries both in turn. The disk stays the one of the server that had it, also after a restart, and the other one is not blamed."""
+        both = {OSS1: [OSS1, OSS2], OSS2: [OSS2, OSS1]}
+        pair = lambda state, *now: "".join(about(f"osc.scratch-OST000{number}-osc-{ID}", f"scratch-OST000{number}_UUID", at_state, at, both[home]) for number, (home, at, at_state) in enumerate(((OSS1, now[0], state), (OSS2, OSS2, "FULL"))))  # noqa: E731
+        before = lustre.to_remember(look(pair("FULL", OSS1), sizes=""))
+        for tried in (OSS2, OSS1, OSS2):
+            seen = look(pair("CONNECTING", tried), sizes="", before=before)
+            self.assertEqual(states(seen), {"oss01": "away", "oss02": "ok"}, tried)
+            before = lustre.to_remember(seen)
+        self.assertEqual(states(look(pair("CONNECTING", OSS2), sizes="")), {"oss01": "away", "oss02": "ok"})  # Nobody knows who had it. The first one is its home.
+        moved = look(pair("FULL", OSS2), sizes="", before=before)
+        self.assertEqual(states(moved), {"oss01": "spare", "oss02": "ok"})
+        self.assertEqual(states(look(pair("CONNECTING", OSS1), sizes="", before=lustre.to_remember(moved)))["oss01"], "spare")
+
     def test_only_a_part_of_a_server(self):
         text = who() + about(f"osc.scratch-OST000b-osc-{ID}", "scratch-OST000b_UUID", "DISCONN", OSS2, [OSS2])
         self.assertEqual(states(look(text))["oss02"], "part")
@@ -216,6 +232,12 @@ class NamesOfAnotherNetwork(unittest.TestCase):
             self.assertEqual(self.name("10.2.0.100", "MGS", "MDS", hosts=line), "mds01", line)
         self.assertEqual(self.name("10.2.0.100", "MDS", "OSS", hosts="10.1.0.100 storage1 mds01 oss01"), "storage1")
 
+    def test_the_same_server_in_the_fast_network(self):
+        """Prometheus calls it oss01. As oss01-ib it would stand in the list a second time, and give a second alarm when it is off."""
+        for other, name in (("oss01-ib", "oss01"), ("oss01-ib0", "oss01"), ("oss01ib", "oss01"), ("oss01-100g", "oss01"), ("oss01-b", "oss01-b"), ("oss02-ib", "oss02-ib"), ("ib", "ib")):
+            with self.subTest(other=other):
+                self.assertEqual(self.names(("OSS", "10.2.0.21"), hosts=f"10.1.0.21 oss01\n10.2.0.21 {other}\n", n10_2_0_21=other), {"10.2.0.21": name})
+
     def test_no_board_management(self):
         for line in ("10.1.0.111 oss01-bmc", "10.1.0.111 oss01.ipmi.example.org", "10.1.0.111 ilo-oss01 oss01b"):
             self.assertIsNone(self.name("10.2.0.111", "OSS", hosts="10.1.0.11 oss01\n" + line), line)
@@ -273,6 +295,69 @@ class OnTheServer(unittest.TestCase):
             raise said
         return subprocess.CompletedProcess(command, 0, said.encode(), b"")
 
+    def test_name_servers_that_are_away(self):
+        """A server keeps its name while they are silent or slow, and after a restart too. Otherwise its alarm would end, and one for its address would begin."""
+        named = {"mds01": "ok", "oss01": "ok", "oss02": "ok"}
+        self.assertEqual(states(d_aquila.storage_view()), named)
+        normal, back = self.answer, threading.Event()
+        self.addCleanup(back.set)
+
+        def away(command, request=b"", timeout=5, secrets=None):
+            if command[0] != "getent":
+                return normal(command)
+            back.wait(20)
+            raise HTTPException(status_code=504, detail="slow")
+
+        d_aquila.accounts.on_server = away
+        d_aquila.ADDRESS_NAMES["10.1.0.32"] = (0, "oss02")  # The hour is over.
+        self.said = who(second="DISCONN")
+        began = time.monotonic()
+        for _ in range(3):
+            d_aquila.LUSTRE.take(5)
+            self.assertEqual(states(d_aquila.storage_view()), {**named, "oss02": "away"})
+        self.assertLess(time.monotonic() - began, 5)
+        d_aquila.STORAGE_KNOWN.clear()  # A restart.
+        d_aquila.ADDRESS_NAMES.clear()
+        for _ in range(2):
+            d_aquila.LUSTRE.take(5)
+            self.assertEqual(states(d_aquila.storage_view()), {**named, "oss02": "away"})
+
+    def test_no_name_servers_at_all(self):
+        """The one that cannot be named is called by its address, and the alarm comes all the same."""
+        normal = self.answer
+        d_aquila.accounts.on_server = lambda command, *more, **others: subprocess.CompletedProcess(command, 2, b"", b"") if command[0] == "getent" else normal(command)
+        self.said = who(second="DISCONN")
+        for _ in range(2):
+            d_aquila.LUSTRE.take(5)
+            seen = states(d_aquila.storage_view())
+        self.assertEqual(seen, {"mds01": "ok", "oss01": "ok", "10.1.0.32": "away"})
+
+    def test_an_answer_that_is_old_is_not_one_of_now(self):
+        self.assertEqual(set(states(d_aquila.storage_view()).values()), {"ok"})
+        d_aquila.LUSTRE.take(5)
+        self.said = HTTPException(status_code=504, detail="lctl hangs")
+        d_aquila.LUSTRE._told = d_aquila.LUSTRE_SIZES._told = time.monotonic() - 200
+        self.assertEqual(set(states(d_aquila.storage_view()).values()), {"ok"})  # A server that is busy for a minute.
+        d_aquila.LUSTRE._told = d_aquila.LUSTRE_SIZES._told = time.monotonic() - 400
+        before = self.root.joinpath("storage.json").read_text(encoding="utf-8")
+        seen = d_aquila.storage_view()
+        self.assertEqual(set(states(seen).values()), {"unknown"})
+        self.assertAlmostEqual(seen["last_answer"], time.time() - 400, delta=5)
+        self.assertEqual((seen["filesystems"][0]["connected"], seen["filesystems"][0].get("usage_percent")), (True, None))
+        self.assertEqual(self.root.joinpath("storage.json").read_text(encoding="utf-8"), before)
+
+    def test_a_disk_that_is_full(self):
+        """D-aquila cannot write anything down, and goes on watching."""
+        with mock.patch.object(d_aquila, "WRITING_FAILED", set(), create=True), mock.patch.object(d_aquila, "write_whole", side_effect=OSError(28, "No space left on device")), self.assertLogs(d_aquila.log, "WARNING") as said:
+            for state, seen in (("FULL", "ok"), ("DISCONN", "away"), ("DISCONN", "away")):
+                self.said = who(second=state)
+                d_aquila.LUSTRE.take(5)
+                self.assertEqual(states(d_aquila.storage_view())["oss02"], seen)
+            self.assertLessEqual(len(said.records), 1)
+            d_aquila.log.warning("something, so that there is one")
+        d_aquila.storage_view()
+        self.assertTrue(d_aquila.STORAGE_PATH.exists())
+
     def servers(self):
         return {row["name"]: row for row in d_aquila.hardware_servers()}
 
@@ -294,7 +379,7 @@ class OnTheServer(unittest.TestCase):
 
     def test_a_network_without_names(self):
         """The names belong to the network for ssh. That one is also used to measure, because only there a firewall lets this server in."""
-        self.replace(d_aquila, "name_of_address", lambda address: address)
+        self.replace(d_aquila, "names_of_addresses", lambda addresses: {address: address for address in addresses})
         saved = {"racks": [], "devices": [{"name": "10.1.0.31", "rack": "auto-1", "start_u": 20, "units": 2}, {"name": "n1", "rack": "auto-1", "start_u": 1, "units": 1}], "labels": {"10.1.0.21": "Metadata", "n1": "First"}}
         d_aquila.RUNTIME_CONFIG["facility_layout"] = saved
         self.replace(d_aquila, "save_runtime_config", mock.Mock())
@@ -349,7 +434,7 @@ class OnTheServer(unittest.TestCase):
 
     def test_a_name_while_one_file_system_rests(self):
         """Before the update both file systems were seen, and their servers had only addresses. Now one of the two is connected."""
-        self.replace(d_aquila, "name_of_address", lambda address: address)
+        self.replace(d_aquila, "names_of_addresses", lambda addresses: {address: address for address in addresses})
         hosts = self.root / "etc/hosts"
         hosts.write_text("", encoding="utf-8")
         self.said = who() + who().replace("scratch", "home")

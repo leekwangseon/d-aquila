@@ -168,6 +168,109 @@ class BrokenDisks(Book):
         self.assertTrue(self.path.with_suffix(".broken").exists())
 
 
+class Stops(Book):
+    def test_every_stop_is_counted_and_how_long_it_was(self):
+        states = ["usable"] * 10 + ["down"] * 5 + ["usable"] * 5 + ["drained"] * 3 + ["down"] * 8 + ["usable"] * 10
+        for minute, state in enumerate(states):
+            self.book.add([row(slurm=state)], T0 + 60 * minute)
+        cells = self.cells()
+        self.assertEqual([cells[field][0] for field in ("stops", "fell", "stopped")], [2, 2, 11])  # Drained first and then down is one stop.
+
+    def test_one_that_was_away_when_d_aquila_started_is_no_new_stop(self):
+        self.look(T0, 10, row())
+        self.book.close()
+        self.book = ledger.Ledger(self.path, SEOUL)
+        self.addCleanup(self.book.close)
+        self.look(T0 + 900, 10, row(slurm="down"))
+        cells = self.cells()
+        self.assertEqual([cells[field][0] for field in ("stops", "fell", "stopped")], [0, 0, 10])
+
+    def test_planned_work_and_what_nobody_knows_change_nothing(self):
+        for minute, slurm in enumerate(["usable", "planned", "planned", "usable", None, "usable"]):
+            self.book.add([row(slurm=slurm, on=None)], T0 + 60 * minute)
+        self.assertEqual([self.cells()[field][0] for field in ("stops", "stopped")], [0, 0])
+
+
+class MeansOfAnHour(Book):
+    def test_a_value_weighs_as_long_as_it_was_known(self):
+        self.look(T0, 50, row(on=False))
+        self.look(T0 + 51 * 60, 0, row(cpu=100.0))
+        self.look(T0 + 52 * 60, 7, row(cpu=0.0))
+        self.assertAlmostEqual(self.cells()["cpu"][0], 100 / 9, places=1)
+
+
+class Slurm(Book):
+    def look_once(self, moment, *rows):
+        self.book.add(rows, moment)
+
+    def test_a_node_stays_one_while_slurm_does_not_answer(self):
+        node, other = {"cores": 64, "memory_mb": 500000}, {"cores": 128, "memory_mb": 515000}
+        for moment in (T0 - 60, T0):
+            self.look_once(moment, row(about=node), row("n2"))
+        self.look_once(T0 + 60, row(slurm=None, about=other), row("n2", slurm=None))
+        servers = self.book.servers()
+        self.assertEqual((servers["n1"]["kind"], servers["n1"]["about"]["cores"], self.book.changes(0, T0 + 999)), ("slurm", 64, []))
+        self.look_once(T0 + 120, row(about=node), row("n2", slurm=None))  # Slurm answers and does not have it any more.
+        self.assertEqual([self.book.servers()[name]["kind"] for name in ("n1", "n2")], ["slurm", "watched"])
+        for moment in (86400, 9 * 86400, 9 * 86400 + 60):
+            self.look_once(T0 + moment, row(slurm=None))
+        self.assertEqual(self.book.servers()["n1"]["kind"], "watched")  # There is no Slurm here any more.
+
+    def test_another_way_to_measure_is_no_change(self):
+        for moment in (T0 - 60, T0):
+            self.look_once(moment, row(slurm=None, about={"memory_mb": 515000}), row("n2"))
+        self.look_once(T0 + 60, row(about={"memory_mb": 500000}), row("n2"))
+        self.look_once(T0 + 120, row(about={"memory_mb": 499900}), row("n2"))
+        self.assertEqual(self.book.changes(T0, T0 + 999), [])
+        self.look_once(T0 + 180, row(about={"memory_mb": 250000}), row("n2"))
+        self.assertEqual([(change["what"], change["after"]) for change in self.book.changes(T0, T0 + 999)], [("memory_mb", "250000")])
+
+
+class Names(Book):
+    def test_they_stay_and_follow_a_server(self):
+        self.book.keep_names({"10.0.0.1": "n1", "10.0.0.2": "n2"})
+        self.book.keep_names({"10.0.0.1": "n1"})
+        self.book.keep_names({"10.0.0.9": "n1", "": "x", "10.0.0.8": ""})
+        self.book.close()
+        self.assertEqual(ledger.Ledger(self.path, SEOUL).names(), {"10.0.0.2": "n2", "10.0.0.9": "n1"})
+
+    def test_a_strange_file(self):
+        self.book.remember("names", ["x"])
+        self.assertEqual(self.book.names(), {})
+
+
+class OldStorage(Book):
+    """The days that an older version wrote down, with the whole size as the total."""
+
+    def setUp(self):
+        super().setUp()
+        self.day = lambda number: (DAY + timedelta(days=number)).isoformat()
+        self.write = lambda rows: self.book.write(lambda db: db.executemany("INSERT INTO storage VALUES (?, ?, '', 'ext4', ?, ?)", rows))
+        self.now = {"place": "/home", "label": "", "kind": "ext4", "total": 950, "used": 500, "size": 1000}
+
+    def test_the_total_is_what_can_be_used(self):
+        # Two days out of Prometheus with the room of root as used, one out of the graphs, and two that D-aquila saw.
+        for number in (-2, -1):
+            self.book.mark("storage", DAY + timedelta(days=number), True)
+        self.book.mark("storage", DAY + timedelta(days=0), True)
+        self.write([(self.day(-2), "/home", 1000, 530), (self.day(-1), "/home", 1000, 540), (self.day(0), "/home", 1000, 1000 * 0.5123), (self.day(1), "/home", 1000, 495), (self.day(2), "/home", 1000, 500), (self.day(1), "/", 77, 7)])
+        for _ in range(2):  # Twice is the same as once.
+            self.book.mend_storage([self.now])
+        rows = [(one["total"], round(one["used"], 1)) for one in self.book.storage(DAY - timedelta(days=9), DAY + timedelta(days=9)) if one["place"] == "/home"]
+        self.assertEqual(rows, [(950, 480), (950, 490), (950, round(950 * 0.5123, 1)), (950, 495), (950, 500)])
+
+    def test_one_disk_under_two_folders_is_one(self):
+        self.write([(self.day(number), place, 1000, 400 + number) for number in range(3) for place in ("/home", "/srv/homes")] + [(self.day(number), "/scratch", 1000, 100 + number) for number in range(3)])
+        self.book.mend_storage([self.now])
+        self.assertEqual({one["place"] for one in self.book.storage(DAY, DAY + timedelta(days=9))}, {"/home", "/scratch"})
+
+    def test_an_older_version_can_go_on_with_the_file(self):
+        self.look(T0, 5, row(cpu=5.0))
+        cells = ledger.packed(self.cells())
+        with mock.patch.object(ledger, "FIELDS", (*ledger.MINUTES, *ledger.MEANS, *ledger.HIGHEST)):
+            self.assertEqual(ledger.unpacked(cells)["cpu"][0], 5.0)
+
+
 class Troubles(Book):
     def trouble(self, ended=None, **more):
         return {"kind": "node.down", "place": "n1", "title": "n1 꺼짐", "detail": "Slurm 상태 DOWN", "since": T0, "ended": ended, **more}
@@ -212,10 +315,43 @@ class Disks(Book):
         self.look_at(4, (0, "C", "ok"), (1, "B", "ok"))
         self.assertEqual(self.found(), [(1, "failed-already", "", "B"), (0, "failed", "", "A"), (0, "taken-out", "", "A"), (0, "replaced", "A", "C"), (1, "well", "", "B")])
 
+    def test_a_change_that_not_everybody_has_seen(self):
+        """The management controller knows the new disk, and the tool of the RAID controller was asked before. For some minutes the bay goes back and forth."""
+        for now, serial, state in ((0, "OLD", "failed"), (60, "NEW", "rebuild"), (120, "OLD", "failed"), (180, "NEW", "rebuild"), (240, "OLD", "failed"), (300, "NEW", "ok"), (360, "NEXT", "ok")):
+            self.look_at(1000 + now, (0, serial, state))
+        self.assertEqual(self.found(), [(0, "failed-already", "", "OLD"), (0, "replaced", "OLD", "NEW"), (0, "replaced", "NEW", "NEXT")])
+        self.look_at(9000, (0, "OLD", "ok"))
+        self.assertEqual(self.found()[3:], [(0, "replaced", "NEXT", "OLD")], "somebody really put it back")
+
+    def test_one_serial_number_in_two_lengths(self):
+        """Linux knows more letters than the tool of the RAID controller, and one that is no number says nothing."""
+        whole = "ZL2P{:04}0000C123ABCD".format
+        self.look_at(1, *((slot, whole(slot)[:8], "ok") for slot in range(4)))
+        self.look_at(2, *((slot, whole(slot), "ok") for slot in range(4)))
+        self.look_at(3, (0, whole(0)[:8], "failed"), (1, whole(2)[:8], "ok"), (2, whole(1), "ok"), (3, "N/A", "ok"))
+        self.assertEqual(self.found(), [(0, "failed", "", whole(0))])
+        self.look_at(4, (3, "ZL9NEW33", "ok"))
+        self.assertEqual(self.found()[1:], [(3, "replaced", whole(3), "ZL9NEW33")])
+
     def test_disks_that_were_only_counted_in_another_order(self):
         self.look_at(1, (0, "A", "ok"), (1, "B", "ok"))
         self.look_at(2, (0, "B", "ok"), (1, "A", "ok"))
         self.assertEqual(self.found(), [])
+
+    def test_since_when_somebody_looked(self):
+        self.book.keep_disks([], 1)
+        self.assertIsNone(self.book.disks_since())
+        self.look_at(5, (0, "A", "ok"))
+        self.look_at(9, (0, "A", "failed"))
+        self.assertEqual(self.book.disks_since(), 5)
+
+    def test_an_older_version_did_not_write_since_when(self):
+        self.look_at(T0 + 5 * 86400, (0, "A", "failed"))
+        self.book.write(lambda db: db.execute("DELETE FROM facts WHERE name = 'disks_since'"))
+        for back in range(30):
+            self.book.mark("storage", DAY - timedelta(days=back), True)
+        self.look_at(T0 + 9 * 86400, (0, "A", "failed"))
+        self.assertEqual(self.book.fact("disks_since"), T0 + 86400)
 
 
 # What Slurm 22.05 really answers, with other names.

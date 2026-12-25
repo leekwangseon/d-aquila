@@ -20,6 +20,7 @@ import time
 import unittest
 import warnings
 from pathlib import Path
+from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "disk-states.py"
@@ -79,7 +80,7 @@ class Tree:
         if test:
             test.addCleanup(shutil.rmtree, str(self.folder))
         self.root, self.answers = self.folder / "root", self.folder / "answers"
-        self.memory, self.boxes, self.notes = {}, [], []
+        self.memory, self.boxes, self.notes, self.short = {}, [], [], {}
         if like:  # Both have the same files in common, until one of them writes a new one.
             subprocess.check_call(["cp", "-al", str(like.root), str(like.answers), str(self.folder)])
             return
@@ -261,7 +262,13 @@ class Tree:
         if trouble not in log.getvalue() or bool(trouble) != bool(log.getvalue()):
             raise AssertionError("this is in the log: " + log.getvalue())
         self.memory = json.loads(json.dumps(memory, sort_keys=True))  # It lies in a file until the next run.
-        return readable(states.metrics(self.boxes, now))
+        self.short = memory["short"]  # Most tests are about the bays, and what the pools miss has tests of its own.
+        return readable(states.metrics(self.boxes, now, {}))
+
+    def run(self, now=NOW):
+        """The bays of the only box after one run."""
+        self.look(now)
+        return self.boxes[0].bays
 
     def start(self, *options, before=()):
         """The script itself, as a process."""
@@ -2016,6 +2023,39 @@ def ssacli_drive(place, serial, status="OK", kind="Data Drive", size="1.2 TB", h
     return SSACLI_DRIVE.format(place, *place.split(":"), serial=serial, status=status, kind=kind, size=size, heat=heat)
 
 
+class RaidVolumesThatMissADisk(Compared):
+    def test_the_words_of_each_tool(self):
+        """Only what says that a disk is missing. A volume that grows or is checked misses nothing."""
+        for state, short in (("Optl", False), ("Dgrd", True), ("Pdgd", True), ("OfLn", True), ("Rec", False), ("Cac", False)):
+            tree, perc = Tree(self), Perc(room=4, groups=[("RAID6", state)])
+            tree.card(0, "megaraid_sas", "0000:3b:00.0")
+            for slot in range(3):
+                perc.drive(slot)
+            perc.installed(tree)
+            tree.look()
+            self.assertEqual(tree.short, {"raid raid0 DG0": {"name": "DG0 / RAID6", "missing": 1}} if short else {}, state)
+            perc.drive(1, State="Rbld")
+            perc.installed(tree)
+            tree.look(NOW + HOUR)
+            self.assertEqual(tree.short, {}, "the bay tells what goes on")
+        for status, short in (("OK", False), ("Interim Recovery Mode", True), ("Failed", True), ("Ready for Rebuild", True), ("Transforming", False), ("Recovering, 12% complete", False)):
+            tree = Tree(self)
+            tree.card(0, "smartpqi", "0000:5c:00.0")
+            tree.answer("ssacli ctrl all show config detail", SSACLI.format(
+                first="", second=ssacli_drive("1I:1:2", "W0A00002"), spare="", third=ssacli_drive("3E:1:1", "W0B00001"), fourth=ssacli_drive("3E:1:2", "W0B00002"), free="", volume=status))
+            tree.look()
+            self.assertEqual(list(tree.short.values()), [{"name": "Array B / RAID 1+0", "missing": 1}] if short else [], status)
+
+    def test_a_bad_disk_that_the_controller_does_not_support(self):
+        tree, perc = Tree(self), Perc(room=4)
+        tree.card(0, "megaraid_sas", "0000:3b:00.0")
+        perc.drive(0)
+        perc.drive(1, State="UBUnsp", DG="-")
+        perc.installed(tree)
+        tree.look()
+        self.assertEqual([bay.state() for _, bay in sorted(tree.boxes[0].bays.items())][:2], [("ok", ""), ("failed", "unconfigured bad")])
+
+
 class OtherRaidTools(Compared):
     def test_hpe(self):
         """Two ports share the cage in front, and a shelf hangs on another port. All of them count their bays from 1."""
@@ -2417,6 +2457,70 @@ class PlainServers(Compared):
         tree.file("{}/ata_port/ata{}/port_no".format(port, number + 9), number + 1)
         serial, wwn = serial or "S5SATA{:04}".format(number), "5002538f0000{:04x}".format(number)
         return tree.disk(name, place, "{}:0:0:0".format(number), "Made Up SSD 1.9T", serial, wwn, 3750748848, "ATA", parts)
+
+    def test_a_port_for_hot_plug(self):
+        """Linux calls every disk at such a port removable. It is in a bay all the same, and nobody may miss it when it breaks."""
+        for removable in (0, 1):
+            tree = Tree(self)
+            for number, name in enumerate(("sda", "sdb")):
+                self.sata(tree, number, name, parts=(name + "1",))
+                tree.file("/sys/block/{}/removable".format(name), removable)
+            tree.array("md0", "raid1", {"sda1": ("in_sync", 0), "sdb1": ("faulty", "none")}, 1)
+            self.assertEqual([bay.state()[0] for bay in tree.run().values()], ["ok", "failed"], removable)
+
+    def test_a_pool_that_misses_a_disk_nobody_has_seen(self):
+        """The disk was gone before the first look. No bay can tell of it, so the pool itself has to."""
+        tree = Tree(self)
+        for number in range(3):
+            self.sata(tree, number, letters(number), parts=(letters(number) + "1", letters(number) + "2"))
+        tree.array("md0", "raid1", {"sda1": ("in_sync", 0)}, 1)
+        pool = Pool("tank", {"raidz2-0": ["/dev/sda2", "/dev/sdb2", "/dev/sdc2", "/dev/sdd2"]}, cache=["/dev/sde1"], spares=["/dev/sdf1"])
+        for gone in ("/dev/sdd2", "/dev/sde1", "/dev/sdf1"):  # What is lost with a cache or a spare is no data.
+            pool.leaves[gone].update(state="CANT_OPEN", aux="OPEN_FAILED")
+        for version in ("2.1.15-1", "2.3.0-1"):
+            zpool(tree, pool, version=version)
+            tree.look()
+            self.assertEqual(tree.short, {"md md0": {"name": "md0 / raid1", "missing": 1}, "zfs tank": {"name": "tank", "missing": 1}}, version)
+        text = states.metrics([], NOW, tree.short)
+        self.assertIn('\nd_aquila_disk_pool{pool="md md0",called="md0 / raid1",missing="1",state="short"} 1\n', text)
+        self.assertNotIn("slot=", text, "an older D-aquila passes over it")
+        # A new disk is being filled: its bay says so. Then both are whole again.
+        tree.array("md0", "raid1", {"sda1": ("in_sync", 0), "sdb1": ("spare", 1)}, 1)
+        pool.leaves["/dev/sdd2"].update(state="ONLINE", aux="")
+        zpool(tree, pool, version=version)
+        for _ in range(2):
+            tree.look()
+            self.assertEqual(tree.short, {})
+            tree.array("md0", "raid1", {"sda1": ("in_sync", 0), "sdb1": ("in_sync", 1)})
+
+    def test_a_pool_whose_bays_tell_what_it_misses(self):
+        tree = Tree(self)
+        for number in range(3):
+            self.sata(tree, number, letters(number), parts=(letters(number) + "1",))
+        pool = Pool("tank", {"raidz2-0": ["/dev/sda1", "/dev/sdb1", "/dev/sdc1"]})
+        zpool(tree, pool)
+        tree.look(NOW - HOUR)
+        tree.pull("sdb")
+        pool.leaves["/dev/sdb1"].update(state="CANT_OPEN", aux="OPEN_FAILED")
+        zpool(tree, pool)
+        tree.look()
+        self.assertEqual(tree.short, {}, "one alarm is enough")
+        # The server forgets everything when it is switched off, as one does that starts over the network.
+        tree.memory = {}
+        tree.look(NOW + MINUTE)
+        self.assertEqual(tree.short, {"zfs tank": {"name": "tank", "missing": 1}})
+        # zpool hangs. After a while nobody knows any more, and that is not the same as fine. Also right after another restart.
+        limit = mock.patch.object(states, "ZPOOL", 0.5)
+        limit.start()
+        self.addCleanup(limit.stop)
+        tree.hang("zpool status -P")
+        for later, wanted in ((2, {"zfs tank": {"name": "tank", "missing": 1}}), (9, {"zfs tank": {}})):
+            tree.look(NOW + later * MINUTE)
+            self.assertEqual(tree.short, wanted, later)
+        tree.memory = {}
+        tree.look(NOW + 10 * MINUTE)
+        self.assertEqual(tree.short, {"zfs": {}})
+        self.assertIn('d_aquila_disk_pool{pool="zfs",called="",missing="",state="unknown"} 1\n', states.metrics([], NOW, tree.short))
 
     def with_md(self):
         """Two disks for the system, and five for data with one that waits."""

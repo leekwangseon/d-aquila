@@ -114,8 +114,8 @@ function drawFind() {
     return `<div class="find-row${hit.all ? " all" : ""}" id="find-${place}" role="option" aria-selected="false" data-find="${place++}">${icon}<span><strong>${hit.all ? escapeHtml(hit.title) : markFound(short(hit.title), word)}</strong>${note ? `<small>${note}</small>` : ""}</span></div>`;
   };
   const isCutOff = latestNodeError && !allServers().length;
-  const say = findWaits ? t("서버와 작업을 불러오고 있습니다.") : isCutOff ? t("서버 목록을 받지 못했습니다. 잠시 뒤 다시 찾아보세요.") : latestJobError && !onWindows() ? t("작업 목록을 받지 못해 작업과 사용자는 찾을 수 없습니다.") : "";
-  const none = groups.length || findWaits || isCutOff ? "" : `<strong>${t("찾은 것이 없습니다")}</strong> ${t("서버의 이름과 주소, 작업의 번호와 이름, 사용자, 화면의 이름으로 찾습니다.")}`;
+  const say = findWaits ? (usesSlurm() ? t("서버와 작업을 불러오고 있습니다.") : t("서버를 불러오고 있습니다.")) : isCutOff ? t("서버 목록을 받지 못했습니다. 잠시 뒤 다시 찾아보세요.") : latestJobError && usesSlurm() ? t("작업 목록을 받지 못해 작업과 사용자는 찾을 수 없습니다.") : "";
+  const none = groups.length || findWaits || isCutOff ? "" : `<strong>${t("찾은 것이 없습니다")}</strong> ${usesSlurm() ? t("서버의 이름과 주소, 작업의 번호와 이름, 사용자, 화면의 이름으로 찾습니다.") : t("서버의 이름과 주소, 화면의 이름으로 찾습니다.")}`;
   findList.innerHTML = groups.map(([kind, rows]) => `<div role="group" aria-label="${FIND_NAMES[kind]}"><h3 aria-hidden="true">${FIND_NAMES[kind]}</h3>${rows.map(line).join("")}</div>`).join("");
   element("findSay").innerHTML = [none, say].filter(Boolean).map((text) => `<p>${text}</p>`).join("");
   element("findBox").hidden = findList.hidden = false;

@@ -369,7 +369,8 @@ def is_a_disk(server: Server, name: str, about: str, way: str) -> bool:
     host, channel = place.groups()
     return not (
         NO_DISK.search(server.word(about + "vendor") + " " + server.word(about + "model"))
-        or "/usb" in way or server.word("/sys/block/" + name + "/removable") == "1"
+        # A SATA port that the BIOS has switched to hot plug makes every disk "removable", also one in a bay.
+        or "/usb" in way or (server.word("/sys/block/" + name + "/removable") == "1" and not re.search(r"/ata\d+/", way))
         or server.word(about + "raid_level") not in ("", "N/A") or server.word(about + "dh_state") in SHARED
         or any(server.there("/sys/class/" + kind + "/host" + host) for kind in ("fc_host", "iscsi_host"))
         # This driver has the disks themselves on the first two channels, and its volumes behind them.
@@ -516,6 +517,7 @@ class Bay:
         self.broke = None  # The pool that calls the disk broken, and why.
         self.percent = self.heat = None
         self.was = None  # What is remembered of a disk that is gone.
+        self.many = False  # It fell together with many others.
 
     def state(self) -> tuple:
         return worst(self.said) if self.said else ("empty", "")
@@ -943,7 +945,7 @@ STUCK = "stuck"
 
 def md(server: Server) -> dict:
     """Linux RAID. Every array says whether it misses a disk, but not which one."""
-    pools, members = {}, []
+    pools, members, short = {}, [], {}
     for name in server.names("/sys/block"):
         about = "/sys/block/" + name + "/md/"
         level, state = server.word(about + "level"), server.word(about + "array_state")
@@ -953,6 +955,8 @@ def md(server: Server) -> dict:
         if not level or state in ("clear", "inactive"):  # Such an array lists all of its disks as spares.
             continue
         pools["md " + name] = not server.number(about + "degraded") and state != "broken"
+        if not pools["md " + name]:
+            short["md " + name] = {"name": name + " / " + level, "missing": server.number(about + "degraded") or 1}
         done = re.fullmatch(r"(\d+) / (\d+)", server.word(about + "sync_completed"))
         percent = share(*done.groups()) if done else None
         for entry in server.names(about):
@@ -971,7 +975,7 @@ def md(server: Server) -> dict:
                 state, why = "doubt", "md says " + (",".join(words) or "nothing")
             members.append(member(
                 "md " + name, name + " / " + level, "/dev/" + entry[4:], state, why, percent if state == "rebuild" else None, state != "failed"))
-    return {"pools": pools, "members": members}
+    return {"pools": pools, "members": members, "short": short}
 
 
 def mounts(server: Server) -> dict:
@@ -1001,10 +1005,12 @@ def mounts(server: Server) -> dict:
 RAID_WORDS = {
     "Onln": ("ok", ""), "JBOD": ("ok", ""), "UGood": ("ok", ""), "Conf": ("ok", ""), "UConf": ("ok", ""),
     "GHS": ("spare", ""), "DHS": ("spare", ""), "Rbld": ("rebuild", ""), "Cpybck": ("rebuild", ""),
-    "UBad": ("failed", "unconfigured bad"), "Offln": ("failed", "offline"), "Failed": ("failed", "failed"),
+    "UBad": ("failed", "unconfigured bad"), "UBUnsp": ("failed", "unconfigured bad"), "Offln": ("failed", "offline"), "Failed": ("failed", "failed"),
     "Msng": ("failed", "missing"), "Unusbl": ("failed", "unusable"),
     "UGUnsp": ("warn", "unsupported"), "UConfUnsp": ("warn", "unsupported"),
 }
+# How a volume is that runs without a disk, or that has lost too many.
+RAID_SHORT = {"Dgrd", "Pdgd", "OfLn"}
 RAID_ENDINGS = {"Shld": "shielded: the controller examines it", "Dgrd": "degraded", "Sntz": "is being erased"}
 # The successors have a second word for the state of a disk.
 RAID_STATUS = {
@@ -1018,6 +1024,8 @@ HPE = {
     "array": re.compile(r"\s+Array:? (\w+)$"), "volume": re.compile(r"\s+Logical Drive:? (\w+)$"),
     "drive": re.compile(r"\s+physicaldrive (\w+):(\w+):(\d+)$"), "other": re.compile(r"\s+(Unassigned|HBA Drives|SEP|Expander|Enclosure)\b"),
 }
+# Its volumes that miss a disk. While one grows or is checked it says something else.
+HPE_SHORT = re.compile("Interim Recovery|Failed|Ready for (Recovery|Rebuild)")
 
 
 def raid_box(name: str, bay: str = "", room: int = 0, model: str = "", number: int = None, first: int = 0, inside: bool = None) -> dict:
@@ -1141,13 +1149,15 @@ def lsi(server: Server, program: str, until: float):
 
 
 def lsi_controller(number: str, answer: dict, about: dict, percents: dict) -> dict:
-    name, kinds, volumes, pools = "raid" + number, {}, {}, {}
+    name, kinds, volumes, pools, short = "raid" + number, {}, {}, {}, {}
     for row in rows(answer, "DG/VD", "TYPE", "State"):
         group, _, volume = str(row["DG/VD"]).partition("/")
         pool = "raid {} DG{}".format(name, group)
         kinds[group] = str(row["TYPE"])
         volumes.setdefault(group, []).append(volume)
         pools[pool] = pools.get(pool, True) and row["State"] == "Optl"
+        if row["State"] in RAID_SHORT:
+            short[pool] = {"name": "DG{} / {}".format(group, kinds[group]), "missing": 1}
     card = re.fullmatch(r"(\w\w):(\w\w):(\w\w):0?([0-7])", next((str(row["PCI Address"]) for row in rows(answer, "PCI Address")), ""))
     card = "00{}:{}:{}.{}".format(*card.groups()).lower() if card else ""
     boxes = {str(row["EID"]): raid_box(
@@ -1182,7 +1192,7 @@ def lsi_controller(number: str, answer: dict, about: dict, percents: dict) -> di
             "volumes": ["{} {}".format(card, volume) for volume in volumes[group]] if alone else [],
         })
     return {
-        "card": card, "boxes": list(boxes.values()), "pools": pools,
+        "card": card, "boxes": list(boxes.values()), "pools": pools, "short": short,
         "volumes": ["{} {}".format(card, volume) for some in volumes.values() for volume in some]}
 
 
@@ -1196,7 +1206,7 @@ def hpe(server: Server, program: str, until: float):
         pool, kind = "raid raid{controller} {array}".format(**block), block["kind"]
         if kind == "controller":
             card = block.get("PCI Address (Domain:Bus:Device.Function)", "").lower()
-            found[block["controller"]] = {"card": card, "boxes": {}, "pools": {}, "volumes": []}
+            found[block["controller"]] = {"card": card, "boxes": {}, "pools": {}, "volumes": [], "short": {}}
         elif kind == "cage":
             hpe_box(found, block, *block["name"])["room"] += integer(block.get("Drive Bays", "")) or 0
         elif kind == "other" and "Port" in block and "Box" in block:
@@ -1205,6 +1215,8 @@ def hpe(server: Server, program: str, until: float):
             pools, wwn = found[block["controller"]]["pools"], re.findall(r"^\w{16,}$", block.get("Unique Identifier", "").lower())
             pools[pool] = pools.get(pool, True) and block.get("Status") == "OK"
             levels[pool] = block.get("Fault Tolerance", "?")
+            if HPE_SHORT.match(block.get("Status", "")):
+                found[block["controller"]]["short"][pool] = {"name": "Array {} / RAID {}".format(block["array"], levels[pool]), "missing": 1}
             volumes.setdefault(pool, []).extend(wwn)
             found[block["controller"]]["volumes"] += wwn
     drives = [block for block in blocks if block["kind"] == "drive"]
@@ -1705,9 +1717,9 @@ def not_alone(box: Box, records: dict) -> None:
             continue
         others = sum(abs(other - since) < 150 for other in times) - 1  # Two runs may each have seen a part of it.
         if box.lost and box.whole and max(times) - since < 150:
-            bay.said = [("doubt", "the whole box is gone since " + moment(since))]
+            bay.said, bay.many = [("doubt", "the whole box is gone since " + moment(since))], True
         elif others >= limit or (others and not left):
-            bay.said = [("doubt", "{}, at the same time as {}".format(why, counted(others, "other")))]
+            bay.said, bay.many = [("doubt", "{}, at the same time as {}".format(why, counted(others, "other")))], True
 
 
 # ---------------------------------------------------------------------------
@@ -1760,7 +1772,7 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
     for way in ways:
         way["felt"] = last_felt(words, "enclosure " + way["address"], found, len(way["bays"]), now)
         count_the_bays(way, next((old["first"] for old in known.values() if old["whole"] and way["id"] in titles(old["names"])), 0))
-    boxes, pools, answered = shelves(ways, called, [set(old["names"]) for old in known.values()]), {}, []
+    boxes, pools, answered, short = shelves(ways, called, [set(old["names"]) for old in known.values()]), {}, [], {}
     tell_apart(boxes, before, known)
     disks = {disk.key: disk for disk in called.values()}
     for name in TOOLS:
@@ -1769,7 +1781,9 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
                 join_raid(boxes, answer, silent, disks, before, known)
                 pools.update(answer["pools"])
                 answered.append(answer)
+                short.update(as_said(answer.get("short", {}), silent))
             else:
+                short["raid raid" + number] = {}
                 notes.append("The tool of the RAID controller gets no answer from controller {}, so nobody knows the disks behind it.".format(number))
     volumes, maybe = on_volumes(server, boxes, answered, called)
     called.update(volumes)
@@ -1787,10 +1801,12 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
         answer, silent = words.of(name, found.get(name, False), now, PATIENCE)
         if answer:
             pools.update(answer["pools"])
+            short.update(as_said(answer.get("short") or not_at_work(answer["members"]), silent))
             owners.update(use(server, answer["members"], who, silent, called, bays, memory, missed))
             suspect(server, answer["members"], who, silent, maybe, bays)
         elif answer is False:
             mute.append(who + " does not answer, so nobody knows whether a pool has trouble with this disk")
+            short[name] = {}
     for key, bay in bays.items():
         about, disk = asked["health"].get(key, {}), bay.disk
         # A disk that is a volume of its own may have other work, like one that Linux sees itself.
@@ -1801,6 +1817,7 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
 
     age = server.word("/proc/uptime").partition(".")[0]
     records = compare(boxes, memory, missed, pools, now, int(age or YOUNG) < YOUNG, not answered)
+    short = unexplained(short, boxes)
     # Some controllers only pretend to have an enclosure, and some boxes were taken away. Where nobody can say of a single bay whether
     # something is in it, there is nothing to show.
     boxes = [box for box in boxes if any(bay.disk or bay.was or bay.there is not None for bay in box.bays.values())]
@@ -1823,8 +1840,31 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
         "version": 2, "asked": asked["asked"], "words": words.after, "owners": owners, "bays": records,
         "boxes": dict({name: known[name] for name in records if name in known}, **about),
         "places": {place: number for place, number in places.items() if str(number) in records.get("inside", {})},
-        "health": {key: one for key, one in asked["health"].items() if now - one["asked"] < WEEK},
+        "health": {key: one for key, one in asked["health"].items() if now - one["asked"] < WEEK}, "short": short,
     }, notes
+
+
+def not_at_work(members: list) -> dict:
+    """The ZFS pools that go on without some of their disks. A missing spare or cache takes nothing away from the data."""
+    found = {}
+    for one in members:
+        if one["pool"].startswith("zfs ") and not one["works"] and one["state"] in ("failed", "warn") and not one["group"].endswith((" / spares", " / cache")):
+            found.setdefault(one["pool"], set()).add(one["path"])  # A disk that takes its own place is listed twice.
+    return {pool: {"name": pool[4:], "missing": len(paths)} for pool, paths in found.items()}
+
+
+def as_said(short: dict, silent: str) -> dict:
+    """When whoever said it is silent for too long, nobody knows whether these pools still miss a disk."""
+    return {pool: {} if silent else about for pool, about in short.items()}
+
+
+def unexplained(short: dict, boxes: list) -> dict:
+    """The pools that miss more disks than bays tell of: pool -> its name and how many, or {} where nobody knows. The disk was gone before
+    anybody looked, or this server forgets everything when it is switched off. Without this, all bays look fine and nobody would hear of it."""
+    told = collections.Counter(
+        pool for box in boxes for bay in box.bays.values() if bay.was or bay.many or bay.state()[0] in ("failed", "rebuild", "warn")
+        for pool in set(bay.pools + (bay.was["pools"] if bay.was else [])))
+    return {pool: about and dict(about, missing=about["missing"] - told[pool]) for pool, about in short.items() if not about or about["missing"] > told[pool]}
 
 
 def last_felt(words: Words, name: str, found: dict, room: int, now: float) -> list:
@@ -1863,8 +1903,8 @@ def series(name: str, value, **labels) -> str:
     return "{}{{{}}} {}".format(name, ",".join('{}="{}"'.format(*pair) for pair in pairs), value)
 
 
-def metrics(boxes: list, now: float) -> str:
-    """The file for node_exporter."""
+def metrics(boxes: list, now: float, short: dict) -> str:
+    """The file for node_exporter. `short`: the pools that miss a disk, and no bay says so."""
     names = {name for box in boxes for disk in box.disks() for name in disk.names}
     disks, percents, heats, about = [], [], [], []
     for box, bays in in_order(boxes):
@@ -1881,6 +1921,9 @@ def metrics(boxes: list, now: float) -> str:
     parts = [
         ("d_aquila_disk", "Every bay for a disk. state is ok, warn, failed, rebuild, spare, empty or unknown.", disks),
         ("d_aquila_disk_rebuilt_percent", "", percents), ("d_aquila_disk_celsius", "", heats), ("d_aquila_disk_box", "", about),
+        ("d_aquila_disk_pool", "A pool that misses a disk, and nobody knows its bay. state is short or unknown.", [
+            series("d_aquila_disk_pool", 1, pool=pool, called=one.get("name", ""), missing=one.get("missing", ""), state="short" if one else "unknown")
+            for pool, one in sorted(short.items())]),
         ("d_aquila_disks_read_seconds", "", ["d_aquila_disks_read_seconds {:.0f}".format(now)]),
     ]
     lines = []
@@ -1999,7 +2042,7 @@ def main() -> int:
         sys.stdout.buffer.write(table(boxes, notes).encode("utf-8"))
         return 0
     memory["hanging"] = server.hanging
-    written = [write(options.out, metrics(boxes, now), 0o644)]
+    written = [write(options.out, metrics(boxes, now, memory["short"]), 0o644)]
     if path:
         written.append(write(path, json.dumps(memory, sort_keys=True), 0o600, keep=True))
     return 0 if all(written) else 1

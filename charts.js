@@ -156,6 +156,22 @@ const Charts = (() => {
     return context;
   }
 
+  // A canvas does not cut a text by itself. The number of a server stands at the end of its name,
+  // so the middle goes. The whole name is in the tooltip.
+  function shorten(context, text, room) {
+    if (context.measureText(text).width <= room) return text;
+    const letters = [...text];
+    let [fits, not] = [0, letters.length];
+    while (not - fits > 1) {
+      const middle = (fits + not) >> 1;
+      if (context.measureText(without(letters, middle)).width <= room) fits = middle;
+      else not = middle;
+    }
+    return without(letters, fits);
+  }
+
+  const without = (letters, left) => `${letters.slice(0, Math.ceil(left / 2)).join("")}…${letters.slice(letters.length - Math.floor(left / 2)).join("")}`;
+
   // Calls draw(part) with a part that grows from 0 to 1.
   function animate(owner, milliseconds, draw) {
     cancelAnimationFrame(owner.frame);
@@ -453,7 +469,8 @@ const Charts = (() => {
         context.lineTo(width - PLOT.right, y);
         context.stroke();
         context.fillStyle = MUTED;
-        context.fillText(labels[index], this.left - 8, y);
+        // Without values the scale would only be made up.
+        if (!this.empty || this.ceiling() !== undefined) context.fillText(labels[index], this.left - 8, y);
       });
       this.drawTimes(context);
 
@@ -658,18 +675,20 @@ const Charts = (() => {
       this.height = height;
       const context = fit(this.base, width, height);
       fit(this.top, width, height);
-      this.left = Math.ceil(Math.max(...this.rows.map(([name]) => context.measureText(name).width), 18)) + 12;
+      // The names get no more than two fifths, or nothing would be left for the values.
+      const names = this.rows.map(([name]) => shorten(context, name, width * 0.4 - 12));
+      this.left = Math.ceil(Math.max(...names.map((name) => context.measureText(name).width), 18)) + 12;
       const cell = (height - PLOT.top - PLOT.bottom) / Math.max(this.rows.length, 1);
       const wide = (width - this.left - PLOT.right) / this.data.count;
       const every = Math.ceil(12 / cell);
       const gap = cell > 12 ? 2 : 1;
-      this.rows.forEach(([name, values], row) => {
+      this.rows.forEach(([, values], row) => {
         const y = PLOT.top + row * cell;
         if (row % every === 0) {
           context.fillStyle = MUTED;
           context.textAlign = "right";
           context.textBaseline = "middle";
-          context.fillText(name, this.left - 8, y + cell / 2);
+          context.fillText(names[row], this.left - 8, y + cell / 2);
         }
         values.forEach((value, column) => {
           context.fillStyle = value === null ? "rgba(96, 116, 140, 0.06)" : ramp(this.options.ramp || "cool", (value - this.low) / (this.high - this.low));
@@ -714,7 +733,7 @@ const Charts = (() => {
   // --- small pictures ----------------------------------------------------
 
   // The faint line behind a big number.
-  function sparkline(canvas, values, color, width = canvas.parentElement.clientWidth, height = canvas.parentElement.clientHeight * 0.36) {
+  function sparkline(canvas, values, color, width = canvas.parentElement.clientWidth, height = lineRoom(canvas.parentElement)) {
     if (!width || !height) return;
     const context = fit(canvas, width, height);
     const known = values.filter((value) => value !== null);
@@ -765,6 +784,13 @@ const Charts = (() => {
 
   // Boxes with one big number each. They are kept, so numbers can count up instead of jumping. Those that change by the
   // second only glide on: counting all the time would be too much of it.
+  // The line of a tile stays below its words, however many lines they take.
+  function lineRoom(box) {
+    const words = box.querySelector(".stat-note");
+    const below = words ? box.clientHeight - words.offsetTop - words.offsetHeight : Infinity;
+    return Math.max(10, Math.min(box.clientHeight * 0.36, below));
+  }
+
   function stats(host, items, gliding = false) {
     host.classList.add("stat-row");
     const kept = new Map([...host.children].map((box) => [box.dataset.key, box]));
@@ -783,10 +809,14 @@ const Charts = (() => {
       const [label, value, note] = box.children;
       box.style.setProperty("--tone", item.color);
       write(label, item.label);
+      // old: { text, why } of a number that is not of now.
       if (item.lines) noteLines(note, item.lines);
-      else write(note, item.note || "");
+      else write(note, [item.old?.text, item.note].filter(Boolean).join(" · "));
+      change(note, "title", item.old?.why || item.why || (item.lines ? "" : item.note || ""));
+      box.classList.toggle("old", !!item.old);
       const number = typeof item.value === "number" && Number.isFinite(item.value) ? item.value : null;
       box.classList.toggle("text", number === null && !!item.text);
+      box.classList.toggle("unknown", number === null && (item.text || "–") === "–");
       const whole = Number.isInteger(number);
       const show = (now) => {
         box.seen = now;
@@ -812,7 +842,7 @@ const Charts = (() => {
       if (host.children[index] !== box) host.insertBefore(box, host.children[index] || null);
     });
     // Asking for a size makes the browser lay out the page, so all sizes are asked for at once.
-    const sizes = boxes.map((box) => [box.clientWidth, box.clientHeight * 0.36]);
+    const sizes = boxes.map((box) => [box.clientWidth, lineRoom(box)]);
     boxes.forEach((box, index) => sparkline(box.querySelector("canvas"), box.points, box.color, ...sizes[index]));
   }
 
@@ -895,9 +925,9 @@ const Charts = (() => {
 
   // A few parts of one whole.
   function donut(host, items, title) {
-    const total = items.reduce((sum, item) => sum + item.value, 0);
+    const total = items.reduce((sum, item) => sum + item.value, 0); // Not a number when nobody knows the parts.
     host.classList.add("donut");
-    const picture = svg("svg", { viewBox: "0 0 120 120", role: "img", "aria-label": items.map((item) => `${item.name} ${item.value}`).join(", ") });
+    const picture = svg("svg", { viewBox: "0 0 120 120", role: "img", "aria-label": items.map((item) => `${item.name} ${format(item.value, "count")}`).join(", ") });
     svg("circle", { cx: 60, cy: 60, r: 46, class: "donut-track" }, picture);
     let before = 0;
     items.filter((item) => item.value > 0).forEach((item) => {
@@ -981,6 +1011,12 @@ const Charts = (() => {
   // A honeycomb with one cell for every node. items: [{ name, label, color, rows() }]
   function honeycomb(host, items, { onSelect, maxSize = 34, height = 0, moving = false } = {}) {
     host.classList.add("honeycomb");
+    if (!items.length) {
+      // Another width must not bring the old cells back.
+      [host.redraw, host.drawn] = [() => {}, null];
+      host.replaceChildren();
+      return;
+    }
     host.redraw = () => honeycomb(host, items, { onSelect, maxSize, height });
     if (!host.chart) {
       host.chart = { resize: () => host.clientWidth !== host.drawnWidth && host.redraw() };

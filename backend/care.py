@@ -6,6 +6,7 @@ nobody has to remember it. Who takes a problem is kept with the problem, see Pro
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -23,6 +24,9 @@ log = logging.getLogger("uvicorn.error")
 
 LONGEST = 30 * 86400
 LONGEST_WHY = 200
+# More steps than this belong to a problem that nobody can tell the course of any more. The first one stays.
+LONGEST_STORY = 60
+STEPS = {"noticed", "told", "told-over", "taken", "released", "paused"}
 
 
 def one_name(server: str) -> str:
@@ -33,6 +37,28 @@ def one_name(server: str) -> str:
 
 def _is_time(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def trouble_id(kind: str, place: str, since: float) -> str:
+    """The same in every list, and fit for an address: a place can have any letter in it."""
+    return hashlib.sha256(f"{kind}\n{place}\n{int(since)}".encode("utf-8", "replace")).hexdigest()[:12]
+
+
+def report_id(kind: str, place: str, since: float) -> str:
+    """The report about it. The troubles that another cluster told of have theirs at the D-aquila over there."""
+    return "" if kind.startswith("cluster.") else trouble_id(kind, place, since)
+
+
+def checked_story(steps: Any) -> list[dict[str, Any]]:
+    """What people did about a problem, out of the file. An older version did not write it down, and somebody may have changed the file by hand."""
+    found = []
+    for step in steps if isinstance(steps, list) else []:
+        if not isinstance(step, dict) or step.get("what") not in STEPS or not _is_time(step.get("time")) or not isinstance(step.get("who"), str):
+            continue
+        if step["what"] == "paused" and not (_is_time(step.get("until")) and isinstance(step.get("pause"), str)):
+            continue
+        found.append(step)
+    return found
 
 
 def _checked(row: Any) -> dict[str, Any] | None:

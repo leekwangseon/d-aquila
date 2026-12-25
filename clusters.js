@@ -15,7 +15,6 @@ const FIRST_PROBLEMS = 3;
 let clusterData = null;
 let clusterTrouble = "";
 let clusterTurn = 0;
-let clusterShift = 0; // the clock of this computer minus the one of the server
 let clusterHours = 24;
 let clusterWay = localStorage.getItem("clusterWay");
 let clusterWords = "";
@@ -24,7 +23,7 @@ const clusterCurves = {}; // the last curves, by the hours that they cover
 const clusterOpened = new Set(); // rows of the table, and lists of problems, that somebody opened
 
 const inClusters = () => currentView === "clusters";
-const clusterNow = () => Date.now() / 1000 - clusterShift;
+const clusterNow = () => serverSeconds(); // The clock of this computer may be wrong.
 const clusterTone = (row) => CLUSTER_STATES[row.state][0];
 const clusterWord = (row) => CLUSTER_STATES[row.state][2];
 
@@ -61,10 +60,7 @@ async function loadClusters() {
   const answer = await apiGet("/api/clusters", 20000).catch((error) => ({ failed: error.message }));
   if (turn !== clusterTurn) return;
   clusterTrouble = answer.failed || "";
-  if (!answer.failed) {
-    clusterData = answer;
-    clusterShift = Date.now() / 1000 - answer.now;
-  }
+  if (!answer.failed) clusterData = answer;
   drawClusters();
   loadClusterCurves();
 }
@@ -103,7 +99,8 @@ function clusterReason(row) {
   const [first] = row.problems;
   if (!first && row.problems_all) return t`장애 ${row.problems_all}건`;
   // It has just broken, and D-aquila still waits before it calls it a problem.
-  if (!first) return row.nodes?.down ? t`꺼진 노드 ${row.nodes.down}대` : row.disks?.failed ? t`고장 난 디스크 ${row.disks.failed}개` : t`고장 난 부품 ${row.parts?.failed || 0}개`;
+  const { nodes, disks, parts } = row.values;
+  if (!first) return nodes?.down ? t`꺼진 노드 ${nodes.down}대` : disks?.failed ? t`고장 난 디스크 ${disks.failed}개` : t`고장 난 부품 ${parts?.failed || 0}개`;
   const title = fromServer(first.title);
   return row.problems_all > 1 ? t`${title} 외 ${row.problems_all - 1}건` : title;
 }
@@ -517,6 +514,13 @@ function takeClusterSetup(setup, again = false) {
   if (again && carePage === "clusters") drawClusterSetup(true);
 }
 
+// The row is drawn anew after its name is saved. What stands in its other field was not saved with it, and stays.
+function takeClusterFields(settings) {
+  const typed = element("clusterReach")?.value;
+  takeClusterSetup(settings, true);
+  if (typed !== undefined && element("clusterReach")) element("clusterReach").value = typed;
+}
+
 // The code would be gone with the page.
 window.addEventListener("beforeunload", (event) => {
   if (clusterCode && careData.clusterSetup?.clusters.some((row) => row.id === clusterCode.id && row.waiting)) event.preventDefault();
@@ -528,9 +532,18 @@ async function changeClusters(button, say, path, payload) {
   button.disabled = true;
   say("");
   try {
-    return await apiPost(path, payload);
+    const answer = await apiPost(path, payload);
+    careTurn += 1; // So was one that was asked while this was on its way.
+    return answer;
   } catch (error) {
-    say(error.message, "bad");
+    if (!error.answer?.clash) say(error.message, "bad");
+    else {
+      // What was typed stays in the field. Pressing again is a choice.
+      const [field, theirs] = Object.entries(error.answer.clash[0].now)[0];
+      say(t`그 사이에 다른 사람이 바꿨습니다: ${typeof theirs === "boolean" ? (theirs ? t("켜짐") : t("꺼짐")) : theirs || t("(비어 있음)")}. 저장을 다시 누르면 적은 것으로 바꿉니다.`, "bad");
+      const input = element({ name: "clusterRename", page: "centerReach" }[field]);
+      if (input) input.defaultValue = theirs;
+    }
     return null;
   } finally {
     button.disabled = false;
@@ -595,8 +608,8 @@ element("clusterSetList").addEventListener("click", async ({ target }) => {
   const say = sayIn("clusterSetSay");
   const what = target.dataset.clusterDo;
   if (what === "rename") {
-    const settings = await changeClusters(target, say, "/api/clusters/change", { id, name: element("clusterRename").value.trim() });
-    if (settings) takeClusterSetup(settings, true);
+    const settings = await changeClusters(target, say, "/api/clusters/change", { id, name: element("clusterRename").value.trim(), before: { name: element("clusterRename").defaultValue } });
+    if (settings) takeClusterFields(settings);
   }
   if (what === "code" && window.confirm(t`${row.name}: 새 코드를 만들까요? 전의 코드로는 더 이상 소식이 오지 않습니다.`)) {
     const answer = await changeClusters(target, say, "/api/clusters/code", { id, address: element("clusterReach").value.trim() });
@@ -614,7 +627,7 @@ element("clusterSetList").addEventListener("click", async ({ target }) => {
 
 element("clusterSetList").addEventListener("change", async ({ target }) => {
   if (target.id !== "clusterTell") return;
-  const settings = await changeClusters(target, sayIn("clusterSetSay"), "/api/clusters/change", { id: target.closest("[data-cluster-row]").dataset.clusterRow, tell: target.checked });
+  const settings = await changeClusters(target, sayIn("clusterSetSay"), "/api/clusters/change", { id: target.closest("[data-cluster-row]").dataset.clusterRow, tell: target.checked, before: { tell: !target.checked } });
   if (settings) takeClusterSetup(settings);
   else target.checked = !target.checked;
 });
@@ -654,7 +667,8 @@ element("centerList").addEventListener("click", async ({ target }) => {
     return;
   }
   if (what === "leave" && !window.confirm(t`${row.address}: 연결을 끊을까요? 중앙은 곧 이 클러스터의 소식이 끊겼다고 알립니다. 중앙의 목록에서도 지우세요.`)) return;
-  const [path, payload] = what === "leave" ? ["disconnect", { id }] : ["page", { id, page: what === "page" ? element("centerReach").value.trim() : row.page }];
+  const page = element("centerReach");
+  const [path, payload] = what === "leave" ? ["disconnect", { id }] : ["page", what === "page" ? { id, page: page.value.trim(), before: { page: page.defaultValue } } : { id, page: row.page, before: { page: row.page } }];
   const answer = await changeClusters(target, sayIn(element("centerSetSay") ? "centerSetSay" : "centerSay"), `/api/clusters/${path}`, payload);
   if (!answer) return;
   if (what !== "again") clusterChosen = "";

@@ -5,9 +5,10 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from backend import gpu_makers
-from backend.d_aquila import parse_gres_total
+from backend import d_aquila, gpu_makers
+from backend.slurm_jobs import gres_gpus
 
 
 def there(*names):
@@ -84,15 +85,65 @@ class KernelTests(unittest.TestCase):
                          [(0, "Instinct MI210", 40, 61.0, 250.0, 16384), (1, "AMD GPU", 0, 30.0, 40.0, 0)])
         self.assertEqual(gpu_makers.summary(cards), {"count": 2, "avg_utilization_percent": 20.0, "max_temperature_celsius": 61.0, "total_power_watts": 290.0, "memory_total_mib": 131072, "memory_used_mib": 16384})
 
+    def test_a_card_that_does_not_tell_everything(self):
+        self.card(0, gpu_busy_percent=40, mem_info_vram_total=64 << 30, mem_info_vram_used=16 << 30)
+        cards = gpu_makers.in_the_kernel(self.root)
+        self.assertEqual([(card["temperature_celsius"], card["power_watts"]) for card in cards], [(None, None)])
+        self.assertEqual({key: value for key, value in gpu_makers.summary(cards).items() if value is None}, {"max_temperature_celsius": None, "total_power_watts": None})
+
     def test_a_server_without_any(self):
         self.assertEqual(gpu_makers.in_the_kernel(self.root / "nothing"), [])
         self.assertEqual(gpu_makers.summary([])["count"], 0)
 
 
+class DriverTests(unittest.TestCase):
+    """What nvidia-smi says about the cards of this server."""
+
+    def asked(self, *lines):
+        with mock.patch.object(d_aquila, "run_command_optional", return_value=("\n".join(lines), "")):
+            return d_aquila.read_nvidia_smi(), d_aquila.own_cards(), d_aquila.gpu_heat({})
+
+    def setUp(self):
+        for name, value in (("prom_series_value", []),):
+            patch = mock.patch.object(d_aquila, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_how_busy_the_cards_of_each_server_are(self):
+        cards = {"gpu01": {"0": {"usage": 80.0}, "1": {"usage": 0.0}, "2": {"usage": None}}, "10.0.0.7": {"0": {"usage": 5.0}}, "gpu03": {"0": {"usage": None}}}
+        rows = [{"name": "gpu01"}, {"name": "node7", "addr": "10.0.0.7"}, {"name": "gpu03"}, {"name": "cpu01"}]
+        with mock.patch.object(d_aquila, "cards_now", return_value=cards):
+            d_aquila.add_card_use(rows, {})
+        self.assertEqual([(row.get("gpu_usage_percent"), row.get("gpu_busy")) for row in rows], [(40.0, 1), (5.0, 1), (None, None), (None, None)])
+
+    def test_a_card_stays_when_it_does_not_tell_everything(self):
+        """A small card knows no watts, a divided one (MIG) not how busy it is, and one that shares the memory of the server has none of its own."""
+        found, sums, heat = self.asked("0, Quadro P400, 30, 49, [N/A], 2048, 1024", "1, NVIDIA H100 80GB HBM3, [N/A], 35, 71.5, 81559, 0", "2, NVIDIA GH200 480GB, 10, 40, 100, [N/A], [Not Supported]")
+        self.assertEqual([(card["name"], card["utilization_percent"], card["power_watts"], card["memory_total_mib"]) for card in found["gpus"]],
+                         [("Quadro P400", 30, None, 2048), ("NVIDIA H100 80GB HBM3", None, 71.5, 81559), ("NVIDIA GH200 480GB", 10, 100, None)])
+        self.assertEqual((found["summary"]["count"], sums["gpu"], sums["gpu_temp"], sums["gpu_power"]), (3, 20, 49, 171.5))
+        self.assertEqual(list(heat.values()), [49])
+
+    def test_cards_that_tell_nothing_but_their_name(self):
+        """What is not known is not written down as 0."""
+        found, sums, heat = self.asked("0, NVIDIA A100, [N/A], [N/A], [N/A], [N/A], [N/A]")
+        self.assertEqual(found["summary"]["count"], 1)
+        self.assertEqual(sums, {})
+        self.assertEqual(heat, {})
+
+
 class SlurmTests(unittest.TestCase):
+    def test_the_whole_name_of_a_card(self):
+        there = {"NVIDIA A100-SXM4-80GB", "NVIDIA H200", "NVIDIA RTX 6000 Ada Generation", "Tesla V100-PCIE-16GB", "Tesla V100-PCIE-32GB", "Instinct MI300X"}
+        for short, name in (
+            ("a100", "NVIDIA A100-SXM4-80GB"), ("h200", "NVIDIA H200"), ("nvidia_a100-sxm4-80gb", "NVIDIA A100-SXM4-80GB"), ("rtx_6000", "NVIDIA RTX 6000 Ada Generation"), ("mi300x", "Instinct MI300X"),
+            ("v100", "v100"), ("h100", "h100"), ("a10", "a10"), ("mi300", "mi300"), ("", ""), ("a(", "a("),
+        ):
+            self.assertEqual(gpu_makers.whole_name(short, there), name, short)
+
     def test_all_kinds_of_cards_of_a_node_count(self):
-        for text, count in (("gpu:4", 4), ("gpu:a100:8(S:0-1)", 8), ("gpu:a100:4(S:0),gpu:a30:2(S:1)", 6), ("gpu:mi300x:8(S:0-1),shard:32", 8), ("(null)", 0), ("", 0), ("shard:gpu:3", 0)):
-            self.assertEqual(parse_gres_total(text), count, text)
+        for text, count in (("gpu:4", 4), ("gpu:a100:8(S:0-1)", 8), ("gpu:a100:4(S:0),gpu:a30:2(S:1)", 6), ("gpu:mi300x:8(S:0-1),shard:32", 8), ("(null)", 0), ("", 0), ("shard:gpu:3", 0), ("gpu:4090:8", 8), ("gpu:(null):2(IDX:0-1)", 2)):
+            self.assertEqual(gres_gpus(text), count, text)
 
 
 if __name__ == "__main__":

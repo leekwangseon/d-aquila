@@ -158,6 +158,13 @@ def model_of(labels: Mapping[str, Any], known: Known = {}) -> str:
     return next((str(labels[label]) for label in MODEL_LABELS if labels.get(label)), "") or str(known.get(short_uuid(labels), {}).get("name") or "")
 
 
+def whole_name(short: str, names: Iterable[str]) -> str:
+    """Slurm often has only a short word for a card, like "a100", and a server that is off tells nothing else. Cards of the same kind elsewhere have the whole name. When two kinds fit, nobody knows."""
+    plain = lambda text: re.sub(r"[\s_]+", " ", text).lower()
+    fit = {name for name in names if re.search(rf"(?<![0-9a-z]){re.escape(plain(short))}(?![0-9a-z])", plain(name))} if short else set()
+    return fit.pop() if len(fit) == 1 else short
+
+
 def card_in(labels: Mapping[str, Any], known: Known = {}) -> str:
     """The number of a card, or whatever tells it from the others."""
     named = known.get(short_uuid(labels), {}).get("index")
@@ -207,19 +214,24 @@ def in_the_kernel(root: Path = DRM) -> list[dict[str, Any]]:
         except OSError:
             name = ""
         found.append({
-            "index": len(found), "name": name or "AMD GPU", "utilization_percent": busy, "temperature_celsius": round((heat or 0) / 1000, 1), "power_watts": round((watts or 0) / 1e6, 1),
+            "index": len(found), "name": name or "AMD GPU", "utilization_percent": busy, "temperature_celsius": None if heat is None else round(heat / 1000, 1), "power_watts": None if watts is None else round(watts / 1e6, 1),
             "memory_total_mib": round(whole / 1048576), "memory_used_mib": round((number_in(device / "mem_info_vram_used") or 0) / 1048576),
         })
     return found
 
 
 def summary(cards: list[dict[str, Any]]) -> dict[str, Any]:
-    count = len(cards)
+    """None: there are cards, and none of them tells this."""
+    def told(name: str) -> list[float]:
+        return [card[name] for card in cards if card[name] is not None]
+
+    use, heat, watts = told("utilization_percent"), told("temperature_celsius"), told("power_watts")
+    nothing = None if cards else 0
     return {
-        "count": count,
-        "avg_utilization_percent": round(sum(card["utilization_percent"] for card in cards) / count, 1) if count else 0,
-        "max_temperature_celsius": max((card["temperature_celsius"] for card in cards), default=0),
-        "total_power_watts": round(sum(card["power_watts"] for card in cards), 1),
-        "memory_total_mib": sum(card["memory_total_mib"] for card in cards),
-        "memory_used_mib": sum(card["memory_used_mib"] for card in cards),
+        "count": len(cards),
+        "avg_utilization_percent": round(sum(use) / len(use), 1) if use else nothing,
+        "max_temperature_celsius": max(heat) if heat else nothing,
+        "total_power_watts": round(sum(watts), 1) if watts else nothing,
+        "memory_total_mib": sum(told("memory_total_mib")),
+        "memory_used_mib": sum(told("memory_used_mib")),
     }

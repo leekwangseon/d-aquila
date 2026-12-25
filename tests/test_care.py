@@ -257,7 +257,7 @@ class WayTests(CareCase):
         self.options["slack_webhook_url"] = ""
         self.watcher.retry.start_over(["slack"])
         self.until(at(2, 3), [node("n1")])
-        self.assertEqual(self.subjects[2:], ["[D-aquila] 해결: Slack 알림이 나가지 않습니다"])
+        self.assertEqual(self.subjects[2:], ["[D-aquila] 알림 끝: Slack 알림이 나가지 않습니다"])
 
     def test_when_the_network_is_away_nobody_hears_of_every_way(self):
         web = self.web()
