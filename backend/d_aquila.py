@@ -6685,7 +6685,7 @@ def report_time(begin: date, end: date) -> tuple[date, date]:
 
 def shown_report_settings() -> dict[str, Any]:
     channels = RUNTIME_CONFIG.get("alert_channels") or {}
-    return {**report_settings(), "mail_ready": messages.mail_ready(channels), "last": MONTHLY.outcome("whole"), "mails": report_mail.table(report_settings()), "outcomes": MONTHLY.outcomes(), "zone": time_zone_name(), "months": {"last": [day.isoformat() for day in report.last_month(server_day())], "today": server_day().isoformat()}}
+    return {**report_settings(), "mail_ready": messages.mail_ready(channels), "last": MONTHLY.outcome("whole"), "mails": report_mail.table(report_settings()), "outcomes": MONTHLY.outcomes(), "zone": time_zone_name(), "months": {"last": [day.isoformat() for day in report.last_month(server_day())], "today": server_day().isoformat()}, "first_day": LEDGER.first_day()}
 
 
 @app.get("/api/report")

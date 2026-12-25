@@ -768,6 +768,9 @@ class Addresses(Case):
         answer = self.ask("POST", "/api/report/settings", json=body).json()
         self.assertEqual((answer["customer"], answer["price"], answer["recipients"], answer["mail_ready"], answer["last"]), ("Demo University", 120.5, ["a@example.com", "b@example.com"], False, None))
         self.assertEqual(answer["months"], {"last": ["2026-10-01", "2026-10-31"], "today": "2026-11-11"})
+        self.assertIsNone(answer["first_day"])
+        self.days(cpu=50.0)
+        self.assertEqual(self.ask("GET", "/api/report/settings").json()["first_day"], "2026-11-01")  # So the page starts with this month and not with an empty one.
         # Whoever switches it on waits for the next first of the month.
         self.assertIsNone(d_aquila.MONTHLY.due("whole", time.time()))
         self.assertRegex(self.book.fact("report_sent"), r"^\d{4}-\d\d$")

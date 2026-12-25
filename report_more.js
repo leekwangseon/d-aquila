@@ -134,7 +134,9 @@ async function loadPicked(key, fresh = false) {
       reportSettings ??= settings;
       const { today } = settings.months;
       my.today = today;
+      my.span ||= reportFirstSpan(settings);
       my.days = my.spans ? reportSpanDays(my.span) : [today, today];
+      drawPickedBar(key);
     }
     // Whoever looks at another kind by now starts again when he comes back.
     while (turn === my.turn && reportKind === key) {
@@ -187,7 +189,7 @@ function openPicked(key, host) {
 }
 
 Object.entries(PICKED).forEach(([key, my]) => {
-  const start = { data: null, days: null, span: "last", taken: 0, tips: [] };
+  const start = { data: null, days: null, span: "", taken: 0, tips: [] };
   Object.assign(my, start, { turn: 0 });
   addReportKind(key, {
     name: my.name, about: my.about, icon: my.icon, open: (host) => openPicked(key, host),

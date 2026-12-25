@@ -66,7 +66,7 @@ const REPORT_WEEK = [t("월요일"), t("화요일"), t("수요일"), t("목요�
 
 let reportSettings = null; // the cover, the price, the mail, and which days the last month has
 let reportData = null;
-let reportSpan = "last";
+let reportSpan = ""; // Nobody chose one yet.
 let reportDays = null; // [first, last]
 let reportTurn = 0; // An answer to an older question comes too late.
 let reportTaken = 0;
@@ -773,6 +773,9 @@ function drawReportTrouble(title, detail) {
 
 // --- asking for it --------------------------------------------------------------------------------
 
+// Of the month before D-aquila came there is nothing to tell. Its first reports are about this month.
+const reportFirstSpan = ({ first_day: first, months }) => (first && first > months.last[1] ? "now" : "last");
+
 function reportSpanDays(name) {
   const { last, today } = reportSettings.months;
   const early = new Date(Date.UTC(Number(last[0].slice(0, 4)), Number(last[0].slice(5, 7)) - 3, 1)).toISOString().slice(0, 10);
@@ -824,7 +827,8 @@ async function openReport() {
     drawReportTrouble(t("리포트를 불러오지 못했습니다"), error.message);
     return;
   }
-  if (reportSpan !== "own" || !reportDays) reportDays = reportSpanDays(reportSpan === "own" ? "last" : reportSpan);
+  if (!reportSpan || (reportSpan === "own" && !reportDays)) reportSpan = reportFirstSpan(reportSettings);
+  if (reportSpan !== "own") reportDays = reportSpanDays(reportSpan);
   await loadReport();
 }
 
@@ -851,7 +855,7 @@ function resetReport() {
   reportData = null;
   reportSettings = null;
   reportDays = null;
-  reportSpan = "last";
+  reportSpan = "";
   reportLeftOut.clear();
   reportDrafts.clear();
   put("reportPaper", "");
