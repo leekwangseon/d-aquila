@@ -954,6 +954,14 @@ show() { cat "$S/removed" 2>/dev/null; echo "NOW $(cat "$S/running") $(cat "$INS
         self.assertIn("runs again", said)
         self.assertIn("There is nothing to go back to", self.played("go_back", fails=True, WORKS="old"))
 
+    def test_back_to_one_that_does_not_know_its_version(self):
+        """What the newer one was called must not stay behind as the name of the older one."""
+        newer = 'echo "2026-02-03 bbbbbbb2 1770100000" > "$INSTALL_DIR/VERSION"'
+        said = self.played(f'rm "$INSTALL_DIR/VERSION"; update; {newer}; go_back', WORKS="old new")
+        self.assertIn("D-aquila from before the last update runs again (it was 2026-02-03 · bbbbbbb2)", said)
+        said = self.played(f"update; {newer}; go_back", WORKS="old new")
+        self.assertIn("D-aquila 2026-01-02 · aaaaaaa1 runs again (it was 2026-02-03 · bbbbbbb2)", said)
+
     def test_the_first_installation_keeps_nothing(self):
         said = self.played('rm "$S/running"; keep_running; echo "[$UPDATING]"; ls "$INSTALL_DIR/generated"; touch "$S/running"', WORKS="new", fails=False)
         self.assertIn("[]\nd-aquila-config.json\nNOW", said)

@@ -858,6 +858,7 @@ start_before() {
   local tries=60
   copy_program "$KEPT/files" "$INSTALL_DIR" && cp -p "$KEPT/files/.env" "$INSTALL_DIR/.env.new" && mv -f "$INSTALL_DIR/.env.new" "$INSTALL_DIR/.env" || return 1
   rm -f "$INSTALL_DIR/.env.whole"
+  [ -f "$KEPT/files/VERSION" ] || rm -f "$INSTALL_DIR/VERSION"  # An older one does not know its version. It must not bear the name of the newer one.
   docker tag d-aquila:before d-aquila:0.1 || return 1
   OLD_ENV="$(tr -d '\r' < "$INSTALL_DIR/.env")"
   BIND="$(previous D_AQUILA_BIND)"
