@@ -329,12 +329,17 @@ export class Pace {
     if (this.level < LAST) this.turn(Math.min(this.level + (mean > PACES[this.level].late * 2 ? 2 : 1), LAST));
     else {
       this.weak = true;
-      setTimeout(() => {
-        this.weak = false;
-        window.dispatchEvent(new CustomEvent("motion-change"));
-      }, this.wait);
+      this.nap = setTimeout(() => this.again(), this.wait);
     }
     this.keep();
+  }
+
+  // Moves again after a rest: when it is over, or before, because somebody pressed the button.
+  again() {
+    clearTimeout(this.nap);
+    if (!this.weak || this.software) return;
+    this.weak = false;
+    window.dispatchEvent(new CustomEvent("motion-change"));
   }
 
   // Without trouble for a while it tries for more: something else may have kept the computer busy before. After every

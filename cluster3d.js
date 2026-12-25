@@ -536,7 +536,8 @@ function settle() {
 
 function wake() {
   const button = document.querySelector("#scenePause");
-  button.textContent = motion.paused ? t("움직임 시작") : t("움직임 멈춤"); // What the next press does.
+  button.textContent = motion.paused || pace.weak ? t("움직임 시작") : t("움직임 멈춤"); // What the next press does.
+  button.hidden = pace.software && !motion.paused; // Without a graphics card this picture never moves.
   const note = document.querySelector("#sceneNote");
   note.textContent = motion.paused ? "" : pace.excuse;
   note.hidden = !note.textContent;
@@ -642,7 +643,11 @@ function start() {
   document.addEventListener("visibilitychange", wake);
   window.addEventListener("motion-change", wake);
   const button = document.querySelector("#scenePause");
-  button.addEventListener("click", () => motion.set(!motion.paused));
+  button.addEventListener("click", () => {
+    if (!motion.paused && !pace.weak) return motion.set(true);
+    pace.again();
+    if (motion.paused) motion.set(false);
+  });
   button.addEventListener("pointerenter", () => { button.title = pace.report; });
   bindPointer();
   return true;

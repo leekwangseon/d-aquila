@@ -1023,6 +1023,7 @@ body.windows-edition [data-view-panel="graphs"] .panel {
   font-weight: 700;
   white-space: nowrap;
   text-shadow: 0 0 2px #051a30, 0 0 3px #051a30, 0 0 4px #051a30, 0 0 8px #051a30, 0 0 14px rgba(90, 169, 255, 0.8);
+  opacity: 0; /* Until the picture has found a place for it. Before, all of them lay in the corner for a moment. */
   transition: opacity 0.3s;
 }
 
