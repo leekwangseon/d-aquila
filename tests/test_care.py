@@ -240,26 +240,37 @@ class WayTests(CareCase):
         self.until(at(2, 1, 20), [node("n1")])
         self.assertEqual([row["kind"] for row in self.watcher.problems.now(self.now)], ["node.down"])
         self.until(at(2, 2), [node("n1")])
-        self.assertEqual([asked["text"] for _, asked in web.heard], ["🔴 장애: n1 꺼짐", "🔴 장애: 메일 알림이 나가지 않습니다"])
+        self.assertEqual([asked["text"] for _, asked in web.heard], ["🔴 장애: n1 꺼짐", "🔴 장애: 메일 알림이 나가지 않음"])
         row = self.shown("aquila.trouble:channel:mail")
         self.assertTrue(row["urgent"] and row["sure"])
-        self.assertIn("메일 서버가 받는 사람을 거절했습니다.", row["detail"])
+        self.assertIn("메일 서버가 받는 사람 주소를 거절했습니다.", row["detail"])
         self.server.refuse = set()
         self.until(at(2, 3), [node("n1")])
         self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐"])  # Not a word about itself.
-        self.assertEqual([asked["text"] for _, asked in web.heard][2:], ["🟢 해결: 메일 알림이 나가지 않습니다"])
+        self.assertEqual([asked["text"] for _, asked in web.heard][2:], ["🟢 해결: 메일 알림이 나가지 않음"])
+
+    def test_a_way_that_works_again_for_all_but_one(self):
+        """An address that is gone is refused for ever. The others get their mails, so the trouble is over."""
+        web = self.web(urgent_only=["slack"])
+        self.options["email_recipients"] = ["ops@example.com", "gone@example.com"]
+        self.server.refuse = {"ops@example.com", "gone@example.com"}
+        self.until(at(2, 2), [node("n1")])
+        self.server.refuse = {"gone@example.com"}
+        self.until(at(2, 3), [node("n1")])
+        self.assertEqual([asked["text"] for _, asked in web.heard], ["🔴 장애: n1 꺼짐", "🔴 장애: 메일 알림이 나가지 않음", "🟢 해결: 메일 알림이 나가지 않음"])
+        self.assertFalse(self.watcher.retry.last["mail"]["ok"])  # The settings go on showing which address it is.
 
     def test_a_way_that_is_not_used_any_more(self):
         web = self.web()
         web.answers["slack"] = (404, {})
         self.until(at(2, 2), [node("n1")])
-        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 장애: Slack 알림이 나가지 않습니다"])
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 장애: Slack 알림이 나가지 않음"])
         self.watcher = self.make()  # It is not forgotten in an update, and nothing is told twice.
         self.until(at(2, 2, 20), [node("n1")])
         self.options["slack_webhook_url"] = ""
         self.watcher.retry.start_over(["slack"])
         self.until(at(2, 3), [node("n1")])
-        self.assertEqual(self.subjects[2:], ["[D-aquila] 알림 끝: Slack 알림이 나가지 않습니다"])
+        self.assertEqual(self.subjects[2:], ["[D-aquila] 알림 끝: Slack 알림이 나가지 않음"])
 
     def test_when_the_network_is_away_nobody_hears_of_every_way(self):
         web = self.web()
@@ -280,20 +291,23 @@ class WayTests(CareCase):
         self.assertEqual(self.watcher.problems.now(self.now), [])
         with mock.patch.object(alerts.messages, "telegram", side_effect=alerts.messages.Refused("no")):
             self.until(at(2, 4), [node("n1")])
-        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 장애: 텔레그램 알림이 나가지 않습니다"])
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 장애: 텔레그램 알림이 나가지 않음"])
         with mock.patch.object(alerts.messages, "telegram", return_value={}) as sent:
             retry.record("telegram", self.now)
             self.until(at(2, 4, 10), [node("n1")])
-        self.assertEqual((sent.call_count, self.subjects[2:]), (1, ["[D-aquila] 해결: 텔레그램 알림이 나가지 않습니다"]))
+        self.assertEqual((sent.call_count, self.subjects[2:]), (1, ["[D-aquila] 해결: 텔레그램 알림이 나가지 않음"]))
 
     def test_the_words_exist_in_english(self):
-        for title in ("메일 알림이 나가지 않습니다", "텔레그램 알림이 나가지 않습니다"):
+        for title in ("메일 알림이 나가지 않음", "텔레그램 알림이 나가지 않음"):
             self.assertNotRegex(alerts.language.say(title, "en"), "[가-힣]")
         writer = alerts.Writer("Demo", SEOUL)
         writer.language = "en"
-        items = [{"title": "n1 꺼짐", "detail": "메일 서버가 받는 사람을 거절했습니다. (no) 고친 뒤에 관리/설정의 장애 알림에서 시험 알림을 보내 보세요.", "since": self.now - 9 * HOUR}]
+        items = [{"title": "n1 꺼짐", "detail": "메일 서버가 받는 사람 주소를 거절했습니다. (no) 고친 뒤에 관리/설정의 '장애 알림'에서 시험 알림을 보내 보세요.", "since": self.now - 9 * HOUR}]
         for text in (*writer.still(items, self.now), *writer.ended([{**items[0], "ended": self.now}], 0, paused=2)):
             self.assertNotRegex(text, "[가-힣]")
+        # As the version before wrote them down.
+        for text in ("이메일 알림이 나가지 않습니다", "메일 서버가 받는 사람을 거절했습니다. (no) 고친 뒤에 관리/설정의 장애 알림에서 시험 알림을 보내 보세요."):
+            self.assertNotRegex(writer.say(text), "[가-힣]")
 
 
 class LimitTests(unittest.TestCase):

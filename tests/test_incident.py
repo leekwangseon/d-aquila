@@ -93,6 +93,20 @@ class Together(Case):
         off, _ = self.happen(trouble("", T0, T0 + 3 * HOUR, "aquila.off", server=""), trouble("n2", T0 + 3 * HOUR + 120, None))
         self.assertEqual(len(self.reports.view(off, self.now)["rows"]), 2)
 
+    def test_what_ended_while_d_aquila_was_off_ends_as_in_the_report_of_the_month(self):
+        """The alarm knows when it was noticed, the ledger how long it was seen. The report must not say something else some days later."""
+        seen, back = T0 + 14 * HOUR, T0 + 61 * HOUR
+        self.now = seen
+        [name] = self.happen(row := trouble("n1", ended=None))
+        self.now, self.rows = back, [{**row, "ended": back}]
+        self.book.keep_troubles(self.rows, self.now)
+        for rows in (self.rows, []):  # Later the alarm book has forgotten it.
+            self.rows = rows
+            shown = self.reports.view(name, self.now)
+            self.assertEqual([(one["ended"], one["latest"]) for one in shown["rows"]], [(seen, back)])
+            self.assertEqual([step["time"] for step in shown["steps"] if step["what"] == "over"], [back])
+            self.assertEqual([(one["ended"], one["latest"]) for one in self.reports.overview(30, self.now)["rows"]], [(seen, back)])
+
     def test_a_weak_disk_of_the_same_minute_is_another_matter(self):
         """On its first day D-aquila finds everything within a minute. The list and the report say the same about it."""
         _, down, away, disk = self.happen(trouble("n0", T0 - HOUR), trouble("n1", T0, None), trouble("oss01", T0 + 30, None, "storage.down"), trouble("oss02:3", T0 + 40, None, "disk.failed"))

@@ -379,7 +379,7 @@ class Saving(unittest.TestCase):
 
     def name(self, name, label, user="root"):
         rows = [{"name": name} for name in self.names]
-        with mock.patch.object(d_aquila, "nodes", return_value={"nodes": rows[:2], "others": rows[2:]}):
+        with mock.patch.object(d_aquila, "nodes", return_value={"nodes": rows[:2], "others": rows[2:]}), mock.patch.object(d_aquila, "gear_view", return_value=[{"id": "gear:leaf01"}]):
             return d_aquila.set_server_name(d_aquila.ServerNameRequest(name=name, label=label), user)
 
     def test_one_server_gets_a_name_without_the_edit_mode(self):
@@ -392,6 +392,12 @@ class Saving(unittest.TestCase):
         # The page needs both to go on with an edit of the racks that was open at the same time.
         self.assertEqual((answer["before"], answer["version"]), (before, shown["version"]))
         self.assertEqual(self.name("b", "")["labels"], {"away": "Repair", "c": "Big storage"})
+
+    def test_a_switch_gets_a_name_in_the_same_way(self):
+        self.assertEqual(self.name("gear:leaf01", "Top switch")["labels"], {"gear:leaf01": "Top switch"})
+        with self.assertRaises(HTTPException) as caught:
+            self.name("a", "top switch")
+        self.assertEqual(caught.exception.status_code, 422)
 
     def test_a_name_for_one_server_that_does_not_fit_is_refused(self):
         self.config["facility_layout"]["labels"] = {"away": "Repair"}

@@ -58,8 +58,8 @@ class Words(unittest.TestCase):
             ('says "Leftover"', '알려 준 상태: "Leftover"'.replace('"', ""), "it says: Leftover"),
             ("was thrown out of md0: faulty", "md0에서 빠짐: 고장으로 표시됨", "was thrown out of md0: marked as broken"),
             ("tank misses the disk that had this name: cannot open", "tank에서 이 이름의 디스크를 찾지 못함: 열 수 없음", "tank misses the disk that had this name: cannot be opened"),
-            ("the BMC cannot read it (HTTP 404)", "원격 관리 보드가 읽지 못함 (HTTP 404)", "the BMC cannot read it (HTTP 404)"),
-            ("the BMC cannot read it (no answer)", "원격 관리 보드가 읽지 못함 (답이 없음)", "the BMC cannot read it (no answer)"),
+            ("the BMC cannot read it (HTTP 404)", "관리 보드가 읽지 못함 (HTTP 404)", "the BMC cannot read it (HTTP 404)"),
+            ("the BMC cannot read it (no answer)", "관리 보드가 읽지 못함 (답이 없음)", "the BMC cannot read it (no answer)"),
             ("no news since 14:31, before that: 12 write errors", "14:31부터 새 소식 없음 · 쓰기 오류 12번 (그 전 상태)", "no news since 14:31 · 12 write errors (before that)"),
             ("the server is off, before that: gone since 14:31", "서버가 꺼져 있음 · 14:31부터 보이지 않음 (그 전 상태)", "the server is off · gone since 14:31 (before that)"),
             ("no news since 14:31, before that: fault light, warn", "14:31부터 새 소식 없음 · 고장 표시등이 켜짐 (그 전 상태) · 이상 징후가 있음 (그 전 상태)",
@@ -83,7 +83,7 @@ class Words(unittest.TestCase):
 
     def test_several_reasons_stay_several(self):
         self.assertEqual(self.both("fault light, 12 write errors, at the same time as 1 other"),
-                         ("고장 표시등이 켜짐 · 쓰기 오류 12번 · 다른 디스크 1개와 같은 때", "its fault light is on · 12 write errors · at the same time as 1 other disk"))
+                         ("고장 표시등이 켜짐 · 쓰기 오류 12번 · 다른 디스크 1개와 동시에", "its fault light is on · 12 write errors · at the same time as 1 other disk"))
 
     def test_what_nobody_foresaw_is_said_as_it_came(self):
         self.assertEqual(self.both("medium not formatted"), ("medium not formatted", "medium not formatted"))
@@ -116,7 +116,23 @@ class OwnDisks(unittest.TestCase):
         self.assertEqual(list(last), [socket.gethostname().split(".")[0]])
 
     def test_without_the_timer_nothing_is_said(self):
-        self.assertEqual(d_aquila.own_disks(), [])
+        self.assertIsNone(d_aquila.own_disks())
+
+    def test_a_server_that_nobody_shall_look_at_any_more_is_forgotten_at_once(self):
+        """Its disks would be silent for a week, although nothing is wrong. A file that cannot be read is something else, and so is what Prometheus still tells."""
+        own, before = socket.gethostname().split(".")[0], time.time() - 600
+        row = {"metric": {"__name__": "d_aquila_disks_read_seconds", "server": own}, "value": before}
+        told = {"metric": {"__name__": "d_aquila_disks_read_seconds", "instance": "here", "job": "node-exporter"}, "value": before}
+        for written, prometheus, left in ((None, [], []), (b"\xff\xfe", [], [own]), (b"", [], [own]), (None, [told], [own])):
+            self.file.unlink(missing_ok=True)
+            if written is not None:
+                self.file.write_bytes(written)
+            last = {own: [row], "n1": [{**row, "metric": {**row["metric"], "server": "n1"}}]}
+            with mock.patch.object(d_aquila, "hardware_names", return_value={}), mock.patch.object(d_aquila, "server_of", return_value=own), \
+                    mock.patch.object(d_aquila, "prom_series_value", side_effect=lambda query, rows=prometheus: rows if "disks" in query else []):
+                d_aquila.disks_of_servers(last)
+            self.assertEqual(sorted(set(last) - {"n1"}), left, (written, prometheus))
+            self.assertIn("n1", last)
 
 
 if __name__ == "__main__":

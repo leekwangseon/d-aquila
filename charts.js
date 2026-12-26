@@ -144,7 +144,7 @@ const Charts = (() => {
   // --- canvas ------------------------------------------------------------
 
   function fit(canvas, width, height) {
-    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const ratio = Math.min(window.devicePixelRatio || 1, 2, 16000 / Math.max(width, height, 1)); // Browsers draw nothing at all on a canvas that is too large.
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
     canvas.style.width = `${width}px`;
@@ -584,7 +584,7 @@ const Charts = (() => {
     legendRow(key) {
       const row = element("button", "chart-legend-row");
       row.type = "button";
-      row.title = t("누르면 이 항목만 봅니다");
+      row.title = t("누르면 이 항목만 보입니다");
       row.append(element("span"), element("b"), element("b"), element("b"));
       row.firstChild.append(element("i"), document.createTextNode(""));
       row.addEventListener("click", () => {
@@ -657,7 +657,7 @@ const Charts = (() => {
       const { unit, min = 0, max } = this.options;
       this.low = min;
       this.high = unit === "%" && max === 100 ? topFor(all, 10) : max ?? all.reduce((most, value) => Math.max(most, value ?? 0), 1);
-      const size = this.rows.length > 60 ? 10 : this.rows.length > 30 ? 14 : 18;
+      const size = this.rows.length > 1200 ? Math.max(Math.floor(12000 / this.rows.length), 2) : this.rows.length > 60 ? 10 : this.rows.length > 30 ? 14 : 18;
       this.stage.style.height = this.rows.length ? `${this.rows.length * size + PLOT.top + PLOT.bottom}px` : "";
       this.draw();
       const colors = RAMPS[this.options.ramp || "cool"];
@@ -681,7 +681,7 @@ const Charts = (() => {
       const cell = (height - PLOT.top - PLOT.bottom) / Math.max(this.rows.length, 1);
       const wide = (width - this.left - PLOT.right) / this.data.count;
       const every = Math.ceil(12 / cell);
-      const gap = cell > 12 ? 2 : 1;
+      const gap = cell > 12 ? 2 : cell > 4 ? 1 : 0;
       this.rows.forEach(([, values], row) => {
         const y = PLOT.top + row * cell;
         if (row % every === 0) {

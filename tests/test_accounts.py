@@ -121,13 +121,16 @@ class Directory:
 
     def __init__(self):
         self.state = "up"
+        self.nscd = []  # The groups that nscd remembers. Nobody asks it when getent is told where to look.
         self.ldap = {"passwd": ["hana:x:20001:20001::/home/hana:/bin/bash"], "group": ["hana:x:20001:", "hpc-admins:x:20100:hana,kim", "users2:x:20200:hana"]}
 
     def __call__(self, command, request=b"", timeout=20, secrets=None):
+        nscd = [] if command[1] == "-s" else self.nscd
+        command = [word for word in command if word not in {"-s", "group:files ldap"}]
         book, wanted = command[1], command[3:]
         if command[0] == "id":
             book, wanted = "group", []
-        rows = self.FILES[book] + (self.ldap[book] if self.state == "up" else [])
+        rows = self.FILES[book] + (self.ldap[book] if self.state == "up" else nscd if book == "group" else [])
         if command[0] == "id":
             person = next(row.split(":") for row in self.FILES["passwd"] + self.ldap["passwd"] if row.startswith(command[-1] + ":"))
             text = " ".join([person[3], *(row.split(":")[2] for row in rows if person[0] in row.split(":")[3].split(","))])
@@ -143,12 +146,13 @@ class AccountServerAway(unittest.TestCase):
     """Just when something is broken, whoever is signed in must be able to look."""
 
     def setUp(self):
-        self.server, self.minutes = Directory(), 0.0
+        self.server, self.minutes, self.looks_in = Directory(), 0.0, accounts._looks_in
         accounts._cache.clear()
         start = accounts.time.monotonic()
         for target, name, value in (
             (accounts, "on_server", self.server),
             (accounts, "_own_names", lambda file: {row.split(":")[0] for row in Directory.FILES[file]}),
+            (accounts, "_looks_in", lambda book: "files ldap"),
             (accounts.time, "monotonic", lambda: start + self.minutes * 60),
         ):
             patch = mock.patch.object(target, name, value)
@@ -193,6 +197,67 @@ class AccountServerAway(unittest.TestCase):
     def test_an_account_of_the_server_itself_is_gone_at_once(self):
         with mock.patch.dict(Directory.FILES, {"passwd": Directory.FILES["passwd"][:1], "group": Directory.FILES["group"][:1]}):
             self.assertIsNone(self.groups("kim", 2))
+
+    def test_whoever_nobody_can_ask_about_is_not_gone(self):
+        """Hana has no group of the directory besides her own. An account that was deleted looks the same, so she keeps her groups for a short time only, and her session for all of it."""
+        self.server.ldap["group"] = ["hana:x:20001:"]
+        self.groups("hana", 2)
+        self.server.state = "refuses"
+        self.assertEqual((self.groups("hana", 2), accounts.is_gone("hana")), ({"hana"}, False))
+        for minutes in (20, 300, 600):
+            self.assertEqual((self.groups("hana", minutes), accounts.is_gone("hana")), (None, False), minutes)
+        self.server.state = "up"
+        self.assertEqual((self.groups("hana", 2), accounts.is_gone("hana")), ({"hana"}, False))
+
+    def test_what_nscd_remembers_is_no_sign_of_the_directory(self):
+        """It forgets people after ten minutes and groups after an hour. In between hana looks like somebody who was deleted."""
+        self.server.state, self.server.nscd = "refuses", self.server.ldap["group"]
+        self.assertEqual((self.groups("hana", 12), accounts.is_gone("hana")), ({"hana", "hpc-admins", "users2"}, False))
+        self.server.nscd = []
+        self.assertEqual((self.groups("hana", 60), accounts.is_gone("hana")), ({"hana", "hpc-admins", "users2"}, False))
+        self.server.state, self.server.nscd = "up", self.server.ldap["group"]
+        self.server.ldap["passwd"].clear()
+        self.assertEqual((self.groups("hana", 2), accounts.is_gone("hana")), (None, True))
+
+    def test_where_the_server_looks(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(accounts, "host_root", lambda: root):
+            looks_in = self.looks_in
+            self.assertEqual(looks_in("group"), "")
+            (Path(root) / "etc").mkdir()
+            (Path(root) / "etc/nsswitch.conf").write_text("# group: nis\npasswd:  files sss\ngroup:\tfiles [SUCCESS=merge] systemd sss # as authselect wrote it\nnetgroup: nis\n", encoding="utf-8")
+            self.assertEqual((looks_in("group"), looks_in("passwd"), looks_in("shadow")), ("files [SUCCESS=merge] systemd sss", "files sss", ""))
+
+    def test_who_is_gone_stays_gone(self):
+        self.server.ldap["passwd"].clear()
+        self.minutes += 2
+        self.assertTrue(accounts.is_gone("hana"))
+        for state in ("refuses", "hangs"):  # The directory says nothing now. What it said before still counts.
+            self.server.state = state
+            self.minutes += 20
+            self.assertTrue(accounts.is_gone("hana"), state)
+        self.server.state = "up"
+        self.server.ldap["passwd"].append("hana:x:20009:20001::/home/hana:/bin/bash")
+        self.minutes += 2
+        self.assertFalse(accounts.is_gone("hana"))
+        self.assertEqual(accounts.find("hana").uid, 20009)
+
+    def test_a_page_that_is_still_open_does_not_ask_with_every_question(self):
+        self.server.ldap["passwd"].clear()
+        self.minutes += 2
+        self.assertTrue(accounts.is_gone("hana"))
+        with mock.patch.object(accounts, "on_server", side_effect=AssertionError("asked again")):
+            self.assertTrue(accounts.is_gone("hana"))
+            self.assertIsNone(accounts.find("hana"))
+
+    def test_a_question_that_could_not_be_asked_is_no_answer(self):
+        """chroot says 125 to 127 when it cannot start the program, and below 0 the kernel ended it for want of memory."""
+        for code in (125, 127, -9):
+            with mock.patch.object(accounts, "on_server", lambda command: subprocess.CompletedProcess(command, code, b"", b"")):
+                self.assertEqual(self.groups("kim", 2), {"kim", "sudo", "hpc-admins"}, code)
+                self.assertFalse(accounts.is_gone("kim"))
+                with self.assertRaises(HTTPException) as caught:
+                    accounts.find("somebody-new")
+                self.assertEqual(caught.exception.status_code, 503)
 
     def test_a_sign_in_that_fails_meanwhile_ends_no_session(self):
         self.server.state = "refuses"

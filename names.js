@@ -56,7 +56,7 @@ function askServerName(name, place, stage = document.querySelector("#clusterHero
   nameBox.hidden = false;
   nameInput.value = shownName(name) === name ? own : shownName(name);
   nameInput.placeholder = own;
-  nameHint(own === name ? t`서버의 실제 이름은 ${name} 그대로입니다. 비우면 다시 이 이름으로 보입니다.` : t`비우면 다시 ${own}(으)로 보입니다.`);
+  nameHint(own === name ? t`서버의 실제 이름은 ${name} 그대로입니다. 비우면 다시 이 이름으로 보입니다.` : t`비우면 다시 실제 이름(${own})으로 보입니다.`);
   if (place) {
     const half = nameBox.offsetWidth / 2 + 8;
     nameBox.style.left = `${Math.min(Math.max(place.x, half), stage.clientWidth - half)}px`;
@@ -99,7 +99,7 @@ nameBox.addEventListener("submit", async (event) => {
   } catch (error) {
     if (error.answer?.clash && nameBox.dataset.server === server) {
       nameWas = { [server]: error.answer.now.label };
-      nameHint(error.answer.now.label ? t`그 사이에 다른 사람이 이 서버의 이름을 바꿨습니다: ${error.answer.now.label}. 저장을 다시 누르면 적은 이름으로 바꿉니다.` : t("그 사이에 다른 사람이 이 서버의 이름을 지웠습니다. 저장을 다시 누르면 적은 이름으로 바꿉니다."), true);
+      nameHint(error.answer.now.label ? t`그사이에 다른 사람이 이 서버의 이름을 바꿨습니다: ${error.answer.now.label}. 저장을 다시 누르면 적은 이름으로 바꿉니다.` : t("그사이에 다른 사람이 이 서버의 이름을 지웠습니다. 저장을 다시 누르면 적은 이름으로 바꿉니다."), true);
     } else nameHint(t`저장하지 못했습니다: ${error.message}`, true);
   } finally {
     save.disabled = false;

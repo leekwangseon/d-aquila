@@ -393,7 +393,7 @@ class Accounting(unittest.TestCase):
         self.assertEqual(found["n1"]["usable"][12], 30)
 
     def test_states(self):
-        self.assertEqual([ledger.condition_of(state) for state in ("DOWN", "DRAIN", "DRAINED", "FAIL", "INVAL", "MAINT", "POWERED_DOWN", "DOWN+DRAIN", "REBOOT")], ["down", "drained", "drained", "down", "down", "planned", None, "down", "planned"])
+        self.assertEqual([ledger.condition_of(state) for state in ("DOWN", "DRAIN", "DRAINED", "FAIL", "INVAL", "MAINT", "POWERED_DOWN", "DOWN+DRAIN", "REBOOT")], ["down", "drained", "drained", "drained", "drained", "planned", None, "down", "planned"])
 
     def test_the_jobs_of_a_day(self):
         found = ledger.sum_jobs(JOBS, T0, T0 + 86400, SEOUL)
@@ -459,6 +459,40 @@ class FillingIn(Book):
         self.assertEqual(self.book.fact("accounting"), {"ok": False, "why": "Slurm accounting storage is disabled"})
         self.assertEqual(self.book.jobs(DAY - timedelta(days=9), DAY), {})
         self.assertLessEqual(len(self.asked), 2)  # Not again and again.
+
+    def test_a_night_and_a_weekend_without_accounting(self):
+        """The database of Slurm was stopped just when its jobs were asked for. It still has them when it is back."""
+        past = ledger.Past(self.book, self.sources(slurm=lambda command, timeout: self.slurm(command, timeout) if command[0] == "sacct" else ""))
+        ended = lambda day: ledger.start_of(day + timedelta(days=1), self.book.zone)
+
+        def night(now, hours):
+            for quarter in range(4 * hours):
+                past.step(now + 900 * quarter)
+
+        with mock.patch.object(ledger, "PAST_DAYS", 30), mock.patch.object(ledger.Past, "KINDS", ("jobs",)):
+            night(ended(DAY - timedelta(days=1)) + 3 * 3600, 12)
+            before = self.book.filled("jobs")
+            self.assertEqual(len(before), 30)
+            self.away = True
+            night(ended(DAY) + 3 * 3600, 60)
+            self.assertLess(len(self.asked), 80)  # Now and then, not again and again.
+            self.assertEqual(self.book.filled("jobs"), before)
+            self.away = False
+            night(ended(DAY + timedelta(days=2)) + 15 * 3600, 7)
+            self.assertEqual(set(self.book.filled("jobs")) - set(before), {(DAY + timedelta(days=more)).isoformat() for more in range(3)})
+
+    def test_a_day_that_is_too_much_is_given_up_in_the_end(self):
+        def slurm(command, _timeout):
+            if command[0] == "sacct" and f"{DAY:%Y-%m-%d}" in command[command.index("-S") + 1]:
+                raise TimeoutError("too much")
+            return self.slurm(command, _timeout)
+
+        past = ledger.Past(self.book, self.sources(slurm=slurm))
+        with mock.patch.object(ledger, "PAST_DAYS", 40), mock.patch.object(ledger.Past, "KINDS", ("jobs",)):
+            for hour in range(3, 24 * 20):
+                past.step(T0 + 86400 + 3600 * hour)
+        self.assertIs(self.book.filled("jobs")[DAY.isoformat()], False)
+        self.assertTrue(self.book.filled("jobs")[(DAY - timedelta(days=1)).isoformat()])
 
     def test_one_part_that_fails_does_not_stop_the_others(self):
         def broken():

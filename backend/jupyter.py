@@ -406,7 +406,7 @@ async def pass_websocket(browser: WebSocket, target: Target, still_allowed: Call
             await (browser.send_text(data) if isinstance(data, str) else browser.send_bytes(data))
 
     async def watch_session() -> None:
-        while still_allowed():
+        while await run_in_threadpool(still_allowed):
             await asyncio.sleep(SESSION_CHECK_SECONDS)
 
     tasks: list[asyncio.Task] = []

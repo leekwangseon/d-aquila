@@ -7,7 +7,7 @@ const REPORT_SPANS = { last: t("지난달"), now: t("이번 달"), week: t("지�
 const REPORT_STEPS = { waiting: t("차례를 기다리고 있습니다"), servers: t("서버의 기록을 읽고 있습니다"), before: t("앞 기간의 기록을 읽고 있습니다"), jobs: t("작업을 세고 있습니다"), now: t("장비를 살펴보고 있습니다"), done: t("거의 다 되었습니다") };
 const REPORT_LIGHTS = {
   good: ["ok", t("클러스터가 문제없이 돌아갔습니다."), t("급히 할 일은 없습니다.")],
-  warn: ["warn", t("대체로 잘 돌아갔고, 살펴볼 것이 있습니다."), t("아래의 것을 살펴보세요.")],
+  warn: ["warn", t("대체로 잘 돌아갔지만 살펴볼 것이 있습니다."), t("아래의 것을 살펴보세요.")],
   bad: ["bad", t("바로 확인할 것이 있습니다."), t("아래의 것을 먼저 해결하세요.")]
 };
 const REPORT_REASONS = {
@@ -20,14 +20,14 @@ const REPORT_URGENT = { now: ["bad", t("바로")], soon: ["warn", t("곧")], pla
 const REPORT_TROUBLES = {
   "node.down": t("서버 꺼짐"), "node.drain": t("점검 상태"), "slurm.down": t("Slurm 응답 없음"), "gpu.hot": t("GPU 과열"), "disk.full": t("저장 공간 부족"),
   "disk.failed": t("디스크 고장과 이상 징후"), "part.failed": t("부품 고장"), "storage.down": t("저장소 끊김"), "target.down": t("측정 중단"), "aquila.off": t("D-aquila 서버 꺼짐"),
-  "server.down": t("서버 응답 없음"), "gpu.failed": t("GPU 고장"), "room.hot": t("더운 서버실"), "link.down": t("네트워크 연결 끊김"), "ups.power": t("정전과 UPS 이상"), "gear.failed": t("스위치·전원 장치 고장"), "gear.down": t("스위치·전원 장치 응답 없음"), "clock.wrong": t("틀린 서버 시계"), "aquila.trouble": t("D-aquila 자신의 문제")
+  "server.down": t("서버 응답 없음"), "gpu.failed": t("GPU 고장"), "room.hot": t("더운 서버실"), "link.down": t("네트워크 연결 끊김"), "ups.power": t("정전과 UPS 이상"), "gear.failed": t("스위치·전원 장치 고장"), "gear.down": t("스위치·전원 장치 응답 없음"), "clock.wrong": t("틀린 서버 시계"), "aquila.trouble": t("D-aquila 자체의 문제")
 };
 const REPORT_OUTCOMES = [["done", t("성공"), TONE.completed], ["failed", t("실패"), TONE.failed], ["timeout", t("제한 시간 초과"), "#f0a30a"], ["memory", t("메모리 부족"), "#7a55d6"], ["cancelled", t("취소", "state"), "#a3adb8"]];
 const REPORT_DISKS = {
   failed: ["bad", t("고장")], "failed-already": ["bad", t("처음 볼 때 이미 고장")], warn: ["warn", t("이상 징후")], "warn-already": ["warn", t("처음 볼 때 이미 이상 징후")],
   replaced: ["ok", t("교체됨")], "taken-out": ["off", t("빼냄")], well: ["ok", t("다시 정상")], rebuild: ["warn", t("복구 중")]
 };
-const REPORT_DEVICES = { bad: ["bad", t("고장")], warn: ["warn", t("주의")], ok: ["ok", t("정상")], note: ["ok", t("정상")] };
+const REPORT_DEVICES = { bad: ["bad", t("문제 있음")], warn: ["warn", t("주의")], ok: ["ok", t("정상")], note: ["ok", t("정상")] };
 const REPORT_LEVELS = { bad: ["bad", t("고장")], warn: ["warn", t("주의")], info: ["off", t("정보")] };
 const REPORT_PARTS = {
   fan: t("팬", "one"), power: t("전원 장치", "one"), memory: t("메모리"), processor: "CPU", disk: t("디스크"), temperature: t("온도"), battery: t("배터리", "one"), network: t("네트워크"), card: t("확장 카드"), other: t("그 밖의 부품")
@@ -45,18 +45,18 @@ const REPORT_MISSING = {
   "day-not-over": () => t("작업은 하루가 끝난 뒤에 셉니다. 내일부터 보입니다."),
   "some-days": ({ known, of }) => t`${of}일 가운데 ${known}일의 작업만 기록이 있습니다.`,
   "no-numbers": () => t("CPU와 메모리 사용률을 잰 기록이 없습니다."),
-  "no-gpu-numbers": () => t("GPU 사용률을 잰 기록이 없습니다. GPU 서버에 GPU를 재는 프로그램이 있어야 잴 수 있습니다."),
+  "no-gpu-numbers": () => t("GPU 사용률을 잰 기록이 없습니다. GPU 서버에 GPU 측정 프로그램이 있어야 잴 수 있습니다."),
   "no-gpus": () => t("이 클러스터에는 GPU가 없습니다."),
   "some-servers": ({ known, of }) => t`CPU와 메모리 사용률은 서버 ${of}대 가운데 ${known}대에서만 쟀습니다. 평균도 그 서버들의 것입니다.`,
   "some-gpus": ({ known, of }) => t`GPU 사용률은 GPU 서버 ${of}대 가운데 ${known}대에서만 쟀습니다. 평균도 그 서버들의 것입니다.`,
   "no-storage": () => t("저장 공간을 잰 기록이 없습니다."),
-  "too-few-days": ({ least }) => t`저장 공간이 늘어나는 속도는 ${least}일이 지나야 알 수 있습니다.`,
+  "too-few-days": ({ least }) => t`저장 공간이 차는 속도는 ${least}일이 지나야 알 수 있습니다.`,
   "no-disks": () => t("디스크 하나하나의 상태는 알 수 없습니다. 서버에 측정 프로그램이나 관리 보드(BMC)의 계정이 있어야 합니다."),
   "disks-later": ({ since }) => t`디스크가 고장 나거나 바뀐 일은 ${reportDate(since)}부터 알 수 있습니다.`,
   "no-watts": () => t("전력을 잰 기록이 없습니다. 서버의 관리 보드(BMC)나 전력계가 있어야 잴 수 있습니다."),
   "only-gpus": () => t("서버 전체의 전력을 알 수 없어서 GPU의 전력만 더했습니다. 실제로는 더 많이 씁니다."),
   "some-meters": ({ known, of }) => t`전력을 재는 서버는 ${of}대 가운데 ${known}대뿐입니다. 실제로는 더 많이 씁니다.`,
-  "some-meters-gpus": ({ known, of }) => t`전력을 재는 서버는 ${of}대 가운데 ${known}대뿐이라서, 모든 GPU가 쓴 전력이 그보다 많은 시간에는 GPU의 전력을 더했습니다. 실제로는 더 많이 씁니다.`,
+  "some-meters-gpus": ({ known, of }) => t`전력을 재는 서버는 ${of}대 가운데 ${known}대뿐이라서, 모든 GPU가 쓴 전력이 그보다 많은 시간에는 대신 GPU의 전력을 더했습니다. 실제로는 더 많이 씁니다.`,
   "some-hours": ({ known, of }) => t`${of}시간 가운데 ${known}시간만 전력을 쟀습니다. 재지 못한 시간은 더하지 않았습니다.`,
   "devices-later": ({ since }) => t`스위치와 전원 장치의 기록은 ${reportDate(since)}부터 있습니다.`,
   "no-parts": () => t("팬, 전원 장치, 메모리 같은 부품의 상태를 알 수 없습니다. 서버의 관리 보드(BMC)의 계정이 있어야 합니다."),
@@ -233,7 +233,7 @@ function reportFrame(days, size, wide, tall, scale, unit, digits) {
   return frame;
 }
 
-const reportDayTitle = (day, size) => (size > 1 ? t`${reportShortDay(day)}부터 ${size}일의 평균` : `${reportShortDay(day)} (${reportSays(day, { weekday: "short" })})`);
+const reportDayTitle = (day, size) => (size > 1 ? t`${reportShortDay(day)}부터 ${size}일 동안의 평균` : `${reportShortDay(day)} (${reportSays(day, { weekday: "short" })})`);
 
 // lines: [{name, tone, values, dash, area}], a value for each day or null.
 function reportLines(days, lines, { half = false, tall = 160, unit = "%", top, digits = 1, label = "" } = {}) {
@@ -352,7 +352,7 @@ function reportSpread(title, rows, say) {
 const REPORT_CHAPTERS = {
   glance: [t("한눈에 보기"), reportGlance], note: [t("담당자 의견"), reportOpinion], advice: [t("할 일"), reportAdvice], availability: [t("가동률"), reportAvailability],
   troubles: [t("장애"), reportTroubles], use: [t("사용률"), reportUse], jobs: [t("작업"), reportJobs], storage: [t("저장 공간과 디스크"), reportStorage], power: [t("전력과 온도"), reportPower],
-  hardware: [t("하드웨어 상태"), reportHardware], devices: [t("스위치와 전원 장치"), reportDevices], equipment: [t("장비 목록"), reportEquipment], changes: [t("바뀐 것"), reportChanges], measured: [t("어떻게 쟀나요"), reportMeasured]
+  hardware: [t("하드웨어 상태"), reportHardware], devices: [t("스위치와 전원 장치"), reportDevices], equipment: [t("장비 목록"), reportEquipment], changes: [t("바뀐 것"), reportChanges], measured: [t("어떻게 쟀는지"), reportMeasured]
 };
 
 function reportCover({ range, cover, made, cluster }) {
@@ -370,7 +370,7 @@ function reportCover({ range, cover, made, cluster }) {
         ${row(t("기간"), `${reportDate(range.begin)} ~ ${reportDate(range.end)} (${t`${range.days}일`})`)}
         ${row(t("작성"), [cover.company, cover.person].filter(Boolean).join(" · "))}
         ${row(t("연락처"), cover.phone)}
-        ${row(t("만든 때"), reportTime(made.time, true))}
+        ${row(t("만든 시각"), reportTime(made.time, true))}
       </dl>
       <nav aria-label="${t("차례")}"><h2>${t("차례")}</h2><ol>${Object.entries(REPORT_CHAPTERS).map(([name, [title]]) => `<li data-contents="${name}"><a href="#report-${name}">${title}</a></li>`).join("")}</ol></nav>
       <p class="report-cover-foot">D-aquila</p>
@@ -388,7 +388,7 @@ function reportChange({ value, before }, { points = false, count = false, up = 0
 }
 
 function reportGlance({ glance, range, power }) {
-  const none = isKnown(glance.availability.value) ? ["off", t("기록이 적어서 이 기간이 어땠는지 판단하지 않습니다."), t("아래에는 지켜본 동안의 값만 있습니다.")] : ["off", t("이 기간의 기록이 없습니다."), t("D-aquila가 지켜본 뒤부터 채워집니다.")];
+  const none = isKnown(glance.availability.value) ? ["off", t("기록이 적어서 이 기간이 어땠는지 판단하지 않습니다."), t("아래에는 지켜본 동안의 값만 있습니다.")] : ["off", t("이 기간의 기록이 없습니다."), t("D-aquila가 지켜보기 시작한 때부터 채워집니다.")];
   const [tone, title, detail] = glance.light === "warn" && !glance.enough ? ["warn", t("살펴볼 것이 있습니다."), REPORT_LIGHTS.warn[2]] : REPORT_LIGHTS[glance.light] || none;
   // "was.node.down" is a trouble that is over, but went on for long.
   const because = [...new Set(glance.because.map((code) => REPORT_REASONS[code] || REPORT_TROUBLES[code.replace(/^was\./, "")]).filter(Boolean))];
@@ -431,7 +431,7 @@ function reportOpinion({ note }) {
 }
 
 function reportAdvice({ advice }) {
-  const none = { good: t("지금 권할 일이 없습니다."), warn: t("따로 권할 일은 없습니다. 위에서 살펴보라고 한 것은 가동률과 장애에 자세히 있습니다.") };
+  const none = { good: t("지금 권할 일이 없습니다."), warn: t("따로 권할 일은 없습니다. 위에서 살펴보라고 한 것은 '가동률'과 '장애'에 자세히 나와 있습니다.") };
   if (!advice.length) return reportSay(reportData.glance.light ? none[reportData.glance.light] || none.warn : t("기록이 없어서 권할 일도 알 수 없습니다."));
   const counts = Object.entries(REPORT_URGENT).map(([name, [, word]]) => [word, advice.filter((row) => row.urgent === name).length]).filter(([, count]) => count).map(([word, count]) => `${word} ${count}`).join(", ");
   return `${reportSay(t`할 일이 ${advice.length}가지 있습니다 (${counts}). 급한 것부터 적었습니다.`)}
@@ -452,12 +452,12 @@ function reportAvailability({ availability: there, range }) {
     ${reportSay(t`서버 ${servers.length}대를 모두 합해서 이 기간의 ${reportPercent(there.share, 2)} 동안 쓸 수 있었습니다.`, there.times ? t`서버가 멈춘 일은 ${there.times}번 있었습니다.` : t("멈춘 서버는 없었습니다."))}
     ${reportFacts([
     [t("가동률"), reportPercent(there.share, 2)], [t("멈춘 횟수"), t`${there.times}번`],
-    isKnown(there.hours_between) && [t("멈춤 없이 일한 시간"), reportLasted(there.hours_between * 3600), t("서버 한 대의 평균")], isKnown(there.hours_to_repair) && [t("다시 쓰기까지 걸린 시간"), reportLasted(there.hours_to_repair * 3600), t("한 번의 평균")]
+    isKnown(there.hours_between) && [t("멈춤 없이 일한 시간"), reportLasted(there.hours_between * 3600), t("서버 한 대의 평균")], isKnown(there.hours_to_repair) && [t("다시 쓸 수 있을 때까지 걸린 시간"), reportLasted(there.hours_to_repair * 3600), t("한 번의 평균")]
   ])}
     ${reportPart(t("서버별 가동률"), reportTable([
     [t("서버"), (row) => reportGroup(row.names), "wide names"], [t("쓸 수 있던 시간"), (row) => reportPercent(row.share, 2), "number"], ...(slurm ? [[t("켜져 있던 시간"), (row) => reportPercent(row.on, 2), "number"]] : []),
     [reportTurns() ? `${reportDate(range.begin)} ~ ${reportDate(range.end)}` : `${reportShortDay(range.begin)} ~ ${reportShortDay(range.end)}`, (row) => reportStrip(there.days, row.days), "strip"], [t("멈춘 횟수"), (row) => (row.times ? reportNumber(row.times) : ""), "number"], [t("가장 길게"), (row) => (row.times ? reportLasted(row.longest_minutes * 60) : ""), "number"]
-  ], [...lines.values()]) + reportStripKey(range.days), slurm ? t("계산 노드는 Slurm이 작업을 보낼 수 있던 시간을 셉니다. 서버가 켜져 있어도 점검 상태이면 쓸 수 없던 시간입니다. 미리 계획한 점검은 빼고 셉니다.") : "")}`;
+  ], [...lines.values()]) + reportStripKey(range.days), slurm ? t("계산 노드는 Slurm이 작업을 보낼 수 있던 시간을 셉니다. 서버가 켜져 있어도 점검 상태였던 시간은 쓸 수 없던 시간으로 셉니다. 미리 계획한 점검은 빼고 셉니다.") : "")}`;
 }
 
 function reportTroubles({ troubles, glance, availability: there }) {
@@ -473,12 +473,12 @@ function reportTroubles({ troubles, glance, availability: there }) {
   const sums = (title, name) => [[title, name], [t("횟수"), (row) => reportNumber(row.number), "number"], [t("모두 더해"), (row) => reportLasted(row.seconds), "number"], [t("가장 길게"), (row) => reportLasted(row.longest), "number"]];
   return `
     ${reportSay(t`장애가 ${troubles.number}건 있었고, 모두 더하면 ${reportLasted(troubles.seconds)}입니다.`, troubles.open ? t`그 가운데 ${troubles.open}건은 아직 끝나지 않았습니다.` : t("모두 해결되었습니다."))}
-    ${there.servers.length && troubles.number !== there.times ? `<p class="report-note">${t("'가동률'의 멈춘 횟수와 다를 수 있습니다. 서버가 멈추지 않은 장애(과열, 저장소 문제)도 세고, 이어진 꺼짐과 점검은 따로 셉니다.")}</p>` : ""}
+    ${there.servers.length && troubles.number !== there.times ? `<p class="report-note">${t("'가동률'의 멈춘 횟수와 다를 수 있습니다. 서버가 멈추지 않은 장애(과열, 저장소 문제)도 세고, 서버가 꺼졌다가 이어서 점검 상태가 되면 따로 셉니다.")}</p>` : ""}
     ${reportPair(reportPart(t("종류별"), reportTable(sums(t("종류"), (row) => escapeHtml(REPORT_TROUBLES[row.kind] || row.kind)), troubles.kinds)), reportPart(t("서버별"), reportTable(sums(t("서버"), (row) => reportServer(row.server)), troubles.servers, { most: 10 })))}
     ${reportPart(t("장애 목록"), reportTable([
-    [t("시작"), reportThen], [t("끝"), (row) => (row.ended ? `${reportTime(row.ended)}${row.latest ? ` ~<br>${reportTime(row.latest)}` : ""}` : `<b>${t("아직")}</b>`)], [t("이 기간의 길이"), (row) => reportLasted(row.seconds), "number"],
+    [t("시작"), reportThen], [t("끝"), (row) => (row.ended ? `${reportTime(row.ended)}${row.latest ? ` ~<br>${reportTime(row.latest)}` : ""}` : `<b>${t("아직")}</b>`)], [t("이 기간 안의 길이"), (row) => reportLasted(row.seconds), "number"],
     [t("무슨 일"), (row) => escapeHtml(fromServer(row.title)), "wide"], [t("이유"), (row) => escapeHtml(row.reason || fromServer(row.detail)), "wide"]
-  ], troubles.rows), `${troubles.rows.some((row) => row.latest) ? `${t("끝에 시각이 둘 있는 것은 D-aquila가 꺼져 있는 동안 끝난 장애입니다. 길이는 마지막으로 본 때까지만 셉니다.")} ` : ""}${troubles.rows.some((row) => hasGraphsOf(row.since)) ? `<span class="screen-only">${t("시작한 때를 누르면 그때의 그래프가 열립니다.")}</span>` : ""}`)}
+  ], troubles.rows), `${troubles.rows.some((row) => row.latest) ? `${t("'끝'에 시각이 둘 있는 것은 D-aquila가 꺼져 있는 동안 끝난 장애입니다. 길이는 마지막으로 본 때까지만 셉니다.")} ` : ""}${troubles.rows.some((row) => hasGraphsOf(row.since)) ? `<span class="screen-only">${t("시작 시각을 누르면 그때의 그래프가 열립니다.")}</span>` : ""}`)}
     ${plans}`;
 }
 
@@ -500,7 +500,7 @@ function reportUse({ use, equipment }) {
   const wasted = isKnown(use.gpu) && isKnown(use.gpu_given) && use.gpu_given - use.gpu >= 10;
   return `
     ${reportSay(t`${use.of === "nodes" ? t("계산 노드") : t("모든 서버")} 평균으로 CPU ${reportPercent(use.cpu, 0)}, 메모리 ${reportPercent(use.memory, 0)}를 썼습니다.`, isKnown(use.gpu) ? t`GPU 사용률은 평균 ${reportPercent(use.gpu, 0)}입니다.` : "", wasted ? t`GPU의 ${reportPercent(use.gpu_given, 0)}를 작업에 주었으니, 받아 놓고 쉬게 한 GPU가 있습니다.` : "")}
-    ${reportPart(t("날마다의 사용률"), reportLines(days, [line("CPU", "cpu", TONE.cpu), line(t("메모리"), "memory", TONE.memory, { dash: "2 3" }), line("GPU", "gpu", TONE.gpu, { dash: "7 3" })], { top: 100 }))}
+    ${reportPart(t("날짜별 사용률"), reportLines(days, [line("CPU", "cpu", TONE.cpu), line(t("메모리"), "memory", TONE.memory, { dash: "2 3" }), line("GPU", "gpu", TONE.gpu, { dash: "7 3" })], { top: 100 }))}
     ${reportPair(...[["cpu", "CPU"], ["gpu", "GPU"]].map(([key, name]) => (use.days.some((row) => isKnown(row[`${key}_given`])) ? reportPart(t`${name}: 작업에 준 것과 실제로 쓴 것`, reportLines(days, given(key, TONE[key]), { half: true, tall: 130, top: 100 })) : "")))}
     ${reportPair(...grids)}
     ${some ? reportPair(reportPart(t("가장 바빴던 서버"), reportTable(columns, servers.slice(0, 5))), reportPart(t("가장 한가했던 서버"), reportTable(columns, servers.slice(-5).reverse()))) : reportPart(t("서버별 사용률"), reportTable(columns, servers))}
@@ -525,13 +525,13 @@ function reportJobs({ jobs }) {
   return `
     ${reportSay(jobs.number ? t`작업 ${reportNumber(jobs.number)}개가 끝났고, 그 가운데 ${reportPercent((100 * jobs.done) / jobs.number, 0)}가 성공했습니다.` : t("이 기간에 끝난 작업이 없습니다. 아래의 시간은 아직 끝나지 않은 작업이 쓴 것입니다."), isKnown(jobs.wait) ? t`작업은 시작하기까지 평균 ${reportLasted(jobs.wait)} 기다렸습니다.` : "")}
     ${reportFacts([[t("끝난 작업"), t`${reportNumber(jobs.number)}개`], [t("노드 시간"), reportNumber(jobs.node_hours)], [t("CPU 시간"), reportNumber(jobs.cpu_hours)], cards && [t("GPU 시간"), reportNumber(jobs.gpu_hours)]])}
-    ${reportPart(t("어떻게 끝났나요"), jobs.number && `<div class="report-stack" aria-hidden="true">${outcomes.map(([key, , tone]) => `<i style="flex-grow: ${jobs[key]}; background: ${tone}"></i>`).join("")}</div>
+    ${reportPart(t("어떻게 끝났는지"), jobs.number && `<div class="report-stack" aria-hidden="true">${outcomes.map(([key, , tone]) => `<i style="flex-grow: ${jobs[key]}; background: ${tone}"></i>`).join("")}</div>
       <div class="report-outcomes">${outcomes.map(([key, word, tone]) => `<span><i style="background: ${tone}"></i>${word} <b>${reportNumber(jobs[key])}</b> <em>${reportPercent((100 * jobs[key]) / jobs.number)}</em></span>`).join("")}</div>`)}
     ${reportPair(daily(t("하루에 끝난 작업"), "number", TONE.plain, t("끝난 작업")), cards ? daily(t("하루의 GPU 시간"), "gpu_hours", TONE.gpu, t("GPU 시간")) : daily(t("하루의 CPU 시간"), "cpu_hours", TONE.cpu, t("CPU 시간")))}
     ${reportPart(t("사용자별"), group(t("사용자"), jobs.users))}
     ${reportPart(t("계정별"), jobs.accounts.length > 1 ? group(t("계정", "slurm"), jobs.accounts) : "")}
     ${reportPart(t("파티션별"), jobs.partitions.length > 1 ? group(t("파티션"), jobs.partitions) : "")}
-    ${reportPair(reportSpread(t("시작하기까지 기다린 시간"), jobs.waits, until), reportSpread(t("작업이 걸린 시간"), jobs.lengths, until))}
+    ${reportPair(reportSpread(t("시작하기까지 기다린 시간"), jobs.waits, until), reportSpread(t("작업에 걸린 시간"), jobs.lengths, until))}
     ${reportPair(reportSpread(t("쓴 CPU 코어"), jobs.cores, size((number) => t`${number}개`)), cards ? reportSpread(t("쓴 GPU"), jobs.cards, (most, before) => (most === 0 ? t("GPU 없이") : size((number) => t`${number}장`)(most, before))) : reportSpread(t("쓴 노드"), jobs.nodes, size((number) => t`${number}대`)))}
     <p class="report-note">${t("노드 시간은 노드 한 대, CPU 시간은 코어 하나, GPU 시간은 GPU 한 장이 한 시간 일한 것을 1로 셉니다.")}</p>`;
 }
@@ -559,14 +559,14 @@ function reportStorage({ storage }) {
     [t("기간의 처음"), (row) => reportPercent(row.begin_percent), "number"], [t("기간의 끝"), (row) => `${reportPercent(row.percent)}${row.gone ? `<small>${t`${reportShortDay(row.last_day)}까지 있었음`}</small>` : ""}`, "number"], ["", (row) => `<span class="report-level ${row.percent >= storage.limit ? "bad" : row.percent >= storage.limit - 5 ? "warn" : ""}"><b style="width: ${at(Math.min(100, row.percent))}%"></b></span>`, "level"],
     [t("늘어난 양"), (row) => reportBytes(row.growth), "number"], [t("하루에"), (row) => reportBytes(row.per_day), "number"], [t("가득 차는 날"), (row) => (row.full_day && !row.gone ? reportSays(row.full_day, { year: "numeric", month: "short", day: "numeric" }) : ""), "number"]
   ], places), t`장애 알림에 정한 한계는 ${storage.limit}%입니다.`)}
-    ${reportPart(places.length > 4 ? t("얼마나 찼나요: 가장 많이 찬 네 곳") : t("얼마나 찼나요"), days.length > 1 ? reportLines(days, drawn, { top: 100 }) : "")}` : "";
+    ${reportPart(places.length > 4 ? t("얼마나 찼는지: 가장 많이 찬 네 곳") : t("얼마나 찼는지"), days.length > 1 ? reportLines(days, drawn, { top: 100 }) : "")}` : "";
   const list = disks.count || events.length ? `
     ${reportPart(t("디스크", "count"), disks.count && `${reportFacts([[t("전체"), t`${reportNumber(disks.count)}개`], [t("고장"), t`${states.failed || 0}개`], [t("지켜볼 것"), t`${watch}개`], ...(isKnown(reportData.glance.disks_replaced.value) ? [[t("이 기간에 교체"), t`${reportData.glance.disks_replaced.value}개`]] : [])])}
     ${reportTable([
-    [t("장비"), (row) => escapeHtml(row.name)], [t("자리", "bay"), (row) => escapeHtml(row.slot), "number"], [t("상태"), (row) => reportSign(REPORT_DISKS[row.state] || ["off", row.state])], [t("이유"), (row) => escapeHtml(fromServer(row.why)), "wide"], [t("모델"), (row) => escapeHtml(row.model)], [t("일련번호"), (row) => escapeHtml(row.serial)]
-  ], disks.rows)}`, t("리포트를 만든 때의 상태입니다."))}
+    [t("장비"), (row) => escapeHtml(row.name)], [t("슬롯", "bay"), (row) => escapeHtml(row.slot), "number"], [t("상태"), (row) => reportSign(REPORT_DISKS[row.state] || ["off", row.state])], [t("이유"), (row) => escapeHtml(fromServer(row.why)), "wide"], [t("모델"), (row) => escapeHtml(row.model)], [t("일련번호"), (row) => escapeHtml(row.serial)]
+  ], disks.rows)}`, t("리포트를 만든 시점의 상태입니다."))}
     ${reportPart(t("이 기간에 디스크에 있었던 일"), reportTable([
-    [t("시각"), (row) => reportTime(row.time)], [t("장비"), (row) => escapeHtml(row.name)], [t("자리", "bay"), (row) => escapeHtml(row.slot), "number"], [t("무슨 일"), (row) => reportSign(REPORT_DISKS[row.what] || ["off", row.what])],
+    [t("시각"), (row) => reportTime(row.time)], [t("장비"), (row) => escapeHtml(row.name)], [t("슬롯", "bay"), (row) => escapeHtml(row.slot), "number"], [t("무슨 일"), (row) => reportSign(REPORT_DISKS[row.what] || ["off", row.what])],
     [t("자세히"), (row) => escapeHtml(row.what === "replaced" && row.before ? t`${row.before} 대신 ${row.serial}` : [fromServer(row.why), row.serial].filter(Boolean).join(" · ")), "wide"]
   ], events))}` : "";
   return space + list;
@@ -591,7 +591,7 @@ function reportPower({ power, use }) {
     ${reportPart(t("서버별 전력과 온도"), reportTable([
     [t("서버"), (row) => reportServer(row.server)], ...(has("kwh") ? [[t("전력량"), (row) => (isKnown(row.kwh) ? `${reportNumber(row.kwh)} kWh` : "–"), "number"], [t("평균"), (row) => (isKnown(row.mean) ? `${reportNumber(row.mean)} W` : "–"), "number"], [t("최고"), (row) => (isKnown(row.peak) ? `${reportNumber(row.peak)} W` : "–"), "number"]] : []),
     ...(has("gpu_heat") ? [[t("GPU 최고"), (row) => (row.gpu_heat >= heat.limit ? `<b class="report-hot">${degrees(row.gpu_heat)}</b>` : isKnown(row.gpu_heat) ? degrees(row.gpu_heat) : ""), "number"]] : []), ...(has("cpu_heat") ? [[t("CPU 최고"), (row) => degrees(row.cpu_heat), "number"]] : []), ...(has("air") ? [[t("들어오는 공기"), (row) => degrees(row.air), "number"]] : []),
-    ...(heat.hot_hours ? [[t`${heat.limit}°C를 넘은 적이 있는 시간 수`, (row) => (row.hot_hours ? reportNumber(row.hot_hours) : ""), "number"]] : [])
+    ...(heat.hot_hours ? [[t`${heat.limit}°C를 넘은 시간 수`, (row) => (row.hot_hours ? reportNumber(row.hot_hours) : ""), "number"]] : [])
   ], servers, { most: 15 }), air)}`;
 }
 
@@ -616,7 +616,7 @@ function reportHardware({ hardware: { health, events, inventory, looked, unknown
     ${health ? reportSay(health.length ? t`확인할 부품이 ${health.length}개 있고, 그 가운데 ${bad}개는 고장입니다.` : t("모든 부품이 정상입니다."), t`서버 ${looked}대의 관리 보드(BMC)가 알려 준 것입니다.`, unknown ? t`나머지 ${unknown}대의 부품은 알 수 없습니다.` : "") : ""}
     ${reportPart(t("확인할 부품"), reportTable([
     [t("서버"), (row) => reportServer(row.server)], [t("종류"), (row) => escapeHtml(REPORT_PARTS[row.part] || row.part)], [t("부품"), (row) => escapeHtml(row.name)], [t("상태"), (row) => reportSign(REPORT_LEVELS[row.level] || REPORT_LEVELS.info)], [t("이유"), (row) => escapeHtml(fromServer(row.why)), "wide"]
-  ], health || []), t("리포트를 만든 때의 상태입니다."))}
+  ], health || []), t("리포트를 만든 시점의 상태입니다."))}
     ${events ? reportPart(t("서버가 남긴 하드웨어 기록"), reportTable([
     [t("시각"), (row) => reportTime(row.time)], [t("서버"), (row) => reportServer(row.server)], [t("정도"), (row) => reportSign(REPORT_LEVELS[row.level] || REPORT_LEVELS.info)], [t("종류"), (row) => escapeHtml(REPORT_PARTS[row.part] || row.part)], [t("내용"), (row) => escapeHtml(row.text), "wide"]
   ], told) || `<p class="report-gap">${daily ? t("이 기간에 문제를 알린 기록이 없습니다.") : t("이 기간에 남긴 기록이 없습니다.")}</p>`, daily ? t`문제를 알린 것만 적었습니다. 평소 기록 ${daily}개는 Excel 파일에 있습니다.` : "") : ""}
@@ -642,7 +642,7 @@ function reportDevices({ devices: { rows, cuts } }) {
     ${reportSay(t`스위치와 전원 장치 ${rows.filter(({ watched }) => watched).length}대를 지켜봅니다.`, power)}
     ${reportPart("UPS", ups.length && reportTable([name, ...answered(ups), [t("부하"), (row) => (isKnown(row.load_max) ? `${reportPercent(row.load, 0)}<small>${t`최고 ${reportPercent(row.load_max, 0)}`}</small>` : ""), "number"], ...used(ups),
     [t("정전", "count"), (row) => (row.cuts ? `${t`${row.cuts}번`}<small>${lasted(row.cut_seconds)}</small>` : t("없음")), "number"], ...(ups.some(has("charge")) ? [[t("배터리 최저"), (row) => reportPercent(row.charge, 0), "number"]] : []), ...now], ups))}
-    ${reportPart(t("정전 기록"), cuts.length && reportTable([[t("시작"), (row) => reportTime(row.since)], [t("끝"), (row) => (row.ended ? reportTime(row.ended) : t("계속됨"))], [t("길이"), (row) => lasted(row.seconds), "number"], ["UPS", (row) => escapeHtml(reportNames(row.labels)), "wide"]], cuts), t("아주 짧은 정전도 들어 있습니다. 그런 것은 알림을 보내지 않습니다."))}
+    ${reportPart(t("정전 기록"), cuts.length && reportTable([[t("시작"), (row) => reportTime(row.since)], [t("끝"), (row) => (row.ended ? reportTime(row.ended) : t("아직"))], [t("길이"), (row) => lasted(row.seconds), "number"], ["UPS", (row) => escapeHtml(reportNames(row.labels)), "wide"]], cuts), t("아주 짧은 정전도 들어 있습니다. 그런 것은 알림을 보내지 않습니다."))}
     ${reportPart(t("랙 전원"), units.length && reportTable([name, ...answered(units), [t("가장 많이 쓴 곳"), (row) => (isKnown(row.load_max) ? `${reportPercent(row.load_max, 0)}<small>${escapeHtml(fromServer(row.load_at))}</small>` : ""), "number"], ...used(units), ...now], units), t("가장 많이 쓴 곳은 이 기간에 한계 전류에 가장 가까웠던 곳입니다. 80%를 넘으면 나누어 꽂는 것이 좋습니다."))}
     ${reportPart(t("스위치", "many"), switches.length && reportTable([name, ...answered(switches), [t("쓰는 포트"), (row) => (isKnown(row.used) ? `${row.used} / ${row.sockets}` : ""), "number"], [t("끊긴 연결"), (row) => (row.links ? t`${row.links}번` : t("없음")), "number"], [t("다시 시작"), (row) => (row.restarts ? t`${row.restarts}번` : t("없음")), "number"], ...now], switches))}`;
 }
@@ -715,7 +715,7 @@ function reportMeasured({ known, power, missing, range, made, storage, slurm }) 
       ${watts ? `<li>${watts}</li>` : ""}
       ${storage.places.length ? `<li>${t("저장 공간의 사용률은 df 명령과 같이 셉니다. 관리자(root)만 쓸 수 있게 남겨 둔 공간은 전체에 넣지 않습니다. 전에 만든 리포트는 이 공간도 전체에 넣어서 사용률이 조금 더 낮습니다.")}</li>` : ""}
       ${since ? `<li>${t`기록이 시작된 날: ${since}`}</li>` : ""}
-      ${range.zone ? `<li>${t`날짜와 시각은 서버의 시간대(${escapeHtml(range.zone)})입니다.`}</li>` : ""}
+      ${range.zone ? `<li>${t`날짜와 시각은 서버의 시간대(${escapeHtml(range.zone)})를 따릅니다.`}</li>` : ""}
       <li>${t("모든 표의 전체 내용은 함께 드리는 Excel 파일에 있습니다.")}</li>
       <li>${made.version ? t`이 리포트를 만든 D-aquila의 버전: ${escapeHtml(made.version)}` : t("이 리포트를 만든 D-aquila의 버전은 알 수 없습니다.")}</li>
     </ul>
@@ -729,7 +729,7 @@ const reportWords = ({ use, jobs, hardware, equipment, devices }) => [
   use.of === "nodes" && ["Slurm", t("사용자의 작업을 차례대로 빈 서버에 보내는 프로그램입니다.")],
   devices.rows.some(({ kind }) => kind === "ups") && ["UPS", t("정전이 나면 배터리로 전기를 잠깐 대신 주는 장치입니다. 그동안 서버를 안전하게 끌 수 있습니다.")],
   devices.rows.some(({ kind }) => kind === "pdu") && [t("랙 전원 장치"), t("랙 안의 서버에 전기를 나누어 주는 긴 멀티탭입니다. 전류를 재고, 너무 많이 쓰면 차단기가 내려갑니다.")],
-  use.of === "nodes" && [t("점검 상태"), t("관리자나 Slurm이 새 작업을 받지 않게 해 둔 서버입니다. 켜져 있을 수도 있습니다.")],
+  use.of === "nodes" && [t("점검 상태"), t("관리자나 Slurm이 새 작업을 받지 않게 해 둔 상태입니다. 서버는 켜져 있을 수도 있습니다.")],
   jobs && [t("작업", "word"), t("사용자가 클러스터에 맡긴 계산 하나입니다.")],
   jobs && [t("파티션"), t("작업을 줄 세우는 곳입니다. 서버의 종류나 제한 시간에 따라 나눕니다.")],
   jobs && [t("계정", "slurm"), t("사용자를 연구실이나 과제로 묶은 것입니다.")],
@@ -1022,8 +1022,8 @@ function showOpinionClash(form, note) {
   reportDraftOf.set(reportDays.join(), note?.text ?? "");
   const box = form.querySelector(".incident-clash");
   box.innerHTML = `
-    <p>${escapeHtml(note ? t`${note.user} 님이 그 사이에 이 칸을 고쳤습니다. 지금 저장된 글:` : t("그 사이에 다른 사람이 이 의견을 지웠습니다."))}</p>${note ? `<blockquote>${escapeHtml(note.text)}</blockquote>` : ""}
-    <div>${note ? `<button class="ghost-action" type="button" data-opinion="both">${t("둘 다 남기기")}</button>` : ""}<button class="ghost-action" type="button" data-opinion="theirs">${t("저장된 글을 쓰기")}</button></div>`;
+    <p>${escapeHtml(note ? t`${note.user} 님이 그사이에 이 칸을 고쳤습니다. 지금 저장된 글:` : t("그사이에 다른 사람이 이 의견을 지웠습니다."))}</p>${note ? `<blockquote>${escapeHtml(note.text)}</blockquote>` : ""}
+    <div>${note ? `<button class="ghost-action" type="button" data-opinion="both">${t("둘 다 남기기")}</button>` : ""}<button class="ghost-action" type="button" data-opinion="theirs">${t("저장된 글 그대로 두기")}</button></div>`;
   form.querySelector("small").textContent = t("아직 저장하지 않았습니다. 저장을 다시 누르면 내 글로 바꿉니다.");
   form.querySelector("[type=submit]").disabled = false;
 }
@@ -1068,7 +1068,7 @@ function drawReportMails({ mails, outcomes, mail_ready: ready, zone }) {
     const { when, hour, to } = mails[kind];
     const last = outcomes[kind];
     const name = REPORT_KINDS.get(kind).name;
-    const came = !last ? "" : last.ok ? (last.why ? t`${formatWhen(last.time * 1000)}에 보냈지만 받지 못한 주소가 있습니다: ${fromServer(last.why)}` : t`마지막으로 보낸 때: ${formatWhen(last.time * 1000)}`) : t`${formatWhen(last.time * 1000)}에 보내지 못했습니다: ${fromServer(last.why)}`;
+    const came = !last ? "" : last.ok ? (last.why ? t`${formatWhen(last.time * 1000)}에 보냈지만 받지 못한 주소가 있습니다: ${fromServer(last.why)}` : t`마지막으로 보낸 시각: ${formatWhen(last.time * 1000)}`) : t`${formatWhen(last.time * 1000)}에 보내지 못했습니다: ${fromServer(last.why)}`;
     return `
       <div class="mail-kind ${when === "off" ? "off" : ""}" data-mail="${kind}">
         <strong>${name}</strong>
@@ -1101,7 +1101,7 @@ careForm("reportForm", "report", {
   onto: (data, values) => ({ ...data, ...values, mails: Object.fromEntries(Object.entries(data.mails).map(([kind, mail]) => [kind, { ...mail, ...values.mails[kind] }])) }),
   about: {
     names: {
-      customer: t("받는 고객"), company: t("우리 회사"), person: t("담당자"), phone: t("연락처"), price: t("1kWh의 요금"), language: t("메일을 쓰는 언어"), when: t("보내는 때"), hour: t("보내는 시각")
+      customer: t("받는 고객"), company: t("우리 회사"), person: t("담당자"), phone: t("연락처"), price: t("1kWh의 요금"), language: t("메일에 쓸 언어"), when: t("보내는 때"), hour: t("보내는 시각")
     },
     words: { when: (value) => REPORT_RHYTHMS[value], hour: (value) => `${String(value).padStart(2, "0")}:00`, language: (value) => [...reportForm.elements.language.options].find((option) => option.value === value)?.text },
     where: ([, kind]) => REPORT_KINDS.get(kind)?.name || ""
@@ -1179,8 +1179,8 @@ element("reportMails").addEventListener("click", async ({ target: button }) => {
   button.textContent = t("보내는 중");
   put("reportResult", "");
   try {
-    const { sent, detail } = await apiPost("/api/report/test", { ...readReportForm(), kind });
-    put("reportResult", careRow(sent ? { tone: "ok", title: t`${REPORT_KINDS.get(kind).name}: 메일을 보냈습니다`, detail: `${detail}: ${t("도착했는지 확인하세요. 안 보이면 스팸함도 보세요.")}` } : { tone: "bad", title: t("메일을 보내지 못했습니다"), detail: fromServer(detail) }));
+    const { sent, partly, detail } = await apiPost("/api/report/test", { ...readReportForm(), kind });
+    put("reportResult", careRow(partly ? { tone: "warn", title: t`${REPORT_KINDS.get(kind).name}: 일부에게만 보냈습니다`, detail: fromServer(detail) } : sent ? { tone: "ok", title: t`${REPORT_KINDS.get(kind).name}: 메일을 보냈습니다`, detail: `${detail}: ${t("도착했는지 확인하세요. 안 보이면 스팸함도 보세요.")}` } : { tone: "bad", title: t("메일을 보내지 못했습니다"), detail: fromServer(detail) }));
   } catch (error) {
     put("reportResult", careRow({ tone: "bad", title: t("메일을 보내지 못했습니다"), detail: error.message }));
   }

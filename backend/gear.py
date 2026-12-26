@@ -490,7 +490,7 @@ OF_A_UPS = {
 # What a UPS complains about by the number of the alarm: how bad it is, what it is about, and the words. Those that other values tell already are not in here.
 ALARMS = {
     5: ("warn", "temperature", "온도가 허용 범위를 벗어남"), 6: ("warn", "input", "들어오는 전원이 허용 범위를 벗어남"), 7: ("bad", "output", "나가는 전원이 허용 범위를 벗어남"), 10: ("warn", "bypass", "바이패스 전원 이상"),
-    13: ("bad", "charger", "배터리 충전기 고장"), 14: ("bad", "output", "출력이 꺼져 있음"), 15: ("bad", "output", "UPS가 꺼져 있음"), 16: ("bad", "fan", "팬 고장"), 17: ("bad", "fuse", "퓨즈 끊김"), 18: ("bad", "other", "UPS 본체 고장"),
+    13: ("bad", "charger", "배터리 충전기 고장"), 14: ("bad", "output", "출력이 꺼져 있음"), 15: ("bad", "output", "UPS가 꺼져 있음"), 16: ("bad", "fan", "팬 고장"), 17: ("bad", "fuse", "퓨즈 끊어짐"), 18: ("bad", "other", "UPS 본체 고장"),
     22: ("bad", "output", "UPS가 곧 꺼질 예정"), 23: ("bad", "output", "UPS가 지금 꺼지는 중"),
 }
 BATTERY_IS_OLD, ON_BATTERY, BATTERY_IS_LOW, OVERLOAD, ON_BYPASS, TEST_FAILED, NOT_CONNECTED, TESTING = 1, 2, {3, 4}, 8, 9, 19, 20, 24
@@ -1444,6 +1444,7 @@ def for_the_racks(row: Row) -> Row:
         "ports": "".join(letter_of(port) for port in row["ports"].values() if not port.get("management")),
         "wide": any(port["type"] != "ethernet" for port in row["ports"].values() if not port.get("management")),
         "inputs": {one["name"]: one["level"] for one in row["parts"] if one["kind"] == "input"},
+        "watched": bool(row["parts"]),
         "troubles": [{key: one[key] for key in ("name", "state", "what", "level") if one.get(key)} for one in (*row["parts"], *row["ports"].values()) if one["level"] in TROUBLES][:4],
     }
 
@@ -1535,7 +1536,7 @@ def findings(rows: Iterable[Row], quiet: Callable[[str], bool] = lambda _name: F
             found.bad.append(Problem(DOWN_KIND, name, SILENT_TITLES[row["kind"]].format(label), one_line(last_words(row), about), since, server=server))
         elif row["reach"] == "refused":
             found.good.add(f"{DOWN_KIND}:{name}")
-            found.bad.append(Problem(DOWN_KIND, f"{name} weak", f"{label} 상태를 볼 수 없음", one_line("장비가 계정을 거절합니다. 설정 화면에서 계정을 다시 적어 주세요.", about), row["since"], server=server))
+            found.bad.append(Problem(DOWN_KIND, f"{name} weak", f"{label} 상태를 볼 수 없음", one_line("장비가 계정을 거절합니다. 관리/설정의 '연결'에서 계정을 다시 적으세요.", about), row["since"], server=server))
         if row["reach"] != "ok":
             continue
         found.good |= {f"{DOWN_KIND}:{name}", f"{DOWN_KIND}:{name} weak"}
@@ -1560,7 +1561,7 @@ def findings(rows: Iterable[Row], quiet: Callable[[str], bool] = lambda _name: F
 
 
 # Behind a name that has the word already: "차단기 3 내려감".
-SHORTER = {"차단기가 내려감": "내려감", "차단기 뒤의 전기가 끊김": "뒤의 전기가 끊김", "퓨즈가 끊어짐": "끊어짐", "온도가 높음": "높음"}
+SHORTER = {"차단기가 내려감": "내려감", "차단기 뒤쪽 전기가 끊김": "뒤쪽 전기가 끊김", "퓨즈가 끊어짐": "끊어짐", "온도가 높음": "높음"}
 
 
 def in_a_title(device: str, one: Row) -> str:

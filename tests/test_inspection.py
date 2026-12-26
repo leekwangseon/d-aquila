@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 import unittest
 from datetime import timedelta, timezone
@@ -101,7 +102,7 @@ class SheetTests(unittest.TestCase):
             problems=[problem("node.down:n2", "n2 꺼짐", server="n2"), problem("node.down:n3", "n3 Slurm", server="n3"), problem("aquila.trouble:channel:mail", "메일"), problem("brand.new:x", "모르는 것")], spaces_of={"n1", "n2", "n3"},
         )
         told = [(row["id"], one["title"]) for row in rows(given) for one in row["wrong"]]
-        self.assertEqual(told, [("servers", "n2 꺼짐"), ("slurm", "n3 Slurm"), ("slurm", "작업에 쓸 수 없는 노드 1개"), ("watching", "모르는 것"), ("alarms", "메일")])
+        self.assertEqual(told, [("servers", "n2 꺼짐"), ("slurm", "n3 Slurm"), ("slurm", "작업에 쓸 수 없는 노드 1대"), ("watching", "모르는 것"), ("alarms", "메일")])
         self.assertEqual(inspection.make(given)["result"]["state"], "bad")
 
     def test_a_server_that_is_off_before_any_alarm(self):
@@ -138,6 +139,14 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(states(facts(ways=[]), "alarms"), ["warn"])
         self.assertEqual(states(facts(ways_last={}), "alarms"), ["unknown"])
         self.assertEqual(states(facts(ways_last={"mail": {"time": NOW, "ok": False, "detail": "no"}}), "alarms"), ["warn"])
+
+    def test_an_alarm_that_only_some_got(self):
+        """Nobody writes that it did not go out when one of several addresses was refused, and a way that is really broken comes first."""
+        some, none = {"time": NOW - 60, "ok": False, "partly": True, "detail": "gone@example.com"}, {"time": NOW - 90, "ok": False, "detail": "no"}
+        for ways, title, last in (({"mail": some}, "마지막 알림이 일부에게만 나감", True), ({"mail": some, "slack": none}, "마지막 알림이 나가지 않음", True), ({"slack": none}, "마지막 알림이 나가지 않음", False)):
+            row = next(row for row in rows(facts(ways=list(ways), ways_last=ways)) if row["id"] == "alarms")
+            self.assertEqual([one["title"] for one in row["wrong"]], [title])
+            self.assertEqual("마지막으로 보낸 시각" in json.dumps(row, ensure_ascii=False), last)
 
     def test_a_copy_that_is_old(self):
         self.assertEqual(states(facts(copies=[{"time": NOW - 5 * 86400}]), "copies"), ["warn"])
@@ -177,6 +186,15 @@ class PastTests(unittest.TestCase):
         past = inspection.past(troubles, disks, begin, NOW, 0, begin)
         self.assertEqual(past["says"], ["새로 생긴 장애 2건, 해결된 장애 2건, 아직 이어지는 장애 1건입니다."])
         self.assertEqual(([row["title"] for row in past["rows"]], [row["title"] for row in past["disks"]], past["whole"]), (["b", "c", "a"], ["box 3: 디스크를 바꿈"], True))
+
+    def test_the_hour_that_is_just_over_is_written_down_a_little_later(self):
+        """The mail of eight o'clock is made in the first seconds after eight."""
+        full = int(NOW // 3600) * 3600
+        history = mock.Mock(hours=lambda begin, end: [(when, {}) for when in range(int(begin), full - 3600, 3600)])
+        with mock.patch.multiple(d_aquila, HISTORY=history, LEDGER=mock.Mock(disks=lambda begin, end: [])), mock.patch.object(d_aquila.report, "troubles", return_value={"rows": []}):
+            for later, off in ((1, False), (100, False), (200, True)):
+                says = " ".join(d_aquila.inspection_past(1, full + later)["says"])
+                self.assertEqual("꺼져 있어서" in says, off, later)
 
     def test_a_time_in_which_nobody_watched(self):
         begin = NOW - 86400

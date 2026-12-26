@@ -8,6 +8,7 @@ import socketserver
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import date, datetime
 from email.policy import default as mail_policy
@@ -156,10 +157,10 @@ class MailTests(WithMailServer):
         self.server.login = True
         self.assertIn("계정이나 비밀번호를 거절", self.reason(smtp_username="me", smtp_password="x"))
         self.server.refuse = {"a@example.com"}
-        self.assertIn("받는 사람을 거절", self.reason())
+        self.assertIn("받는 사람 주소를 거절", self.reason())
         self.server.shutdown()
         self.server.server_close()
-        self.assertIn("연결을 받지 않습니다", self.reason())
+        self.assertIn("연결을 거부합니다", self.reason())
 
     def test_a_refused_address_does_not_stop_the_others(self):
         self.server.refuse = {"gone@example.com"}
@@ -172,7 +173,7 @@ class MailTests(WithMailServer):
             messages.post("file:///etc/passwd", {})
 
 
-LINES = "Demo에서 장애 2건이 시작됐습니다.\n\n- n1 <꺼짐>\n  Slurm 상태 DOWN & away\n  시작: 2026-12-24 10:00\n\n- n2 꺼짐\n  핑 응답 없음\n\n해결되면 알려 드립니다."
+LINES = "Demo에서 장애 2건이 발생했습니다.\n\n- n1 <꺼짐>\n  Slurm 상태 DOWN & away\n  시작: 2026-12-24 10:00\n\n- n2 꺼짐\n  핑 응답 없음\n\n해결되면 알려 드립니다."
 TOKEN = "123456789:AAE-abcdefghijklmnopqrstuvwxyz012345"
 
 
@@ -199,7 +200,7 @@ class MessengerTests(unittest.TestCase):
         self.assertEqual((sent["type"], sent["attachments"][0]["contentType"], card["type"]), ("message", "application/vnd.microsoft.card.adaptive", "AdaptiveCard"))
         self.assertEqual((card["body"][0]["style"], card["body"][0]["items"][0]["text"]), ("attention", "장애: n1 <꺼짐> 외 1건"))
         words = [block["text"] for block in card["body"][1:]]
-        self.assertEqual(words, ["Demo에서 장애 2건이 시작됐습니다.", "n1 <꺼짐>", "Slurm 상태 DOWN & away", "시작: 2026-12-24 10:00", "n2 꺼짐", "핑 응답 없음", "해결되면 알려 드립니다."])
+        self.assertEqual(words, ["Demo에서 장애 2건이 발생했습니다.", "n1 <꺼짐>", "Slurm 상태 DOWN & away", "시작: 2026-12-24 10:00", "n2 꺼짐", "핑 응답 없음", "해결되면 알려 드립니다."])
         self.assertEqual([block["text"] for block in card["body"][1:] if block.get("weight") == "bolder"], ["n1 <꺼짐>", "n2 꺼짐"])
         self.assertEqual(card["actions"], [{"type": "Action.OpenUrl", "title": "화면 열기", "url": "http://aquila:8000"}])
         self.assertNotIn("actions", self.send("teams", "alert.ended", teams_webhook_url=f"{self.web.url}/teams")["attachments"][0]["content"])
@@ -248,6 +249,31 @@ class MessengerTests(unittest.TestCase):
             self.send(channel, **settings)
         return caught.exception
 
+    def test_a_chat_that_is_closed_for_a_moment_gets_a_second_chance(self):
+        """The others have the message by then, so nobody sends it to this one again."""
+        slept, busy = [], {}
+
+        def answer(asked):
+            code, more = busy.get(asked["chat_id"], [(200, {})]).pop(0) if busy.get(asked["chat_id"]) else (200, {})
+            return code, {"description": "no", "parameters": more}
+        self.web.answers["sendMessage"] = answer
+        with mock.patch.object(messages.time, "sleep", slept.append):
+            busy["-7"] = [(429, {"retry_after": 6})]
+            self.send("telegram", **self.telegram("8", "-7"))
+            self.assertEqual(([asked["chat_id"] for _, asked in self.web.heard], slept), (["8", "-7", "-7"], [6]))
+            busy["-7"] = [(502, {}), (429, {"retry_after": 1})]
+            with self.assertRaises(messages.PartlySent) as caught:
+                self.send("telegram", **self.telegram("8", "-7"))
+            self.assertIn("room -7: 알림을 너무 자주 보내서", str(caught.exception))
+            self.assertEqual(slept, [6, messages.SOON])
+            # Nobody waits for minutes, nor for a chat from which the bot was thrown out. And when nobody got it, it is sent again as a whole later.
+            for code, more, chats, wrong in ((429, {"retry_after": 300}, ("8", "-7"), messages.PartlySent), (403, {}, ("8", "-7"), messages.PartlySent), (429, {"retry_after": 6}, ("-7",), messages.SendError)):
+                busy["-7"] = [(code, more)]
+                with self.assertRaises(wrong) as caught:
+                    self.send("telegram", **self.telegram(*chats))
+                self.assertEqual(isinstance(caught.exception, messages.PartlySent), wrong is messages.PartlySent)
+            self.assertEqual(slept, [6, messages.SOON])
+
     def test_the_token_is_never_told(self):
         self.assertIn("봇 토큰이 아닙니다", self.reason("telegram", **self.telegram("1", telegram_token="secret/../token")))
         for code in (401, 404, 409, 429, 500):
@@ -277,7 +303,7 @@ class MessengerTests(unittest.TestCase):
         for code, words in ((403, "다시 복사"), (404, "새 주소를 만드세요"), (410, "새 주소를 만드세요"), (429, "잠시 막았습니다"), (500, "거절했습니다. (HTTP 500)")):
             self.web.answers["hook?key=secret"] = (code, {})
             self.assertIn(words, self.reason("webhook", webhook_url=address))
-        self.assertIn("연결을 받지 않습니다", self.reason("webhook", webhook_url="http://127.0.0.1:1/secret"))
+        self.assertIn("연결을 거부합니다", self.reason("webhook", webhook_url="http://127.0.0.1:1/secret"))
         self.assertIn("'no-such-host.invalid' 이름을 찾을 수 없습니다", self.reason("webhook", webhook_url="http://no-such-host.invalid/secret"))
         for wrong in ("example.com/hook", "https://", "https://a b/c", "https://a:0/", "https://a:x/", "file:///etc/passwd", "https://[::1/x"):
             self.assertEqual(self.reason("webhook", webhook_url=wrong), messages.NO_ADDRESS, wrong)
@@ -317,7 +343,7 @@ class JudgeTests(unittest.TestCase):
             return [one.key for one in found.bad], found.good
 
         self.assertEqual(judged([short], "ok", "empty")[0], [key], "no bay tells of it")
-        self.assertEqual(alerts.judge_bays([], {"oss01": [short]}).bad[0].title, "oss01 디스크 묶음에서 디스크가 빠져 있음: tank")
+        self.assertEqual(alerts.judge_bays([], {"oss01": [short]}).bad[0].title, "oss01 디스크 그룹에서 디스크가 빠져 있음: tank")
         # A bay tells of it already, and a disk of another pool does not.
         self.assertEqual(judged([short], "ok", "rebuild"), ([], {f"disk.failed:oss01/box:{slot}{more}" for slot in (0, 1) for more in ("", " weak")} | {"disk.failed:oss01/box:together", "disk.failed:oss01/box:together weak"}))
         self.assertEqual(judged([short], "failed", group="")[0], ["disk.failed:oss01/box:0"], "only the management controller knows this disk")
@@ -360,7 +386,7 @@ class JudgeTests(unittest.TestCase):
         ]
         found = alerts.judge_targets(targets, {"10.0.0.2": "gpu02"}, {"n3"})
         self.assertEqual([(item.title, item.detail) for item in found.bad],
-                         [("gpu02 수집 중단", "dcgm-exporter, node-exporter 응답 없음 (10.0.0.2:9100: connect: connection refused)")])
+                         [("gpu02 측정 중단", "dcgm-exporter, node-exporter 응답 없음 (10.0.0.2:9100: connect: connection refused)")])
         self.assertEqual(found.good, {"target.down:10.0.0.1"})
 
     def test_a_server_that_is_off_is_not_a_program_that_stopped(self):
@@ -522,6 +548,15 @@ class WatchTests(WithMailServer):
         self.assertEqual([row["ended"] for row in self.watcher.problems.history()], [1_000_300])
         self.run_for(600, 900, [NODE("n1")])
         self.assertEqual([(row["since"], row["ended"]) for row in self.watcher.problems.history()], [(1_000_000, None)])
+
+    def test_what_is_well_again_since_a_moment_is_over_on_every_screen(self):
+        """People hear of the end a little later, when it stays well. The log page must not call it open until then, while the overview says that all is well."""
+        self.run_for(0, 300, [NODE("n1")])
+        self.run_for(300, 390, good={"node.down:n1"})
+        book = self.watcher.problems
+        self.assertEqual((book.now(1_000_390), [row["ended"] for row in book.history()], [row["ended"] for row in book.history(at_once=True)]), ([], [None], [1_000_300]))
+        self.run_for(390, 450, [NODE("n1")])
+        self.assertEqual([row["ended"] for row in book.history(at_once=True)], [None])
 
     def test_a_short_break_is_not_remembered(self):
         self.run_for(0, 90, [NODE("n1")])
@@ -727,7 +762,13 @@ class JobTests(WithMailServer):
         for job in ("7", "9", "10"):
             self.add(job)
         self.look([row(job, "out_of_memory") for job in ("7", "9", "10")])
-        self.assertEqual(self.subjects, ["[D-aquila] 작업 3개 실패: train 외"])
+        self.assertEqual(self.subjects, ["[D-aquila] 작업 3개 실패: train 외 2개"])
+
+    def test_nobody_says_failed_when_nobody_knows(self):
+        for job in ("7", "9"):
+            self.add(job)
+        self.look([])
+        self.assertEqual(self.subjects, ["[D-aquila] 작업 2개 확인 필요: train 외 1개"])
 
     def test_slurm_forgot_the_job(self):
         self.add()
@@ -806,6 +847,21 @@ class SettingsTests(WithMailServer):
             self.assertEqual(went(), {})
             d_aquila.test_alert_channels(self.form(), "t")
             self.assertEqual(went(), {"mail": True})
+
+    def test_a_test_that_only_some_got_repairs_the_way(self):
+        """One address is refused for good. The others get the test, so the alarm about the mails ends with it, as its own words promise."""
+        self.server.refuse = {"gone@example.com"}
+        d_aquila.set_alert_channels(self.form(email_recipients=["gone@example.com", "ops@example.com"]), "t")
+        with mock.patch.object(d_aquila.WATCHER, "retry", alerts.Retry()) as retry:
+            now = time.time()
+            for before in (4000, 100):
+                retry.note("mail", now - before, "away")
+            self.assertEqual([problem.key for problem in d_aquila.WATCHER.look_at_ways(now).bad], ["aquila.trouble:channel:mail"])
+            answer = d_aquila.test_alert_channels(self.form(email_recipients=["gone@example.com", "ops@example.com"]), "t")
+            found = d_aquila.WATCHER.look_at_ways(time.time())
+            self.assertEqual((found.bad, "aquila.trouble:channel:mail" in found.good, retry.ready("mail", time.time())), ([], True, True))
+        self.assertEqual([(row["ok"], row["partly"]) for row in answer["results"]], [(False, True)])
+        self.assertIn("gone@example.com", answer["results"][0]["detail"])
 
     def test_the_token_of_a_bot_is_kept_but_never_shown(self):
         chats = [{"id": "-100", "name": "Ops"}, {"id": "-100", "name": "Ops"}, {"id": "7", "name": "Kim"}]
@@ -902,6 +958,13 @@ class SettingsTests(WithMailServer):
         self.assertEqual((on("node.down"), on("cluster.silent", "approval.request"), on()), (True, False, False))
         with mock.patch.object(d_aquila, "IS_WINDOWS", True):
             self.assertEqual((on("node.down", "aquila.off"), on("node.down", "disk.full")), (False, True))
+
+    def test_that_it_was_off_is_no_news_on_windows(self):
+        """There somebody starts it by hand, and the screen has no switch for this."""
+        with mock.patch.object(d_aquila, "RUNTIME_CONFIG", {"alert_channels": {"smtp_host": "h", "enabled_events": ["aquila.off", "disk.full", "node.down"]}}):
+            self.assertEqual(d_aquila.WATCHER.settings()["enabled_events"], ["aquila.off", "disk.full", "node.down"])
+            with mock.patch.object(d_aquila, "IS_WINDOWS", True):
+                self.assertEqual(d_aquila.WATCHER.settings(), {"smtp_host": "h", "enabled_events": ["disk.full"]})
 
     def test_events_are_put_into_words(self):
         d_aquila.send_event("approval.request", {"template_name": "GPU", "requester": "alice", "status": "pending", "parameters": {"script": "secret"}}, self.server.settings())

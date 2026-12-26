@@ -119,7 +119,7 @@ PROBLEMS = {
     "node.drain": "노드 점검 상태",
     "slurm.down": "Slurm 응답 없음",
     "server.down": "서버 응답 없음",
-    "gpu.failed": "GPU 고장과 사라진 GPU",
+    "gpu.failed": "GPU 고장 또는 사라짐",
     "gpu.hot": "GPU가 너무 뜨거움",
     "room.hot": "서버실이 너무 더움",
     "disk.full": "저장 공간이 거의 참",
@@ -131,8 +131,8 @@ PROBLEMS = {
     "gear.failed": "스위치와 전원 장치의 고장",
     "gear.down": "스위치와 전원 장치 응답 없음",
     "clock.wrong": "서버 시계가 틀림",
-    "target.down": "수집 프로그램 중단",
-    "aquila.trouble": "D-aquila 자신의 문제",
+    "target.down": "측정 프로그램 중단",
+    "aquila.trouble": "D-aquila 자체의 문제",
     # These two are only offered where other clusters send their news, see alert_events in d_aquila.py.
     "cluster.silent": "다른 클러스터의 소식 끊김",
     "cluster.problem": "다른 클러스터의 장애",
@@ -192,7 +192,7 @@ def node_condition(state: str) -> str:
     # One that it wakes up does not answer until it has started. If it never does, Slurm itself calls it down.
     if "down" in state or not re.search("power(ing)?_up", state) and ("not_responding" in state or state.endswith("*")):
         return "down"
-    if "drain" in state or "fail" in state:
+    if re.search("drain|fail|inval|error", state):  # INVAL: it came back with less than slurm.conf says, for example a GPU, and gets no jobs.
         return "warn"
     return "busy" if state.startswith(("alloc", "mix")) or "completing" in state else "idle"
 
@@ -257,7 +257,7 @@ def judge_servers(reached: dict[str, bool], names: dict[str, str], answering: se
         if says == "off":
             detail = "관리 보드에 따르면 전원이 꺼져 있습니다."
         elif cut:
-            detail = "지켜보는 서버가 한꺼번에 답하지 않습니다. D-aquila가 설치된 서버의 네트워크부터 확인하세요."
+            detail = "지켜보던 서버가 모두 한꺼번에 응답하지 않습니다. D-aquila가 설치된 서버의 네트워크부터 확인하세요."
         elif says == "on":
             detail = "전원은 켜져 있는데 답하지 않습니다. 화면(콘솔)을 확인하세요."
         else:
@@ -287,7 +287,7 @@ def judge_targets(targets: Iterable[dict[str, Any]], names: dict[str, str], sile
         detail = f"{jobs} 응답 없음 ({why})" if why else f"{jobs} 응답 없음"
         if host in running:
             detail = f"서버는 켜져 있습니다. {detail}"
-        found.bad.append(Problem("target.down", host, f"{name} 수집 중단", detail, server=name))
+        found.bad.append(Problem("target.down", host, f"{name} 측정 중단", detail, server=name))
     return found
 
 
@@ -342,7 +342,7 @@ def judge_files(place: str, files: float, limits: Limits, name: str = "", server
         found.bad.append(Problem("disk.full", f"{place} files", f"{name} 파일 수 {files:.0f}% 사용", "만들 수 있는 파일 수가 얼마 남지 않았습니다.", server=server))
     elif files < limits.storage_end:
         found.good.add(f"disk.full:{place} files")
-    found.add(judge_last_room(files, limits, Problem("disk.full", f"{place} files severe", f"{name} 만들 수 있는 파일 수가 거의 남지 않음 ({files:.0f}%)", "곧 새 파일을 만들 수 없게 됩니다.", server=server)))
+    found.add(judge_last_room(files, limits, Problem("disk.full", f"{place} files severe", f"{name}에 만들 수 있는 파일 수가 거의 남지 않음 ({files:.0f}%)", "곧 새 파일을 만들 수 없게 됩니다.", server=server)))
     return found
 
 
@@ -371,7 +371,7 @@ def judge_storage(seen: dict[str, Any]) -> Findings:
         name, state = server["name"], server["state"]
         if state in {"away", "part"}:
             lost = [disk for disk in server["disks"] if states.get(disk) == "away"]
-            detail = f"{listed(lost)}에 연결되지 않습니다. 여기에 있는 파일을 쓰는 작업은 멈춥니다." if lost else "Lustre 관리 서버(MGS)에 연결되지 않습니다."
+            detail = f"{listed(lost)}에 연결되지 않습니다. 이 저장소의 파일을 사용하는 작업은 멈춥니다." if lost else "Lustre 관리 서버(MGS)에 연결되지 않습니다."
             found.bad.append(Problem("storage.down", name, f"{name} 저장소 서버 응답 없음", detail, server=name))
         elif state in {"ok", "off", "spare", "rest"}:
             found.good.add(f"storage.down:{name}")
@@ -390,7 +390,7 @@ def judge_file_systems(filesystems: Iterable[dict[str, Any]], limits: Limits = L
         full = sorted((name for name in disks if disks[name] >= limits.storage), key=lambda name: -disks[name])
         if full and item["usage_percent"] < limits.storage:
             most_full = listed([f"{name} {disks[name]:.0f}%" for name in full])
-            found.bad.append(Problem("disk.full", f"{place} OST", f"{place} 일부 디스크(OST) {disks[full[0]]:.0f}% 사용", f"{most_full}. 다른 디스크는 비어 있어도 여기에 있는 파일은 늘어나지 못합니다."))
+            found.bad.append(Problem("disk.full", f"{place} OST", f"{place} 일부 디스크(OST) {disks[full[0]]:.0f}% 사용", f"{most_full}. 다른 디스크는 비어 있어도 여기에 있는 파일은 더 커질 수 없습니다."))
         elif max(disks.values(), default=0) < limits.storage_end:  # While the whole is full as well nothing is said: that is told already.
             found.good.add(f"disk.full:{place} OST")
         found.add(judge_files(place, item.get("files_percent", 0), limits))
@@ -440,7 +440,7 @@ def judge_together(box: dict[str, Any], found: Findings) -> None:
         found.bad.append(Problem("disk.failed", f"{place} weak", f"{box['name']} 디스크 {many}개가 한꺼번에 빠짐", "일부러 뺀 것이 아니면 케이블, 모듈, 전원을 확인하세요.", server=box.get("host") or ""))
         found.good.add(f"disk.failed:{place}")
     else:
-        found.bad.append(Problem("disk.failed", place, f"{box['name']} 디스크 {many}개에 한꺼번에 문제가 생김", "디스크보다 케이블, 모듈, 전원의 문제일 때가 많습니다. 그것부터 확인하세요.", server=box.get("host") or ""))
+        found.bad.append(Problem("disk.failed", place, f"{box['name']} 디스크 {many}개에 한꺼번에 문제가 생김", "디스크보다 케이블, 모듈, 전원의 문제일 때가 많습니다. 이 세 가지부터 확인하세요.", server=box.get("host") or ""))
 
 
 def judge_pools(server: str, pools: list[dict[str, Any]], boxes: list[dict[str, Any]], known: dict[str, bool], found: Findings) -> None:
@@ -453,8 +453,8 @@ def judge_pools(server: str, pools: list[dict[str, Any]], boxes: list[dict[str, 
                 for key, is_open in known.items() if is_open)
             if not told:
                 found.bad.append(Problem(
-                    "disk.failed", f"{server}:{pool['pool']} pool", f"{server} 디스크 묶음에서 디스크가 빠져 있음: {pool['name']}",
-                    "있어야 할 디스크가 없는데, 어느 칸의 디스크인지는 알 수 없습니다. 하나가 더 고장 나면 파일을 잃을 수 있으니 그 서버에서 확인하고 새 디스크를 넣으세요.", server=server))
+                    "disk.failed", f"{server}:{pool['pool']} pool", f"{server} 디스크 그룹에서 디스크가 빠져 있음: {pool['name']}",
+                    "있어야 할 디스크가 없는데, 어느 슬롯의 디스크인지는 알 수 없습니다. 하나가 더 고장 나면 파일을 잃을 수 있으니 그 서버에서 확인하고 새 디스크를 넣으세요.", server=server))
     for key in known:
         name = key.removeprefix(f"disk.failed:{server}:").removesuffix(" pool")
         if key == f"disk.failed:{server}:{name} pool" and not any(f"{name} ".startswith(f"{pool['pool']} ") for pool in pools):
@@ -475,7 +475,7 @@ def judge_clusters(rows: Iterable[dict[str, Any]], known: dict[str, bool], when:
         place = row["id"]
         told = {f"{place}:{problem['key']}": problem for problem in row["problems"]} if row["tell"] else {}
         if row in silent:
-            why = "연결된 클러스터가 한꺼번에 조용해졌습니다. 이 서버의 네트워크부터 확인하세요." if len(silent) == len(heard) > 1 else "그 서버의 D-aquila가 꺼졌거나, 두 서버 사이의 네트워크가 끊겼을 수 있습니다."
+            why = "연결된 클러스터의 소식이 한꺼번에 끊겼습니다. 이 서버의 네트워크부터 확인하세요." if len(silent) == len(heard) > 1 else "그 서버의 D-aquila가 꺼졌거나, 두 서버 사이의 네트워크가 끊겼을 수 있습니다."
             found.bad.append(Problem("cluster.silent", place, f"{row['name']} 소식 끊김", f"{when(row['heard'])}부터 소식이 없습니다. {why}"))
             told = {key: problem for key, problem in told.items() if known.get(f"cluster.problem:{key}")}
         else:
@@ -607,6 +607,12 @@ class Retry:
         self._waits[name] = (count + 1, now + RETRY_AFTER[min(count, len(RETRY_AFTER) - 1)])
         if not count:
             log.warning("Could not send a message (%s): %s", name, error)
+
+    def partly(self, name: str, now: float, error: str) -> None:
+        """Some of the addresses were refused. The others have it, so the way itself works."""
+        self.works(name)
+        self.record(name, now, error)
+        self.last[name]["partly"] = True
 
     def start_over(self, changed: list[str]) -> None:
         """New settings are tried at once, and what went wrong with the old ones says nothing about them."""
@@ -823,11 +829,14 @@ class ProblemBook:
     def _row(key: str, item: dict[str, Any], ended: float | None = None) -> dict[str, Any]:
         return {"kind": item["kind"], "place": key.split(":", 1)[1], "server": item.get("server") or "", "title": item["title"], "detail": item["detail"], "since": item["since"], "ended": ended}
 
-    def history(self) -> list[dict[str, Any]]:
-        """Every problem of the last days, those that go on as well. What goes on has not ended."""
+    def history(self, at_once: bool = False) -> list[dict[str, Any]]:
+        """Every problem of the last days, those that go on as well. What goes on has not ended.
+
+        It goes on until nobody expects it to come back any more. at_once: only until the last look, as on the screens.
+        """
         with self._lock:
             past = ({name: value for name, value in row.items() if name != "story"} for row in self.past)
-            return [*past, *(self._row(key, item) for key, item in self.items.items() if item["opened"] and not item.get("closed"))]
+            return [*past, *(self._row(key, item, item.get("ended") if at_once else None) for key, item in self.items.items() if item["opened"] and not item.get("closed"))]
 
     def _step(self, key: str, item: dict[str, Any], what: str, now: float, who: str = "", **more: Any) -> None:
         """What people did about a problem, and what they were told. It stays with the problem, for the report about it (incident.py)."""
@@ -1062,7 +1071,7 @@ class Writer:
     # short: for a phone, where the list is cut and nobody needs to be told how this works.
     def started(self, items: list[dict[str, Any]], others: int, short: bool = False) -> tuple[str, str]:
         say = self.say
-        lines = [say(f"{self.place}에서 장애 {len(items)}건이 시작됐습니다."), ""]
+        lines = [say(f"{self.place}에서 장애 {len(items)}건이 발생했습니다."), ""]
         shown = items[:MOST_ON_A_PHONE] if short else items
         for item in shown:
             lines += [f"- {say(item['title'])}", f"  {say(item['detail'])}", f"  {say('시작')}: {self.when(item['since'])}", ""]
@@ -1086,7 +1095,7 @@ class Writer:
         if dropped:
             lines += [say(f"{self.place}에서 장애 {len(dropped)}건의 알림을 끝냅니다. 고쳐졌다는 뜻은 아닙니다."), ""]
         for item in (item for item in shown if item.get("how")):
-            why = "없어졌거나, 다른 알림이 대신하거나, 이제 지켜보지 않습니다." if item["how"] == "gone" else f"{GIVEN_UP_AFTER // 86400}일 동안 어떤 상태인지 확인하지 못했습니다."
+            why = "대상이 없어졌거나, 다른 알림으로 바뀌었거나, 이제 지켜보지 않는 항목입니다." if item["how"] == "gone" else f"{GIVEN_UP_AFTER // 86400}일 동안 어떤 상태인지 확인하지 못했습니다."
             lines += [*self._over(item), "  " + say(why), ""]
         lines += self._more(len(items) - len(shown))
         if others:
@@ -1111,7 +1120,7 @@ class Writer:
         for item in shown:
             lines += [f"- {say(item['title'])}", f"  {say(item['detail'])}", "  " + say(f"{self.when(item['since'])}부터 {span_text(now - item['since'])}째"), ""]
         lines += self._more(len(items) - len(shown))
-        lines += [say("D-aquila의 장애 알림에서 '제가 볼게요'를 누르면 그 장애는 다시 알리지 않습니다."), *([] if short else [self.footer()])]
+        lines += [say("관리/설정의 '장애 알림'에서 '제가 볼게요'를 누르면 그 장애는 다시 알리지 않습니다."), *([] if short else [self.footer()])]
         return f"{say('아직 남은 장애')}: {say(_several(items))}", "\n".join(lines)
 
     def _more(self, number: int) -> list[str]:
@@ -1149,12 +1158,12 @@ class Writer:
         if not short:
             lines += [
                 say("연장하려면 장비를 산 곳에 서비스 태그를 알려 주고 견적을 받으세요."),
-                say("연장했으면 관리/설정의 장비 보증에 새 날짜를 적으세요. 보증이 끝나기 90일, 30일, 7일 전과 끝나는 날에 한 번씩 알려 드립니다."), self.footer(),
+                say("연장했으면 관리/설정의 '장비 보증'에 새 날짜를 적으세요. 보증이 끝나기 90일, 30일, 7일 전과 끝나는 날에 한 번씩 알려 드립니다."), self.footer(),
             ]
         return f"{say('장비 보증')} {about}: {title}", "\n".join(lines)
 
     def footer(self) -> str:
-        return "\n" + self.say(f"{self.place}의 D-aquila가 보냈습니다. 받을 내용은 관리/설정의 장애 알림에서 바꿉니다.")
+        return "\n" + self.say(f"{self.place}의 D-aquila가 보냈습니다. 받을 알림은 관리/설정의 '장애 알림'에서 바꿀 수 있습니다.")
 
     def jobs(self, items: list[dict[str, Any]]) -> tuple[str, str]:
         say = self.say
@@ -1180,12 +1189,15 @@ class Writer:
             if item.get("running"):
                 lines += ["  " + say("작업 배열의 나머지는 아직 실행 중입니다. 더 실패하면 모두 끝난 뒤에 한 번 더 알려 드립니다.")]
             lines += [""]
-        lines += [say(f"{self.place}의 D-aquila에서 작업을 제출할 때 실패 알림을 켜서 보내 드렸습니다.")]
+        lines += [say(f"{self.place}의 D-aquila에서 작업을 제출할 때 실패 알림을 켜 두셔서 보내 드립니다.")]
         first = items[0]
         status = first["news"][0]["status"] if first["news"] else ""
         what = "작업 결과 확인 필요" if first.get("lost") else "작업 실패" if status == "failed" else FAILURES[status]
-        subject = say(f"작업 {len(items)}개 실패: {first['name']} 외") if len(items) > 1 else f"{say(what)}: {first['name']} ({first['id']})"
-        return subject, "\n".join(lines)
+        if len(items) == 1:
+            return f"{say(what)}: {first['name']} ({first['id']})", "\n".join(lines)
+        if any(item.get("lost") for item in items):  # Those of which nobody has a record may have ended well.
+            return say(f"작업 {len(items)}개 확인 필요: {first['name']} 외 {len(items) - 1}개"), "\n".join(lines)
+        return say(f"작업 {len(items)}개 실패: {first['name']} 외 {len(items) - 1}개"), "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -1519,7 +1531,7 @@ class LateNews:
             self._keep([{**item, "time": item["time"] - by} if item["time"] > now else item for item in self.items])
 
 
-WAYS = {**messages.CHANNELS, "mail": "메일"}
+WAYS = {**messages.CHANNELS, "webhook": "다른 프로그램(Webhook)"}  # In a title it takes both words to find it on the settings page.
 JOB_MAILS = "mails about jobs"  # They share one wait while the mail server is away.
 
 
@@ -1599,11 +1611,11 @@ class Watcher:
             place, last, since = f"channel:{name}", self.retry.last.get(name), self.retry.failing.get(name)
             if name not in in_use:
                 found.gone.add(f"aquila.trouble:{place}")
-            elif last and since is None and last["ok"]:
+            elif last and since is None and (last["ok"] or last.get("partly")):  # One address that is refused is no way that is broken.
                 found.good.add(f"aquila.trouble:{place}")
             elif last and since is not None and now - since >= WAY_FAILS_AFTER and now - last["time"] < WAY_TRIED_WITHIN:
-                why = f"{last['detail']} 고친 뒤에 관리/설정의 장애 알림에서 시험 알림을 보내 보세요."
-                found.bad.append(Problem("aquila.trouble", place, f"{WAYS[name]} 알림이 나가지 않습니다", why, since))
+                why = f"{last['detail']} 고친 뒤에 관리/설정의 '장애 알림'에서 시험 알림을 보내 보세요."
+                found.bad.append(Problem("aquila.trouble", place, f"{WAYS[name]} 알림이 나가지 않음", why, since))
         return found
 
     def not_through(self, channel: str) -> set[str]:
@@ -1713,8 +1725,7 @@ class Watcher:
         try:
             action()
         except messages.PartlySent as exc:
-            self.retry.works(name)
-            self.retry.record(name, now, str(exc))
+            self.retry.partly(name, now, str(exc))
         except messages.SendError as exc:
             self.retry.note(name, now, str(exc))
             if isinstance(exc, messages.NoWay):

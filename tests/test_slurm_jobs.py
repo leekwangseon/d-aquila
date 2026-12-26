@@ -1,6 +1,7 @@
 """Checks that need no Slurm. Run with: python -m unittest discover tests"""
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,6 +21,19 @@ def fields(**changes):
         "nodes": None, "ntasks": None, "array": "", "account": "", "qos": "", "dependency": "", "workdir": "", "output": "",
         "script": "#!/bin/bash\nhostname\n", **changes,
     }
+
+
+class TheClock(unittest.TestCase):
+    def test_the_client_in_the_container_reads_times_by_the_clock_of_the_server(self):
+        """sacct -S 2026-12-25T00:00:00 would mean nine hours later in Korea, because the container says UTC."""
+        given = []
+        with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(slurm, HOST_ROOT=folder, _host_binary=lambda name: f"/usr/bin/{name}", _switch_target=lambda account: None):
+            (Path(folder) / "etc").mkdir()
+            (Path(folder) / "etc" / "localtime").write_bytes(b"TZif")
+            with mock.patch.object(slurm.subprocess, "run", side_effect=lambda command, **more: given.append(more["env"].get("TZ"))):
+                for client, command in (("container", "sacct"), ("container", "sbatch"), ("host", "sacct")):
+                    slurm._execute(client, [command], None)
+        self.assertEqual(given, [f":{folder}/etc/localtime", None, None])  # The host has its own clock, and sbatch copies what it is given into the job.
 
 
 class Values(unittest.TestCase):

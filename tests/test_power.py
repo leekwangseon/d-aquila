@@ -128,6 +128,9 @@ class Boards(unittest.TestCase):
             (("PSU1 Power In    | 0Ah | ok  | 10.1 | 110 Watts", "PSU2 Power In    | 0Bh | ok  | 10.2 | 96 Watts", "PSU1 Power Out   | 0Ch | ok  | 10.1 | 100 Watts", "GPU1 Power | 0Dh | ok | 11.1 | 70 Watts"), 206),
             (("PS1 Input Power  | 54h | ok  | 10.1 | 144 Watts", "PS2 Input Power  | 55h | ns  | 10.2 | No Reading"), 144),
             (("CPU_Power        | 08h | ok  | 21.0 | 120 Watts", "Fan1 | 30h | ok | 29.1 | 5000 RPM", ""), None),
+            # What ipmitool itself has to say comes along: a file that is not there, a sensor that did not answer, and a board that is away.
+            (("IANA PEN registry open failed: No such file or directory", "Pwr Consumption  | 77h | ok  |  7.1 | 182 Watts", "", "Get SDR 0041 command failed"), 182),
+            (("Error: Unable to establish IPMI v2 / RMCP+ session",), None),
         ):
             self.assertEqual(power.of_the_sensors("\n".join(lines)), watts, lines[0])
 

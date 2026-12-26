@@ -847,7 +847,7 @@ def may_enter(username: str) -> bool:
 
 def require_permission(username: str | None, permission: str) -> None:
     if not has_permission(username, permission):
-        raise HTTPException(status_code=403, detail=f"이 계정에는 이 일을 할 권한이 없습니다. ({permission})")
+        raise HTTPException(status_code=403, detail=f"이 계정에는 이 작업을 할 권한이 없습니다. ({permission})")
 
 
 def slug(value: str) -> str:
@@ -987,7 +987,7 @@ EVENT_FIELDS = {
     "comment": "의견",
     "reason": "사유",
 }
-APPROVAL_STATES = {"pending": "대기", "approved": "승인", "rejected": "거절", "submitted": "제출됨"}
+APPROVAL_STATES = {"pending": "대기", "approved": "승인", "rejected": "반려", "submitted": "제출됨"}
 
 
 def notify_event(event: str, payload: dict[str, Any]) -> None:
@@ -1033,6 +1033,14 @@ def send_events() -> None:
             alerts.log.exception("Could not send a message")
 
 
+def still_there(username: str) -> bool:
+    """Whether the server still knows the account. When nobody can be asked, it does: just then somebody has to look."""
+    try:
+        return not accounts.is_gone(username)
+    except Exception:  # noqa: BLE001 - see above.
+        return True
+
+
 def session_user(token: str | None) -> str | None:
     if AUTH_MODE == "disabled":
         return os.getenv("USER") or os.getenv("USERNAME") or "local"
@@ -1045,6 +1053,10 @@ def session_user(token: str | None) -> str | None:
         SESSIONS.pop(token, None)
         return None
     username = str(session["username"])
+    # A role may be given by name, and would outlive the account. Another person may get the same name later.
+    if AUTH_MODE == "pam" and not still_there(username):
+        SESSIONS.pop(token, None)
+        return None
     return username if may_enter(username) else None
 
 
@@ -1074,7 +1086,7 @@ def login(request: LoginRequest, response: Response, connection: Request) -> dic
         with LOGIN_GUARD.attempt(account.name if account else request.username.lower(), peer):
             username = authenticate_os_user(request.username, request.password, peer)
             if not may_enter(username):
-                raise HTTPException(status_code=403, detail="이 D-aquila는 관리자만 볼 수 있습니다. 볼 일이 있으면 관리자에게 요청하세요.")
+                raise HTTPException(status_code=403, detail="이 D-aquila는 관리자만 볼 수 있습니다. 필요하면 관리자에게 권한을 요청하세요.")
     except HTTPException as exc:
         # People sometimes type their password into the name field, so unknown names are not written down.
         # Neither are blocked attempts, because someone who keeps trying would fill the log.
@@ -1180,7 +1192,7 @@ def prometheus(path: str, params: dict[str, str] | None = None) -> Any:
         raise HTTPException(status_code=503, detail=f"Prometheus에 연결하지 못했습니다. ({exc})") from exc
 
     if payload.get("status") != "success":
-        raise HTTPException(status_code=502, detail=f"Prometheus가 오류를 돌려줬습니다. ({payload})")
+        raise HTTPException(status_code=502, detail=f"Prometheus가 오류로 답했습니다. ({payload})")
     return payload["data"]
 
 
@@ -1507,7 +1519,7 @@ def forget_storage(request: StorageRequest, username: str = Cookie(default=None,
     seen = storage_view()
     gone = next((item for item in seen["filesystems"] if item["name"] == request.name and not item["connected"]), None)
     if not gone:
-        raise HTTPException(status_code=409, detail="지금 연결되어 있는 저장소입니다. 서버에서 연결(마운트)을 푼 뒤에 지울 수 있습니다.")
+        raise HTTPException(status_code=409, detail="지금 연결되어 있는 저장소입니다. 서버에서 연결(마운트)을 해제한 뒤에 지울 수 있습니다.")
     others = [item for item in STORAGE_KNOWN["filesystems"] if item["name"] != request.name]
     kept = [{**server, "disks": [disk for disk in server["disks"] if disk.rsplit("-", 1)[0] != request.name]} for server in STORAGE_KNOWN["servers"]]
     remember_storage({"filesystems": others, "servers": [server for server in kept if others and (server["disks"] or "MGS" in server["roles"])]})
@@ -2209,12 +2221,12 @@ def enforce_submit_policy(request: SubmitRequest, total: dict[str, float]) -> No
     allowed = [item.strip() for item in policy.get("allowed_partitions", []) if item.strip()]
     blocked = [name for name in request.partition.split(",") if allowed and name not in allowed]
     if blocked:
-        raise HTTPException(status_code=403, detail=f"'{blocked[0]}' 파티션은 제출이 허용되지 않았습니다. 허용: {', '.join(allowed)}")
+        raise HTTPException(status_code=403, detail=f"'{blocked[0]}' 파티션에는 작업을 제출할 수 없습니다. 제출할 수 있는 파티션: {', '.join(allowed)}")
     limits = [
         ("cpu", "max_cpu", 64, "CPU 한도를 넘었습니다. 작업 하나에 최대 {:g}개, 지금 요청은 {:g}개입니다."),
         ("gpu", "max_gpu", 8, "GPU 한도를 넘었습니다. 작업 하나에 최대 {:g}개, 지금 요청은 {:g}개입니다."),
         ("memory_gb", "max_memory_gb", 256, "메모리 한도를 넘었습니다. 작업 하나에 최대 {:g}GB, 지금 요청은 {:g}GB입니다."),
-        ("hours", "max_time_hours", 24, "제한 시간 한도를 넘었습니다. 작업 하나에 최대 {:g}시간, 지금 요청은 {:g}시간입니다."),
+        ("hours", "max_time_hours", 24, "시간 한도를 넘었습니다. 작업 하나에 최대 {:g}시간, 지금 요청은 {:g}시간입니다."),
     ]
     for key, setting, default, refusal in limits:
         limit = float(policy.get(setting, default))
@@ -2328,7 +2340,7 @@ def submit_request_from_template(template: dict[str, Any], parameters: dict[str,
             **{key: params[key] for key in MAY_BE_ASKED if params.get(key)},
         )
     except (ValueError, TypeError, OverflowError, RecursionError) as exc:
-        raise HTTPException(status_code=400, detail="요청한 작업 값이 올바르지 않습니다.") from exc
+        raise HTTPException(status_code=400, detail="작업 요청에 올바르지 않은 값이 있습니다.") from exc
 
 
 def parse_target_lines(items: list[str]) -> list[str]:
@@ -2363,7 +2375,7 @@ def prometheus_test(url: str) -> dict[str, Any]:
         if isinstance(reason, socket.gaierror):
             return {"ok": False, "detail": "이런 이름의 서버를 찾을 수 없습니다. 주소를 확인하세요."}
         if isinstance(reason, ConnectionRefusedError):
-            return {"ok": False, "detail": "서버는 있지만 이 포트에서 답하는 것이 없습니다. 포트 번호와 Prometheus가 켜져 있는지 확인하세요."}
+            return {"ok": False, "detail": "서버는 있지만 이 포트에서 답하는 것이 없습니다. 포트 번호가 맞는지, Prometheus가 켜져 있는지 확인하세요."}
         return {"ok": False, "detail": f"답이 없습니다. 주소와 방화벽을 확인하세요. ({reason})"}
     except (ValueError, AttributeError, http.client.HTTPException):
         found = False
@@ -2561,6 +2573,7 @@ def discovery() -> dict[str, Any]:
 SUMMARY: InTime = InTime(lambda: answer_or_error(lambda: summary_or_reason()), None, good_for=1)
 NODES: InTime = InTime(lambda: answer_or_error(lambda: nodes()), None, good_for=1)
 SHARED_OLD = 90
+SHARED_WAIT = 10.5  # Where there is nothing to show meanwhile. Pages wait a little longer than this.
 
 
 def answer_or_error(ask: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -2573,7 +2586,9 @@ def answer_or_error(ask: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 
 def shared(question: InTime, wait: float) -> dict[str, Any]:
     """While a new answer takes long the last one stands for a while, with its age in seconds. After that nobody knows how it is now."""
-    kept = question.take(wait if question.last else 10.5) or {"at": -math.inf}
+    last = question.last
+    # When nobody asked for a while the last answer is too old to stand in. Then it is worth waiting for the new one.
+    kept = question.take(wait if last and time.monotonic() + wait - last["at"] <= SHARED_OLD else SHARED_WAIT) or {"at": -math.inf}
     age = time.monotonic() - kept["at"]
     if age > SHARED_OLD:
         raise HTTPException(status_code=503, detail="서버의 응답이 늦습니다.")
@@ -2737,10 +2752,10 @@ def system_metrics() -> dict[str, Any]:
     memory = psutil.virtual_memory()
     disk_path = os.getenv("D_AQUILA_DISK_PATH") or ((Path.home().anchor or "C:\\") if IS_WINDOWS else "/")
     disk = psutil.disk_usage(disk_path)
-    load_avg = os.getloadavg() if hasattr(os, "getloadavg") else (0.0, 0.0, 0.0)
+    load_avg = os.getloadavg() if hasattr(os, "getloadavg") else (None, None, None)  # Windows does not count it.
     boot_timestamp = psutil.boot_time()
     uptime_seconds = datetime.now().timestamp() - boot_timestamp
-    boot_time = datetime.fromtimestamp(boot_timestamp).isoformat(timespec="seconds")
+    boot_time = datetime.fromtimestamp(boot_timestamp).astimezone().isoformat(timespec="seconds")  # With its offset: the container has another clock than the reader.
     now = datetime.now().astimezone()
     os_release = read_os_release()
     gpu = read_own_gpus()
@@ -2763,9 +2778,7 @@ def system_metrics() -> dict[str, Any]:
             "usage_percent": round(busy.get("cpu", 0.0), 3),
             "logical_count": psutil.cpu_count(logical=True),
             "physical_count": psutil.cpu_count(logical=False),
-            "load1": round(load_avg[0], 2),
-            "load5": round(load_avg[1], 2),
-            "load15": round(load_avg[2], 2),
+            **{name: None if value is None else round(value, 2) for name, value in zip(("load1", "load5", "load15"), load_avg)},
         },
         "memory": {
             "total_bytes": memory.total,
@@ -3150,10 +3163,11 @@ def remember_answers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for row in rows:
         jobs.setdefault(f"up:{row['instance']}", set()).add(answer_key(row))
     # An older D-aquila noted only the instance. Where several jobs have the same one, Prometheus has to say which of them it was.
-    old = {key for key in seen if key.startswith("up:") and " " not in key}
+    old = {key for key in list(seen) if key.startswith("up:") and " " not in key}  # The other threads add to it meanwhile.
     open_keys = {key for key in old if len(jobs.get(key, ())) > 1 and not jobs[key] <= seen}
     seen.update(key for before in old - open_keys for key in jobs.get(before, ()))
-    seen.difference_update([key for key in seen if key.startswith("up:") and key not in asked | open_keys])
+    kept = asked | open_keys
+    seen.difference_update([key for key in list(seen) if key.startswith("up:") and key not in kept])
     seen.update(answer_key(row) for row in rows if row["health"] == "up")
     silent = {answer_key(row) for row in rows if row["health"] == "down"} - seen
     if silent - ASKED_PROMETHEUS and time.monotonic() - ASKED_AT["last"] > ASK_AGAIN:
@@ -3243,6 +3257,8 @@ def look_at_disks() -> alerts.Findings:
         disks = [{"mountpoint": path, "usage_percent": usage.percent, "free_bytes": usage.free}]
     if IS_WINDOWS:
         found.add(alerts.judge_disks(disks, limits))
+        here = {disk["mountpoint"] for disk in disks}
+        found.gone |= DRIVES_LEFT.gone([key for key in WATCHER.problems.known({"disk.full"}) if key.removeprefix("disk.full:").removesuffix(" severe") not in here], time.monotonic())
         return found
     missing, on_purpose = away_from_here(), spaces.meant_to_stay(server_file("/etc/fstab"))
     LOOKED["own_places"] = {folder: disk["mountpoint"] for disk in disks for folder in disk.get("folders", [disk["mountpoint"]])}
@@ -3255,6 +3271,7 @@ def look_at_disks() -> alerts.Findings:
     return found
 
 
+DRIVES_LEFT = alerts.Vanished()  # On Windows, where people plug them in and take them out.
 MOUNTED = "mount:"
 WROTE = "wrote:"
 LEFT_AT: dict[str, float] = {}
@@ -3276,7 +3293,7 @@ def away_from_here() -> set[str]:
     if not there:
         return set()
     wanted = set(spaces.wanted(server_file("/etc/fstab")))
-    seen.difference_update([word for word in seen if word.startswith(MOUNTED) and word.removeprefix(MOUNTED) not in wanted])
+    seen.difference_update([word for word in list(seen) if word.startswith(MOUNTED) and word.removeprefix(MOUNTED) not in wanted])
     seen.update(MOUNTED + folder for folder in wanted & there)
     return {folder for folder in wanted - there if MOUNTED + folder in seen}
 
@@ -3424,7 +3441,7 @@ def look_at_devices() -> alerts.Findings:
 def judge_devices(now: float) -> alerts.Findings:
     """GPUs, the air of the room, cables, clocks, and the service of Slurm that writes down past jobs."""
     found, seen = alerts.Findings(), WATCHER.problems.seen
-    memory = devices.remembered(seen)
+    memory = devices.remembered(list(seen))
     if IS_WINDOWS:
         count = own_gpu_count()
         found.add(devices.judge_gpus({socket.gethostname().split(".")[0]: devices.Gpus(count)} if count else {}, (), {}, (), memory, now))
@@ -3537,7 +3554,7 @@ def look_at_slurmdbd(now: float) -> alerts.Findings:
     elif answers is False and "slurmdbd" in seen:
         state["silent"] = state["silent"] or now
         if now - state["silent"] >= SLURMDBD_PATIENCE:
-            detail = "작업은 계속 돌아가지만, 그동안 끝난 작업과 사용량이 기록되지 않습니다. slurmdbd 서비스와 그 데이터베이스가 돌고 있는지 확인하세요."
+            detail = "작업은 계속 실행되지만, 그동안 끝난 작업과 사용량이 기록되지 않습니다. slurmdbd 서비스와 데이터베이스가 실행 중인지 확인하세요."
             found.bad.append(alerts.Problem("slurm.down", "slurmdbd weak", "Slurm 기록 서비스(slurmdbd) 응답 없음", detail, state["silent"]))
     state.update(at=time.monotonic(), found=found)
     return found
@@ -3648,10 +3665,16 @@ def look_at_sight() -> alerts.Findings:
     return sight.judge(last_seen(), time.time(), message_writer().when)
 
 
+def told_here() -> dict[str, Any]:
+    """The alert settings as the watching uses them. On Windows somebody starts D-aquila by hand, so that it was off is no news there, and the screen has no switch for it."""
+    channels = RUNTIME_CONFIG.get("alert_channels") or {}
+    return {**channels, "enabled_events": [kind for kind in channels.get("enabled_events") or [] if kind in ON_WINDOWS]} if IS_WINDOWS else channels
+
+
 WATCHER = alerts.Watcher(
     GENERATED_DIR,
     [*LOOKS.values(), alerts.Look(look_at_own_files), alerts.Look(look_at_sight)],
-    lambda: RUNTIME_CONFIG.get("alert_channels") or {},
+    lambda: told_here(),
     message_writer,
 )
 NAMING.recall(WATCHER.problems.seen)
@@ -3957,7 +3980,10 @@ def logs(hours: int = 24) -> dict[str, Any]:
     if hours not in {1, 6, 24, 168}:
         raise HTTPException(status_code=400, detail="지원하지 않는 항목입니다.")
     LOGS.take(4)
-    return SERVER_LOGS.tell(hours, WATCHER.problems.history())
+    rows, hushed = WATCHER.problems.history(at_once=True), WATCHER.problems.hushed(time.time())
+    # As on the overview: what is paused, or was the first sign of what is worse by now, calls nobody. What only begins to get worse is not in the log yet. Until then the milder one counts.
+    calling = dict(alerts.without_milder((f"{row['kind']}:{row['place']}", row) for row in rows if row["ended"] is None and not hushed(row["server"])))
+    return SERVER_LOGS.tell(hours, [{**row, "calm": f"{row['kind']}:{row['place']}" not in calling} for row in rows])
 
 
 @app.get("/api/audit")
@@ -4085,7 +4111,7 @@ def open_text_file(path: str, username: str = Cookie(default=None, alias=SESSION
 
 @app.get("/api/files/download")
 async def download_file(path: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> Response:
-    return await file_transfer.send(file_manager(session_user(username)), path)
+    return await file_transfer.send(await run_in_threadpool(lambda: file_manager(session_user(username))), path)
 
 
 @app.put("/api/files/content")
@@ -4098,7 +4124,7 @@ async def upload_file(
     username: str = Cookie(default=None, alias=SESSION_COOKIE),
 ) -> dict[str, Any]:
     """Store the request body as one file. Uploads and the editor both save this way."""
-    account = file_manager(session_user(username))
+    account = await run_in_threadpool(lambda: file_manager(session_user(username)))
     length = request.headers.get("content-length", "")
     if not length.isdigit():
         raise HTTPException(status_code=411, detail="파일 크기를 알 수 없어 받을 수 없습니다.")
@@ -4247,7 +4273,7 @@ def nodes() -> dict[str, Any]:
                     "gpu_total": int(gpu_summary.get("count") or 0),
                     "gpu_alloc": sum(1 for item in gpu.get("gpus", []) if float(item.get("utilization_percent") or 0) > 0),
                     "reason": "D-aquila Windows Edition local server",
-                    "boot_time": datetime.fromtimestamp(psutil.boot_time()).isoformat(timespec="seconds"),
+                    "boot_time": datetime.fromtimestamp(psutil.boot_time()).astimezone().isoformat(timespec="seconds"),
                     "slurmd_start_time": "",
                     "on": True,
                     "uptime_seconds": int(time.time() - psutil.boot_time()),
@@ -4291,8 +4317,8 @@ def slurm_node_rows(exporter_usage: dict[str, dict[str, float]] | None = None) -
                 "gpu_total": slurm_jobs.gres_gpus(item.get("Gres", "")) or slurm_jobs.tres_gpus(item.get("CfgTRES", "")),
                 "gpu_alloc": slurm_jobs.gpus_in_use(item),
                 "reason": item.get("Reason", ""),
-                "boot_time": item.get("BootTime", ""),
-                "slurmd_start_time": item.get("SlurmdStartTime", ""),
+                "boot_time": slurm_jobs.parse_when(item.get("BootTime", "")) or "",
+                "slurmd_start_time": slurm_jobs.parse_when(item.get("SlurmdStartTime", "")) or "",
                 "version": item.get("Version", ""),
             }
         )
@@ -4347,7 +4373,7 @@ def start_jupyter(request: JupyterRequest, username: str = Cookie(default=None, 
 
 @app.get("/api/jupyter/{job_id}")
 async def jupyter_status(job_id: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
-    account = await run_in_threadpool(jupyter_account, session_user(username))
+    account = await run_in_threadpool(lambda: jupyter_account(session_user(username)))
     return await jupyter.status(account, job_id)
 
 
@@ -4367,7 +4393,7 @@ def jupyter_message(request: Request, status: int, detail: str) -> Response:
 
 @app.api_route("/jupyter/{job_id}/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], include_in_schema=False)
 async def jupyter_http(job_id: str, request: Request) -> Response:
-    user = session_user(request.cookies.get(SESSION_COOKIE))
+    user = await run_in_threadpool(session_user, request.cookies.get(SESSION_COOKIE))  # See auth_middleware, which leaves these pages out.
     if not user:
         return jupyter_message(request, 401, "로그인이 풀렸습니다. D-aquila에서 다시 로그인하세요.")
     try:
@@ -4382,7 +4408,7 @@ async def jupyter_http(job_id: str, request: Request) -> Response:
 @app.websocket("/jupyter/{job_id}/{path:path}")
 async def jupyter_websocket(websocket: WebSocket, job_id: str) -> None:
     token = websocket.cookies.get(SESSION_COOKIE)
-    user = session_user(token)
+    user = await run_in_threadpool(session_user, token)
     if not user or not request_origin.same_origin(websocket.headers):
         await websocket.close(code=1008)
         return
@@ -4607,7 +4633,7 @@ def save_job_template(request: JobTemplateRequest, username: str = Cookie(defaul
         templates = RUNTIME_CONFIG.get("job_templates") or []
         known = {item.get("id"): item for item in templates}
         if request.before is not None and request.id and request.id not in known:
-            raise HTTPException(status_code=409, detail="그 사이에 다른 사람이 이 템플릿을 지웠습니다. 저장을 다시 누르면 새 템플릿으로 저장합니다.")
+            raise HTTPException(status_code=409, detail="그사이에 다른 사람이 이 템플릿을 지웠습니다. 저장을 다시 누르면 새 템플릿으로 저장합니다.")
         request = after_others(request, known.get(request.id) or {}, get_job_templates)
         # Otherwise whoever picks the template would hear it when they submit.
         slurm_jobs.check_size(request.memory, request.time)
@@ -5003,9 +5029,12 @@ METRIC_LINE = re.compile(r'(\w+)(?:\{(.*)\})?\s+(\S+)')
 METRIC_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
 
 
-def own_disks() -> list[dict[str, Any]]:
+def own_disks() -> list[dict[str, Any]] | None:
+    """None: nobody writes that down here."""
     try:
         lines = Path(f"{accounts.host_root()}{OWN_DISKS}").read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError):
         return []
     rows = []
@@ -5036,9 +5065,11 @@ def disks_of_servers(last: dict[str, list[dict[str, Any]]]) -> list[disks.Box]:
         labels = {key: value for key, value in row["metric"].items() if key not in {"instance", "job"}}
         fresh.setdefault(server, []).append({"metric": {**labels, "server": server}, "value": row["value"]})
     own = socket.gethostname().split(".")[0]
-    here = [{**row, "metric": {**row["metric"], "server": own}} for row in own_disks()]
+    here = own_disks()
     if here:
-        fresh[own] = here
+        fresh[own] = [{**row, "metric": {**row["metric"], "server": own}} for row in here]
+    elif here is None and own not in fresh:
+        last.pop(own, None)  # The installer was told not to look at them any more.
     ahead = clocks_ahead(names) if set(fresh) - {own} else {}
     for server, rows in fresh.items():
         # A server writes down the time of its own clock. When that is wrong, its news would look too old, or never get old.
@@ -5154,7 +5185,7 @@ def keep_bays_empty(request: EmptyBays, username: str = Cookie(default=None, ali
     box = next((box for box in disks_view() or [] if box["id"] == request.box), None)
     gone = [bay for bay in (box or {}).get("slots", ()) if bay["slot"] in request.slots and bay.get("gone")]
     if not gone:
-        raise HTTPException(status_code=409, detail="지금 이 자리에는 사라진 디스크가 없습니다. 화면을 새로 고쳐 확인하세요.")
+        raise HTTPException(status_code=409, detail="지금 이 슬롯에는 사라진 디스크가 없습니다. 화면을 새로 고쳐 확인하세요.")
     STAY_EMPTY.extend((box["id"], bay["slot"], disks.serial_of(bay)) for bay in gone)
     for _ in range(3):  # A look that is under way may have been past this point.
         DISKS.forget()
@@ -5442,7 +5473,7 @@ def own_server_row() -> dict[str, Any]:
         "memory_usage_percent": round(metrics_history.memory_percent(), 2),
         "mem_total_mb": int(memory.total / 1024 / 1024),
         "gpu_total": len(gpus),
-        "boot_time": datetime.fromtimestamp(psutil.boot_time()).isoformat(timespec="seconds"),
+        "boot_time": datetime.fromtimestamp(psutil.boot_time()).astimezone().isoformat(timespec="seconds"),
     }
 
 
@@ -5823,7 +5854,7 @@ def layout_after_others(request: RackLayoutRequest) -> RackLayoutRequest:
 def keep_layout(request: RackLayoutRequest, servers: list[dict[str, Any]]) -> dict[str, int]:
     layout, racks, devices, labels = rack_layout()
     if request.version != hardware.version_of(racks, devices, labels):
-        raise HTTPException(status_code=409, detail="그 사이에 다른 사람이 랙 배치를 바꿨습니다. 편집을 취소하고 새 배치를 확인한 뒤 다시 하세요.")
+        raise HTTPException(status_code=409, detail="그사이에 다른 사람이 랙 배치를 바꿨습니다. 편집을 취소하고 새 배치를 확인한 뒤 다시 시도하세요.")
     # Places and names of servers that were not on the screen, such as one that is away for repair, are kept.
     names = {str(server.get("name") or "") for server in request.servers}
     away = [row for row in devices if row.get("name") not in names]
@@ -5862,9 +5893,9 @@ def set_server_name(request: ServerNameRequest, username: str = Cookie(default=N
     if not has_permission(user, "racks.arrange"):
         raise HTTPException(status_code=403, detail="랙 배치와 서버 이름은 관리자만 바꿀 수 있습니다.")
     everything = nodes()
-    names = {row["name"] for row in everything["nodes"] + (everything.get("others") or [])} | {box["id"] for box in disks_view() or [] if not box["inside"]}
+    names = {row["name"] for row in everything["nodes"] + (everything.get("others") or [])} | {box["id"] for box in disks_view() or [] if not box["inside"]} | {device["id"] for device in gear_view()}
     if request.name not in names:
-        raise HTTPException(status_code=404, detail="지금은 이 서버를 찾을 수 없습니다. 잠시 뒤에 다시 하세요.")
+        raise HTTPException(status_code=404, detail="지금은 이 서버를 찾을 수 없습니다. 잠시 뒤에 다시 시도하세요.")
     with changing_settings("facility_layout"):
         layout, racks, devices, labels = rack_layout()
         before, now = hardware.version_of(racks, devices, labels), {"label": labels.get(request.name, "")}
@@ -5986,7 +6017,7 @@ def name_to_pause(wanted: str) -> str:
         known = {care.one_name(box["id"]): box["id"] for box in [*(box for box in disks_view() or [] if not box["inside"]), *gear_view()]}
         known |= {care.one_name(other): row["name"] for row in everything["nodes"] + (everything.get("others") or []) for other in names_of(row)}
     if not name or name not in known:
-        raise HTTPException(status_code=404, detail="지금은 이 서버를 찾을 수 없습니다. 잠시 뒤에 다시 하세요.")
+        raise HTTPException(status_code=404, detail="지금은 이 서버를 찾을 수 없습니다. 잠시 뒤에 다시 시도하세요.")
     return known[name]
 
 
@@ -5995,7 +6026,7 @@ def pause_alerts(request: PauseRequest, username: str = Cookie(default=None, ali
     """Nobody is told of what begins at this server, or anywhere, until then. The screens show it all the same."""
     user, now = carer(username), time.time()
     if not now < request.until <= now + care.LONGEST + 60:  # Not a number is neither.
-        raise HTTPException(status_code=422, detail="알림은 지금부터 30일까지 멈출 수 있습니다.")
+        raise HTTPException(status_code=422, detail="알림은 최대 30일 동안 멈출 수 있습니다.")
     server = name_to_pause(request.server)
     row = WATCHER.pauses.add(server, request.until, user or "D-aquila", request.why, now)
     audit("alerts.pause", user, {"name": server, "until": datetime.fromtimestamp(row["until"]).astimezone().isoformat(timespec="minutes"), "why": row["why"]}, "ok")
@@ -6195,7 +6226,7 @@ def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(de
     names = messages.channels_in_use(channels)
     if not names and not channels["alive_url"]:
         if messages.mail_ready(channels):
-            raise HTTPException(status_code=400, detail="메일을 받을 사람이 없습니다. 메일 주소를 한 명 이상 적으세요.")
+            raise HTTPException(status_code=400, detail="메일을 받을 사람이 없습니다. 메일 주소를 하나 이상 적으세요.")
         if channels["telegram_token"]:
             raise HTTPException(status_code=400, detail="알림을 받을 텔레그램 대화방이 없습니다. '대화방 찾기'를 눌러 고르세요.")
         raise HTTPException(status_code=400, detail="아직 보낼 곳이 없습니다. 메일, Teams, 텔레그램, Slack 가운데 하나를 먼저 채우세요.")
@@ -6209,22 +6240,22 @@ def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(de
     ])
     results = []
     for name in names:
-        error = ""
+        error, partly = "", False
         try:
             messages.send(name, channels, writer.say("시험 알림"), text, "alert.test", {"message": "D-aquila alert channel test", "user": user})
         except messages.SendError as exc:
-            error = str(exc)
+            error, partly = str(exc), isinstance(exc, messages.PartlySent)
         if messages.same_way(name, channels, RUNTIME_CONFIG.get("alert_channels") or {}):
-            WATCHER.retry.record(name, time.time(), error)
+            (WATCHER.retry.partly if partly else WATCHER.retry.record)(name, time.time(), error)
         target = ", ".join(channels["email_recipients"] if name == "mail" else [chat["name"] for chat in channels["telegram_chats"]] if name == "telegram" else [])
-        results.append({"channel": name, "label": messages.CHANNELS[name], "ok": not error, "detail": error or target})
+        results.append({"channel": name, "label": messages.CHANNELS[name], "ok": not error, "partly": partly, "detail": error or target})
     if channels["alive_url"]:
         try:
             messages.beat(channels["alive_url"])
             results.append({"channel": "alive", "label": "살아 있다는 신호", "ok": True, "detail": ""})
         except messages.SendError as exc:
             results.append({"channel": "alive", "label": "살아 있다는 신호", "ok": False, "detail": str(exc)})
-    failed = [item["label"] for item in results if not item["ok"]]
+    failed = [item["label"] for item in results if not item["ok"] and not item.get("partly")]
     audit("alerts.test", user, {"channels": names, "failed": failed}, "error" if failed else "ok")
     return {"sent": not failed, "results": results}
 
@@ -6343,9 +6374,9 @@ def why_not_gear(exc: snmp.Trouble) -> str:
         return {
             "user": "장비에 이 사용자가 없습니다. 장비의 SNMP 설정에 있는 사용자 이름을 그대로 적으세요.", "password": "비밀번호가 맞지 않습니다. 장비의 SNMP 사용자에 정한 인증 비밀번호를 적으세요.",
             "privacy": "암호화 비밀번호가 맞지 않습니다. 장비의 SNMP 사용자에 정한 암호화 비밀번호를 적으세요. 비밀번호가 맞다면 장비의 암호화 방식을 DES에서 AES로 바꾸세요.",
-        }.get(str(exc), "장비가 이 계정으로는 보여 주지 않습니다. 비밀번호와 암호화 비밀번호를 모두 적었는지, 장비에서 읽기를 허용했는지 확인하세요.")
+        }.get(str(exc), "장비가 이 계정에는 아무것도 보여 주지 않습니다. 비밀번호와 암호화 비밀번호를 모두 적었는지, 장비에서 읽기를 허용했는지 확인하세요.")
     if isinstance(exc, snmp.Broken):
-        return "장비가 답했지만 읽을 수 없습니다. 스위치나 UPS의 관리 주소가 맞는지 확인하세요."
+        return "장비가 답했지만 D-aquila가 그 답을 읽지 못했습니다. 스위치나 UPS의 관리 주소가 맞는지 확인하세요."
     return "답이 없습니다. 주소와 커뮤니티 이름이 맞는지, 장비의 SNMP 설정에서 이 서버의 접속을 허용했는지 확인하세요."
 
 
@@ -6468,7 +6499,7 @@ def search_gear(request: GearSearch, username: str = Cookie(default=None, alias=
         addresses = gear.addresses_in(request.addresses)
     except ValueError as exc:
         many = "too many" in str(exc)
-        raise HTTPException(status_code=422, detail=f"한 번에 {gear.MOST_ADDRESSES}개 주소까지 찾을 수 있습니다. 범위를 나누어 적으세요." if many else "주소 범위를 읽지 못했습니다. 예: 192.0.2.10-192.0.2.40 또는 192.0.2.0/24") from exc
+        raise HTTPException(status_code=422, detail=f"한 번에 주소 {gear.MOST_ADDRESSES}개까지 찾을 수 있습니다. 범위를 나누어 적으세요." if many else "주소 범위를 읽지 못했습니다. 예: 192.0.2.10-192.0.2.40 또는 192.0.2.0/24") from exc
     names = {row["address"]: row["name"] for row in typed_gear()}
 
     def about(address: str) -> dict[str, Any]:
@@ -6528,12 +6559,12 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
         return upkeep.check(name, upkeep.is_on(rules, name), looked_at, wrong, **more)
 
     in_use, channels = alarms_in_use(), RUNTIME_CONFIG.get("alert_channels") or {}
-    failed = [name for name, last in WATCHER.status()["last"].items() if name in in_use and not last["ok"]]
+    failed = {name: last for name, last in WATCHER.status()["last"].items() if name in in_use and not last["ok"]}
     dated = upkeep.ending(warranty)
     last = read_audit(1)
     found = [
         check("warranty-valid", len(dated), [row["label"] for row in dated if row["days"] <= upkeep.SOON], next=dated[0]["until"] if dated else ""),
-        check("alerts-ready", len(in_use), failed, people=len(messages.recipients(channels)) if "mail" in in_use else 0),
+        check("alerts-ready", len(in_use), list(failed), people=len(messages.recipients(channels)) if "mail" in in_use else 0, partly=bool(failed) and all(last.get("partly") for last in failed.values())),
         # A new installation has no entry yet, and nothing is wrong with that. A disk that became read-only is.
         check("audit-enabled", 1, [] if not AUDIT.trouble and os.access(AUDIT_LOG_PATH if AUDIT_LOG_PATH.exists() else AUDIT_LOG_PATH.parent, os.W_OK) else [AUDIT_LOG_PATH.name], last=last[0].get("time") if last else ""),
     ]
@@ -6726,7 +6757,7 @@ def get_backup(name: str, username: str = Cookie(default=None, alias=SESSION_COO
     user = session_user(username)
     require_permission(user, "admin.manage")
     if name not in {copy["name"] for copy in keeping.copies(GENERATED_DIR)}:
-        raise HTTPException(status_code=404, detail="그 사본은 이제 없습니다. 목록을 새로고침하세요.")
+        raise HTTPException(status_code=404, detail="그 사본은 이제 없습니다. 목록을 새로 고치세요.")
     audit("backup.download", user, {"name": name})
     # With the name of the server: somebody who looks after several of them would not know them apart.
     return FileResponse(GENERATED_DIR / keeping.FOLDER / name, media_type="application/gzip", filename=name.replace("d-aquila-", f"d-aquila-{slug(socket.gethostname().split('.')[0])}-", 1), headers={"Cache-Control": "no-store"})
@@ -7140,12 +7171,15 @@ def test_report_mail(request: ReportTestRequest, username: str = Cookie(default=
         begin = end - timedelta(days=6)
     try:
         send_report(request.kind, when, begin, end, to, values["language"])
+        partly = ""
+    except messages.PartlySent as exc:  # The others have it, see Mails._look.
+        partly = str(exc)
     except messages.SendError as exc:
         audit("report.test", user, {"kind": request.kind, "recipients": len(to)}, "error")
         return {"sent": False, "detail": str(exc)}
     MONTHLY.works_again(time.time())
     audit("report.test", user, {"kind": request.kind, "recipients": len(to)})
-    return {"sent": True, "detail": ", ".join(to)}
+    return {"sent": True, "partly": bool(partly), "detail": partly or ", ".join(to)}
 
 
 # ---------------------------------------------------------------------------
@@ -7240,9 +7274,19 @@ def save_incident(name: str, request: IncidentRequest, username: str = Cookie(de
 STARTED = time.monotonic()
 
 
+SUMMED_BY = 3  # By this hour the jobs of yesterday are counted, see ledger.SETTLED.
+
+
 def ready_to_send(kind: str) -> bool:
-    """Right after the start nobody knows yet how things are. When the first look does not come, the inspection goes out all the same and says so."""
-    return kind != "check" or LOOKED["at"] > -math.inf or time.monotonic() - STARTED > 900
+    """Right after the start nobody knows yet how things are. When the first look does not come, the inspection goes out all the same and says so.
+
+    A report with jobs that is due in the first hours of the night waits until those of the last day are counted.
+    """
+    if kind == "check":
+        return LOOKED["at"] > -math.inf or time.monotonic() - STARTED > 900
+    if kind == "devices" or datetime.now(LEDGER.zone).hour >= SUMMED_BY or (LEDGER.fact("accounting") or {}).get("ok") is False:
+        return True
+    return (server_day() - timedelta(days=1)).isoformat() in LEDGER.filled("jobs")
 
 
 MONTHLY = report_mail.Mails(LEDGER, lambda: report_mail.wanted(report_settings()), lambda kind, when, begin, end, to: send_report(kind, when, begin, end, to, report_settings()["language"]), ready_to_send)
@@ -7378,7 +7422,7 @@ def inspection_past(days: int, now: float) -> dict[str, Any]:
     hours = {when for when, _ in HISTORY.hours(first - 2 * 86400, now)}
     here = sorted(when for when in hours if when >= first)
     since = here[0] if here and len(here) == len(hours) else begin if hours else None  # Nothing before it: D-aquila came in this time.
-    gaps = sum(hour not in hours for hour in range(first, int(now // 3600) * 3600, 3600))
+    gaps = sum(hour not in hours for hour in range(first, int((now - 120) // 3600) * 3600, 3600))  # The hour that is just over is written down a little later.
     return inspection.past(report.troubles(LEDGER, begin, now, now)["rows"], LEDGER.disks(begin, now), begin, now, gaps, since)
 
 

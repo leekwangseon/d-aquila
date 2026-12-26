@@ -33,7 +33,7 @@ platform.system = lambda: "Windows"
 for name in MODULES:
     sys.modules.pop(name, None)
 sys.meta_path.insert(0, Missing())
-for name in ("chown", "fchown", "fork", "getegid", "geteuid", "getgid", "getgroups", "getuid", "initgroups", "lchown", "setegid", "seteuid", "setgid", "setgroups", "setuid", "O_DIRECTORY", "O_NOFOLLOW"):
+for name in ("chown", "fchown", "fork", "getloadavg", "getegid", "geteuid", "getgid", "getgroups", "getuid", "initgroups", "lchown", "setegid", "seteuid", "setgid", "setgroups", "setuid", "O_DIRECTORY", "O_NOFOLLOW"):
     if hasattr(os, name):
         delattr(os, name)
 for name in ("SIGALRM", "SIGHUP", "SIGKILL", "SIGUSR1"):
@@ -92,7 +92,10 @@ class WindowsEdition(unittest.TestCase):
 
     def test_it_starts(self):
         self.assertIsNone(self.running.poll(), self.said())
-        self.assertEqual(json.loads(self.ask("/api/system")[1])["edition"], "windows")
+        system = json.loads(self.ask("/api/system")[1])
+        self.assertEqual(system["edition"], "windows")
+        self.assertEqual([system["cpu"][name] for name in ("load1", "load5", "load15")], [None] * 3)  # Nobody counts it there. A 0 would say that nothing waits.
+        self.assertRegex(system["boot_time"], r"T\d\d:\d\d:\d\d[+-]\d\d:\d\d$")  # The reader may sit in another time zone than the server.
 
     def test_every_screen_gets_its_answers(self):
         for path in (

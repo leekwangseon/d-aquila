@@ -173,8 +173,8 @@ class Judged(unittest.TestCase):
         self.assertEqual((found.bad, found.good), ([], {"aquila.trouble:writing", "aquila.trouble:copy weak", "aquila.trouble:report weak"}))
 
     def test_a_night_without_a_copy(self):
-        self.assertEqual(self.bad(copy="디스크에 자리가 부족합니다."), [("copy weak", False)])
-        self.assertEqual(self.bad(copy="디스크에 자리가 부족합니다.", writing="disk is full"), [("writing", True)])  # One thing to do, so one message.
+        self.assertEqual(self.bad(copy="디스크에 남은 공간이 부족합니다."), [("copy weak", False)])
+        self.assertEqual(self.bad(copy="디스크에 남은 공간이 부족합니다.", writing="disk is full"), [("writing", True)])  # One thing to do, so one message.
 
     def test_a_full_disk(self):
         self.assertEqual(self.bad(writing="[Errno 28] No space left on device"), [("writing", True)])

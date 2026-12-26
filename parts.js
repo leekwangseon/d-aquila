@@ -160,7 +160,7 @@ function partTroubles() {
     const what = partCalled(first);
     return {
       level,
-      title: count > 1 ? t`${label} 확인할 부품 ${count}개` : level === "bad" ? t`${label} 부품 고장: ${what}` : t`${label} 부품 확인 필요: ${what}`,
+      title: count > 1 ? t`${label}: 확인할 부품 ${count}개` : level === "bad" ? t`${label} 부품 고장: ${what}` : t`${label} 부품 확인 필요: ${what}`,
       detail: [...parts.slice(0, 3).map((part) => [parts.length > 1 ? partCalled(part) : "", fromServer(part.why)].filter(Boolean).join(": ")), t("하드웨어 화면의 부품 상태에 자세히 나옵니다.")].filter(Boolean).join(". ")
     };
   });
@@ -204,7 +204,7 @@ function drawPartTable() {
     !some ? { level: "unknown", title: t("살펴볼 서버가 없습니다") }
       : bad ? { level: "bad", title: warn ? t`고장 난 부품 ${bad}개, 확인할 부품 ${warn}개` : t`고장 난 부품 ${bad}개`, detail }
         : warn ? { level: "warn", title: t`확인할 부품 ${warn}개`, detail }
-          : known.length ? { level: "ok", title: known.length < servers.length ? t("아는 부품은 모두 정상입니다") : t("모든 부품이 정상입니다"), detail }
+          : known.length ? { level: "ok", title: known.length < servers.length ? t("상태를 아는 부품은 모두 정상입니다") : t("모든 부품이 정상입니다"), detail }
             : { level: "unknown", title: t("아직 부품 상태를 알 수 없습니다"), detail }
   ));
   drawPartTroubles(servers);
@@ -238,14 +238,14 @@ function partNotes({ boards, servers }) {
   const reach = (...ways) => servers.filter((server) => ways.includes(server.reach));
   const names = (found) => manyNames(found.map((server) => labels.get(server.name)));
   const [without, refused, silent, cannot, first] = [reach("none"), reach("refused"), reach("silent"), reach("without"), reach("first")];
-  const sensors = without.some((server) => server.source === "sensors") ? ` ${t("그때까지는 센서가 아는 것만 보여 드립니다.")}` : "";
+  const sensors = without.some((server) => server.source === "sensors") ? ` ${t("그때까지는 센서로 알 수 있는 것만 보여 드립니다.")}` : "";
   return [
-    boards.state === "open" && { tone: "bad", title: t`다른 사람도 읽을 수 있어서 쓰지 않는 파일: ${boards.file}`, detail: t`비밀번호가 들어 있습니다. 서버에서 chmod 600 ${boards.file} 명령을 실행하면 바로 읽습니다.` },
+    boards.state === "open" && { tone: "bad", title: t`다른 사람도 읽을 수 있어서 D-aquila가 쓰지 않는 파일: ${boards.file}`, detail: t`비밀번호가 들어 있습니다. 서버에서 chmod 600 ${boards.file} 명령을 실행하면 바로 읽습니다.` },
     boards.state === "lost" && { tone: "bad", title: t`찾을 수 없는 파일: ${boards.file}`, detail: t`${BMC_LIST}의 accounts 줄에 적은 파일입니다. 위치를 확인하세요.` },
     boards.wrong?.length && { tone: "warn", title: t`이해할 수 없는 줄이 있는 파일: ${BMC_LIST}`, detail: t`${boards.wrong.join(", ")}번째 줄을 확인하세요.` },
     without.length && { tone: "todo", title: t`관리 보드(BMC: iDRAC, iLO 등) 계정이 없는 서버 ${without.length}대`, detail: t`${names(without)}. 주소와 읽기 전용 계정을 이 서버의 ${BMC_LIST} 파일에 적으면 모든 부품이 보입니다.${sensors} 적는 방법은 설명서(README)의 '전력'에 있습니다.` },
     refused.length && { tone: "warn", title: t`관리 보드가 로그인을 거절한 서버 ${refused.length}대`, detail: t`${names(refused)}. ${BMC_LIST} 파일의 계정과 비밀번호가 맞는지, 그 계정에 웹 로그인 권한이 있는지 확인하세요.` },
-    silent.length && { tone: "warn", title: t`관리 보드가 답하지 않는 서버 ${silent.length}대`, detail: t`${names(silent)}. 관리 포트의 주소와 네트워크를 확인하세요.` },
+    silent.length && { tone: "warn", title: t`관리 보드가 답하지 않는 서버 ${silent.length}대`, detail: t`${names(silent)}. 관리 보드의 주소와 네트워크를 확인하세요.` },
     cannot.length && { tone: "todo", title: t`관리 보드가 부품을 알려 주지 않는 서버 ${cannot.length}대`, detail: t`${names(cannot)}. 오래된 관리 보드에는 이 기능(Redfish)이 없습니다.` },
     first.length && { tone: "todo", title: t`처음 읽는 중인 서버 ${first.length}대`, detail: t`${names(first)}. 몇 분 뒤에 저절로 나옵니다.` }
   ].filter(Boolean);
@@ -350,15 +350,15 @@ function drawPartHead(server) {
     address ? `<a class="ghost-action" id="partToBoard" href="${escapeHtml(address)}" target="_blank" rel="noopener noreferrer" title="${t("서버를 켜고 끄거나 화면을 보는 일은 관리 보드의 페이지에서 합니다.")}">${t`${escapeHtml(server.board || "BMC")} 열기`}</a>` : ""
   ].join("");
   const sensors = server.source === "sensors" ? t("아래 값은 센서(IPMI)가 알려 준 것이라 일부만 보입니다.") : "";
-  put("partServerTop", partVerdict({ level: server.power === "off" && level === "ok" ? "note" : level, title, detail: first || (level === "note" ? t("고장은 아니지만 알아 둘 것이 있습니다.") : level !== "ok" || server.power === "off" ? "" : server.source === "bmc" ? t("모든 부품이 제대로 일하고 있습니다.") : t("센서가 아는 부품은 모두 정상입니다.")), after: buttons && `<div class="part-ways">${buttons}</div>` })
+  put("partServerTop", partVerdict({ level: server.power === "off" && level === "ok" ? "note" : level, title, detail: first || (level === "note" ? t("고장은 아니지만 알아 둘 것이 있습니다.") : level !== "ok" || server.power === "off" ? "" : server.source === "bmc" ? t("모든 부품이 정상입니다.") : t("센서로 상태를 아는 부품은 모두 정상입니다.")), after: buttons && `<div class="part-ways">${buttons}</div>` })
     + [server.why && careRow({ tone: server.reach === "refused" || server.reach === "silent" ? "warn" : "todo", title: fromServer(server.why), detail: [sensors, server.old && server.looked ? t`아래는 ${formatWhen(server.looked * 1000)}에 읽은 내용입니다.` : ""].filter(Boolean).join(" ") }),
       numberOf(server.clock) !== null && careRow({ tone: "warn", title: t("관리 보드의 시계가 틀립니다"), detail: Math.abs(server.clock) > 366 * 86400 ? t`그 시계로는 지금이 ${new Date((server.looked + server.clock) * 1000).getUTCFullYear()}년입니다. 관리 보드의 설정에서 시계(NTP)를 맞추세요.` : t`실제보다 ${roughSpan(Math.abs(server.clock)) || t("몇 초")} ${server.clock > 0 ? t("빠릅니다") : t("느립니다")}. 하드웨어 기록의 시각도 그만큼 다를 수 있습니다. 관리 보드의 설정에서 시계(NTP)를 맞추세요.` })].filter(Boolean).join(""));
   const dell = /dell/i.test(server.vendor);
   put("partWho", [
-    [t("모델"), modelText(server)], [dell ? t("서비스 태그") : t("일련번호"), server.tag], [t("전원"), { on: t("켜짐"), off: t("꺼져 있음") }[server.power]], [t("마지막 시작"), server.started ? formatWhen(server.started * 1000) : ""],
+    [t("모델"), modelText(server)], [dell ? t("서비스 태그") : t("일련번호"), server.tag], [t("전원"), { on: t("켜짐"), off: t("꺼져 있음") }[server.power]], [t("마지막 부팅"), server.started ? formatWhen(server.started * 1000) : ""],
     ["BIOS", server.bios], [server.board || t("관리 보드(BMC)"), server.bmc], [t("지금 전력"), server.watts ? Charts.format(server.watts, "W") : ""],
     [t("들어오는 공기"), numberOf(server.inlet) === null ? "" : `${Math.round(server.inlet)}°C`], [t("가장 뜨거운 곳"), server.hottest ? `${Math.round(server.hottest.celsius)}°C (${server.hottest.name})` : ""],
-    [t("확인한 시각"), server.looked ? formatWhen(server.looked * 1000) : ""], [t("기록의 수"), numberOf(server.entries) === null ? "" : t`${server.entries}개`]
+    [t("확인한 시각"), server.looked ? formatWhen(server.looked * 1000) : ""], [t("기록 수"), numberOf(server.entries) === null ? "" : t`${server.entries}개`]
   ].filter(([, value]) => value).map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`).join(""));
 }
 
@@ -385,14 +385,14 @@ const withScale = (scale, text) => (text ? `<span class="part-value"><strong>${e
 
 // The columns of each kind. One that has nothing in it for any part is left out. What these give back is HTML.
 const PART_COLUMNS = {
-  fan: (parts) => [[t("속도"), (part) => (numberOf(part.rpm) === null ? withScale(partScale({ level: part.level }, numberOf(part.percent), 0, 100), inUnit(part.percent, "%")) : withScale(partScale(part, part.rpm, 0, Math.max(...parts.map((one) => numberOf(one.rpm) || 0)) * 1.1 || 1), inUnit(part.rpm, "rpm")))], [t("가장 낮아도 되는 속도"), (part) => inUnit(part.low ?? part.low_bad, "rpm")]],
+  fan: (parts) => [[t("속도"), (part) => (numberOf(part.rpm) === null ? withScale(partScale({ level: part.level }, numberOf(part.percent), 0, 100), inUnit(part.percent, "%")) : withScale(partScale(part, part.rpm, 0, Math.max(...parts.map((one) => numberOf(one.rpm) || 0)) * 1.1 || 1), inUnit(part.rpm, "rpm")))], [t("허용되는 최저 속도"), (part) => inUnit(part.low ?? part.low_bad, "rpm")]],
   power: () => [[t("지금 전력"), (part) => withScale(numberOf(part.most) ? partScale({ level: part.level }, numberOf(part.watts), 0, part.most) : "", inUnit(part.watts, "W"))], [t("최대 전력"), (part) => inUnit(part.most, "W")], [t("들어오는 전력"), (part) => inUnit(part.watts_in, "W")], [t("들어오는 전압"), (part) => inUnit(part.volts, "V")]],
   temperature: () => [[t("온도"), (part) => withScale(partScale(part, numberOf(part.celsius), 0), inUnit(part.celsius, "°C"))], [t("주의"), (part) => inUnit(part.high, "°C")], [t("위험"), (part) => inUnit(part.high_bad, "°C")]],
   voltage: () => [[t("전압"), (part) => withScale(partScale(part, numberOf(part.volts)), inUnit(part.volts, "V", 2))], [t("정상 범위"), (part) => [part.low ?? part.low_bad, part.high ?? part.high_bad].map((limit) => inUnit(limit, "V", 2) || "…").join(" – ").replace("… – …", "")]],
   battery: () => [[t("충전"), (part) => inUnit(part.percent, "%")], [t("전압"), (part) => withScale(partScale(part, numberOf(part.volts)), inUnit(part.volts, "V", 2))]],
   processor: () => [[t("코어 수"), (part) => (part.cores ? t`${part.cores}개` : "")], [t("스레드"), (part) => (part.threads ? t`${part.threads}개` : "")], [t("최고 속도"), (part) => (numberOf(part.mhz) ? inUnit(part.mhz / 1000, "GHz", 2) : "")]],
   memory: () => [[t("크기"), (part) => (part.size ? formatBytes(part.size) : "")], [t("종류"), (part) => escapeHtml([part.type, numberOf(part.mhz) ? `${part.mhz} MHz` : ""].filter(Boolean).join(" "))], [t("고친 오류"), (part) => (numberOf(part.corrected) === null ? "" : Charts.format(part.corrected, "count"))], [t("못 고친 오류"), (part) => (numberOf(part.uncorrected) === null ? "" : Charts.format(part.uncorrected, "count"))]],
-  card: () => [[t("자리"), (part) => escapeHtml(part.slot)], [t("종류"), (part) => (part.gpu ? "GPU" : part.raid ? t("디스크 컨트롤러") : "")]],
+  card: () => [[t("슬롯"), (part) => escapeHtml(part.slot)], [t("종류"), (part) => (part.gpu ? "GPU" : part.raid ? t("디스크 컨트롤러") : "")]],
   network: () => [[t("연결 상태"), (part) => (part.link === true ? t("연결됨") : part.link === false ? t("선이 꽂히지 않음") : "")], [t("속도"), (part) => linkSpeed(part.mbps)], ["MAC", (part) => escapeHtml(part.mac)]]
 };
 const PART_LABELS = [[t("모델"), "model"], [t("제조사"), "maker"], [t("일련번호"), "serial"], [t("펌웨어"), "firmware"]];
@@ -403,7 +403,7 @@ function partList(server, kind) {
     const { count, empty } = server.kinds.disk;
     const places = diskPlaces(server.kinds.disk);
     const wrong = places ? t`확인할 곳: ${places}.` : "";
-    return `<section class="part-list">${title}<p class="part-quiet">${escapeHtml([t`디스크 ${count}개`, empty ? t`빈 자리 ${empty}개` : ""].filter(Boolean).join(", "))}. ${escapeHtml(wrong)} ${t("어느 자리의 디스크인지는 3D 랙에서 그림으로 볼 수 있습니다.")}</p>${can("racks.view") ? `<button class="ghost-action" id="partDisksToRack" type="button" data-part-rack="${escapeHtml(server.name)}">${t("랙에서 보기")}</button>` : ""}</section>`;
+    return `<section class="part-list">${title}<p class="part-quiet">${escapeHtml([t`디스크 ${count}개`, empty ? t`빈 슬롯 ${empty}개` : ""].filter(Boolean).join(", "))}. ${escapeHtml(wrong)} ${t("어느 슬롯의 디스크인지는 3D 랙에서 그림으로 볼 수 있습니다.")}</p>${can("racks.view") ? `<button class="ghost-action" id="partDisksToRack" type="button" data-part-rack="${escapeHtml(server.name)}">${t("랙에서 보기")}</button>` : ""}</section>`;
   }
   const all = server.parts[kind] || [];
   const parts = all.filter((part) => part.level !== "empty");
@@ -417,7 +417,7 @@ function partList(server, kind) {
     </tr>`).join("");
   return `<section class="part-list">${title}
     <div class="table-wrap"><table><thead><tr><th>${t("이름")}</th>${columns.map(([name]) => `<th>${name}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
-    ${empty.length ? `<p class="part-quiet">${escapeHtml(t`빈 자리 ${empty.length}개: ${empty.map((part) => fromServer(part.name)).slice(0, 24).join(", ")}`)}</p>` : ""}</section>`;
+    ${empty.length ? `<p class="part-quiet">${escapeHtml(t`빈 슬롯 ${empty.length}개: ${empty.map((part) => fromServer(part.name)).slice(0, 24).join(", ")}`)}</p>` : ""}</section>`;
 }
 
 async function showInRacks(name) {
@@ -437,7 +437,7 @@ async function showInRacks(name) {
 
 const PART_DOUBTS = {
   zone: t("관리 보드가 시간대를 적지 않아 이 서버의 시간대로 읽었습니다."), clock: t("관리 보드의 시계가 틀려서 실제 시각과 다를 수 있습니다."),
-  none: t("관리 보드가 시각을 적지 않았습니다."), seen: t("관리 보드가 시각을 적지 않아 D-aquila가 찾은 때를 적었습니다.")
+  none: t("관리 보드가 시각을 적지 않았습니다."), seen: t("관리 보드가 시각을 적지 않아 D-aquila가 찾은 시각을 적었습니다.")
 };
 const partLogKey = (entry) => [entry.server, entry.log, entry.id, entry.time ?? entry.seen].join(" ");
 
@@ -445,15 +445,15 @@ function partLogRow(entry, key) {
   const [tone, word] = PART_LOG_LEVELS[entry.level] || PART_LOG_LEVELS.info;
   const open = partOpened.has(key);
   const facts = [
-    [t("서버"), entry.label], [t("부품"), partKindName(entry.part)], [t("언제"), entry.time ? Charts.clock(entry.time, "full") : t("알 수 없음")], [t("D-aquila가 찾은 때"), Charts.clock(entry.seen, "full")],
-    [t("기록의 이름"), entry.log], [t("번호"), entry.id], [t("코드"), entry.code]
+    [t("서버"), entry.label], [t("부품"), partKindName(entry.part)], [t("언제"), entry.time ? Charts.clock(entry.time, "full") : t("알 수 없음")], [t("D-aquila가 찾은 시각"), Charts.clock(entry.seen, "full")],
+    [t("기록 이름"), entry.log], [t("번호"), entry.id], [t("코드"), entry.code]
   ].filter(([, value]) => value);
   return `
     <div class="log-item${open ? " open" : ""}" data-tone="${tone}">
       <button class="log-head" id="partLog-${escapeHtml(key)}" type="button" data-part-entry="${escapeHtml(key)}" aria-expanded="${open}">
         <span class="log-badge">${partIcon(entry.part)}</span>
         <span class="log-what"><strong>${escapeHtml(entry.text)}</strong><small>${escapeHtml([word, partKindName(entry.part)].join(" · "))}</small></span>
-        <span class="log-tags">${entry.fixed ? `<span class="log-over">${logIcon("check")}${t("고쳐짐")}</span>` : ""}${entry.label ? `<span class="log-where">${escapeHtml(entry.label)}</span>` : ""}</span>
+        <span class="log-tags">${entry.fixed ? `<span class="log-over">${logIcon("check")}${t("해결됨")}</span>` : ""}${entry.label ? `<span class="log-where">${escapeHtml(entry.label)}</span>` : ""}</span>
         ${entry.time ? logTime(entry.time) : `<span class="part-no-time">${t("시각 모름")}</span>`}
       </button>
       ${open ? `<div class="log-more">${entry.todo ? `<div class="part-todo"><h4>${logIcon("tool")}${t("제조사가 알려 준 할 일")}</h4><p>${escapeHtml(entry.todo)}</p></div>` : ""}

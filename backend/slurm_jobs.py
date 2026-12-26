@@ -139,6 +139,7 @@ def _execute(
         raise HTTPException(status_code=403, detail=f"관제 전용으로 설치된 D-aquila는 이 명령을 실행하지 않습니다: {args[0]}")
     target = _switch_target(account)
     options: dict[str, Any] = {}
+    environment = _clean_environment(account, args[0])
     if client == "host":
         binary = _host_binary(args[0])
         if not binary:
@@ -150,6 +151,8 @@ def _execute(
         command += [HOST_ROOT, binary, *args[1:]]
     else:
         command = [shutil.which(args[0]) or args[0], *args[1:]]
+        if HOST_ROOT and args[0] != "sbatch" and os.path.exists(f"{HOST_ROOT}/etc/localtime"):
+            environment["TZ"] = f":{HOST_ROOT}/etc/localtime"  # The times in a question are by the clock of the server. That of the container usually says UTC.
         if target:
             options = {"user": target.uid, "group": target.gid, "extra_groups": list(target.groups)}
     return subprocess.run(
@@ -160,7 +163,7 @@ def _execute(
         encoding="utf-8",
         errors="replace",
         timeout=timeout or COMMAND_TIMEOUT,
-        env=_clean_environment(account, args[0]),
+        env=environment,
         cwd="/",
         **options,
     )
@@ -276,11 +279,11 @@ FILE_ERRORS = {
     "not_folder": (400, "폴더가 아닙니다"),
     "is_folder": (409, "같은 이름의 폴더가 있습니다"),
     "exists": (409, "같은 이름이 이미 있습니다"),
-    "changed": (412, "그 사이에 다른 곳에서 파일이 바뀌었습니다"),
+    "changed": (412, "그사이에 다른 곳에서 파일이 바뀌었습니다"),
     "not_empty": (409, "폴더가 비어 있지 않습니다"),
-    "not_text": (400, "UTF-8 텍스트 파일이 아니라 여기서 열 수 없습니다"),
+    "not_text": (400, "UTF-8 텍스트 파일이 아니라서 여기서 열 수 없습니다"),
     "too_big": (400, "여기서 열기에는 파일이 너무 큽니다"),
-    "read_only": (403, "D-aquila가 읽기만 할 수 있는 저장소입니다. 쓰려면 관리자가 이 저장소를 쓰기 가능하게 연결해야 합니다"),
+    "read_only": (403, "D-aquila가 읽기만 할 수 있는 저장소입니다. 쓰려면 관리자가 이 저장소를 쓸 수 있게 연결해야 합니다"),
     "full": (507, "저장 공간이나 할당량이 부족합니다"),
     "incomplete": (400, "파일이 끝까지 올라오지 않아 저장하지 않았습니다"),
     "other_storage": (400, "다른 저장소로는 옮길 수 없습니다. 내려받아 다시 올려 주세요"),
@@ -402,9 +405,9 @@ def check_size(memory: str, time: str) -> tuple[float, float]:
     """The memory in MB and the time in minutes. Zero would mean a whole node and no end, so it is refused."""
     memory_mb, minutes = parse_memory_mb(memory), parse_minutes(time)
     if memory_mb is None:
-        raise HTTPException(status_code=400, detail="메모리는 16G, 512M처럼 0보다 큰 값으로 입력하세요.")
+        raise HTTPException(status_code=400, detail="메모리는 16G, 512M처럼 0보다 큰 값으로 적으세요.")
     if minutes is None:
-        raise HTTPException(status_code=400, detail="제한 시간은 02:00:00(2시간)이나 1-00:00:00(1일)처럼 입력하세요.")
+        raise HTTPException(status_code=400, detail="제한 시간은 02:00:00(2시간)이나 1-00:00:00(1일)처럼 적으세요.")
     return memory_mb, minutes
 
 

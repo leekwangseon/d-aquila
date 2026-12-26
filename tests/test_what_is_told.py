@@ -65,7 +65,7 @@ class Story(unittest.TestCase):
 
     def heard(self, channel="mail"):
         """Without what it says about its own mail."""
-        return [subject for name, subject, *_ in self.sent if name == channel and "알림이 나가지 않습니다" not in subject]
+        return [subject for name, subject, *_ in self.sent if name == channel and "알림이 나가지 않음" not in subject]
 
     def last(self, channel="mail"):
         return next(text for name, _subject, text, _payload in reversed(self.sent) if name == channel)
@@ -153,6 +153,13 @@ class NobodyKnows(Story):
         self.run_for(alerts.START_AFTER + 30, nodes(n1="DOWN"))
         self.assertEqual((self.heard(), self.now - began), (["장애: n1 꺼짐"], 150))
 
+    def test_a_node_that_came_back_with_less_than_it_should_have(self):
+        """Slurm calls it invalid and sends it no jobs, so it must not count as free."""
+        for state in ("INVAL", "IDLE+INVALID_REG", "IDLE+CLOUD+INVALID_REG"):
+            self.assertEqual(alerts.node_condition(state), "warn", state)
+        found = alerts.judge_nodes([{"name": "n1", "state": "IDLE+INVALID_REG", "reason": "gres/gpu count reported lower than configured (3 < 4)"}])
+        self.assertEqual([(problem.key, "3 < 4" in problem.detail) for problem in found.bad], [("node.drain:n1", True)])
+
     def test_a_node_that_wakes_up(self):
         for state, condition in {"ALLOCATED+NOT_RESPONDING+POWERING_UP": "busy", "MIXED+POWERING_UP*": "busy", "IDLE+POWER_UP+NOT_RESPONDING": "idle", "DOWN+POWERING_UP": "down", "IDLE+DRAIN+POWERING_UP": "warn", "IDLE+NOT_RESPONDING": "down", "IDLE*": "down"}.items():
             self.assertEqual(alerts.node_condition(state), condition, state)
@@ -173,7 +180,7 @@ class OneThing(Story):
         self.run_for(300, data(70))
         self.run_for(HOUR, data(99))
         self.assertEqual((self.heard(), self.heard("telegram")), (["장애: /data 저장 공간이 거의 남지 않음 (99%)"],) * 2)
-        self.assertIn("장애 1건이 시작", self.last())
+        self.assertIn("장애 1건이 발생", self.last())
         self.run_for(HOUR, Findings([*data(99).bad, *nodes(n1="DOWN").bad]))
         self.assertIn("전에 알려 드린 장애 1건도", self.last())
         self.run_for(HOUR, Findings(good=data(50).good | nodes(n1="IDLE").good))

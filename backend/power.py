@@ -158,8 +158,8 @@ def of_the_sensors(text: str) -> float | None:
     """Watts, from "ipmitool sdr elist full". For boards that do not know the question above."""
     values = {}
     for line in text.splitlines():
-        name, *_, value = [cell.strip() for cell in line.split("|")]
-        found = re.fullmatch(r"([\d.]+) Watts", value)
+        name, *cells = [cell.strip() for cell in line.split("|")]
+        found = re.fullmatch(r"([\d.]+) Watts", cells[-1]) if cells else None  # Without any "|" it is a warning of ipmitool itself.
         if found and float(found[1]):
             values[name] = float(found[1])
     return of_named(values)

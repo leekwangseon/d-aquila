@@ -66,7 +66,7 @@ function reloadFiles() {
 
 function filesNote(data) {
   if (data.blocked) return fromServer(data.blocked);
-  if (data.read_only) return t("D-aquila가 읽기만 할 수 있는 저장소입니다. 쓰려면 관리자가 이 저장소를 쓰기 가능하게 연결해야 합니다.");
+  if (data.read_only) return t("D-aquila가 읽기만 할 수 있는 저장소입니다. 쓰려면 관리자가 이 저장소를 쓸 수 있게 연결해야 합니다.");
   if (!data.writable) return t("이 폴더에는 쓸 권한이 없습니다. 보거나 받을 수는 있습니다.");
   return t("파일이나 폴더를 이 화면에 끌어다 놓아도 올라갑니다.");
 }
@@ -210,7 +210,7 @@ function putFile(path, body, { overwrite = false, version = "", parents = false,
         resolve(request.response);
         return;
       }
-      if (request.status === 401) showLogin(t("세션이 만료되었습니다. 다시 로그인하세요."), true);
+      if (request.status === 401) showLogin(t("로그인 시간이 끝났습니다. 다시 로그인하세요."), true);
       const fallback = request.status === 413
         ? t("D-aquila 앞에 있는 프록시가 큰 파일을 막았습니다. 관리자에게 업로드 크기 제한을 늘려 달라고 하세요.")
         : t`올리지 못했습니다 (${request.status})`;

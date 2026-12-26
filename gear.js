@@ -28,13 +28,14 @@ const GEAR_REACH = {
   silent: ["bad", t("응답 없음")], refused: ["warn", t("계정을 거절함")], new: ["unknown", t("읽는 중")]
 };
 const gearLevel = (device) => (GEAR_REACH[device.reach] || [partLevel(device.level)])[0];
-const gearWord = (device) => (GEAR_REACH[device.reach] || ["", { bad: t("고장"), warn: t("확인 필요"), unknown: t("알 수 없음") }[device.level] || t("정상")])[1];
+// A UPS during a power cut is not broken itself.
+const gearWord = (device) => (GEAR_REACH[device.reach] || ["", { bad: t("문제 있음"), warn: t("확인 필요"), unknown: t("알 수 없음") }[device.level] || t("정상")])[1];
 const gearSince = (device) => (device.since ? t`${roughSpan(Math.max(serverSeconds() - device.since, 60))} 전부터` : "");
 
 // What somebody has to know about it at once.
 function gearTroubles(device) {
   if (device.reach === "silent") return [{ level: "bad", called: t("응답 없음"), text: [gearSince(device), t("관리 주소에서 답이 없습니다. 전원과 네트워크 연결을 확인하세요.")].filter(Boolean).join(" · ") }];
-  if (device.reach === "refused") return [{ level: "warn", called: t("계정을 거절함"), text: t("설정 화면에서 이 장비의 계정을 다시 적어 주세요.") }];
+  if (device.reach === "refused") return [{ level: "warn", called: t("계정을 거절함"), text: t("관리/설정의 '연결'에서 이 장비의 계정을 다시 적으세요.") }];
   return (device.troubles || []).map((one) => ({
     level: one.level, called: gearTroubleName(one), meant: gearMeant(one),
     text: [one.peer?.name && t`연결된 장비: ${shownName(one.peer.name)}`, fromServer(one.why)].filter(Boolean).join(" · ")
@@ -84,7 +85,7 @@ function drawGearAll() {
       : bad ? { level: "bad", title: warn ? t`문제가 있는 장비 ${bad}대, 확인할 장비 ${warn}대` : t`문제가 있는 장비 ${bad}대`, detail, after: add }
         : warn ? { level: "warn", title: t`확인할 장비 ${warn}대`, detail, after: add }
           : unknown === devices.length ? { level: "unknown", title: t("장비의 상태를 읽고 있습니다"), detail, after: add }
-            : { level: "ok", title: unknown ? t("아는 장비는 모두 정상입니다") : t("모든 장비가 정상입니다"), detail, after: add }
+            : { level: "ok", title: unknown ? t("상태를 아는 장비는 모두 정상입니다") : t("모든 장비가 정상입니다"), detail, after: add }
   ));
   const rows = ["bad", "warn"].flatMap((level) => devices.flatMap((device) => gearTroubles(device).filter((one) => one.level === level).map((one) => ({ device, ...one }))));
   const shown = partOpened.has("gear") ? rows : rows.slice(0, 6);
@@ -109,6 +110,18 @@ function gearCard(device) {
     </article>`;
 }
 
+// Whether there is more to know than that it answers.
+const gearTells = (device) => device.parts.length + device.ports.length > 0 || ["source", "charge", "battery", "using", "watts", "load", "heat"].some((name) => (device[name] ?? null) !== null) || device.loads?.length > 0;
+
+// One sentence for a device without anything to draw. Its own page has a list of what is wrong, and so has the page with all of them above the cards.
+function gearPlain(device, whole) {
+  const [wrong] = gearTroubles(device);
+  // The racks bring only the parts that they draw, and say with "watched" whether there are more.
+  const watched = device.watched ?? (device.parts?.length ?? device.parts) > 0;
+  const text = wrong ? (whole ? "" : [wrong.called, wrong.text].filter(Boolean).join(" · ")) : watched ? t("고장 난 부품이 없습니다.") : t("이 장비는 응답하는지만 지켜봅니다.");
+  return text && `<p class="part-quiet">${escapeHtml(text)}</p>`;
+}
+
 // What the front of the device shows, for a card and, with more in it, for its own page.
 function gearFace(device, whole) {
   const parts = [];
@@ -116,7 +129,7 @@ function gearFace(device, whole) {
   if (device.using) parts.push(gearSources(device));
   if (device.loads?.length || device.watts || device.load !== undefined) parts.push(gearLoads(device));
   if (device.ports.length) parts.push(gearFront(device, whole));
-  if (!parts.length) parts.push(`<p class="part-quiet">${device.parts?.length || device.parts ? t("고장 난 부품이 없습니다.") : t("이 장비는 응답하는지만 지켜봅니다.")}</p>`);
+  if (!parts.length) parts.push(gearPlain(device, whole));
   return parts.join("");
 }
 
@@ -176,7 +189,7 @@ function gearBattery(device) {
 function gearSources(device) {
   const inputs = (Array.isArray(device.parts) ? device.parts : device.troubles || []).filter((one) => one.kind === "input");
   const wrong = (side) => inputs.some((one) => one.level === "bad" && one.name.endsWith(` ${side}`));
-  return `<div class="gear-sources">${(["1", "2"].includes(device.using) ? ["1", "2"] : ["A", "B"]).map((side) => `<span class="${wrong(side) ? "bad" : device.using === side ? "using" : ""}"><b>${t`전원 ${side}`}</b><small>${wrong(side) ? t("끊김", "power") : device.using === side ? t("쓰는 중") : t("대기")}</small></span>`).join("")}</div>`;
+  return `<div class="gear-sources">${(["1", "2"].includes(device.using) ? ["1", "2"] : ["A", "B"]).map((side) => `<span class="${wrong(side) ? "bad" : device.using === side ? "using" : ""}"><b>${t`전원 ${side}`}</b><small>${wrong(side) ? t("끊김", "power") : device.using === side ? t("사용 중", "source") : t("대기")}</small></span>`).join("")}</div>`;
 }
 
 function gearLoads(device) {
@@ -215,12 +228,12 @@ function drawGearOne() {
   }
   const troubles = gearTroubles(data);
   const level = gearLevel(data);
-  const buttons = can("racks.view") ? `<button class="ghost-action" type="button" data-part-rack="${escapeHtml(data.id)}">${t("랙에서 보기")}</button>` : "";
+  const buttons = can("racks.view") && data.kind !== "pdu" ? `<button class="ghost-action" type="button" data-part-rack="${escapeHtml(data.id)}">${t("랙에서 보기")}</button>` : "";
   const fine = data.reach === "ok" && !troubles.length;
-  const meant = (one) => (one?.meant && can("admin.manage") ? `<button class="ghost-action" type="button" data-gear-meant="${escapeHtml(one.meant.kind)}" data-gear-part="${escapeHtml(one.meant.part)}" title="${t("일부러 그렇게 했다면 누르세요. 알림이 바로 끝나고, 지금 모습을 정상으로 봅니다.")}">${one.meant.word}</button>` : "");
+  const meant = (one) => (one?.meant && can("admin.manage") ? `<button class="ghost-action" type="button" data-gear-meant="${escapeHtml(one.meant.kind)}" data-gear-part="${escapeHtml(one.meant.part)}" title="${t("일부러 그렇게 했다면 누르세요. 알림이 바로 끝나고, 지금 상태를 정상으로 봅니다.")}">${one.meant.word}</button>` : "");
   put("gearOneTop", partVerdict({
     level, title: troubles.length > 1 ? t`확인할 곳 ${troubles.length}군데` : troubles.length ? troubles[0].called : gearWord(data),
-    detail: troubles.length === 1 ? troubles[0].text : fine ? (data.kind === "other" ? t("장비가 제때 답하고 있습니다.") : t("장비가 말하는 모든 값이 정상입니다.")) : "", after: (troubles.length === 1 ? meant(troubles[0]) : "") + buttons
+    detail: troubles.length === 1 ? troubles[0].text : fine ? (gearTells(data) ? t("장비가 알려 준 값이 모두 정상입니다.") : t("장비가 제때 답하고 있습니다.")) : "", after: (troubles.length === 1 ? meant(troubles[0]) : "") + buttons
   }) + (troubles.length > 1 ? troubles.slice(0, 12).map((one) => careRow({ tone: one.level, title: one.called, detail: one.text, after: meant(one) })).join("") : ""));
   drawGearFacts(data);
   const face = data.reach === "ok" ? gearFace(data, true) : "";
@@ -235,8 +248,8 @@ function drawGearFacts(device) {
   const last = device.restarts?.[device.restarts.length - 1];
   const cut = device.cuts?.[device.cuts.length - 1]; // From when to when a UPS ran on its battery.
   put("gearFacts", [
-    [t("모델"), gearModel(device)], [t("일련번호"), [device.serial, ...(device.serials || [])].filter(Boolean).join(", ")], [t("펌웨어"), device.firmware], [t("관리 주소"), device.address], [t("장비에 적힌 이름"), device.called !== device.name ? device.called : ""], [t("장소"), device.place],
-    [t("켜진 지"), device.reach === "ok" && device.started ? roughSpan(Math.max(serverSeconds() - device.started, 60)) : ""], [t("마지막으로 다시 시작함"), last ? formatWhen(last * 1000) : ""], [t("마지막 정전"), cut ? [formatWhen(cut[0] * 1000), cut[1] ? (cut[1] - cut[0] < 90 ? t`${Math.max(Math.round(cut[1] - cut[0]), 1)}초` : formatSpan(cut[1] - cut[0])) : ""].filter(Boolean).join(" · ") : ""], [t("확인한 시각"), device.looked ? formatWhen(device.looked * 1000) : ""]
+    [t("모델"), gearModel(device)], [t("일련번호"), [device.serial, ...(device.serials || [])].filter(Boolean).join(", ")], [t("펌웨어"), device.firmware], [t("관리 주소"), device.address], [t("장비에 적힌 이름"), device.called !== device.name ? device.called : ""], [t("위치"), device.place],
+    [t("켜진 지"), device.reach === "ok" && device.started ? roughSpan(Math.max(serverSeconds() - device.started, 60)) : ""], [t("마지막으로 다시 시작한 시각"), last ? formatWhen(last * 1000) : ""], [t("마지막 정전"), cut ? [formatWhen(cut[0] * 1000), cut[1] ? (cut[1] - cut[0] < 90 ? t`${Math.max(Math.round(cut[1] - cut[0]), 1)}초` : formatSpan(cut[1] - cut[0])) : ""].filter(Boolean).join(" · ") : ""], [t("확인한 시각"), device.looked ? formatWhen(device.looked * 1000) : ""]
   ].filter(([, value]) => value).map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`).join(""));
 }
 
@@ -259,7 +272,7 @@ function drawGearPorts(device) {
   const columns = [
     [t("상태"), (port) => escapeHtml(port.what ? fromServer(port.what) : PORT_WORDS[port.state])], [t("속도"), (port) => portSpeed(port.speed)], [t("연결된 장비"), (port) => escapeHtml([portPeer(port), port.peer?.port].filter(Boolean).join(" · "))],
     [t("받는 양"), (port) => flow(port, port.in)], [t("보내는 양"), (port) => flow(port, port.out)], [t("오류 (15분)"), (port) => (port.errors ? Charts.format(port.errors, "count") : "")], [t("메모"), (port) => escapeHtml(port.note)],
-    [t("바뀐 때"), (port) => (port.cut || port.since ? formatWhen((port.cut || port.since) * 1000) : "")]
+    [t("바뀐 시각"), (port) => (port.cut || port.since ? formatWhen((port.cut || port.since) * 1000) : "")]
   ].map(([name, say]) => [name, rows.map((port) => say(port) || "")]).filter(([, texts]) => texts.some(Boolean));
   put("gearPortRows", `
     <table class="gear-ports"><thead><tr><th>${t("포트")}</th>${columns.map(([name]) => `<th>${name}</th>`).join("")}</tr></thead>
@@ -281,7 +294,7 @@ function drawGearParts(device) {
   const single = groups.filter(([, several]) => several.length === 1);
   const lists = single.length < 3 ? groups : [[t("상태"), single.flatMap(([, several]) => several)], ...groups.filter((group) => !single.includes(group))];
   put("gearParts", lists.map(([name, several]) => `<section class="part-list"><h3>${name}</h3><ul class="gear-parts">${several.map((one) => `
-      <li class="${partLevel(one.level)}">${partMark(one.level)}<span><strong>${escapeHtml(fromServer(one.name))}</strong>${one.what || one.why ? `<small>${escapeHtml([fromServer(one.what), fromServer(one.why)].filter(Boolean).join(" · "))}</small>` : ""}</span><b>${escapeHtml(gearValue(one) || (one.level === "ok" ? "" : partWord(one.level)))}</b></li>`).join("")}</ul></section>`).join(""));
+      <li class="${partLevel(one.level)}">${partMark(one.level)}<span><strong>${escapeHtml(fromServer(one.name))}</strong>${one.what || one.why ? `<small>${escapeHtml([fromServer(one.what), fromServer(one.why)].filter(Boolean).join(" · "))}</small>` : ""}</span><b>${escapeHtml(gearValue(one) || (one.level === "ok" || one.what ? "" : partWord(one.level)))}</b></li>`).join("")}</ul></section>`).join(""));
 }
 
 // --- how it was: the last day ----------------------------------------------------------------------------------
@@ -475,7 +488,7 @@ async function addFoundGear() {
         [one.why, one.chosen] = [error.message, false];
       }
       done += 1;
-      gearSay(t`${count}대 중 ${done}대를 더했습니다.`);
+      gearSay(t`${count}대 중 ${done}대를 처리했습니다.`);
     }
   };
   await Promise.all([work(), work(), work(), work()]);

@@ -92,7 +92,7 @@ XID_MEANS = {
     48: "GPU 메모리에서 고치지 못한 오류가 났습니다",
     63: "GPU가 메모리의 약한 부분을 예비 부분으로 바꾸기로 했습니다",
     64: "GPU 메모리의 약한 부분을 예비 부분으로 바꾸지 못했습니다",
-    74: "GPU끼리 이어 주는 연결(NVLink)에서 오류가 났습니다",
+    74: "GPU를 서로 이어 주는 연결(NVLink)에서 오류가 났습니다",
     79: "서버가 이 GPU를 찾지 못합니다",
     94: "GPU 메모리에서 오류가 났지만 그 부분을 쓰던 프로그램만 멈췄습니다",
     119: "GPU 안의 관리 프로그램이 답하지 않습니다",
@@ -167,7 +167,7 @@ def judge_count(found: Findings, server: str, count: int, memory: Memory, now: f
         detail = "GPU가 고장 났거나 빠졌을 수 있습니다. 서버를 다시 켜 보고, 그래도 보이지 않으면 제조사에 점검을 문의하세요. 일부러 뺐다면 7일 뒤에 이 알림이 끝납니다."
         found.bad.append(Problem("gpu.failed", server, f"{server} GPU {before}장 중 {count}장만 보임", detail, server=server))
     else:  # More often than all cards at once, their driver breaks, or the exporter was there before it.
-        detail = "GPU를 재는 프로그램은 답하지만 GPU가 없다고 합니다. 그 서버에서 GPU 드라이버가 되는지(NVIDIA는 nvidia-smi 명령으로) 확인하세요. 되면 GPU를 재는 프로그램만 다시 시작하면 됩니다."
+        detail = "GPU 측정 프로그램은 답하지만 GPU가 없다고 합니다. 그 서버에서 GPU 드라이버가 동작하는지(NVIDIA는 nvidia-smi 명령으로) 확인하세요. 동작하면 GPU 측정 프로그램만 다시 시작하면 됩니다."
         found.bad.append(Problem("gpu.failed", f"{server} weak", f"{server} GPU가 하나도 보이지 않음", detail, server=server))
     return False
 
@@ -180,7 +180,7 @@ def judge_card(found: Findings, server: str, key: str, card: Card, started: floa
     elif card.unrepaired is not None:
         found.good.add(f"gpu.failed:{place} memory")
     if card.health == 0:
-        detail = "GPU를 재는 프로그램이 이 GPU가 정상이 아니라고 합니다. 작업이 끝나면 서버를 다시 켜 보고, 그대로이면 제조사에 점검을 문의하세요."
+        detail = "GPU 측정 프로그램이 이 GPU가 정상이 아니라고 합니다. 작업이 끝나면 서버를 다시 켜 보고, 그대로면 제조사에 점검을 문의하세요."
         found.bad.append(Problem("gpu.failed", f"{place} health", f"{server} {card.number}번 GPU 고장", detail + model, server=server))
     elif card.health is not None:
         found.good.add(f"gpu.failed:{place} health")
@@ -329,7 +329,7 @@ def judge_links(servers: Mapping[str, Mapping[str, Port]], answering: Iterable[s
                     memory["link"][place] = (now_.speed,)
             elif now_ and now_.active:
                 kind = "InfiniBand" if is_infiniband(port) else "네트워크"
-                detail = f"전에는 {speed_text(speed)} 속도였는데 지금은 {speed_text(now_.speed)} 속도로 연결되어 있습니다. 케이블을 다시 꽂아 보고, 그대로이면 케이블을 바꾸세요. 일부러 바꿨다면 7일 뒤에 이 알림이 끝납니다."
+                detail = f"전에는 {speed_text(speed)} 속도였는데 지금은 {speed_text(now_.speed)} 속도로 연결되어 있습니다. 케이블을 다시 꽂아 보고, 그대로면 케이블을 바꾸세요. 일부러 바꿨다면 7일 뒤에 이 알림이 끝납니다."
                 found.bad.append(Problem("link.down", f"{place} weak", f"{server} {kind} 연결이 느려짐 ({port_name(port)})", detail, server=server))
                 found.good.add(f"link.down:{place}")
             else:
@@ -379,7 +379,7 @@ def judge_clocks(ahead: Mapping[str, float], own: str) -> Findings:
         same = sum(abs(seconds - middle) <= TOGETHER for seconds in ahead.values())
         if abs(middle) > WRONG and same > len(ahead) / 2:
             base = middle  # All others can hardly be wrong by the same time.
-            detail = "다른 서버 대부분과 시각이 똑같이 어긋납니다. 그래프와 알림의 시각도 틀리게 적힙니다. 시각을 맞추는 서비스(chrony 등)가 돌고 있는지 확인하세요."
+            detail = "다른 서버 대부분과 시각이 같은 만큼 어긋나 있습니다. 그래프와 알림의 시각도 틀리게 적힙니다. 시각을 맞추는 서비스(chrony 등)가 돌고 있는지 확인하세요."
             title = f"D-aquila 서버의 시계가 {away_text(middle)} 느림" if middle > 0 else f"D-aquila 서버의 시계가 {away_text(middle)} 빠름"
             found.bad.append(Problem("clock.wrong", OWN_CLOCK, title, detail, server=own))
         elif abs(middle) < RIGHT:
@@ -389,7 +389,7 @@ def judge_clocks(ahead: Mapping[str, float], own: str) -> Findings:
             continue
         seconds -= base
         if abs(seconds) > WRONG:
-            detail = "서버들의 시각이 다르면 작업이 시작되지 않거나 로그인이 안 될 수 있습니다. 그 서버에서 시각을 맞추는 서비스(chrony 등)가 돌고 있는지 확인하세요."
+            detail = "서버끼리 시각이 다르면 작업이 시작되지 않거나 로그인이 안 될 수 있습니다. 그 서버에서 시각을 맞추는 서비스(chrony 등)가 돌고 있는지 확인하세요."
             title = f"{server} 시계가 {away_text(seconds)} 빠름" if seconds > 0 else f"{server} 시계가 {away_text(seconds)} 느림"
             found.bad.append(Problem("clock.wrong", server, title, detail, server=server))
         elif abs(seconds) < RIGHT:

@@ -2229,7 +2229,7 @@ class Answer:
         kind, place = item["kind"], item["place"]
         size, begin, until = (self.now - self.since) / PIECES, max(item["since"], self.since), self.now if ended is None else ended
         self._events.append(({
-            "id": event_id("problem", kind, f"{place}:{int(item['since'])}"), "report": care.report_id(kind, place, item["since"]), "kind": "problem", "level": "bad" if ended is None else "warn", "topic": PROBLEM_TOPICS.get(kind, "jobs"),
+            "id": event_id("problem", kind, f"{place}:{int(item['since'])}"), "report": care.report_id(kind, place, item["since"]), "kind": "problem", "level": "bad" if ended is None and not item.get("calm") else "warn", "topic": PROBLEM_TOPICS.get(kind, "jobs"),
             "host": server_of(item, host), "facts": {"title": item["title"], "detail": item.get("detail") or ""},
             "count": 1, "first": round(item["since"], 3), "last": round(item["since"], 3), "over": ended is not None, "ended": None if ended is None else round(ended, 3), "lines": [],
         }, [begin + step * size for step in range(int((until - begin) / size) + 1)] + [until]))

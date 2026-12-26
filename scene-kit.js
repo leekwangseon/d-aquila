@@ -185,6 +185,14 @@ export function points(attributes, count) {
   return geometry;
 }
 
+// A window that goes over to a finer screen keeps its size, so nothing else would tell that the picture is too coarse there.
+export function onOtherScreen(then) {
+  window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener("change", () => {
+    then();
+    onOtherScreen(then);
+  }, { once: true });
+}
+
 export const shade = (color) => new THREE.Color(color).toArray();
 
 export function instanced(values, size) {

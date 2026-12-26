@@ -55,7 +55,7 @@ function devicesDisks({ equipment, storage }) {
     [t("고장", "state"), (row) => (row.failed ? `<b class="report-hot">${row.failed}</b>` : ""), "number"], [t("이상 징후"), (row) => row.warn || "", "number"], [t("있는 곳"), (row) => escapeHtml(reportNames(row.places)), "wide"]
   ], disks)}
     ${reportPart(t("확인할 디스크"), reportTable([
-    [t("장비"), (row) => escapeHtml(row.name)], [t("자리", "bay"), (row) => escapeHtml(row.slot), "number"], [t("상태"), (row) => reportSign(REPORT_DISKS[row.state] || ["off", row.state])], [t("이유"), (row) => escapeHtml(fromServer(row.why)), "wide"], [t("일련번호"), (row) => escapeHtml(row.serial)]
+    [t("장비"), (row) => escapeHtml(row.name)], [t("슬롯", "bay"), (row) => escapeHtml(row.slot), "number"], [t("상태"), (row) => reportSign(REPORT_DISKS[row.state] || ["off", row.state])], [t("이유"), (row) => escapeHtml(fromServer(row.why)), "wide"], [t("일련번호"), (row) => escapeHtml(row.serial)]
   ], storage.disks.rows || []))}`;
 }
 
@@ -101,7 +101,7 @@ function drawPicked(key, wide) {
       return `<section class="report-chapter" id="report-${key}-${name}"><h2>${title}</h2>${body}${gaps || (body.trim() ? "" : `<p class="report-gap">${my.spans ? t("이 기간의 기록이 없습니다.") : t("아직 찾은 장비가 없습니다.")}</p>`)}</section>`;
     }).join("");
     paper.innerHTML = reportHead(my.title, about, [
-      [t("고객"), cover.customer], [t("클러스터", "one"), cluster], [t("작성"), [cover.company, cover.person].filter(Boolean).join(" · ")], [t("연락처"), cover.phone], [t("만든 때"), reportTime(made.time, true)]
+      [t("고객"), cover.customer], [t("클러스터", "one"), cluster], [t("작성"), [cover.company, cover.person].filter(Boolean).join(" · ")], [t("연락처"), cover.phone], [t("만든 시각"), reportTime(made.time, true)]
     ]) + chapters;
     my.tips = reportTips;
   } finally {

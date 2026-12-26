@@ -38,7 +38,7 @@ const PENDING_REASONS = {
   ReqNodeNotAvail: t("필요한 노드를 지금 쓸 수 없습니다"),
   PartitionConfig: t("요청한 자원이 파티션 구성과 맞지 않아 실행되지 않습니다"),
   BadConstraints: t("조건에 맞는 노드가 없습니다"),
-  JobArrayTaskLimit: t("배열의 동시 실행 수 한도를 기다립니다"),
+  JobArrayTaskLimit: t("배열의 동시 실행 한도에 걸려 기다립니다"),
   Licenses: t("라이선스를 기다립니다")
 };
 
@@ -159,10 +159,10 @@ function renderMyJobs(query) {
   const rows = mine.filter((job) => matchesSearch(job, query));
   const table = document.querySelector("#myJobTable");
   if (latestJobError) {
-    table.innerHTML = emptyRow(6, t("작업 목록을 가져오지 못했습니다"), latestJobError);
+    table.innerHTML = emptyRow(6, t("작업 목록을 불러오지 못했습니다"), latestJobError);
   } else if (!rows.length) {
     table.innerHTML = mine.length
-      ? emptyRow(6, t("검색 결과 없음"), t("검색어와 맞는 작업이 없습니다."))
+      ? emptyRow(6, t("검색 결과 없음"), t("검색어에 맞는 작업이 없습니다."))
       : emptyRow(6, t("진행 중인 작업 없음"), t("위의 '작업 제출'을 누르면 새 작업을 보낼 수 있습니다."));
   } else {
     table.innerHTML = rows.map((job) => `
@@ -189,7 +189,7 @@ function renderQueue(query) {
   if (exact > 0) rows.unshift(...rows.splice(exact, 1));
   const table = document.querySelector("#jobTable");
   if (latestJobError) {
-    table.innerHTML = emptyRow(7, t("작업 목록을 가져오지 못했습니다"), latestJobError);
+    table.innerHTML = emptyRow(7, t("작업 목록을 불러오지 못했습니다"), latestJobError);
     return;
   }
   if (!rows.length) {
@@ -243,9 +243,9 @@ function renderPastJobs(query) {
     ? t("이 클러스터의 Slurm 작업 기록(sacct)을 읽을 수 없어, D-aquila에서 제출한 작업만 표시합니다.")
     : t("끝난 작업의 출력과 스크립트를 다시 볼 수 있습니다.");
   if (pastJobs.error) {
-    table.innerHTML = emptyRow(6, t("지난 작업을 가져오지 못했습니다"), pastJobs.error);
+    table.innerHTML = emptyRow(6, t("지난 작업을 불러오지 못했습니다"), pastJobs.error);
   } else if (!rows.length) {
-    table.innerHTML = emptyRow(6, pastJobs.loading ? t("불러오는 중") : t("지난 작업 없음"), pastJobs.loading ? t("잠시만 기다려 주세요.") : all.length ? t("검색어와 맞는 작업이 없습니다.") : t("이 기간에 끝난 작업이 없습니다."));
+    table.innerHTML = emptyRow(6, pastJobs.loading ? t("불러오는 중") : t("지난 작업 없음"), pastJobs.loading ? t("잠시만 기다리세요.") : all.length ? t("검색어에 맞는 작업이 없습니다.") : t("이 기간에 끝난 작업이 없습니다."));
   } else {
     table.innerHTML = rows.map((job) => `
       <tr>
@@ -397,7 +397,7 @@ function renderJobDetail({ job, actions }) {
   document.querySelector("#jobDialogActions").innerHTML = buttons.join("");
 
   document.querySelector("#jobDialogTasks").innerHTML = job.tasks
-    ? `<strong>${t("배열 작업")}</strong><div>${job.tasks.map((task) => `<button class="task-chip ${escapeHtml(task.status)}" type="button" data-task-id="${escapeHtml(task.id)}" title="${escapeHtml(JOB_STATES[task.status] || task.status)}">${escapeHtml(task.id.split("_").slice(1).join("_") || task.id)}</button>`).join("")}</div>`
+    ? `<strong>${t("작업 배열")}</strong><div>${job.tasks.map((task) => `<button class="task-chip ${escapeHtml(task.status)}" type="button" data-task-id="${escapeHtml(task.id)}" title="${escapeHtml(JOB_STATES[task.status] || task.status)}">${escapeHtml(task.id.split("_").slice(1).join("_") || task.id)}</button>`).join("")}</div>`
     : "";
 }
 
@@ -495,7 +495,7 @@ function showOutput(current, data, active) {
   if (current.offset < 0) current.cutStart = data.start > 0;
   current.offset = data.next_offset;
   const notes = [data.path];
-  if (data.shared) notes.push(t("표준 출력과 에러가 같은 파일에 저장됩니다"));
+  if (data.shared) notes.push(t("표준 출력과 오류 출력이 같은 파일에 저장됩니다"));
   if (current.cutStart) notes.push(t("파일이 커서 끝부분만 표시합니다"));
   if (!data.size) notes.push(t("아직 내용이 없습니다"));
   setText("#jobOutputPath", notes.join(" · "));
@@ -508,8 +508,8 @@ function showOutput(current, data, active) {
 
 async function runJobAction(action) {
   const current = openJob;
-  const question = action === "cancel" ? t`작업 ${current.id}을(를) 취소할까요? 실행 중이면 바로 멈춥니다.`
-    : action === "requeue" ? t`작업 ${current.id}을(를) 멈추고 처음부터 다시 실행할까요?` : "";
+  const question = action === "cancel" ? t`${current.id}번 작업을 취소할까요? 실행 중이면 바로 멈춥니다.`
+    : action === "requeue" ? t`${current.id}번 작업을 멈추고 처음부터 다시 실행할까요?` : "";
   if (question && !confirm(question)) return;
   setText("#jobDialogError", "");
   const buttons = document.querySelectorAll("#jobDialogActions button");
@@ -555,7 +555,7 @@ function renderPartitionHelp() {
   const partition = chosen[0];
   const typeSelect = form.elements.gpu_type;
   const wanted = form.dataset.gpuType ?? typeSelect.value;
-  typeSelect.innerHTML = `<option value="">${t("아무 GPU")}</option>${types.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(type)}</option>`).join("")}`;
+  typeSelect.innerHTML = `<option value="">${t("종류 상관없음")}</option>${types.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(type)}</option>`).join("")}`;
   typeSelect.value = types.includes(wanted) ? wanted : "";
   delete form.dataset.gpuType;
   document.querySelector("#gpuTypeField").hidden = !types.length;
@@ -585,7 +585,7 @@ function setNotify(email, on) {
   if (email) input.value = email;
   input.hidden = !box.checked;
   input.required = box.checked;
-  setText("#notifyHelp", !submitOptions || ready ? (box.checked ? t("제한 시간 초과와 메모리 부족도 알려 줍니다. 작업 배열은 많아야 두 번 보냅니다.") : "") : t("관리자가 관리/설정의 '장애 알림'에서 메일을 정하면 쓸 수 있습니다."));
+  setText("#notifyHelp", !submitOptions || ready ? (box.checked ? t("제한 시간 초과와 메모리 부족도 알려 줍니다. 작업 배열은 많아야 두 번 보냅니다.") : "") : t("관리자가 관리/설정의 '장애 알림'에서 보내는 메일을 정해 두면 쓸 수 있습니다."));
 }
 
 function selectedTemplate() {

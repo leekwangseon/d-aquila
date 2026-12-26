@@ -70,7 +70,7 @@ function drawCheck() {
   const [tone, word] = CHECK_STATES[result.state] || CHECK_STATES.unknown;
   checked.host.querySelector(".report-paper").innerHTML = `
     ${reportHead(t("점검 보고서"), cover.customer || place, [
-    [t("클러스터", "one"), place], [t("확인한 때"), checkTime(data.time)], [t("작성"), [cover.company, cover.person].filter(Boolean).join(" · ")], [t("연락처"), cover.phone], [t("만든 사람"), by || ""]
+    [t("클러스터", "one"), place], [t("확인한 시각"), checkTime(data.time)], [t("작성"), [cover.company, cover.person].filter(Boolean).join(" · ")], [t("연락처"), cover.phone], [t("만든 사람"), by || ""]
   ])}
     <div class="report-verdict check-verdict ${tone}">${careMark(tone === "unknown" ? "off" : tone)}<div><strong>${t("전체 결과")}: ${word}</strong><p>${result.says.map((text) => escapeHtml(fromServer(text))).join(" ")}</p></div></div>
     ${groups.map(({ name, rows }) => `<section class="report-part"><h3>${escapeHtml(fromServer(name))}</h3><table class="check-table"><tbody>${rows.map(checkRow).join("")}</tbody></table></section>`).join("")}

@@ -363,7 +363,7 @@ class WhatWasWrong(Case):
         self.assertEqual((rows["n1"]["seconds"], rows["n1"]["latest"]), (3 * HOUR, None))
         self.assertEqual((rows["oss01"]["seconds"], rows["oss01"]["latest"]), (600, back))
         sheet = next(sheet for sheet in report.sheets_of(self.make(), "ko") if sheet.title == "장애 목록")
-        self.assertEqual(sheet.columns[2], ("늦어도 이때는 끝남", "time"))
+        self.assertEqual(sheet.columns[2], ("늦어도 이 시각에는 끝남", "time"))
 
     def test_an_older_ledger_says_that_it_went_on_until_d_aquila_came_back(self):
         since = T0 + 20 * HOUR
@@ -472,7 +472,7 @@ class WhatWasWrong(Case):
         for words in ("- GPU 전력량 (kWh): 240.0", "급히 할 일은 없습니다.", "서버 전체의 전력을 알 수 없어서 GPU의 전력만 더했습니다."):
             self.assertIn(words, text)
         sheets = {sheet.title: sheet for sheet in report.sheets_of(made, "ko")}
-        self.assertEqual((sheets["전력 날짜별"].columns[1][0], sheets["전력 날짜별"].columns[3][0]), ("GPU 전력량 (kWh)", "한 시간 평균의 최고 (W)"))
+        self.assertEqual((sheets["날짜별 전력"].columns[1][0], sheets["날짜별 전력"].columns[3][0]), ("GPU 전력량 (kWh)", "한 시간 평균의 최고 (W)"))
         self.assertIn(["저장 공간을 잰 기록이 없습니다."], sheets["알 수 없었던 것"].rows)
         self.assertIn("no-gpu-numbers", [row["code"] for row in made["missing"]])  # They use power, so they are there.
 
@@ -662,7 +662,7 @@ class Excel(Case):
         self.book.keep_jobs(BEGIN, {"rows": [[name[:64], name[:64], name[:64], "completed", 1, 60, 60, 0, 0, 1] for name in strange]})
         self.book.keep_slurm([(name, T0 + 600 * number, T0 + 600 * number + 590, "DOWN", name) for number, name in enumerate(strange[:7])])
         sheets = self.read(report.excel(self.make(), "ko", SEOUL))
-        self.assertEqual({value for place, value in sheets["작업 사용자별"].items() if place[0] == "A" and place != "A1"}, {"=1+1", strange[1], "@SUM(A1)", "-2", "_x005F_x0041_", "가" * 64, "a\nb\tc", None})
+        self.assertEqual({value for place, value in sheets["사용자별 작업"].items() if place[0] == "A" and place != "A1"}, {"=1+1", strange[1], "@SUM(A1)", "-2", "_x005F_x0041_", "가" * 64, "a\nb\tc", None})
         self.assertEqual(sheets["장애 목록"]["H2"], "=1+1")
         self.assertLessEqual(max(len(value) for value in sheets["장애 목록"].values() if isinstance(value, str)), 2000)
 
@@ -815,7 +815,7 @@ class Addresses(Case):
         with mock.patch.object(messages, "mail_ready", return_value=True), mock.patch.object(messages, "send_mail") as send, mock.patch.dict(d_aquila.INSPECTED, clear=True):
             for kind, start, files in (("check", "[", []), ("devices", "[D-aquila] ", ["D-aquila-devices-2026-11-11.xlsx"]), ("usage", "[D-aquila] ", ["D-aquila-usage-2026-10.xlsx"])):
                 answer = self.ask("POST", "/api/report/test", json={"recipients": ["a@example.com"], "kind": kind, "language": "en"})
-                self.assertEqual(answer.json(), {"sent": True, "detail": "a@example.com"}, kind)
+                self.assertEqual(answer.json(), {"sent": True, "partly": False, "detail": "a@example.com"}, kind)
                 _, to, subject, text, *more = send.call_args.args
                 self.assertEqual((to, subject.startswith(start), list(more[0]) if more else []), (["a@example.com"], True, files), kind)
                 self.assertFalse([char for char in subject + text if "가" <= char <= "힣"], text)
@@ -836,9 +836,18 @@ class Addresses(Case):
         body = {"recipients": ["a@example.com"]}
         self.assertEqual(self.ask("POST", "/api/report/test", json=body).json()["sent"], False)
         with mock.patch.object(messages, "mail_ready", return_value=True), mock.patch.object(messages, "send_mail") as send:
-            self.assertEqual(self.ask("POST", "/api/report/test", json=body).json(), {"sent": True, "detail": "a@example.com"})
+            self.assertEqual(self.ask("POST", "/api/report/test", json=body).json(), {"sent": True, "partly": False, "detail": "a@example.com"})
         _, to, subject, text, files = send.call_args.args
         self.assertEqual((to, subject.startswith("[D-aquila] "), list(files), next(iter(files.values()))[:2]), (["a@example.com"], True, ["D-aquila-report-2026-10.xlsx"], b"PK"))
+
+    def test_a_mail_to_try_that_some_got(self):
+        """The mail server refuses one address for good. The others have the mail, so the way works again."""
+        body = {"recipients": ["a@example.com", "gone@example.com"]}
+        with mock.patch.object(messages, "mail_ready", return_value=True), mock.patch.object(messages, "send_mail") as send, mock.patch.object(d_aquila.MONTHLY, "works_again") as works:
+            send.side_effect = messages.SendError("no")
+            self.assertEqual((self.ask("POST", "/api/report/test", json=body).json(), works.called), ({"sent": False, "detail": "no"}, False))
+            send.side_effect = messages.PartlySent("gone@example.com")
+            self.assertEqual((self.ask("POST", "/api/report/test", json=body).json(), works.called), ({"sent": True, "partly": True, "detail": "gone@example.com"}, True))
 
     def test_settings_survive_a_restart(self):
         with mock.patch.object(d_aquila, "CONFIG_PATH", self.folder / "config.json"):

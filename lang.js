@@ -23,10 +23,12 @@ function t(text, ...values) {
 }
 
 // The server answers in Korean, so that one server can have readers of both languages. backend/language.py does the same for mails.
-const SERVER_SENTENCES = Object.keys(LANGUAGE === "en" ? ENGLISH.server : {})
+// What an older version has written down is still in its lists, in the words of that time.
+const SERVER_TEXTS = LANGUAGE === "en" ? { ...ENGLISH.before, ...ENGLISH.server } : {};
+const SERVER_SENTENCES = Object.keys(SERVER_TEXTS)
   .filter((key) => key.includes("{}"))
   .sort((a, b) => b.replaceAll("{}", "").length - a.replaceAll("{}", "").length)
-  .map((key) => [patternOf(key), ENGLISH.server[key]])
+  .map((key) => [patternOf(key), SERVER_TEXTS[key]])
   .concat(LANGUAGE === "en" ? sentencesOfDevices() : []);
 
 function escaped(text) {
@@ -58,7 +60,7 @@ function sentencesOfDevices() {
 function fromServer(text) {
   if (LANGUAGE !== "en" || !KOREAN.test(text ?? "")) return text;
   if (text.includes(" · ")) return text.split(" · ").map(fromServer).join(" · "); // Several texts in one line.
-  if (ENGLISH.server[text]) return ENGLISH.server[text];
+  if (SERVER_TEXTS[text]) return SERVER_TEXTS[text];
   if (ENGLISH.names[text] || ENGLISH.states[text]) return capital(ENGLISH.names[text] || ENGLISH.states[text]);
   for (const [pattern, sentence] of SERVER_SENTENCES) {
     const match = pattern.exec(text);

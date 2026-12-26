@@ -4,7 +4,7 @@
 // How a disk can be, worst first, and its colour in the key below the picture.
 const BAY_STATES = {
   failed: [t("고장"), TONE.failed], rebuild: [t("복구 중"), TONE.busy], warn: [t("주의"), TONE.warn], spare: [t("예비"), "#4a5f8d"],
-  ok: [t("정상"), TONE.idle], unknown: [t("확인 안 됨"), TONE.other], empty: [t("빈 자리"), "#1a2235"]
+  ok: [t("정상"), TONE.idle], unknown: [t("확인 안 됨"), TONE.other], empty: [t("빈 슬롯"), "#1a2235"]
 };
 
 // Whether a shape has a place for every bay.
@@ -109,7 +109,7 @@ function layBays(host, { shape, slots }, form) {
   field.append(...buttons);
   front.append(field);
   host.replaceChildren(front, key);
-  if (slots.some(({ called }) => called)) host.append(make("p", "bay-note", t("이 디스크들이 어느 자리에 꽂혀 있는지는 알 수 없습니다. 빼기 전에 디스크에 적힌 일련번호를 확인하세요.")));
+  if (slots.some(({ called }) => called)) host.append(make("p", "bay-note", t("이 디스크들이 어느 슬롯에 꽂혀 있는지는 알 수 없습니다. 빼기 전에 디스크에 적힌 일련번호를 확인하세요.")));
   else if (!shape.sure || !shapeFits(shape, slots.length)) host.append(make("p", "bay-note", t("번호의 위치는 추정입니다. 디스크를 빼기 전에 장비에 적힌 번호나 일련번호를 확인하세요.")));
   host.bays = { form, field, places, buttons, key };
   Charts.hideTip();

@@ -203,7 +203,7 @@ def judge_own(writing: str, restored: dict[str, Any], report: dict[str, Any] | N
     else:
         found.good.add("aquila.trouble:writing")
         if copy:
-            found.bad.append(Problem("aquila.trouble", "copy weak", "D-aquila 자료의 사본을 만들지 못함", f"{copy} 한 시간마다 다시 해 보고, 마지막으로 만든 사본은 그대로 있습니다."))
+            found.bad.append(Problem("aquila.trouble", "copy weak", "D-aquila 자료의 사본을 만들지 못함", f"{copy} 한 시간마다 자동으로 다시 만들어 봅니다. 마지막으로 만든 사본은 그대로 있습니다."))
         else:
             found.good.add("aquila.trouble:copy weak")
     since = float(restored.get("time") or 0)

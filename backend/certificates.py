@@ -274,7 +274,7 @@ def brought_along(certificate: str, key: str) -> Certificate:
         found = understand("\n".join([keys[0], *chained]) + "\n")
     except ssl.SSLError as exc:
         if exc.reason == "KEY_VALUES_MISMATCH" or "MISMATCH" in str(exc):
-            raise Trouble("인증서와 키가 서로 맞지 않습니다. 같은 때 받은 두 파일인지, 이 서버의 인증서가 파일의 맨 앞에 있는지 확인하세요.") from exc
+            raise Trouble("인증서와 키가 서로 맞지 않습니다. 함께 받은 두 파일인지, 이 서버의 인증서가 파일의 맨 앞에 있는지 확인하세요.") from exc
         raise Trouble(f"인증서나 키를 쓸 수 없습니다. ({exc.reason or exc})") from exc
     except (OSError, ValueError, TypeError) as exc:
         raise Trouble(f"인증서나 키를 쓸 수 없습니다. ({type(exc).__name__})") from exc
@@ -430,7 +430,7 @@ class Door:
             saved = self.keep("server.pem", self.current.text) and saved
             log.info("Made a certificate for %s", ", ".join(names))
         if not saved:
-            self.trouble = "인증서를 저장하지 못했습니다. D-aquila를 다시 켜면 새로 만들어, 브라우저가 다시 경고합니다."
+            self.trouble = "인증서를 저장하지 못했습니다. D-aquila를 다시 켜면 인증서를 새로 만들기 때문에 브라우저가 다시 경고합니다."
 
     def look(self) -> None:
         """Once in a while: an address may have changed, the certificate may end soon, or somebody put a new one there."""
@@ -465,9 +465,9 @@ class Door:
         elif not self.on:
             found.bad.append(Problem("aquila.trouble", "certificate", "D-aquila 접속이 암호화되지 않음", why("로그인 비밀번호가 암호화되지 않은 채 오갑니다. 고친 뒤 D-aquila를 다시 켜세요.")))
         elif left <= 0:
-            found.bad.append(Problem("aquila.trouble", "certificate", "D-aquila 인증서가 끝남", why("브라우저가 경고하고 D-aquila를 열지 않을 수 있습니다. 새 인증서가 필요합니다.")))
+            found.bad.append(Problem("aquila.trouble", "certificate", "D-aquila 인증서 기간이 끝남", why("브라우저가 경고하고 D-aquila를 열지 않을 수 있습니다. 새 인증서가 필요합니다.")))
         elif left < SOON_DAYS:
-            found.bad.append(Problem("aquila.trouble", "certificate", "D-aquila 인증서가 곧 끝남", why(f"{int(left)}일 뒤에 끝납니다. 끝나면 브라우저가 경고하고 D-aquila를 열지 않을 수 있습니다.")))
+            found.bad.append(Problem("aquila.trouble", "certificate", "D-aquila 인증서 기간이 곧 끝남", why(f"{int(left)}일 뒤에 끝납니다. 끝나면 브라우저가 경고하고 D-aquila를 열지 않을 수 있습니다." if left >= 1 else "하루 안에 끝납니다. 끝나면 브라우저가 경고하고 D-aquila를 열지 않을 수 있습니다.")))
         else:
             found.good.add("aquila.trouble:certificate")
         return found

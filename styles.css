@@ -899,6 +899,8 @@ tr.found td {
 .wide-4 { grid-column: span 4; }
 .wide-5 { grid-column: span 5; }
 .wide-6 { grid-column: span 6; }
+/* Without the load, which Windows does not count, this one would stand alone beside a hole. */
+#serverLoadPanel[hidden] ~ #serverSpacePanel { grid-column: 1 / -1; }
 .wide-7 { grid-column: span 7; }
 .wide-8 { grid-column: span 8; }
 .wide-9 { grid-column: span 9; }

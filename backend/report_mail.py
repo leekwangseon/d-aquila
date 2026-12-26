@@ -223,7 +223,7 @@ class Mails:
 
 
 MOST_LINES = 8
-FOOT = "자세한 표는 붙인 Excel 파일에 있습니다. 인쇄할 리포트는 D-aquila의 리포트 화면에서 엽니다."
+FOOT = "자세한 표는 첨부한 Excel 파일에 있습니다. 인쇄할 리포트는 D-aquila의 리포트 화면에서 엽니다."
 
 
 def cut(lines: list[str], say: Callable[[str], str], most: int = MOST_LINES) -> list[str]:
@@ -261,6 +261,7 @@ def short_usage(report: Mapping[str, Any], place: str, reader: str) -> tuple[str
     lines += [f"- {say(words)}: {value:g}" for words, value in known] or [say("서버의 사용률은 기록이 없어 알 수 없습니다.")]
     if jobs:
         lines += [f"- {say('끝난 작업')}: {jobs['number']:,}", f"- {say('CPU 시간')}: {jobs['cpu_hours']:,.0f}", *([f"- {say('GPU 시간')}: {jobs['gpu_hours']:,.0f}"] if jobs["gpu_hours"] else [])]
+        lines += [say(f"{row['of']}일 가운데 {row['known']}일의 작업만 기록이 있습니다.") for row in report["missing"] if row["code"] == "some-days"]
         hours = "gpu_hours" if jobs["gpu_hours"] else "cpu_hours"
         most = [row for row in jobs["users"] if row[hours]]
         if most:

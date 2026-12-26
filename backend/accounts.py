@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -102,7 +102,11 @@ def on_server(command: list[str], request: bytes = b"", timeout: int = LOOKUP_TI
 
 
 def _answer(command: list[str]) -> str:
-    return on_server(command).stdout.decode("utf-8", errors="replace").strip()
+    done = on_server(command)
+    # chroot says 125 to 127 when it could not start the program, and below 0 somebody ended it. Neither means that nobody has this name.
+    if done.returncode < 0 or done.returncode >= 125:
+        raise HTTPException(status_code=503, detail=REFUSALS["unavailable"][1])
+    return done.stdout.decode("utf-8", errors="replace").strip()
 
 
 def _find(name: str) -> Account | None:
@@ -145,6 +149,11 @@ class Known:
     asked: float  # Since then a new question waits for CACHE_SECONDS.
     here: bool  # An account of the server itself, in /etc/passwd, and not of a directory.
     away: float | None = None  # Since when it says less than before, which may only mean that the directory is out of reach.
+    over: bool = False  # It does not count any more: it is gone, or nobody could say for too long.
+    gone: bool = False  # The server is sure that there is no such account.
+
+    def now(self) -> Account | None:
+        return None if self.over else self.account
 
 
 _cache: dict[str, Known] = {}
@@ -161,9 +170,20 @@ def _own_names(file: str) -> set[str]:
     return {line.split(":")[0] for line in lines if ":" in line}
 
 
-def _answers(group: str) -> bool:
+def _looks_in(book: str) -> str:
+    """Where the server looks for its people or groups, for example "files sss", as /etc/nsswitch.conf says it. "" when it does not."""
     try:
-        return bool(find_group(group))
+        lines = Path(f"{host_root()}/etc/nsswitch.conf").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return next((where.split("#")[0].strip() for name, colon, where in (line.partition(":") for line in lines) if colon and name.strip() == book), "")
+
+
+def _answers(group: str) -> bool:
+    """Whether the directory knows this group now. nscd would go on answering for an hour after it was heard last, and is not asked when getent is told where to look."""
+    where = _looks_in("group")
+    try:
+        return bool(find_group(group, *(("-s", f"group:{where}") if where else ())))
     except HTTPException:
         return False
 
@@ -199,16 +219,15 @@ def _ask_again(name: str) -> None:
         silent = True
     now = time.monotonic()
     keep = KEPT_SECONDS if silent else _kept_for(known, account) if account != known.account else 0
-    if keep and (known.away is None or now - known.away < keep):
+    if keep and not known.over and (known.away is None or now - known.away < keep):
         known.asked, known.away = now, now if known.away is None else known.away
-        return
-    _remember(name, account)
+    elif account:
+        _remember(name, account)
+    else:  # It stays on the list, so that a page that is still open asks the server once a minute and not with every question.
+        _cache[name] = replace(known, asked=now, over=True, gone=known.gone or not keep)
 
 
-def _remember(name: str, account: Account | None) -> None:
-    if not account:
-        _cache.pop(name, None)
-        return
+def _remember(name: str, account: Account) -> None:
     now = time.monotonic()
     _cache[name] = _cache[account.name] = Known(account, now, account.name in _own_names("passwd"))
 
@@ -223,11 +242,11 @@ def find(name: str, fresh: bool = False) -> Account | None:
     if fresh or not known:
         account = _find(name)
         # Whoever signs in is asked about anew. When nobody is found, that alone does not end the sessions of this person.
-        if account or not known:
+        if account:
             _remember(name, account)
         return account
     if time.monotonic() - known.asked < CACHE_SECONDS:
-        return known.account
+        return known.now()
     with _asking_lock:
         thread = _asking.get(name)
         if not thread or not thread.is_alive():
@@ -237,14 +256,22 @@ def find(name: str, fresh: bool = False) -> Account | None:
     if thread.is_alive():
         known.asked = time.monotonic()  # The others need not wait as well.
     known = _cache.get(name)
-    return known.account if known else None
+    return known.now() if known else None
 
 
-def find_group(name: str) -> str:
-    """The name of this group as the server writes it, or "" when there is none."""
+def is_gone(name: str) -> bool:
+    """Whether the server is sure that there is no such account any more. It is not while nobody can be asked."""
+    if find(name):
+        return False
+    known = _cache.get(name)
+    return not known or known.gone
+
+
+def find_group(name: str, *how: str) -> str:
+    """The name of this group as the server writes it, or "" when there is none. how: options for getent."""
     if not NAME.fullmatch(name):
         return ""
-    found = _answer(["getent", "group", "--", name]).split("\n")[0].split(":")
+    found = _answer(["getent", *how, "group", "--", name]).split("\n")[0].split(":")
     # getent reads a number as a group id.
     return found[0] if len(found) >= 3 and found[2] != name else ""
 
@@ -381,6 +408,6 @@ def sign_in(name: str, password: str, peer: str = "", make_home: bool = True) ->
     if result == "ok" and not has_shell:
         result = "refused"
     if result != "ok":
-        status, detail = REFUSALS.get(result, (503, "서버의 로그인 설정(PAM)이 오류를 돌려줬습니다. 관리자가 서버의 인증 로그를 확인해야 합니다."))
+        status, detail = REFUSALS.get(result, (503, "서버의 로그인 설정(PAM)에서 오류가 났습니다. 관리자가 서버의 인증 로그를 확인해야 합니다."))
         raise HTTPException(status_code=status, detail=detail)
     return account.name

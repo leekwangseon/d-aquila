@@ -236,6 +236,19 @@ class AlarmTests(Case):
         self.assertEqual(self.look().gone, set())
         self.assertEqual(d_aquila.LEFT_AT, {})
 
+    def test_a_drive_that_somebody_takes_out_on_windows(self):
+        drives = [{"mountpoint": "C:\\", "usage_percent": 50.0, "free_bytes": 1 << 40}, {"mountpoint": "E:\\", "usage_percent": 99.0, "free_bytes": 1 << 30}]
+        with mock.patch.multiple(d_aquila, IS_WINDOWS=True, DRIVES_LEFT=alerts.Vanished(), read_filesystems=lambda: drives):
+            found = d_aquila.look_at_disks()
+            self.assertEqual({problem.key for problem in found.bad}, {"disk.full:E:\\", "disk.full:E:\\ severe"})
+            for later in (0, 200):
+                self.book.update(found, 1_000_000 + later)
+            del drives[1]
+            clock = d_aquila.time.monotonic()
+            for later, gone in ((0, set()), (600, set()), (3700, {"disk.full:E:\\", "disk.full:E:\\ severe"})):  # Lists can have gaps.
+                with mock.patch.object(d_aquila.time, "monotonic", return_value=clock + later):
+                    self.assertEqual(d_aquila.look_at_disks().gone, gone, later)
+
     def test_too_many_files(self):
         self.answers["/raid/my data"] = room(files=1000, files_free=20)
         self.assertEqual(self.keys(self.look()), ["disk.full:/raid/my data files", "disk.full:/raid/my data files severe"])

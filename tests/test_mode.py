@@ -5,13 +5,17 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
+import windows_launcher
 from backend import d_aquila, mode
 
 
@@ -235,6 +239,23 @@ class Watching(unittest.TestCase):
         self.assertIn("ops.view", answer["me"]["permissions"])
         self.assertIn('"denied"', self.audit.read_text(encoding="utf-8"))
 
+    def test_whoever_has_no_account_any_more_is_out(self):
+        """A role may be given by name, and that name stays on the list when the account is gone."""
+        answer = self.ask("""
+            d_aquila.RUNTIME_CONFIG["access_model"]["admin_users"] = ["alice"]
+            answer["in"] = client.post("/api/auth/login", json={"username": "alice", "password": "right"}).status_code
+            answer["there"] = client.get("/api/access-model").status_code
+            away = mock.patch.object(accounts, "find", side_effect=OSError("nobody can be asked"))
+            away.start()
+            answer["nobody knows"] = client.get("/api/auth/me").json()["authenticated"]
+            away.stop()
+            del GROUPS["alice"]
+            answer["gone"] = client.get("/api/access-model").status_code
+            GROUPS["alice"] = ["alice"]
+            answer["again"] = client.get("/api/access-model").status_code
+        """)
+        self.assertEqual(answer, {"in": 200, "there": 200, "nobody knows": True, "gone": 401, "again": 401})
+
     def test_everybody_may_come_in_where_that_was_chosen(self):
         answer = self.ask("""
             answer["alice"] = client.post("/api/auth/login", json={"username": "alice", "password": "right"}).status_code
@@ -405,6 +426,79 @@ class WindowsPackages(unittest.TestCase):
         for name in ("package-windows.ps1", "package-windows-setup.ps1"):
             carried = set(re.findall(r'"([\w.-]+);\."', (ROOT / "scripts" / name).read_text(encoding="utf-8")))
             self.assertEqual((d_aquila.PAGE_FILES | {"VERSION"}) - carried, set(), name)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        self.program = self.folder / "built" / windows_launcher.EXE_NAME
+        self.program.parent.mkdir()
+        self.program.write_text("new", encoding="utf-8")
+        for patch in (mock.patch.object(windows_launcher, "current_executable", lambda: self.program), mock.patch.object(windows_launcher, "default_install_dir", lambda: self.folder / "installed")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def started(self, *words: str) -> str:
+        """What the program does when somebody opens it: D-aquila itself, or the window that installs it."""
+        done = []
+        with mock.patch.object(windows_launcher, "run_app", lambda port, host: done.append("runs")), mock.patch.object(windows_launcher, "run_installer_gui", lambda: done.append("installs")):
+            with mock.patch.object(sys, "argv", ["D-aquila-Windows.exe", *words]):
+                windows_launcher.main()
+        return " ".join(done)
+
+    def test_what_opens_the_window_that_installs(self):
+        self.assertEqual((self.started(), self.started("--run"), self.started("--setup")), ("installs", "runs", "installs"))
+        (self.program.parent / "_internal").mkdir()  # Many programs have a folder of this name. One of them may lie in the folder with the downloads.
+        with mock.patch.object(sys, "_MEIPASS", str(self.folder / "unpacked"), create=True):
+            self.assertEqual((self.started(), self.started("--run"), self.started("--setup")), ("installs", "runs", "installs"))
+        with mock.patch.object(sys, "_MEIPASS", str(self.program.parent / "_internal"), create=True):  # The build as a folder is ready to use where it lies.
+            self.assertEqual((self.started(), self.started("--run"), self.started("--setup")), ("runs", "runs", "installs"))
+        self.program = self.folder / "installed" / windows_launcher.EXE_NAME
+        self.assertEqual(self.started(), "runs")
+
+    def test_the_icons_of_the_other_installer_start_d_aquila(self):
+        """It lets people choose the folder, and there the program does not know that it is installed."""
+        lines = (ROOT / "installer" / "d-aquila-windows.iss").read_text(encoding="utf-8").splitlines()
+        starts = [line for line in lines if 'Filename: "{app}\\{#MyAppExeName}"' in line]
+        self.assertEqual((len(starts), [line for line in starts if 'Parameters: "--run"' not in line]), (3, []))
+
+    def test_a_build_as_a_folder_is_copied_whole(self):
+        (self.program.parent / "_internal" / "backend").mkdir(parents=True)
+        (self.program.parent / "_internal" / "backend" / "d_aquila.py").write_text("new", encoding="utf-8")
+        target = self.folder / "installed" / windows_launcher.EXE_NAME
+        (self.folder / "installed" / "_internal").mkdir(parents=True)
+        for path in (target, self.folder / "installed" / "_internal" / "of the one before"):
+            path.write_text("old", encoding="utf-8")
+        with mock.patch.object(sys, "_MEIPASS", str(self.program.parent / "_internal"), create=True):
+            self.assertEqual(windows_launcher.install_app(self.folder / "installed", False, False), target)
+        self.assertEqual([path.read_text(encoding="utf-8") for path in (target, self.folder / "installed" / "_internal" / "backend" / "d_aquila.py")], ["new", "new"])
+
+    def test_the_folder_of_another_program_is_not_copied(self):
+        (self.program.parent / "_internal").mkdir()
+        windows_launcher.install_app(self.folder / "installed", False, False)
+        self.assertFalse((self.folder / "installed" / "_internal").exists())
+
+    def test_the_python_is_one_for_which_the_packages_are_ready(self):
+        """pydantic-core 2.33.2 has no package for Windows and a Python after 3.13. Whoever raises the one raises the other."""
+        self.assertIn("pydantic==2.11.7", (ROOT / "requirements-windows.txt").read_text(encoding="utf-8"))
+        script = (ROOT / "scripts" / "install-windows.ps1").read_text(encoding="utf-8")
+        self.assertIn("(3, 11) <= sys.version_info[:2] <= (3, 13)", script)
+        self.assertEqual(re.findall(r'@\("py", "-([\d.]+)"\)', script), ["3.13", "3.12", "3.11"])
+
+    @unittest.skipIf(os.name == "nt", "needs a program that does nothing for a while")
+    def test_the_one_that_runs_is_found_and_ended(self):
+        """Windows writes over no program that runs, and D-aquila has no window that somebody could close."""
+        shutil.copy2(shutil.which("sleep"), self.program)
+        self.assertEqual(windows_launcher.running_from(self.program), [])
+        running = subprocess.Popen([str(self.program), "60"])
+        self.addCleanup(running.kill)
+        for _ in range(100):
+            if found := windows_launcher.running_from(self.program):
+                break
+            time.sleep(0.05)
+        self.assertEqual([process.pid for process in found], [running.pid])
+        windows_launcher.end(found)
+        self.assertIsNotNone(running.wait(5))
 
 
 if __name__ == "__main__":

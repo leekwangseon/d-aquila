@@ -47,7 +47,7 @@ function drawOpenTroubles() {
   const rows = problems.slice().sort((a, b) => order(a) - order(b) || a.since - b.since).map((row) => troubleRow(row, pauses));
   const more = rows.length > FIRST_TROUBLES + 2 ? rows.splice(FIRST_TROUBLES) : [];
   put("troubleRows", pauses.map(pausedRow).join("")
-    + (rows.join("") || careRow(looked === null ? { tone: "off", title: t("처음으로 살펴보는 중입니다"), detail: t("1분 안에 결과가 나옵니다.") } : { tone: "ok", title: t("지금 있는 장애가 없습니다"), detail: t("30초마다 다시 확인합니다.") }))
+    + (rows.join("") || careRow(looked === null ? { tone: "off", title: t("처음으로 살펴보는 중입니다"), detail: t("1분 안에 결과가 나옵니다.") } : { tone: "ok", title: t("지금은 장애가 없습니다"), detail: t("30초마다 다시 확인합니다.") }))
     + (more.length ? `<details class="advanced-fields"><summary>${t`나머지 ${more.length}건 보기`}</summary><div class="care-rows">${more.join("")}</div></details>` : ""));
 }
 

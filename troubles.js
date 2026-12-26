@@ -63,7 +63,7 @@ function lookRow(look) {
     fresh: () => null,
     asking: () => ({ level: "unknown", title: t("확인하는 중"), detail: "" }),
     away: () => ({ level: "unknown", sign: t("연결 안 됨"), title: t("서버에 연결하지 못했습니다"), detail: inSentences([t("D-aquila가 실행 중인지 확인하세요."), oldValue("nodes") && t`지금 보이는 것은 ${oldValue("nodes").text}입니다.`].filter(Boolean)) }),
-    unasked: () => ({ level: "unknown", title: t("지금 있는 문제를 불러오지 못했습니다"), detail: t("저절로 다시 시도합니다. 그때까지는 이 화면이 아는 것만 보여 드립니다.") }),
+    unasked: () => ({ level: "unknown", title: t("지금 있는 문제를 불러오지 못했습니다"), detail: t("자동으로 다시 시도합니다. 그때까지는 이 화면이 아는 것만 보여 드립니다.") }),
     first: () => ({ level: "unknown", title: t("서버들을 처음 살펴보는 중입니다"), detail: t("D-aquila가 방금 시작했습니다. 1~2분 안에 결과가 나옵니다.") }),
     old: () => ({
       level: "warn", title: t`${roughSpan(serverSeconds() - troubleAnswer.looked, 1)} 전에 마지막으로 살펴봤습니다`,
@@ -133,7 +133,7 @@ function troubleWay({ kind, place, server }) {
 
 // What to do next, for people who look after the servers. Left out where the problem itself says it.
 function troubleNext({ kind, title, place, detail, server }) {
-  const cooler = t("냉방 장치와 서버의 팬, 바람길이 막히지 않았는지 확인하세요.");
+  const cooler = t("냉방 장치와 서버의 팬이 잘 도는지, 바람길이 막히지 않았는지 확인하세요.");
   return {
     "node.down": /Slurm에서만/.test(title) ? t("그 서버에서 slurmd 서비스가 돌고 있는지 확인하세요.") : t("서버의 전원과 네트워크부터 확인하세요."),
     "server.down": t("서버의 전원과 네트워크부터 확인하세요."),
@@ -141,15 +141,15 @@ function troubleNext({ kind, title, place, detail, server }) {
     "node.drain": t("점검이 끝났으면 Slurm에서 다시 작업을 받게 하세요."),
     "slurm.down": t("Slurm을 관리하는 서버에서 slurmctld 서비스가 돌고 있는지 확인하세요."),
     "disk.full": place === "?" ? t("저장소 서버의 전원과 네트워크부터 확인하세요.") : /파일 수/.test(title) ? t("작은 파일이 아주 많은 폴더를 찾아 묶거나 정리하세요.") : t("오래된 큰 파일을 옮기거나 저장 공간을 늘리세요."),
-    "disk.failed": /( pool|:together( weak)?)$/.test(place) ? "" : /부터 보이지 않음/.test(detail) ? t("디스크를 다시 꽂거나 새것으로 바꾸세요. 일부러 뺐고 랙 그림의 그 자리에 '이 자리는 비워 두기'가 있으면 누르세요.") : place.endsWith(" weak") ? t("고장 나기 전에 바꿀 디스크를 준비하세요.") : t("디스크를 새것으로 바꾸세요."),
+    "disk.failed": /( pool|:together( weak)?)$/.test(place) ? "" : /부터 보이지 않음/.test(detail) ? t("디스크를 다시 꽂거나 새것으로 바꾸세요. 일부러 뺐다면 랙 그림에서 그 슬롯을 누르세요. '이 슬롯은 비워 두기'가 나오면 그것을 누르세요.") : place.endsWith(" weak") ? t("고장 나기 전에 새 디스크를 준비하세요.") : t("디스크를 새것으로 바꾸세요."),
     "part.failed": /^[^:]*:power/.test(place) ? t("전원 케이블과 콘센트부터 확인하세요.") : /^[^:]*:temperature/.test(place) ? cooler : t("서버 제조사에 점검이나 교체를 문의하세요."),
     "gpu.hot": cooler,
     "room.hot": cooler,
     "gpu.failed": t("서버 제조사에 점검이나 교체를 문의하세요."),
-    "link.down": isGearName(server) ? t("케이블 양쪽과 맞은편 장비가 켜져 있는지 확인하세요.") : t("케이블과 스위치 쪽 연결을 확인하세요."),
-    "ups.power": /배터리로 동작 중$/.test(title) ? t("정전인지, 차단기가 내려갔는지 바로 확인하세요. 전기가 곧 돌아오지 않으면 서버를 안전하게 끄세요.") : /과부하$|부하가 높음$|한계에 가까움$/.test(title) ? t("서버 몇 대의 전원선을 여유가 있는 다른 전원으로 옮기세요.") : t("UPS 화면에서 까닭을 확인하고, 그대로이면 제조사에 문의하세요."),
-    "gear.failed": /온도/.test(title) ? cooler : t("장비를 확인하고, 그대로이면 제조사에 점검이나 교체를 문의하세요."),
-    "target.down": t("서버는 켜져 있는지, 그 서버의 수집 프로그램이 돌고 있는지 확인하세요."),
+    "link.down": isGearName(server) ? t("케이블 양쪽이 잘 꽂혀 있는지, 맞은편 장비가 켜져 있는지 확인하세요.") : t("케이블과 스위치 쪽 연결을 확인하세요."),
+    "ups.power": /배터리로 동작 중$/.test(title) ? t("정전인지, 차단기가 내려갔는지 바로 확인하세요. 전기가 곧 돌아오지 않으면 서버를 안전하게 끄세요.") : /과부하$|부하가 높음$|한계에 가까움$/.test(title) ? t("서버 몇 대의 전원선을 여유가 있는 다른 전원으로 옮기세요.") : t("UPS 화면에서 이유를 확인하고, 그대로면 제조사에 문의하세요."),
+    "gear.failed": /온도/.test(title) ? cooler : t("장비를 확인하고, 그대로면 제조사에 점검이나 교체를 문의하세요."),
+    "target.down": t("서버가 켜져 있는지, 그 서버의 측정 프로그램이 돌고 있는지 확인하세요."),
     "cluster.problem": t("그 클러스터의 D-aquila에서 자세히 확인하세요.")
   }[kind] || "";
 }
@@ -271,7 +271,7 @@ function ownTroubles(fresh) {
 // Answers that did not come. The screens go on with the last ones for a while, and here stands why.
 function troubleLate(add, isTold) {
   const old = oldValue("nodes");
-  if (isUnknown("nodes")) add("late", "unknown", t("서버들이 지금 어떤지 알 수 없습니다"), inSentences([whyLate("nodes"), t("저절로 다시 시도합니다.")]));
+  if (isUnknown("nodes")) add("late", "unknown", t("서버들이 지금 어떤지 알 수 없습니다"), inSentences([whyLate("nodes"), t("자동으로 다시 시도합니다.")]));
   else if (isAway("nodes")) add("late", "info", t("서버 목록을 새로 받지 못했습니다"), inSentences([old.why, t`지금 보이는 것은 ${old.text}입니다.`]));
   // Until the alarms have it, which takes up to half a minute.
   if (isLate("slurm") && expectsSlurm() && !isTold("slurm.down:slurm")) add("slurm silent", isAway("slurm") ? "bad" : "warn", t("Slurm 응답 없음"), whyLate("slurm"), toSettings("checks"), { since: serverSeconds() - ageOf("slurm") });
@@ -297,7 +297,7 @@ function troubleStorage(add, isTold) {
     add(`cut ${item.name}`, "bad", t`${folderOf(item)} 연결 끊김`, t("저장소가 이 서버에 연결(마운트)되어 있지 않습니다."), toStorage());
   });
   storagePlaces().filter(({ silent, folder }) => silent && !isTold(`storage.down:${folder}`, "disk.full:?")).forEach((item) => {
-    add(`silent ${item.folder}`, "bad", t`${calledOf(item)} 저장소 응답 없음`, t("이 서버에서 응답하지 않습니다. 여기에 있는 파일을 쓰는 작업은 멈춥니다."), toStorage());
+    add(`silent ${item.folder}`, "bad", t`${calledOf(item)} 저장소 응답 없음`, t("이 서버에서 응답하지 않습니다. 이 저장소의 파일을 사용하는 작업은 멈춥니다."), toStorage());
   });
   (latestStorage.servers || []).filter((server) => !isTold(`storage.down:${server.name}`)).forEach((server) => {
     const name = shownName(server.name);
@@ -323,7 +323,7 @@ function troubleSpace(add, isTold) {
     }
     // A file lies on one of the disks, or on a few. It cannot grow where that one is full.
     if (disks.length && full < limit && !isTold(`disk.full:${folder} OST`)) {
-      const why = t`${someOf(disks.map((disk) => disk.name))}. 다른 디스크는 비어 있어도 여기에 있는 파일은 늘어나지 못합니다.`;
+      const why = t`${someOf(disks.map((disk) => disk.name))}. 다른 디스크는 비어 있어도 여기에 있는 파일은 더 커질 수 없습니다.`;
       add(`ost ${folder}`, "warn", t`${calledOf(item)} 일부 디스크(OST) ${Math.round(disks[0].usage_percent)}%`, why, toStorage());
     }
     if (files >= limit - 10 && !isTold(`disk.full:${folder} files`)) {
@@ -340,7 +340,7 @@ function troubleSilent(add, isTold) {
     if (!isDown && !isTold(`target.down:${host}`)) silent.set(host, [...(silent.get(host) || []), target.job || "exporter"]);
   });
   silent.forEach((programs, host) => {
-    add(`target ${host}`, "warn", t`${shownName(host) || "Prometheus"} 수집 프로그램 응답 없음`, [...new Set(programs)].join(", "), toSettings("links"));
+    add(`target ${host}`, "warn", t`${shownName(host) || "Prometheus"} 측정 프로그램 응답 없음`, [...new Set(programs)].join(", "), toSettings("links"));
   });
 }
 
@@ -353,7 +353,7 @@ function troubleHints(add, hasSlurm) {
     add("memory", memory >= 90 ? "warn" : "info", t`메모리 사용률 ${Math.round(memory)}%`, t("모자라면 작업이 느려지거나 중간에 끊길 수 있습니다."), way);
   }
   if (missing.length) {
-    const how = t`${manyNames(missing)}. 관리/설정의 '연결'에 설치하는 방법이 있습니다.`;
+    const how = t`${manyNames(missing)}. 설치하는 방법은 관리/설정의 '연결'에 있습니다.`;
     add("missing", "info", t`측정 프로그램이 아직 없는 서버 ${missing.length}대`, how, toSettings("links"));
   }
   if (pending) add("pending", "info", t`작업 ${pending}개가 기다리는 중`, t("자원이 비면 순서대로 시작합니다."), toView("jobs", t("작업 목록 보기")));
@@ -453,7 +453,7 @@ function troubleLine(row) {
       <span></span>
       <${text} class="event-text" title="${escapeHtml(about)}">${inside}</${row.way ? "button" : "div"}>
       ${takes ? `<button type="button" class="ghost-action" id="take ${id}" data-take="${id}" title="${why}" ${troubleBusy === row.id ? "disabled" : ""}>
-        ${mine ? t("그만 보기") : t("제가 볼게요")}</button>` : ""}
+        ${mine ? t("맡기 취소") : t("제가 볼게요")}</button>` : ""}
       ${row.report && can("ops.view") ? `<button type="button" class="event-report" data-incident="${escapeHtml(row.report)}">${t("보고서 쓰기")} ›</button>` : ""}
     </div>`;
 }
@@ -484,7 +484,7 @@ async function takeTrouble(row) {
       keepTroubles(answer);
     }
   } catch (error) {
-    troubleSaid = t`맡지 못했습니다: ${error.message}`;
+    troubleSaid = t`바꾸지 못했습니다: ${error.message}`;
   }
   troubleBusy = "";
   drawTroubles();
@@ -547,7 +547,7 @@ function slurmWord(state, on = null) {
 // Slurm writes some reasons by itself. What an administrator typed stays as it is.
 const SLURM_REASONS = [
   [/^not responding\b/i, t("Slurm이 이 서버와 연락하지 못함")], [/^node unexpectedly rebooted/i, t("서버가 예고 없이 다시 켜짐")], [/^kill task failed/i, t("끝난 작업의 프로그램이 멈추지 않음")],
-  [/^(prolog|epilog) error/i, t("작업 앞뒤로 도는 준비 스크립트가 실패함")], [/^low realmemory/i, t("메모리가 Slurm 설정보다 적음")], [/^low tmpdisk/i, t("임시 디스크가 Slurm 설정보다 작음")],
+  [/^(prolog|epilog) error/i, t("작업 앞뒤로 도는 스크립트가 실패함")], [/^low realmemory/i, t("메모리가 Slurm 설정보다 적음")], [/^low tmpdisk/i, t("임시 디스크가 Slurm 설정보다 작음")],
   [/^gres\/gpu count/i, t("보이는 GPU가 Slurm 설정보다 적음")], [/^(low (socket|core|cpu)|cpu count)/i, t("CPU가 Slurm 설정과 다름")]
 ];
 

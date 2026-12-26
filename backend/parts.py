@@ -46,14 +46,14 @@ Part = dict[str, Any]
 Report = dict[str, Any]
 
 # Why a part is not well.
-BROKEN, ODD = "원격 관리 보드가 고장으로 표시함", "원격 관리 보드가 이상으로 표시함"
-NO_CURRENT, STOPPED, TOO_SLOW = "전원이 들어오지 않음", "멈춤", "기준보다 느리게 돔"
+BROKEN, ODD = "관리 보드가 고장으로 표시함", "관리 보드가 이상으로 표시함"
+NO_CURRENT, STOPPED, TOO_SLOW = "전원이 들어오지 않음", "멈춤", "기준보다 느리게 회전함"
 NOT_SPARE, OPEN = "예비 없이 돌아가는 중", "서버 덮개가 열림"
 SERVER_OFF, NO_NEWS = "서버가 꺼져 있음", "새 소식 없음"
 WHOLE, COVER, BATTERIES = "서버 전체", "서버 덮개", "배터리"
 SPARES = {"fan": "팬 예비", "power": "전원 예비"}
-SOMEWHERE = "원격 관리 보드가 이상을 알리지만 어느 부품인지는 말하지 않음"
-STORAGE, NO_SUCH_DISK = "저장소", "원격 관리 보드가 저장소에 문제가 있다고 알리지만 어느 디스크인지는 찾지 못함"
+SOMEWHERE = "관리 보드가 이상을 알리지만 어느 부품인지는 알려 주지 않음"
+STORAGE, NO_SUCH_DISK = "저장소", "관리 보드가 저장소에 문제가 있다고 알리지만 어느 디스크인지는 찾지 못함"
 STORAGE_LATE = 900.0
 
 
@@ -66,12 +66,12 @@ HEALTH = {"ok": "ok", "warning": "warn", "critical": "bad"}
 RUNS = {"enabled", "standbyspare", "standbyoffline", "quiesced", "present", "updating", "starting", "intest"}
 # What only HPE says about a power supply and a memory module, beside the health.
 HPE_SUPPLY = {
-    "failed": "전원 장치 고장", "acpowerlost": NO_CURRENT, "overvoltage": "전압이 너무 높음", "overcurrent": "전류가 너무 큼", "overtemperature": "너무 뜨거움",
+    "failed": "전원 장치 고장", "acpowerlost": NO_CURRENT, "overvoltage": "전압이 너무 높음", "overcurrent": "전류가 너무 큼", "overtemperature": "온도가 너무 높음",
     "fanfailure": "전원 장치의 팬 고장", "powersupplymismatch": "다른 종류의 전원 장치가 섞여 있음", "degraded": "온전하지 않음",
     "warninghighinputvoltage": "들어오는 전압이 높음", "warninglowinputvoltage": "들어오는 전압이 낮음",
 }
 HPE_MEMORY = {
-    "degraded": "오류가 많아 곧 고장 날 수 있음", "expectedbutmissing": "있어야 할 메모리가 보이지 않음", "configurationerror": "꽂은 자리나 조합이 맞지 않음",
+    "degraded": "오류가 많아 곧 고장 날 수 있음", "expectedbutmissing": "있어야 할 메모리가 보이지 않음", "configurationerror": "꽂은 슬롯이나 조합이 맞지 않음",
     "doesnotmatch": "함께 꽂은 메모리와 종류가 다름", "notsupported": "이 서버가 지원하지 않는 메모리", "notauthenticated": "정품으로 확인되지 않은 메모리",
 }
 # What works all the same. Many buy their memory elsewhere, and nobody has to be woken up for that.
@@ -1155,11 +1155,11 @@ def levels(report: Report) -> list[Any]:
 WHO = ("vendor", "model", "tag", "serial", "bios", "bmc", "board", "power", "started", "watts")
 # Why nothing is known about the parts of a server.
 WHY = {
-    "first": "원격 관리 보드(BMC)를 처음 읽는 중입니다.",
-    "refused": "원격 관리 보드(BMC)가 계정을 받지 않습니다. bmc.conf 파일의 계정과 비밀번호가 맞는지, 그 계정에 웹 로그인 권한이 있는지 확인하세요.",
-    "silent": "원격 관리 보드(BMC)가 답하지 않습니다. 주소와 네트워크를 확인하세요.",
-    "without": "이 서버의 원격 관리 보드(BMC)는 부품 정보(Redfish)를 알려 주지 않습니다.",
-    "none": "원격 관리 보드(BMC) 계정이 없습니다. bmc.conf 파일에 적으면 부품 상태가 보입니다.",
+    "first": "관리 보드(BMC)를 처음 읽는 중입니다.",
+    "refused": "관리 보드(BMC)가 계정을 받지 않습니다. bmc.conf 파일의 계정과 비밀번호가 맞는지, 그 계정에 웹 로그인 권한이 있는지 확인하세요.",
+    "silent": "관리 보드(BMC)가 답하지 않습니다. 주소와 네트워크를 확인하세요.",
+    "without": "이 서버의 관리 보드(BMC)는 부품 정보(Redfish)를 알려 주지 않습니다.",
+    "none": "관리 보드(BMC) 계정이 없습니다. bmc.conf 파일에 적으면 부품 상태가 보입니다.",
     "virtual": "가상 서버라서 살펴볼 부품이 없습니다.",
 }
 

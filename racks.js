@@ -172,7 +172,7 @@ function gearFacts(server) {
     ...(gear.troubles || []).slice(0, 3).map((one) => ({ name: t("문제"), value: gearTroubleName(one), color: one.level === "bad" ? TONE.down : TONE.warn })),
     ...(gear.source ? [{ name: t("전원"), value: UPS_SOURCES[gear.source]?.[1] || "" }] : []),
     ...(typeof gear.charge === "number" ? [{ name: t("배터리"), value: [`${Math.round(gear.charge)}%`, minutesText(gear.minutes)].filter(Boolean).join(" · ") }] : []),
-    ...(gear.using ? [{ name: t("쓰는 전원"), value: t`전원 ${gear.using}` }] : []),
+    ...(gear.using ? [{ name: t("사용 중인 전원"), value: t`전원 ${gear.using}` }] : []),
     ...(typeof gear.load === "number" ? [{ name: t("부하"), value: `${Math.round(gear.load)}%` }] : []),
     ...(gear.watts ? [{ name: t("전력"), value: Charts.format(gear.watts, "W"), color: TONE.power }] : []),
     ...(gear.ports ? [{ name: t("포트"), value: t`${gear.ports.length}개 중 ${up}개 연결됨` }] : [])
@@ -194,10 +194,10 @@ function rackTip(server) {
   return [
     { name: t("상태"), value: state, color },
     ...(disks ? [{ name: t("디스크"), value: disks[0], color: disks[1] }] : []),
-    ...(broken.length ? [{ name: t("고장 난 슬롯"), value: broken.length > 8 ? `${broken.slice(0, 8).join(", ")} …` : broken.join(", ") }] : []),
+    ...(broken.length ? [{ name: t("디스크가 고장 난 슬롯"), value: broken.length > 8 ? `${broken.slice(0, 8).join(", ")} …` : broken.join(", ") }] : []),
     ...(isBox(server) && server.host ? [{ name: t("연결된 서버"), value: labelOf(server.host) }] : []),
     ...(server.storage ? [{ name: t("저장소에서 맡은 일"), value: rolesOf(server) }] : []),
-    ...(full >= 0 ? [{ name: t("가장 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
+    ...(full >= 0 ? [{ name: t("가장 많이 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
     ...(server.label !== plainName(server) ? [{ name: t("실제 이름"), value: plainName(server) }] : []),
     ...(server.model ? [{ name: t("모델"), value: modelText(server) }] : []),
     ...(cpu === null ? [] : [{ name: knownShare(server.cpu_usage_percent) === null ? t("CPU 할당") : t("CPU 사용률"), value: Charts.format(cpu * 100, "%"), color: TONE.cpu }]),
@@ -217,10 +217,12 @@ function drawRacks() {
     const own = inside.get(rack.id);
     const worst = ["down", "warn", "busy", "idle", "linked", "watched", "unknown"].find((state) => own.some((server) => server.condition === state));
     const watts = own.reduce((sum, server) => sum + (server.watts || 0), 0);
+    // Where some have no meter, or only their GPUs have one, the rack takes more than this sum. Its strip then only shows that it is close to the limit already.
+    const whole = own.every((server) => isGear(server) || (server.watts && server.watts_from === "server"));
     return {
-      ...rack, watts, broken: own.flatMap(baysOf).filter((bay) => bay.state === "failed").length, used: own.reduce((sum, server) => sum + server.units, 0), color: worst ? atNight(SERVER_STATES[worst][1]) : EMPTY_RACK,
+      ...rack, watts, whole, broken: own.flatMap(baysOf).filter((bay) => bay.state === "failed").length, used: own.reduce((sum, server) => sum + server.units, 0), color: worst ? atNight(SERVER_STATES[worst][1]) : EMPTY_RACK,
       load: mean(own.map((server) => Math.max(cpuShare(server) ?? 0, mean(gpuShares(server).map((value) => Math.max(value, 0)))))),
-      heat: Math.max(...own.map(serverHeat), 0), power: rack.watts_max && watts ? watts / rack.watts_max : null
+      heat: Math.max(...own.map(serverHeat), 0), power: rack.watts_max && watts > (whole ? 0 : 0.8 * rack.watts_max) ? watts / rack.watts_max : null
     };
   });
   if (rackPicked && !servers.some((server) => server.name === rackPicked)) [rackPicked, rackBay] = [null, null];
@@ -241,7 +243,7 @@ function drawRacks() {
 
 function drawRackSigns(racks) {
   const host = document.querySelector("#rackSigns");
-  const text = (rack) => `${rack.used} / ${rack.units}U${rack.watts ? ` · ${Charts.format(rack.watts, "W")}` : ""}`;
+  const text = (rack) => `${rack.used} / ${rack.units}U${rack.watts ? ` · ${rack.whole ? Charts.format(rack.watts, "W") : t`${Charts.format(rack.watts, "W")} 이상`}` : ""}`;
   const same = host.children.length === racks.length && racks.every((rack, index) => host.children[index].dataset.rack === rack.id);
   if (!same) {
     host.replaceChildren(...racks.map((rack) => {
@@ -355,7 +357,7 @@ function drawDiskList(servers) {
   const rows = wrong.slice(0, 8).map(({ server, box, bay }) => {
     const where = server.name === rackPicked && box.id === rackBay?.box && bay.slot === rackBay.slot;
     return `<button type="button" class="${bay.state}" aria-pressed="${where}" data-server="${escapeHtml(server.name)}" data-box="${escapeHtml(box.id)}" data-slot="${bay.slot}">
-      <i></i><strong>${escapeHtml(server.label)} · ${bayName(bay)}</strong><small>${escapeHtml([BAY_STATES[bay.state][0], fromServer(bay.why), diskSize(bay.size)].filter(Boolean).join(" · "))}</small></button>`;
+      <i></i><strong>${escapeHtml(server.label)} · ${escapeHtml(bayName(bay))}</strong><small>${escapeHtml([BAY_STATES[bay.state][0], fromServer(bay.why), diskSize(bay.size)].filter(Boolean).join(" · "))}</small></button>`;
   }).join("") + (wrong.length > 8 ? `<p>${t`외 ${wrong.length - 8}건`}</p>` : "");
   // The same rows again would take the focus away from the one that was just pressed.
   if (list.dataset.rows === rows) return;
@@ -412,13 +414,13 @@ function leaveEmpty(box, bay) {
   if (!bay.gone || !can("alerts.care")) return "";
   const all = box.slots.filter(({ gone }) => gone).map(({ slot }) => slot);
   const button = (slots, text) => `<button class="ghost-action" type="button" data-empty="${slots.join(" ")}" data-box="${escapeHtml(box.id)}">${text}</button>`;
-  return `<div class="rack-empty"><p>${t("일부러 뺐고 다시 채우지 않을 자리라면 비워 두기를 누르세요. 그러면 이 알림이 끝납니다.")}</p>
-    ${button([bay.slot], t("이 자리는 비워 두기"))}${all.length > 1 ? button(all, t`사라진 디스크 ${all.length}개 모두 비워 두기`) : ""}</div>`;
+  return `<div class="rack-empty"><p>${t("일부러 뺐고 다시 채우지 않을 슬롯이라면 비워 두기를 누르세요. 그러면 이 알림이 끝납니다.")}</p>
+    ${button([bay.slot], t("이 슬롯은 비워 두기"))}${all.length > 1 ? button(all, t`사라진 디스크 ${all.length}개의 슬롯을 모두 비워 두기`) : ""}</div>`;
 }
 
 document.querySelector("#rackFronts").addEventListener("click", async ({ target }) => {
   const { empty, box } = target.dataset;
-  if (!empty || !window.confirm(t("디스크를 일부러 뺐나요? 고장 나서 보이지 않는 디스크라면 그대로 두고 새것으로 바꾸세요."))) return;
+  if (!empty || !window.confirm(t("디스크를 일부러 뺐나요? 고장 나서 보이지 않는 디스크라면 취소를 누르고 새것으로 바꾸세요."))) return;
   target.disabled = true;
   try {
     await apiPost("/api/storage/empty", { box, slots: empty.split(" ").map(Number) });
@@ -431,7 +433,7 @@ document.querySelector("#rackFronts").addEventListener("click", async ({ target 
 function aboutDisk(bay) {
   const [state, ...rows] = bayRows(bay);
   return `
-    <div class="rack-detail-head"><strong>${bayName(bay)}</strong><span class="rack-state" style="--tone:${state.color}">${escapeHtml(state.value)}</span></div>
+    <div class="rack-detail-head"><strong>${escapeHtml(bayName(bay))}</strong><span class="rack-state" style="--tone:${state.color}">${escapeHtml(state.value)}</span></div>
     ${rows.filter(({ value }) => !value).map(({ name }) => `<p>${escapeHtml(name)}</p>`).join("")}
     <dl>${rows.filter(({ value }) => value).map(({ name, value }) => `<dt>${name}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>`;
 }
@@ -569,7 +571,7 @@ function startRackEdit() {
 }
 
 function stopRackEdit() {
-  if (rackSaving || (changeCount() && !window.confirm(t("저장하지 않은 변경이 있습니다. 버리고 보기로 돌아갈까요?")))) return;
+  if (rackSaving || (changeCount() && !window.confirm(t("저장하지 않은 변경이 있습니다. 버리고 '보기'로 돌아갈까요?")))) return;
   closeNameEditor();
   showRackClashes([]);
   rackDraft = null;
@@ -675,7 +677,7 @@ function applyServer() {
   const next = { rack: rack.value, start_u: Number(start.value), units: Number(units.value) };
   const others = whoIsAt(next.rack, next.start_u, next.units, [rackPicked]);
   const problem = nameProblem(rackPicked, label.value)
-    || (next.start_u + next.units - 1 > rackNamed(next.rack).units ? t("랙 위로 벗어납니다.") : "")
+    || (next.start_u + next.units - 1 > rackNamed(next.rack).units ? t("랙 높이를 벗어납니다.") : "")
     || (others.length ? t`그 자리에 이미 있습니다: ${namesOf(others)}.` : "");
   if (problem) {
     rackNote(problem, true);
@@ -699,12 +701,12 @@ document.querySelector("#rackServerAuto").addEventListener("click", () => {
   const { auto } = rackData.servers.find((server) => server.name === rackPicked);
   const others = rackNamed(auto.rack) ? whoIsAt(auto.rack, auto.start_u, auto.units, [rackPicked]) : [rackPicked];
   if (others.length) {
-    rackNote(rackNamed(auto.rack) ? t`자동 위치에 이미 있습니다: ${namesOf(others)}. 먼저 그것을 옮기세요.` : t("자동으로 정했던 랙이 없습니다."), true);
+    rackNote(rackNamed(auto.rack) ? t`자동 위치에 이미 있습니다: ${namesOf(others)}. 먼저 그 장비를 옮기세요.` : t("자동으로 정했던 랙이 없습니다."), true);
     return;
   }
   remember();
   rackDraft.places.set(rackPicked, { rack: auto.rack, start_u: auto.start_u, units: auto.units, pinned: false });
-  afterChange(t`${labelOf(rackPicked)}: 자동 위치로 돌렸습니다.`);
+  afterChange(t`${labelOf(rackPicked)}: 자동 위치로 되돌렸습니다.`);
 });
 
 document.querySelector("#rackAutoAll").addEventListener("click", () => {
@@ -716,7 +718,7 @@ document.querySelector("#rackAutoAll").addEventListener("click", () => {
     rackDraft.racksChanged = true;
   }
   rackData.servers.forEach(({ name, auto }) => rackDraft.places.set(name, { rack: auto.rack, start_u: auto.start_u, units: auto.units, pinned: false }));
-  afterChange(t("모두 자동 위치로 돌렸습니다. 이름은 그대로입니다."));
+  afterChange(t("모두 자동 위치로 되돌렸습니다. 이름은 그대로입니다."));
 });
 
 // --- racks in the edit mode ----------------------------------------------------------------------
@@ -782,6 +784,8 @@ document.querySelector("#rackRemove").addEventListener("click", () => {
   const { value } = document.querySelector("#rackForm").elements.rack;
   const name = rackTitle(rackNamed(value));
   if (!applyForm("rackServerForm")) return;
+  const problem = rackProblem(value); // A server may have come in since the button was drawn.
+  if (problem) return rackNote(problem, true);
   remember();
   rackDraft.racksChanged = true;
   rackDraft.racks = rackDraft.racks.filter((rack) => rack.id !== value);
@@ -854,7 +858,7 @@ function applyName() {
   remember();
   setLabel(name, text);
   rackPicked = name;
-  afterChange(rackDraft.labels[name] ? t`${plainNameOf(name)}: 새 이름을 붙였습니다: ${rackDraft.labels[name]}.` : t`${plainNameOf(name)}: 원래 이름으로 돌렸습니다.`);
+  afterChange(rackDraft.labels[name] ? t`${plainNameOf(name)}의 이름을 바꿨습니다: ${rackDraft.labels[name]}` : t`${plainNameOf(name)}: 원래 이름으로 되돌렸습니다.`);
 }
 
 nameForm.addEventListener("submit", (event) => {
@@ -977,15 +981,15 @@ document.querySelector("#rackClashes").addEventListener("change", ({ target }) =
     rackDraft.racksChanged = true;
     rackDraft.racks = !rack ? rackDraft.racks.filter((item) => item.id !== name) : rackNamed(name) ? rackDraft.racks.map((item) => (item.id === name ? rack : item)) : [...rackDraft.racks, rack];
   }
-  return afterChange(t("골랐습니다."));
+  return afterChange(t("고른 대로 바꿨습니다."));
 });
 
 // Why a server cannot stand there right now, or nothing.
 function spotProblem(name, { rack, start_u, units }) {
   if (!rackNamed(rack)) return t("그 랙은 지금 편집하는 배치에 없습니다.");
-  if (start_u + units - 1 > rackNamed(rack).units) return t("랙 위로 벗어납니다.");
+  if (start_u + units - 1 > rackNamed(rack).units) return t("랙 높이를 벗어납니다.");
   const others = whoIsAt(rack, start_u, units, [name]);
-  return others.length ? t`그 자리에 이미 있습니다: ${namesOf(others)}. 먼저 그것을 옮기세요.` : "";
+  return others.length ? t`그 자리에 이미 있습니다: ${namesOf(others)}. 먼저 그 장비를 옮기세요.` : "";
 }
 
 function rackProblem(id, chosen) {

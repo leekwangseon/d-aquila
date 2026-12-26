@@ -285,7 +285,7 @@ function otherBuild(row) {
   if (row.same_build || row.heard === null) return "";
   const mark = (word, title) => `<span class="cluster-build" title="${escapeHtml(title)}">${escapeHtml(word)}</span>`;
   if (row.age === "older") return mark(t`예전 버전: ${row.version}`, t("이 D-aquila보다 예전 버전입니다. 그 클러스터의 서버에서 업데이트하세요."));
-  if (row.age === "newer") return mark(t`더 새 버전: ${row.version}`, t("이 D-aquila보다 새 버전입니다. 여기의 D-aquila를 업데이트하세요."));
+  if (row.age === "newer") return mark(t`더 새로운 버전: ${row.version}`, t("이 D-aquila보다 새 버전입니다. 여기의 D-aquila를 업데이트하세요."));
   return mark(row.version ? t`다른 버전: ${row.version}` : t("다른 버전"), t("이 D-aquila와 버전이 다릅니다. 되도록 모두 새 버전으로 업데이트하세요."));
 }
 
@@ -423,7 +423,7 @@ const newsAddress = () => {
 // Whatever somebody is typing stays when the next answer comes.
 const isTypingIn = (id) => [...element(id).querySelectorAll("input:not([type=checkbox]), textarea")].some((field) => field.value !== field.defaultValue);
 
-const OPEN_WAY = () => careRow({ tone: "warn", title: t("인터넷에서 암호화되지 않습니다"), detail: t("http 주소라서 지나가는 길에서 소식을 읽을 수 있습니다. 꾸미거나 바꿀 수는 없습니다. VPN을 쓰거나 https 주소로 바꾸세요.") });
+const OPEN_WAY = () => careRow({ tone: "warn", title: t("인터넷에서 암호화되지 않습니다"), detail: t("http 주소라서 중간에서 다른 사람이 소식을 엿볼 수 있습니다. 내용을 지어내거나 바꿀 수는 없습니다. VPN을 쓰거나 https 주소로 바꾸세요.") });
 
 function clusterSetRow(row) {
   const [open, manages] = [clusterChosen === row.id, can("admin.manage")];
@@ -443,10 +443,10 @@ function clusterSetRow(row) {
 const clusterSetForm = (row) => `
   <div class="cluster-form">
     ${row.in_the_open ? OPEN_WAY() : ""}
-    <label class="switch-row"><input class="switch" type="checkbox" role="switch" id="clusterTell" ${row.tell ? "checked" : ""} /><span><strong>${t("이 클러스터의 장애도 여기서 알리기")}</strong><small>${t("인터넷에 연결되지 않아 스스로 메일을 보낼 수 없는 클러스터에서 켜세요. 끄면 소식이 끊길 때만 알립니다.")}</small></span></label>
+    <label class="switch-row"><input class="switch" type="checkbox" role="switch" id="clusterTell" ${row.tell ? "checked" : ""} /><span><strong>${t("이 클러스터의 장애도 여기서 알리기")}</strong><small>${t("인터넷에 연결되지 않아 스스로 메일을 보낼 수 없는 클러스터라면 켜세요. 끄면 소식이 끊길 때만 알립니다.")}</small></span></label>
     <label class="care-field">${t("클러스터 이름")}<span class="add-row"><input id="clusterRename" maxlength="80" value="${escapeHtml(row.name)}" /><button class="ghost-action" type="button" data-cluster-do="rename">${t("이름 바꾸기")}</button></span></label>
     <label class="care-field">${t("그 클러스터에서 이 D-aquila를 여는 주소")}<span class="add-row"><input id="clusterReach" maxlength="300" spellcheck="false" value="${escapeHtml(row.address)}" /><button class="ghost-action" type="button" data-cluster-do="code">${t("새 코드 만들기")}</button></span></label>
-    <p class="care-hint">${t("코드를 잃어버렸거나, 그 서버를 새로 설치했거나, 주소가 바뀌었을 때 만듭니다. 전의 코드는 바로 쓸 수 없게 됩니다.")}</p>
+    <p class="care-hint">${t("코드를 잃어버렸거나, 그 서버를 새로 설치했거나, 주소가 바뀌었을 때 만듭니다. 이전 코드는 바로 쓸 수 없게 됩니다.")}</p>
     <button class="danger-action" type="button" data-cluster-do="remove">${t("목록에서 지우기")}</button>
     <p class="care-hint bad" id="clusterSetSay" role="status"></p>
   </div>`;
@@ -460,7 +460,7 @@ function clusterCodeBox() {
     <div class="cluster-code" data-tone="todo">
       <h4>${escapeHtml(t`연결 코드: ${name}`)}</h4>
       <div class="command"><code>${escapeHtml(code)}</code><button class="primary-action" type="button" data-copy>${t("복사")}</button></div>
-      <p class="care-hint">${t("이 코드는 지금 한 번만 보입니다. 암호처럼 다루고, 이 클러스터에만 쓰세요.")}</p>
+      <p class="care-hint">${t("이 코드는 지금 한 번만 보입니다. 비밀번호처럼 다루고, 이 클러스터에만 쓰세요.")}</p>
       <ol>
         <li>${t("코드를 복사합니다.")}</li>
         <li>${t("그 클러스터의 D-aquila에 관리자로 로그인합니다.")}</li>
@@ -472,7 +472,7 @@ function clusterCodeBox() {
 
 const clusterHints = ({ clusters, local_only: local }) => [
   local && careRow({ tone: "warn", title: t("다른 서버에서 이 D-aquila를 열 수 없습니다"), detail: t("SSH 터널로만 열리게 설치되어 있어 다른 클러스터의 소식을 받을 수 없습니다. 이 서버에 HTTPS 프록시가 있으면 그 주소를 쓰고, 없으면 설치 명령 앞에 D_AQUILA_BIND=all을 붙여 한 번 더 실행하세요.") }),
-  clusters.length && careData.alarms?.in_use && !careData.alarms.in_use.length && careRow({ tone: "todo", title: t("소식이 끊겨도 아직 아무에게도 알리지 않습니다"), detail: t("메일, Teams, 텔레그램, Slack 가운데 하나를 정해 두면, 5분 동안 소식이 없는 클러스터를 알려 줍니다."), go: ["care:alarms", t("알림 설정")] })
+  clusters.length && careData.alarms?.in_use && !careData.alarms.in_use.length && careRow({ tone: "todo", title: t("소식이 끊겨도 아직 아무에게도 알리지 않습니다"), detail: t("메일, Teams, 텔레그램, Slack 가운데 하나를 설정해 두면, 5분 동안 소식이 없는 클러스터가 있을 때 알려 줍니다."), go: ["care:alarms", t("알림 설정")] })
 ].filter(Boolean).join("");
 
 function drawClusterSetup(again = false) {
@@ -540,7 +540,7 @@ async function changeClusters(button, say, path, payload) {
     else {
       // What was typed stays in the field. Pressing again is a choice.
       const [field, theirs] = Object.entries(error.answer.clash[0].now)[0];
-      say(t`그 사이에 다른 사람이 바꿨습니다: ${typeof theirs === "boolean" ? (theirs ? t("켜짐") : t("꺼짐")) : theirs || t("(비어 있음)")}. 저장을 다시 누르면 적은 것으로 바꿉니다.`, "bad");
+      say(t`그사이에 다른 사람이 바꿨습니다: ${typeof theirs === "boolean" ? (theirs ? t("켜짐") : t("꺼짐")) : theirs || t("(비어 있음)")}. 저장을 다시 누르면 지금 입력한 값으로 바꿉니다.`, "bad");
       const input = element({ name: "clusterRename", page: "centerReach" }[field]);
       if (input) input.defaultValue = theirs;
     }
@@ -611,7 +611,7 @@ element("clusterSetList").addEventListener("click", async ({ target }) => {
     const settings = await changeClusters(target, say, "/api/clusters/change", { id, name: element("clusterRename").value.trim(), before: { name: element("clusterRename").defaultValue } });
     if (settings) takeClusterFields(settings);
   }
-  if (what === "code" && window.confirm(t`${row.name}: 새 코드를 만들까요? 전의 코드로는 더 이상 소식이 오지 않습니다.`)) {
+  if (what === "code" && window.confirm(t`${row.name}: 새 코드를 만들까요? 이전 코드로는 더 이상 소식이 오지 않습니다.`)) {
     const answer = await changeClusters(target, say, "/api/clusters/code", { id, address: element("clusterReach").value.trim() });
     if (answer) showClusterCode(answer);
   }
@@ -637,8 +637,8 @@ element("clusterSetList").addEventListener("change", async ({ target }) => {
 function centerRow(row) {
   const [open, manages, { last }] = [clusterChosen === row.id, can("admin.manage"), row];
   const tone = !last ? "todo" : last.ok ? "ok" : "bad";
-  const about = !last ? t("1분 안에 처음으로 보냅니다.") : last.ok ? [t`마지막으로 보낸 때: ${clusterAgo(last.ago)}`, row.name && t`중앙에서 부르는 이름: ${row.name}`].filter(Boolean).join(" · ")
-    : [fromServer(last.detail), last.good_ago === null ? "" : t`마지막으로 보낸 때: ${clusterAgo(last.good_ago)}`, t("1분마다 다시 해 봅니다.")].filter(Boolean).join(" ");
+  const about = !last ? t("1분 안에 처음으로 보냅니다.") : last.ok ? [t`마지막으로 보낸 시각: ${clusterAgo(last.ago)}`, row.name && t`중앙에서 부르는 이름: ${row.name}`].filter(Boolean).join(" · ")
+    : [fromServer(last.detail), last.good_ago === null ? "" : t`마지막으로 보낸 시각: ${clusterAgo(last.good_ago)}`, t("1분마다 자동으로 다시 시도합니다.")].filter(Boolean).join(" ");
   const id = escapeHtml(row.id);
   return `
     <div class="cluster-set${open ? " open" : ""}" data-center-row="${id}">
@@ -691,7 +691,7 @@ element("centerForm").addEventListener("submit", async (event) => {
   takeClusterSetup(answer.settings, true);
   return answer.ok
     ? say(answer.name ? t`연결했습니다. 중앙에서 부르는 이름: ${answer.name}` : t("연결했습니다."), "ok")
-    : say(t("코드는 맞지만 아직 중앙에 닿지 못했습니다. 이유는 위에 있습니다. 1분마다 다시 해 봅니다."), "bad");
+    : say(t("코드는 맞지만 아직 중앙에 연결하지 못했습니다. 이유는 위에 있습니다. 1분마다 다시 시도합니다."), "bad");
 });
 element("centerPage").addEventListener("input", ({ target }) => { target.touched = true; });
 
@@ -728,7 +728,7 @@ function clusterCareState({ clusters, centers }) {
   const [silent, waiting] = [clusters.filter((row) => row.state === "silent").length, clusters.filter((row) => row.waiting).length];
   if (centers.some((row) => row.last && !row.last.ok)) return ["bad", t("중앙에 알리지 못함")];
   if (silent) return ["bad", t`소식 끊김 ${silent}곳`];
-  if (waiting) return ["todo", t`소식을 기다리는 곳 ${waiting}곳`];
+  if (waiting) return ["todo", t`소식을 기다리는 클러스터 ${waiting}곳`];
   if (clusters.length) return ["ok", t`${clusters.length}곳 연결됨`];
   return centers.length ? ["ok", t`중앙 ${centers.length}곳에 알림`] : ["off", t("쓰지 않음")];
 }

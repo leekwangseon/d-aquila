@@ -6,6 +6,7 @@ import ast
 import json
 import re
 import unittest
+from collections import Counter
 from collections.abc import Iterator
 from html.parser import HTMLParser
 from pathlib import Path
@@ -19,8 +20,11 @@ SCRIPTS = sorted(name for name in d_aquila.PAGE_FILES if name.endswith(".js") an
 STORED = {"랙 {}"}
 # These have no Korean of their own, but join a Korean text to something else.
 JOINED = {"{} (Slurm: {})"}
-# Google and Microsoft call them that on their own pages, and a browser the last one in its print window.
-NAMES_ELSEWHERE = {"앱 비밀번호", "워크플로", "채널에 웹후크 경고 보내기", "채팅에 웹후크 경고 보내기", "PDF로 저장"}
+# Google and Microsoft call them that on their own pages, a browser one in its print window, and Windows, macOS, iOS and Android the others where they take a certificate.
+NAMES_ELSEWHERE = {
+    "앱 비밀번호", "워크플로", "채널에 웹후크 경고 보내기", "채팅에 웹후크 경고 보내기", "PDF로 저장",
+    "인증서 설치", "신뢰할 수 있는 루트 인증 기관", "키체인 접근", "신뢰", "항상 신뢰", "일반", "정보", "인증서 신뢰 설정", "CA 인증서",
+}
 NAME_IN_SENTENCE = re.compile(r"'([^'{}]*[가-힣][^'{}]*)'")
 
 
@@ -140,8 +144,14 @@ def server_texts() -> Iterator[str]:
 
 
 def english() -> dict[str, dict[str, str]]:
+    def once(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        """The last of two would win without a word."""
+        if twice := [name for name, count in Counter(name for name, _value in pairs).items() if count > 1]:
+            raise AssertionError(f"texts that stand there twice: {twice}")
+        return dict(pairs)
+
     source = language.ENGLISH.read_text(encoding="utf-8")
-    return json.loads(source[source.index("{"):source.rindex("}") + 1])
+    return json.loads(source[source.index("{"):source.rindex("}") + 1], object_pairs_hook=once)
 
 
 class DictionaryTests(unittest.TestCase):
@@ -164,6 +174,19 @@ class DictionaryTests(unittest.TestCase):
         used, known = set(server_texts()), {text for part in ("server", "names", "states") for text in english()[part]}
         self.assertEqual(sorted(used - known), [], "texts without English")
         self.assertEqual(sorted(known - used), [], "English that nothing uses")
+
+    def test_what_an_older_version_wrote_down_is_still_english(self):
+        """The troubles of the last year keep the words of the version that found them. Whoever changes such a text moves the old one there."""
+        parts = english()
+        before = set(parts.pop("before"))
+        self.assertEqual(sorted(before & set(server_texts())), [], "texts that are not old at all")
+        for text, said in (
+            ("mds01 디스크 묶음에서 디스크가 빠져 있음: md0", "mds01: a disk is missing from md0"), ("pdu01 차단기 3 뒤의 전기가 끊김", "pdu01 breaker 3: no power behind it"), ("D-aquila 인증서가 곧 끝남", "The certificate of D-aquila ends soon"),
+            ("n1에서 응답하지 않습니다. 여기에 있는 파일을 쓰는 작업은 멈춥니다.", "It does not answer on n1. Jobs that use files there stand still."), ("디스크를 뺐음", "the disk was taken out"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(language.say(text, "en"), said)
+        self.assertIn("{ ...ENGLISH.before, ...ENGLISH.server }", (ROOT / "lang.js").read_text(encoding="utf-8"))
 
     def test_english_is_english_and_uses_the_same_values(self):
         for part, texts in english().items():
@@ -228,7 +251,7 @@ class SayTests(unittest.TestCase):
             ("leaf01 팬 4 고장", "leaf01 fan 4: failed"), ("leaf01 전원 장치 2 빠짐", "leaf01 power supply 2: missing"), ("팬 4 고장", "Fan 4: failed"), ("ats01 전원 A 들어오는 전원이 끊김", "ats01 source A: no incoming power"),
             ("pdu01 뱅크 2 과부하", "pdu01 bank 2: overloaded"), ("pdu01 L1 한계에 가까움", "pdu01 L1: close to its limit"), ("ups01 정전, 배터리로 동작 중", "ups01: power is out, running on battery"), ("ups01 UPS 본체 고장", "ups01: UPS itself failed"),
             ("leaf01 포트 Gi 1/0/3 연결 끊김", "leaf01 port Gi 1/0/3 is not connected"), ("포트 7 속도가 느려짐", "Port 7: slower than before"), ("leaf01 차단기 3 내려감", "leaf01 breaker 3: tripped"), ("leaf01 PSU-2 Fan 고장", "leaf01 PSU-2 Fan: failed"),
-            ("뱅크 2", "Bank 2"), ("온도", "Temperature"), ("과부하", "Overloaded"), ("전산실 스위치 팬 1 고장", "전산실 스위치 fan 1: failed"), ("입력 서버", "입력 서버"), ("leaf01 스위치 응답 없음", "leaf01 (switch) does not answer"),
+            ("뱅크 2", "Bank 2"), ("온도", "Temperature"), ("과부하", "Overloaded"), ("서버실 스위치 팬 1 고장", "서버실 스위치 fan 1: failed"), ("입력 서버", "입력 서버"), ("leaf01 스위치 응답 없음", "leaf01 (switch) does not answer"),
             ("core switch 1 UPS 응답 없음", "core switch 1 (UPS) does not answer"), ("leaf01 상태를 볼 수 없음", "The state of leaf01 cannot be read"),
         ):
             with self.subTest(text=text):

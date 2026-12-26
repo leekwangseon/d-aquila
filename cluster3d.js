@@ -4,7 +4,7 @@
 // The core and the signals are in core3d.js.
 import * as THREE from "./vendor/three/three.module.min.js";
 import { Core, CORE } from "./core3d.js";
-import { FULL_VERTEX, Glow, HEAD, instanced, LIGHT, Pace, POINT_FRAGMENT, points, random, shade, SKY_FRAGMENT } from "./scene-kit.js";
+import { FULL_VERTEX, Glow, HEAD, instanced, LIGHT, onOtherScreen, Pace, POINT_FRAGMENT, points, random, shade, SKY_FRAGMENT } from "./scene-kit.js";
 
 const STEP = 1.5; // from one cell of the floor to the next
 const ROW = STEP * 0.8660254; // from one row of cells to the next
@@ -584,12 +584,12 @@ function bindPointer() {
     if (drag.on) host.setPointerCapture(event.pointerId);
   });
   host.addEventListener("pointermove", (event) => {
+    const [x, y] = [event.clientX - drag.x, event.clientY - drag.y];
+    drag.moved += Math.abs(x) + Math.abs(y); // A finger that slides over the picture does not mean to open a server either.
+    Object.assign(drag, { x: event.clientX, y: event.clientY });
     if (drag.on) {
-      const [x, y] = [event.clientX - drag.x, event.clientY - drag.y];
-      drag.moved += Math.abs(x) + Math.abs(y);
       view.yaw -= x * 0.006;
       view.tilt = Math.min(Math.max(view.tilt + y * 0.004, 0.2), 1.2);
-      Object.assign(drag, { x: event.clientX, y: event.clientY });
       if (!running()) render();
     }
     picked = drag.on && drag.moved > 6 ? -1 : find(event);
@@ -634,6 +634,7 @@ function start() {
     resize();
   });
   new ResizeObserver(resize).observe(host);
+  onOtherScreen(resize);
   const heading = new ResizeObserver(cover);
   [host, ...document.querySelectorAll("#clusterHero .hero-title, #clusterHero .hero-actions")].forEach((part) => heading.observe(part));
   new IntersectionObserver((entries) => {

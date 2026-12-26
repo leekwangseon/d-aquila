@@ -15,12 +15,12 @@ PATIENCE = 900
 # And so new an answer has to be until it counts as seen again. A look takes place every half minute.
 SEEN = 120
 
-BUSY = "D-aquila가 설치된 서버가 너무 바쁘거나 멈춘 디스크가 없는지, D-aquila의 로그에 오류가 있는지 확인하세요."
+BUSY = "D-aquila가 설치된 서버가 너무 바쁘지 않은지, 멈춘 디스크가 없는지, D-aquila의 로그에 오류가 없는지 확인하세요."
 # What it is called, and what to do about it.
 PLACES = {
     "servers": ("서버와 Slurm", BUSY),
     "space": ("저장 공간", BUSY),
-    "spaces": ("다른 서버들의 저장 공간", "Prometheus가 답은 하지만 이 값만 주지 못합니다. Prometheus가 있는 서버가 너무 바쁘지 않은지 확인하세요."),
+    "spaces": ("다른 서버의 저장 공간", "Prometheus가 답은 하지만 이 값만 주지 못합니다. Prometheus가 있는 서버가 너무 바쁘지 않은지 확인하세요."),
     "lustre": ("Lustre 저장소", "D-aquila가 설치된 서버에서 lctl 명령이 답하는지 확인하세요."),
     "disks": ("디스크 상태", BUSY),
     "parts": ("서버 부품", BUSY),

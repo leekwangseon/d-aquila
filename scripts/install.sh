@@ -13,13 +13,14 @@ STARTED_NEW=""  # The new container was started.
 FORMER_IMAGE=""
 OFFLINE=""
 VERSION_LINE='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9a-f]{7,40}( [0-9]{9,11})?( changed)?$'
+DISK_TIMER="/etc/systemd/system/d-aquila-disks.timer"
 
 # sudo looks in fewer places. Slurm built from source is usually in one of these.
 export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
 
 # Written to the settings only when this run sets them. The program has its own defaults.
 OPTIONAL_SETTINGS="D_AQUILA_LOGIN_MAX_FAILURES D_AQUILA_LOGIN_BLOCK_MINUTES D_AQUILA_ADMIN_USERS D_AQUILA_ADMIN_GROUPS D_AQUILA_ONDEMAND_URL
-  D_AQUILA_ENABLE_JUPYTER D_AQUILA_JUPYTER_SETUP D_AQUILA_JUPYTER_PORTS D_AQUILA_WATCH_DISKS"
+  D_AQUILA_ENABLE_JUPYTER D_AQUILA_JUPYTER_SETUP D_AQUILA_JUPYTER_PORTS D_AQUILA_WATCH_DISKS D_AQUILA_HOST_SLURM_FALLBACK"
 
 # What the previous install wrote down for a setting.
 previous() {
@@ -156,7 +157,7 @@ choose_mode() {
   esac
   if [ -z "$MODE" ]; then
     choose "What is D-aquila for here? / D-aquila를 어떻게 쓰나요?" \
-      "monitor  Only watch. Nothing on this server or in Slurm is changed. / 관제만 합니다. 서버와 Slurm을 바꾸지 않습니다." \
+      "monitor  Only watch. Slurm and the jobs of the users are left alone. / 관제만 합니다. Slurm과 사용자의 작업에는 손대지 않습니다." \
       "full     Submit jobs, open files and start Jupyter as well. / 작업 제출, 파일, Jupyter까지 웹에서 합니다."
     MODE="$CHOICE"
     [ -t 0 ] || log "No interactive terminal detected. D-aquila will only watch. For jobs, files and Jupyter: D_AQUILA_MODE=full"
@@ -366,7 +367,7 @@ check_admin() {
   done
   D_AQUILA_ADMIN_USERS="$SUDO_USER"
   note "$SUDO_USER is in no group of administrators, but installs D-aquila and may therefore sign in. Name the others in Settings, People and roles, or like this:" \
-    "$SUDO_USER 계정은 관리자 그룹에 없지만, 설치하는 사람이므로 들어올 수 있게 했습니다. 다른 관리자는 관리/설정의 '사람과 권한'에서 추가하거나 다음처럼 적으세요." \
+    "$SUDO_USER 계정은 관리자 그룹에 없지만, 설치하는 사람이므로 로그인할 수 있게 했습니다. 다른 관리자는 관리/설정의 '사람과 권한'에서 추가하거나 다음처럼 적으세요." \
     "sudo D_AQUILA_ADMIN_USERS=$SUDO_USER,<name> bash scripts/install.sh"
 }
 
@@ -381,9 +382,9 @@ choose_collecting() {
     if [ "$BUNDLED_PROMETHEUS" = "true" ] || own_prometheus; then
       COLLECT="true"
     elif [ -t 0 ] && command -v curl >/dev/null 2>&1 && ! find_prometheus; then
-      choose "No Prometheus answers at $PROMETHEUS_URL. The graphs of nodes and GPUs come from one. Start one here? / $PROMETHEUS_URL 에 Prometheus가 없습니다. 노드와 GPU 그래프는 Prometheus에서 옵니다. 여기에 하나 켤까요?" \
-        "yes  Start one that only this server reaches, and let D-aquila look after it. / 이 서버에서만 닿는 것을 켜고 D-aquila가 관리합니다." \
-        "no   Go on without. / 없이 설치합니다."
+      choose "No Prometheus answers at $PROMETHEUS_URL. The graphs of nodes and GPUs come from one. Start one here? / $PROMETHEUS_URL 에 Prometheus가 없습니다. 노드와 GPU 그래프를 보려면 Prometheus가 있어야 합니다. 이 서버에 하나 켤까요?" \
+        "yes  Start one that only this server reaches, and let D-aquila look after it. / 이 서버 안에서만 접속되는 Prometheus를 켜고 D-aquila가 관리합니다." \
+        "no   Go on without. / Prometheus 없이 설치합니다."
       [ "$CHOICE" = "no" ] || COLLECT="true"
     fi
   fi
@@ -534,7 +535,7 @@ add_kernel_modules() {
   log "The running kernel lacks modules that Docker needs. Installing kernel-modules-extra-$kernel."
   if ! dnf install -y "kernel-modules-extra-$kernel"; then
     note "the package kernel-modules-extra for the running kernel $kernel could not be installed. Docker needs it. Old ones are removed from the download servers after a while. Install the newest kernel, restart this server when nobody needs it, then run this script again. Check first that the drivers of this server (GPU, InfiniBand, Lustre) support that kernel:" \
-      "Docker에 필요한 커널 부품(kernel-modules-extra)을 설치하지 못했습니다. 실행 중인 커널 $kernel 용은 오래되어 배포가 끝났을 수 있습니다. 최신 커널을 설치하고, 서버를 써도 되는 시간에 다시 켠 뒤 이 스크립트를 다시 실행하세요. 그 전에 GPU, InfiniBand, Lustre 드라이버가 새 커널을 지원하는지 확인하세요." \
+      "Docker에 필요한 커널 모듈(kernel-modules-extra)을 설치하지 못했습니다. 실행 중인 커널 $kernel 용은 오래되어 배포가 끝났을 수 있습니다. 최신 커널을 설치하고, 서버를 멈춰도 되는 시간에 다시 시작한 뒤 이 스크립트를 다시 실행하세요. 그 전에 GPU, InfiniBand, Lustre 드라이버가 새 커널을 지원하는지 확인하세요." \
       "sudo dnf install -y kernel kernel-modules-extra" \
       "sudo reboot"
     die "Stopped before Docker is installed. Nothing was changed."
@@ -546,7 +547,10 @@ install_docker() {
   if docker --version 2>/dev/null | grep -qi podman; then
     die "The docker command on this server is Podman. D-aquila needs Docker Engine: remove podman-docker (dnf remove podman-docker), then rerun this script."
   fi
-  docker info >/dev/null 2>&1 && return
+  if docker info >/dev/null 2>&1; then
+    need_compose
+    return
+  fi
   check_docker_networks
   check_firewall_saved
   check_forwarding
@@ -570,6 +574,14 @@ install_docker() {
   # Unlike Ubuntu, Rocky Linux does not start Docker after installing it.
   systemctl enable --now docker >/dev/null 2>&1 || true
   docker info >/dev/null 2>&1 || die "Docker is installed but does not run. See: systemctl status docker"
+  need_compose
+}
+
+# Some distributions keep it in a package of its own. Only at the start, before anything was changed, is it easy to go and get it.
+need_compose() {
+  docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1 ||
+    die "Docker is here, but not Docker Compose, and D-aquila needs both. Install it, then run this script again: docker-compose-v2 with the Docker of Ubuntu, docker-compose-plugin with the one of docker.com. Nothing of D-aquila was changed." \
+      "/ Docker는 있지만 Docker Compose가 없습니다. 설치한 뒤 이 스크립트를 다시 실행하세요. Ubuntu의 Docker에는 docker-compose-v2, docker.com의 Docker에는 docker-compose-plugin 패키지입니다. D-aquila는 아직 아무것도 바꾸지 않았습니다."
 }
 
 compose_cmd() {
@@ -625,16 +637,26 @@ find_prometheus() {
   return 1
 }
 
-# Is the Prometheus on this port the bundled one of an earlier installation?
+# Is the Prometheus on this port the bundled one of an earlier installation? The first ones were started without an address. Then it is 9090, for every computer.
 own_prometheus() {
-  docker inspect -f '{{.State.Running}} {{join .Args " "}}' d-aquila-prometheus 2>/dev/null |
-    grep -qE -- "^true .*--web\.listen-address=[^ ]*:$(prometheus_port)( |\$)"
+  local how port here
+  # One that cannot start because somebody else has its port begins again and again, and Docker calls that running.
+  how="$(docker inspect -f '{{and .State.Running (not .State.Restarting)}} {{join .Args " "}}' d-aquila-prometheus 2>/dev/null)" || return 1
+  port="$(prometheus_port)"
+  here="--web\.listen-address=[^ ]*:$port( |\$)"
+  case "$how" in
+    "true "*--web.listen-address=*) [[ "$how" =~ $here ]] ;;
+    "true "*) [ "$port" = 9090 ] ;;
+    *) return 1 ;;
+  esac
 }
 
 # It has no login, and earlier versions of the full installation let every computer in.
 tell_closed_prometheus() {
+  local how open="--web\.listen-address=(0\.0\.0\.0|\[::\])?:"
   [ "$MODE" = "full" ] && [ -z "$PROMETHEUS_BIND" ] || return 0
-  docker inspect -f '{{join .Args " "}}' d-aquila-prometheus 2>/dev/null | grep -qE -- '--web\.listen-address=(0\.0\.0\.0|\[::\])?:' || return 0
+  how="$(docker inspect -f '{{join .Args " "}}' d-aquila-prometheus 2>/dev/null)" || return 0
+  [[ "$how" != *--web.listen-address=* || "$how" =~ $open ]] || return 0
   note "the Prometheus of D-aquila has no login, so from now on only this server reaches it. D-aquila itself needs nothing else. If other programs on other computers ask it, open it again:" \
     "D-aquila의 Prometheus에는 로그인이 없어서, 이제 이 서버 안에서만 접속할 수 있게 합니다. D-aquila는 그대로 동작합니다. 다른 컴퓨터의 프로그램이 이 Prometheus를 읽고 있었다면 다시 여세요." \
     "sudo D_AQUILA_PROMETHEUS_BIND=0.0.0.0 bash scripts/install.sh"
@@ -881,7 +903,7 @@ start_before() {
 undo_update() {
   local reason="$INSTALL_DIR/generated/update-failed.log" why why_ko
   why="What Docker said about it stands above."
-  why_ko="이유는 위에 나온 Docker의 말에 있습니다."
+  why_ko="이유는 위쪽의 Docker 메시지에 나와 있습니다."
   log "The update did not work. Going back to the D-aquila that ran before."
   log "업데이트가 되지 않아 전에 쓰던 D-aquila로 돌아갑니다."
   if [ -n "$STARTED_NEW" ]; then
@@ -906,13 +928,13 @@ undo_update() {
 go_back() {
   local now
   if [ ! -f "$KEPT/image" ] || [ ! -f "$KEPT/files/docker-compose.yml" ] || ! docker image inspect d-aquila:before >/dev/null 2>&1; then
-    die "There is nothing to go back to. The version from before is kept at each update from now on. / 돌아갈 버전이 없습니다. 이제부터 업데이트할 때마다 전의 버전을 보관합니다."
+    die "There is nothing to go back to. The version from before is kept at each update from now on. / 돌아갈 버전이 없습니다. 이제부터 업데이트할 때마다 이전 버전을 보관합니다."
   fi
   now="$(version_in "$INSTALL_DIR")"
   # An older version drops the settings that it does not know as soon as somebody saves something.
   [ ! -f "$INSTALL_DIR/generated/d-aquila-config.json" ] || cp -p "$INSTALL_DIR/generated/d-aquila-config.json" "$KEPT/config-of-the-newer.json"
   start_before || {
-    note "the version from before was put in place, but it does not answer. Its log says why:" "전의 버전으로 바꿨지만 응답하지 않습니다. 이유는 로그에 있습니다." "docker logs --tail 50 d-aquila"
+    note "the version from before was put in place, but it does not answer. Its log says why:" "이전 버전으로 되돌렸지만 응답하지 않습니다. 이유는 로그에 있습니다." "docker logs --tail 50 d-aquila"
     die "D-aquila does not answer at $(own_address)."
   }
   log "D-aquila $(version_in "$INSTALL_DIR" | grep . || echo "from before the last update") runs again${now:+ (it was $now)}. Settings and records are kept."
@@ -1020,6 +1042,9 @@ install_files() {
         -cf - .) | tar -C "$INSTALL_DIR" -xf -
   fi
   sed -i "s/localhost:9090/localhost:$(prometheus_port)/" "$INSTALL_DIR/prometheus/prometheus.yml"
+  # Prometheus runs as another user than root. Where new files are for root alone, it could not read these.
+  chmod a+r "$INSTALL_DIR/prometheus/prometheus.yml"
+  chmod a+rx "$INSTALL_DIR/generated/prometheus/file_sd"
   write_version "$INSTALL_DIR"
 }
 
@@ -1105,12 +1130,25 @@ setup_exporters() {
 
 # Which disk of this server is broken, only its administrator can read. A timer writes it down once a minute, and D-aquila shows it.
 watch_own_disks() {
-  local wanted="${D_AQUILA_WATCH_DISKS:-$(previous D_AQUILA_WATCH_DISKS)}"
-  [ "${wanted:-true}" = "true" ] || return 0
+  local wanted="${D_AQUILA_WATCH_DISKS:-$(previous D_AQUILA_WATCH_DISKS)}" had=""
   [ -d /run/systemd/system ] || return 0
-  bash "$INSTALL_DIR/scripts/setup-exporters.sh" disks >/dev/null 2>&1 || note \
-    "The disks of this server are not watched. To see why: sudo bash $INSTALL_DIR/scripts/setup-exporters.sh disks" \
-    "이 서버의 디스크 상태는 볼 수 없습니다. 이유를 보려면: sudo bash $INSTALL_DIR/scripts/setup-exporters.sh disks"
+  [ ! -e "$DISK_TIMER" ] || had="yes"
+  case "${wanted,,}" in
+    ""|1|true|yes|on) ;;
+    *)
+      [ -z "$had" ] || D_AQUILA_WATCH_DISKS=false bash "$INSTALL_DIR/scripts/setup-exporters.sh" disks >/dev/null 2>&1 || true
+      return 0
+      ;;
+  esac
+  # Without Python 3 there is no timer, and that is no failure of the script.
+  if ! D_AQUILA_WATCH_DISKS=true bash "$INSTALL_DIR/scripts/setup-exporters.sh" disks >/dev/null 2>&1 || [ ! -e "$DISK_TIMER" ]; then
+    note "The disks of this server are not watched. To see why: sudo bash $INSTALL_DIR/scripts/setup-exporters.sh disks" \
+      "이 서버의 디스크 상태는 볼 수 없습니다. 이유를 보려면: sudo bash $INSTALL_DIR/scripts/setup-exporters.sh disks"
+  elif [ -z "$had" ]; then
+    note "a timer (d-aquila-disks.timer) looks at the disks of this server once a minute from now on, so that D-aquila can tell which one is broken. It only reads. To do without it:" \
+      "이제부터 타이머(d-aquila-disks.timer)가 이 서버의 디스크 상태를 1분마다 읽습니다. 고장 난 디스크를 알려 주는 데 쓰고, 읽기만 합니다. 쓰지 않으려면:" \
+      "sudo D_AQUILA_WATCH_DISKS=false bash scripts/install.sh"
+  fi
 }
 
 # Docker Compose for the installed D-aquila.
@@ -1182,7 +1220,7 @@ check_encryption() {
   reason="$(docker logs --tail 200 d-aquila 2>&1 | sed -n 's/.*HTTPS is off: //p' | tail -n 1 || true)"
   TLS=""  # It is not said below that it opens there.
   note "HTTPS could not be switched on, so D-aquila answers without encryption, and passwords can be read on the way. ${reason:-See: docker logs --tail 50 d-aquila}" \
-    "HTTPS를 켜지 못했습니다. D-aquila는 암호화 없이 켜졌고, 로그인 비밀번호가 암호화되지 않은 채 오갑니다. 이유는 관리/설정의 접속 암호화에 나옵니다. 고친 뒤 다시 켜세요." \
+    "HTTPS를 켜지 못했습니다. D-aquila는 암호화 없이 켜졌고, 로그인 비밀번호가 암호화되지 않은 채 오갑니다. 이유는 관리/설정의 '접속 암호화'에 나와 있습니다. 고친 뒤 다시 켜세요." \
     "sudo docker restart d-aquila"
 }
 
@@ -1348,7 +1386,7 @@ check_public_address() {
     overlaps_any "$address" 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 || found="$found $address"
   done < <(open_addresses)
   [ -z "$found" ] || note "this server has a public address:$found. If no other firewall is in front of it, everybody on the internet can reach the login page, and passwords travel without encryption. Switch HTTPS on, or open D-aquila with an inner address or an SSH tunnel only:" \
-    "이 서버에는 공인 IP가 있습니다:$found. 앞에 다른 방화벽이 없으면 인터넷의 누구나 로그인 화면에 닿고, 비밀번호가 암호화되지 않은 채 오갑니다. HTTPS를 켜거나, 내부 IP 하나로만 또는 SSH 터널로만 여세요." \
+    "이 서버에는 공인 IP가 있습니다:$found. 앞에 다른 방화벽이 없으면 인터넷에서 누구나 로그인 화면을 열 수 있고, 비밀번호가 암호화되지 않은 채 오갑니다. HTTPS를 켜거나, 내부 IP 하나로만 또는 SSH 터널로만 여세요." \
     "sudo D_AQUILA_TLS=self bash scripts/install.sh   # HTTPS" \
     "sudo D_AQUILA_BIND=<inner address / 내부 IP> bash scripts/install.sh" \
     "sudo D_AQUILA_BIND=tunnel bash scripts/install.sh"
@@ -1390,7 +1428,7 @@ say_how_to_open() {
   fi
   if [ "$TLS" = "self" ]; then
     log "The browser warns at first, because it does not know a certificate that this server made itself. Go on there. Settings, Encryption, tells how to end the warning."
-    log "이 서버가 스스로 만든 인증서라서 브라우저가 처음에 경고합니다. 그대로 계속하면 되고, 경고를 없애는 방법은 관리/설정의 접속 암호화에 있습니다."
+    log "이 서버가 스스로 만든 인증서라서 브라우저가 처음에 경고합니다. 그대로 계속하면 되고, 경고를 없애는 방법은 관리/설정의 '접속 암호화'에 있습니다."
   elif [ -z "$TLS" ] && ! local_only && [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ] && [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ]; then
     log "Passwords travel without encryption on this address. To encrypt them (HTTPS): sudo D_AQUILA_TLS=self bash scripts/install.sh"
     log "이 주소에서는 비밀번호가 암호화되지 않은 채 오갑니다. 암호화하려면(HTTPS): sudo D_AQUILA_TLS=self bash scripts/install.sh"
@@ -1421,7 +1459,7 @@ main() {
     --back) go_back; return ;;
     --pack) pack "${2:-}"; return ;;
     --offline)
-      [ -f "$REPO_ROOT/images.tar.gz" ] || die "There is no images.tar.gz here. Make it where there is internet: sudo bash scripts/install.sh --pack / 인터넷이 되는 곳에서 먼저 만드세요."
+      [ -f "$REPO_ROOT/images.tar.gz" ] || die "There is no images.tar.gz here. Make it where there is internet: sudo bash scripts/install.sh --pack / 여기에 images.tar.gz가 없습니다. 인터넷이 되는 곳에서 이 명령으로 먼저 만드세요."
       docker info >/dev/null 2>&1 || die "Install and start Docker first, from the packages of your distribution. / 먼저 Docker를 설치하고 켜세요."
       OFFLINE="yes"
       shift

@@ -565,11 +565,32 @@ class PageTests(WithServer):
     def test_the_answer_for_the_page(self) -> None:
         self.journal.write("sshd", REFUSED, 60)
         problem = {"kind": "node.down", "place": "node05", "title": "node05 꺼짐", "detail": "Slurm 상태 DOWN", "since": NOW - 7200, "ended": NOW - 3600}
-        with mock.patch.object(d_aquila.WATCHER.problems, "history", lambda: [problem]):
+        with mock.patch.object(d_aquila.WATCHER.problems, "history", lambda at_once: [problem]):
             answer = d_aquila.logs()
         self.assertEqual([(event["kind"], event["host"], event["over"]) for event in answer["events"]], [("login_refused", "master", False), ("problem", "node05", True)])
         self.assertEqual(set(answer), {"host", "now", "since", "hours", "ready", "events", "left_out", "strip", "ordinary", "harmless", "sources", "servers"})
         json.dumps(answer)
+
+    def test_what_calls_for_somebody_is_the_same_as_on_the_overview(self) -> None:
+        """n2 is paused, and n3 stands there under a worse name already."""
+        places = [("node.down", "n1"), ("node.down", "n2"), ("disk.failed", "n3/box:3 weak"), ("disk.failed", "n3/box:3")]
+        rows = [{"kind": kind, "place": place, "server": place[:2], "title": place, "detail": "", "since": NOW - 7200, "ended": None} for kind, place in places]
+        with mock.patch.multiple(d_aquila.WATCHER.problems, history=lambda at_once: rows, hushed=lambda now: lambda server: server == "n2"):
+            answer = d_aquila.logs()
+        found = {event["facts"]["title"]: (event["host"], event["level"], event["over"]) for event in answer["events"]}
+        self.assertEqual(found, {"n1": ("n1", "bad", False), "n2": ("n2", "warn", False), "n3/box:3 weak": ("n3", "warn", False), "n3/box:3": ("n3", "bad", False)})
+
+    def test_what_gets_worse_calls_for_somebody_all_the_time(self) -> None:
+        """At first the worse one is only a sign and not in the log. The milder one must not go before it comes."""
+        for kind, mild, worse in (("disk.full", "/home", "/home severe"), ("disk.failed", "n1/box:3 weak", "n1/box:3"), ("gpu.failed", "n1/0 weak", "n1/0")):
+            with self.subTest(worse), tempfile.TemporaryDirectory() as folder:
+                book, called = alerts.ProblemBook(Path(folder) / "alerts.json"), []
+                for step in range(40):
+                    places = [mild] if step < 20 else [mild, worse]
+                    book.update(alerts.Findings(bad=[alerts.Problem(kind, place, place, "") for place in places]), NOW - 7200 + 30 * step)
+                    with mock.patch.object(d_aquila.WATCHER, "problems", book):
+                        called.append([event["level"] for event in d_aquila.logs()["events"]].count("bad"))
+                self.assertEqual(called[19:], [1] * 21)
 
     def test_whoever_asks_soon_again_gets_the_same_answer(self) -> None:
         self.journal.write("sshd", REFUSED, 60)

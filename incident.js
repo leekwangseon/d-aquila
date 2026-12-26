@@ -57,12 +57,18 @@ const incidentWhen = (seconds) => incidentClock(seconds, { month: "numeric", day
 const incidentFull = (seconds) => incidentClock(seconds, { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 // The way a field for a time wants it: 2026-12-25T14:20
 const incidentField = (seconds) => incidentClock(seconds, { locale: "sv-SE", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(" ", "T");
-const incidentLasted = (seconds) => (Number.isFinite(seconds) ? formatSpan(seconds < 86400 ? seconds : Math.round(seconds / 3600) * 3600) || t("1분 안") : "–");
+const incidentLasted = (seconds) => (Number.isFinite(seconds) ? formatSpan(seconds < 86400 ? seconds : Math.round(seconds / 3600) * 3600) || t("1분 미만") : "–");
+const incidentFor = (seconds) => (seconds < 60 ? t("방금 시작됨") : t`${incidentLasted(seconds)}째 이어짐`);
 
 const incidentTitle = (row) => fromServer(troubleTitle({ title: String(row.title || row.kind), server: row.server }));
 const incidentPlace = (row) => (row.server ? shownName(row.server) : "");
 const incidentEnd = (rows) => (rows.every(({ ended }) => ended) ? Math.max(...rows.map(({ ended }) => ended)) : null);
 const incidentBegin = (rows) => Math.min(...rows.map(({ since }) => since));
+// The last of it was over when D-aquila came back. Between "ended", when it was last seen, and "latest" nobody looked.
+const incidentUnseen = (rows) => {
+  const [ended, latest] = [incidentEnd(rows), Math.max(...rows.map((row) => row.latest || 0))];
+  return ended && latest > ended ? { ended, latest } : null;
+};
 
 // Many troubles of one kind are "서버 꺼짐: gpu01–12", single ones keep their own words.
 function incidentTogether(rows, most = 3) {
@@ -177,7 +183,7 @@ function incidentRow({ rows, report, begin, ended }) {
     <button class="incident-row ${ended ? "ok" : rows.some(({ urgent }) => urgent) ? "bad" : "warn"}" type="button" data-incident="${escapeHtml(report?.id || rows[0].id)}">
       <i></i>
       <span class="incident-what"><strong>${escapeHtml(incidentTogether(rows))}</strong><small>${escapeHtml(about)}</small></span>
-      <span class="incident-since">${escapeHtml(incidentFull(begin))}<small>${ended ? escapeHtml(t`${incidentLasted(seconds)} 동안`) : `<b>${escapeHtml(t`${incidentLasted(seconds)}째 이어짐`)}</b>`}</small></span>
+      <span class="incident-since">${escapeHtml(incidentFull(begin))}<small>${ended ? escapeHtml(incidentUnseen(rows) ? t`${incidentLasted(seconds)} 이상` : t`${incidentLasted(seconds)} 동안`) : `<b>${escapeHtml(incidentFor(seconds))}</b>`}</small></span>
       <span class="incident-go">${report ? t("보고서 열기") : t("보고서 쓰기")} ›</span>
     </button>`;
 }
@@ -202,13 +208,13 @@ function drawIncidentRows() {
   const part = (title, rows) => (rows.length ? `<h2>${title} <span>${rows.length}</span></h2>${rows.map(incidentRow).join("")}` : "");
   const searched = incidentKind || wanted.length;
   put("incidentRows", [
-    incidentTrouble && careRow({ tone: "warn", title: t("새 목록을 불러오지 못해 전의 것을 보여 드립니다"), detail: incidentTrouble }),
+    incidentTrouble && careRow({ tone: "warn", title: t("새 목록을 불러오지 못해 전에 불러온 목록을 보여 드립니다"), detail: incidentTrouble }),
     part(t("이어지고 있는 장애"), open), over.length ? `<h2>${t("끝난 장애")} <span>${over.length}</span></h2>${shown.map(incidentRow).join("")}` : "",
     over.length > shown.length && `<button class="more-events" type="button" id="incidentMore">${t`나머지 ${over.length - shown.length}건 보기`}</button>`,
     !groups.length && (searched
       ? careRow({ tone: "off", title: t("찾는 장애가 없습니다"), detail: t("다른 말로 찾거나 기간을 늘려 보세요.") })
       : careRow({ tone: "ok", title: t("이 기간에는 장애가 없었습니다"), detail: t("장애가 생기면 여기에 나오고, 누르면 보고서가 거의 다 쓰인 채로 열립니다.") })),
-    incidentList.more > 0 && `<p class="report-note">${t`오래된 장애 ${incidentList.more}건은 너무 많아서 빠졌습니다. 기간을 줄이면 빠짐없이 나옵니다.`}</p>`
+    incidentList.more > 0 && `<p class="report-note">${t`장애가 너무 많아서 오래된 ${incidentList.more}건은 빠졌습니다. 기간을 줄이면 빠짐없이 나옵니다.`}</p>`
   ].filter(Boolean).join(""));
 }
 
@@ -525,6 +531,7 @@ function incidentShort({ rows, now }) {
   const kinds = [...new Set(rows.map(({ kind }) => kind))].map((kind) => rows.find((row) => row.kind === kind));
   const means = kinds.map(({ title, detail }) => aboutProblem({ title, detail }).means).filter(Boolean);
   const behind = [...new Set(rows.map((row) => row.behind).filter(Boolean))]; // Who lost the connection.
+  const unseen = incidentUnseen(rows);
   const lines = [
     [t("무엇"), incidentTogether(rows, 4)], [t("어디"), places.length ? incidentNames(places) : ""], [t("연결된 장비"), behind.length ? incidentNames(behind) : ""], [t("언제"), `${incidentFull(begin)} ~ ${!end ? t("지금도 이어짐") : incidentDay(begin) === incidentDay(end) ? incidentHour(end) : incidentFull(end)}`],
     [t("얼마나"), end ? incidentLasted(end - begin) : t`${incidentLasted(now - begin)} (${incidentFull(now)}까지)`]
@@ -533,6 +540,7 @@ function incidentShort({ rows, now }) {
     <div class="report-verdict ${end ? "ok" : "bad"}">${careMark(end ? "ok" : "bad")}<div><strong>${end ? t("해결되었습니다.") : t("아직 이어지고 있습니다.")}</strong>
       ${end ? "" : `<p>${left < rows.length ? t`장애 ${rows.length}건 가운데 ${left}건이 남아 있습니다.` : ""} ${t`${incidentFull(now)}까지 알게 된 것을 적은 중간 보고입니다.`}</p>`}</div></div>
     <dl class="report-words incident-short">${lines.filter(([, value]) => value).map(([name, value]) => `<div><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>
+    ${unseen ? `<p class="report-note">${escapeHtml(t`D-aquila가 꺼져 있는 동안 끝나서 언제 끝났는지 정확히 알 수 없습니다. ${incidentFull(unseen.ended)}에는 이어지고 있었고 ${incidentFull(unseen.latest)}에는 끝나 있었습니다. 길이는 앞의 시각까지만 셉니다.`)}</p>` : ""}
     ${reportSay(...means.slice(0, 2).map(escapeHtml))}`);
 }
 
@@ -558,24 +566,24 @@ function incidentDid({ rows, now }, facts) {
   const jobs = facts?.jobs;
   const many = facts?.server_count > 0;
   const words = [
-    names.length > 1 && t`서버 ${names.length}대가 멈췄고, 가장 긴 것은 ${incidentLasted(longest)}입니다.`,
+    names.length > 1 && t`서버 ${names.length}대가 멈췄고, 가장 길게는 ${incidentLasted(longest)} 동안 멈췄습니다.`,
     storage > 0 && t("저장소가 답하지 않는 동안 그곳의 파일을 쓰던 프로그램은 기다리거나 실패했을 수 있습니다."),
     jobs && jobs.bad_count > 0 && t`그동안 돌던 작업 ${jobs.ran}개 가운데 ${jobs.bad_count}개가 실패로 끝났습니다.`,
     jobs && !jobs.bad_count && (jobs.ran ? t`그동안 돌던 작업 ${jobs.ran}개 가운데 실패로 끝난 것은 없습니다.` : many ? t("그동안 이 서버에서 돌던 작업은 없습니다.") : t("그동안 돌던 작업은 없습니다.")),
-    jobs?.waited > 0 && t`차례를 기다린 작업은 ${jobs.waited}개이고 가장 오래 기다린 것은 ${incidentLasted(jobs.waited_longest)}입니다. 장애가 없었어도 기다렸을 수 있습니다.`,
+    jobs?.waited > 0 && t`차례를 기다린 작업은 ${jobs.waited}개이고 가장 길게는 ${incidentLasted(jobs.waited_longest)} 동안 기다렸습니다. 장애가 없었어도 기다렸을 수 있습니다.`,
     jobs?.cut && t("작업은 처음 3일만 셌습니다.")
   ].filter(Boolean);
   const table = lines.length < 2 ? "" : reportTable([
     [t("무엇"), (same) => escapeHtml(REPORT_TROUBLES[same[0].kind] || same[0].kind)],
     [t("어디"), (same) => (same[0].server ? `${escapeHtml(incidentNames(same.map(({ server }) => server)))}${same.length > 1 ? ` <small>${t`${new Set(same.map(({ server }) => server)).size}대`}</small>` : ""}` : escapeHtml(incidentTitle(same[0]))), "wide"],
-    [t("언제부터"), (same) => incidentWhen(incidentBegin(same))], [t("언제까지"), (same) => (same[0].ended ? incidentWhen(incidentEnd(same)) : reportSign(["bad", t("이어짐")]))],
+    [t("언제부터"), (same) => incidentWhen(incidentBegin(same))], [t("언제까지"), (same) => (same[0].ended ? incidentWhen(incidentEnd(same)) + (incidentUnseen(same) ? ` ~<br>${incidentWhen(incidentUnseen(same).latest)}` : "") : reportSign(["bad", t("이어짐")]))],
     [t("얼마나"), (same) => incidentLasted((incidentEnd(same) || now) - incidentBegin(same)), "number"]
   ], lines.slice(0, 24), { most: Infinity }) + (lines.length > 24 ? `<p class="report-note">${t`모두 ${lines.length}가지 가운데 24가지만 적었습니다.`}</p>` : "");
   const bad = !jobs?.bad.length ? "" : reportPart(t("실패로 끝난 작업"), reportTable([
     [t("작업", "one"), ({ id }) => escapeHtml(id)], [t("계정"), ({ user }) => escapeHtml(user)], [t("파티션"), ({ partition }) => escapeHtml(partition)],
-    [t("결과"), ({ state }) => escapeHtml(JOB_STATES[state] || state)], [t("끝난 때"), ({ ended }) => incidentWhen(ended)], [t("서버"), ({ nodes }) => escapeHtml(nodes), "wide"]
+    [t("결과"), ({ state }) => escapeHtml(JOB_STATES[state] || state)], [t("끝난 시각"), ({ ended }) => incidentWhen(ended)], [t("서버"), ({ nodes }) => escapeHtml(nodes), "wide"]
   ], jobs.bad.slice(0, 8), { most: Infinity }), jobs.bad_count > 8 ? t`모두 ${jobs.bad_count}개 가운데 서버 때문에 멈춘 것부터 8개를 적었습니다.` : "");
-  return incidentChapter(t("미친 영향"), words.length || table ? `${words.length ? reportSay(...words.map(escapeHtml)) : ""}${table}${bad}` : "");
+  return incidentChapter(t("장애의 영향"), words.length || table ? `${words.length ? reportSay(...words.map(escapeHtml)) : ""}${table}${bad}` : "");
 }
 
 // --- the course -------------------------------------------------------------------------------------
@@ -589,7 +597,7 @@ function incidentStepWords(what, steps, rows) {
   return {
     began: () => (rows.length > 1 ? t`시작: ${incidentTogether(troubles)}` : t("시작됨")),
     over: () => (rows.length > 1 && troubles.length < rows.length ? t`해결: ${incidentTogether(troubles)}` : t("모두 해결됨")),
-    noticed: () => t("잠깐이 아니라 장애라고 D-aquila가 판단함") + whose,
+    noticed: () => t("일시적인 문제가 아니라 장애라고 D-aquila가 판단함") + whose,
     told: () => t`알림을 보냄: ${ways}` + whose, "told-over": () => t`해결되었다는 알림을 보냄: ${ways}` + whose,
     taken: () => t`${who} 님이 맡음` + whose, released: () => t`${who} 님이 맡기를 취소함` + whose,
     paused: () => t`${who} 님이 알림을 멈춤 (${incidentWhen(until)}까지)` + whose
@@ -617,7 +625,7 @@ function incidentCourse({ rows, steps, written: words, may }) {
     day = today;
     return `${head}<li class="${id ? "own" : what}"><time>${incidentHour(time)}</time><span>${escapeHtml(text)}${id ? ` <small>${escapeHtml(by)}</small>` : ""}</span>${id && may ? `<button class="incident-drop screen-only" type="button" data-line="${escapeHtml(id)}" aria-label="${t("이 줄 지우기")}">×</button>` : ""}</li>`;
   }).join("");
-  return incidentChapter(t("경과"), `<ol class="incident-course">${body}</ol>${shown.length < all.length ? `<p class="report-note">${t`가운데 ${all.length - shown.length}줄은 줄였습니다.`}</p>` : ""}`);
+  return incidentChapter(t("경과"), `<ol class="incident-course">${body}</ol>${shown.length < all.length ? `<p class="report-note">${t`중간의 ${all.length - shown.length}줄은 뺐습니다.`}</p>` : ""}`);
 }
 
 const incidentLineForm = () => `
@@ -659,8 +667,8 @@ function fillIncidentWords(paper) {
     const clash = incidentClash[name];
     const choose = (how, words) => `<button class="ghost-action" type="button" data-clash="${how}" data-field="${name}">${words}</button>`;
     box.querySelector(".incident-clash").innerHTML = clash ? `
-      <p>${escapeHtml(t`${clash.by} 님이 그 사이에 이 칸을 고쳤습니다. 지금 저장된 글:`)}</p><blockquote>${escapeHtml(clash.text) || t("(비어 있음)")}</blockquote>
-      <div>${INCIDENT_FIELDS[name]?.[2] && clash.text ? choose("both", t("둘 다 남기기")) : ""}${choose("mine", t("내 글로 바꾸기"))}${choose("theirs", t("저장된 글을 쓰기"))}</div>` : "";
+      <p>${escapeHtml(t`${clash.by} 님이 그사이에 이 칸을 고쳤습니다. 지금 저장된 글:`)}</p><blockquote>${escapeHtml(clash.text) || t("(비어 있음)")}</blockquote>
+      <div>${INCIDENT_FIELDS[name]?.[2] && clash.text ? choose("both", t("둘 다 남기기")) : ""}${choose("mine", t("내 글로 바꾸기"))}${choose("theirs", t("저장된 글 그대로 두기"))}</div>` : "";
   });
   const title = paper.querySelector('[data-field="title"]');
   if (title) title.placeholder = incidentOwnTitle();
@@ -698,7 +706,7 @@ function drawIncidentNear() {
 
 function incidentAround({ rows }, facts) {
   if (!facts) {
-    const text = incidentFactsTrouble ? t`로그와 그래프를 불러오지 못했습니다: ${incidentFactsTrouble}` : t("로그, 그래프, 작업 기록을 모으는 중입니다. 그동안 먼저 적으셔도 됩니다.");
+    const text = incidentFactsTrouble ? t`로그와 그래프를 불러오지 못했습니다: ${incidentFactsTrouble}` : t("로그, 그래프, 작업 기록을 모으는 중입니다. 그동안 먼저 적어도 됩니다.");
     return `<p class="report-gap ${incidentFactsTrouble ? "" : "screen-only"}">${escapeHtml(text)}</p>`;
   }
   const graphs = facts.graphs.map((graph) => incidentGraph(graph, rows)).filter(Boolean);
@@ -784,9 +792,9 @@ function incidentBefore({ rows, now }, facts) {
   const { before, before_count: count, known_since: since } = facts;
   const young = since && now / 1 - Date.parse(`${since}T00:00:00Z`) / 1000 < 360 * 86400;
   const span = young ? t`기록이 있는 ${reportDate(since)}부터` : t("지난 1년 동안");
-  if (!count) return since || incidentFacts.known_since ? incidentChapter(t("전에도 있었나요"), reportSay(escapeHtml(`${span}: ${t("같은 곳에서 같은 장애는 없었습니다.")}`))) : "";
+  if (!count) return since || incidentFacts.known_since ? incidentChapter(t("전에도 있었는지"), reportSay(escapeHtml(`${span}: ${t("같은 곳에서 같은 장애는 없었습니다.")}`))) : "";
   const total = before.reduce((sum, { since: from, ended }) => sum + ((ended || from) - from), 0);
-  return incidentChapter(t("전에도 있었나요"), reportSay(escapeHtml(`${span}: ${t`같은 곳에서 같은 장애가 ${count}번 더 있었습니다.`}`), before.length === count && count > 1 ? escapeHtml(t`모두 더해 ${incidentLasted(total)}입니다.`) : "")
+  return incidentChapter(t("전에도 있었는지"), reportSay(escapeHtml(`${span}: ${t`같은 곳에서 같은 장애가 ${count}번 더 있었습니다.`}`), before.length === count && count > 1 ? escapeHtml(t`모두 더해 ${incidentLasted(total)}입니다.`) : "")
     + reportTable([
       [t("시작"), (row) => (row.id ? `<button class="report-then" type="button" data-incident="${escapeHtml(row.id)}">${incidentFull(row.since)}</button>` : incidentFull(row.since))],
       [t("무엇"), (row) => escapeHtml(incidentTitle(row)), "wide"], [t("얼마나"), (row) => (row.ended ? incidentLasted(row.ended - row.since) : "–"), "number"]
@@ -795,7 +803,8 @@ function incidentBefore({ rows, now }, facts) {
 
 function incidentServers(_, facts) {
   if (!facts?.servers.length) return "";
-  const until = ({ until: day }) => (day ? `${reportDate(day)}${Date.parse(day) < Date.now() ? ` (${t("끝남")})` : ""}` : "");
+  const today = incidentField(Date.now() / 1000).slice(0, 10); // By the clock of the server. The last day still counts.
+  const until = ({ until: day }) => (day ? `${reportDate(day)}${day < today ? ` (${t("끝남")})` : ""}` : "");
   const versions = (row) => Object.entries(row.versions || {}).filter(([, value]) => value).map(([name, value]) => `${VERSION_NAMES[name] || name} ${value}`).join(", ");
   const gone = (row) => (row.gone ? ` <small>${t("지금은 이 클러스터에 없음")}</small>` : "");
   const known = facts.servers.filter((row) => row.model || row.serial || row.until || versions(row) || row.gone);
@@ -803,10 +812,10 @@ function incidentServers(_, facts) {
   const title = facts.servers.every(({ name }) => isGearName(name)) ? t("장비 정보") : t("서버 정보");
   if (facts.servers.length === 1) {
     const [row] = known;
-    const lines = [[t("이름"), reportServer(row.name) + gone(row)], [t("모델"), escapeHtml(row.model)], [t("시리얼 번호"), escapeHtml(row.serial)], [t("보증"), until(row)], [t("버전"), escapeHtml(versions(row))]];
+    const lines = [[t("이름"), reportServer(row.name) + gone(row)], [t("모델"), escapeHtml(row.model)], [t("일련번호"), escapeHtml(row.serial)], [t("보증"), until(row)], [t("버전"), escapeHtml(versions(row))]];
     return incidentChapter(title, `<dl class="report-words">${lines.filter(([, value]) => value).map(([name, value]) => `<div><dt>${name}</dt><dd>${value}</dd></div>`).join("")}</dl>`);
   }
-  const columns = [[t("이름"), (row) => reportServer(row.name) + gone(row)], [t("모델"), (row) => escapeHtml(row.model)], [t("시리얼 번호"), (row) => escapeHtml(row.serial)], [t("보증"), until]];
+  const columns = [[t("이름"), (row) => reportServer(row.name) + gone(row)], [t("모델"), (row) => escapeHtml(row.model)], [t("일련번호"), (row) => escapeHtml(row.serial)], [t("보증"), until]];
   const used = columns.filter(([, cell]) => known.some((row) => cell(row)));
   // Servers bought together mostly run the same. Whichever differ are worth a line of their own.
   const same = new Map();

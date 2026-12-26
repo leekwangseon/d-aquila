@@ -1057,7 +1057,7 @@ class Asking(WithClock):
         room.boxes["sw1"].trouble = snmp.Refused("password")
         room.goes_on(60)
         self.assertEqual(room.heard, [("later", self.REFUSED)])
-        self.assertIn("계정을 다시 적어 주세요", room.book.open_problems()[0]["detail"])
+        self.assertIn("계정을 다시 적으세요", room.book.open_problems()[0]["detail"])
         room.boxes["sw1"].trouble = None
         room.account = snmp.Account(community="another")  # Somebody typed the new one, so it is not waited for five minutes.
         room.goes_on(3)
@@ -1659,7 +1659,7 @@ class FromTheSettings(WithClock):
             d_aquila.meet_gear("192.0.2.1", d_aquila.GearAccount(community="made-up"), snmp.Account(community="made-up"))
         self.assertIn("192.0.2.1", said.output[0])
         self.assertNotIn("made-up", said.output[0])
-        self.assertIn("읽을 수 없습니다", d_aquila.why_not_gear(raised.exception))
+        self.assertIn("읽지 못했습니다", d_aquila.why_not_gear(raised.exception))
         with mock.patch.object(gear, "first_look", side_effect=snmp.Refused("user")), self.assertRaises(snmp.Refused):
             d_aquila.meet_gear("192.0.2.1", d_aquila.GearAccount(), snmp.Account())
 

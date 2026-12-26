@@ -54,9 +54,9 @@ class Trouble(Exception):
     """Why not, in a sentence for people."""
 
 
-NO_ROOM = "디스크에 자리가 부족합니다. 이 서버의 저장 공간을 비운 뒤 다시 시도하세요."
+NO_ROOM = "디스크에 남은 공간이 부족합니다. 이 서버의 저장 공간을 비운 뒤 다시 시도하세요."
 NOT_OURS = "D-aquila가 만든 사본이 아닙니다."
-BROKEN = "사본이 망가졌거나 끝까지 있지 않습니다. 다시 복사해 오거나 다른 날의 사본을 쓰세요."
+BROKEN = "사본이 망가졌거나 중간에 잘렸습니다. 다시 복사해 오거나 다른 날의 사본을 쓰세요."
 
 
 def data_folder(root: Path) -> Path:
@@ -318,7 +318,7 @@ def unpack(stream: BinaryIO, target: Path, own: version.Version | None) -> dict[
         raise Trouble(NOT_OURS)
     theirs = version.read(about.get("version"))
     if about["form"] > FORM or version.compare(theirs, own) == "newer":
-        raise Trouble(f"더 새 버전의 D-aquila가 만든 사본입니다({version.shown(theirs).replace(' · ', ', ') or '?'}). 이 서버의 D-aquila를 먼저 업데이트하세요.")
+        raise Trouble(f"더 새로운 버전의 D-aquila가 만든 사본입니다({version.shown(theirs).replace(' · ', ', ') or '?'}). 이 서버의 D-aquila를 먼저 업데이트하세요.")
     try:
         listed = {row["name"]: (row["size"], row["sha256"]) for row in about["files"]}
     except (KeyError, TypeError):
@@ -344,7 +344,7 @@ def take(stream: BinaryIO, folder: Path, own: version.Version | None, zone: tzin
     except BaseException as exc:
         shutil.rmtree(staged, ignore_errors=True)
         if isinstance(exc, OSError):
-            raise Trouble(f"사본을 되살리지 못했습니다. ({str(exc)[:200]})") from None
+            raise Trouble(f"사본으로 되살리지 못했습니다. ({str(exc)[:200]})") from None
         raise
     return about, before
 

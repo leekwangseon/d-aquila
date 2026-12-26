@@ -1615,6 +1615,8 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual([place for place, piece in enumerate(tell(problems=(over,))["strip"]) if piece[1]], [44])
         self.assertEqual(events(problems=(over,), hours=1), [])
         self.assertEqual(len(events(problems=(self.problem,), hours=1)), 1)
+        calm = {**self.problem, "calm": True}  # Somebody paused it.
+        self.assertEqual([(event["level"], event["over"]) for event in events(problems=(calm,))], [("warn", False)])
 
     def test_the_same_from_two_sides_is_told_once(self) -> None:
         silent = entry("slurmctld", "error: Nodes node02 not responding", 30, 3)

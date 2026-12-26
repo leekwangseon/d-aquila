@@ -226,7 +226,7 @@ def judge(disks: Iterable[Space], shared: Iterable[Space], limits: alerts.Limits
         if lost and share["reach"]:
             detail = f"{alerts.listed(lost)}에서만 응답하지 않습니다. 다른 서버에서는 보입니다. 그 서버의 네트워크와 연결(마운트)을 확인하세요."
         else:
-            detail = f"{alerts.listed(lost)}에서 응답하지 않습니다. 여기에 있는 파일을 쓰는 작업은 멈춥니다."
+            detail = f"{alerts.listed(lost)}에서 응답하지 않습니다. 이 저장소의 파일을 사용하는 작업은 멈춥니다."
         problem = alerts.Problem("storage.down", place, f"{name} 저장소 응답 없음", detail, server=server)
         if lost and not share.get("expected"):
             found.bad.append(problem)
@@ -365,7 +365,7 @@ def judge_here(disks: Iterable[Mapping[str, Any]], missing: Iterable[str], limit
         place = one["mountpoint"]
         called = alerts.listed(one.get("names") or [place], 3)
         if one.get("silent"):
-            detail = "이 서버에서 응답하지 않습니다. 여기에 있는 파일을 쓰는 작업은 멈춥니다."
+            detail = "이 서버에서 응답하지 않습니다. 이 저장소의 파일을 사용하는 작업은 멈춥니다."
             found.bad.append(alerts.Problem("storage.down", place, f"{called} 저장소 응답 없음", detail))
             continue
         found.good.add(f"storage.down:{place}")

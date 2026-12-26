@@ -257,7 +257,7 @@ async function apiGet(path, timeoutMs = 5000) {
     timeout = setTimeout(() => controller.abort(), Math.max(timeoutMs, 10000));
     checkPage(response);
     if (response.status === 401) {
-      showLogin(t("세션이 만료되었습니다. 다시 로그인하세요."), true);
+      showLogin(t("로그인 시간이 끝났습니다. 다시 로그인하세요."), true);
       throw new Error(t("로그인이 필요합니다."));
     }
     if (!response.ok) {
@@ -294,7 +294,7 @@ async function checkAuth() {
       await startSession(auth);
     } else {
       learnInstallation(auth);
-      showLogin(auth.auth_mode !== "pam" ? t("로그인이 필요합니다.") : installed.admins_only ? t("관리자 계정으로 로그인하세요.") : t("운영 노드 OS 계정으로 로그인하세요."));
+      showLogin(auth.auth_mode !== "pam" ? t("로그인이 필요합니다.") : installed.admins_only ? t("관리자 계정으로 로그인하세요.") : t("이 서버의 계정으로 로그인하세요."));
     }
   } catch (error) {
     showLogin(t("인증 상태를 확인할 수 없습니다."), true);
@@ -323,7 +323,7 @@ function nodeHealthType(node) {
   // Slurm before 21.08 marks a node that does not answer with a star. One that it wakes up does not answer until it has started.
   const waking = /power(ing)?_up/.test(state);
   if (state.includes("down") || (!waking && (state.includes("not_responding") || state.endsWith("*")))) return "down";
-  if (state.includes("drain") || state.includes("fail")) return "warn";
+  if (/drain|fail|inval|error/.test(state)) return "warn";
   if (state.includes("alloc") || state.includes("mix") || state.includes("completing")) return "busy";
   return "idle";
 }
@@ -339,7 +339,7 @@ function renderNodeCards(nodes) {
   if (!nodes.length) {
     list.drawn = "";
     const some = allServers().length > 0;
-    renderEmptyInline("#nodeCardList", some ? t("해당하는 노드가 없습니다") : t("노드 데이터 없음"), some ? (searchInput.value.trim() ? t("검색하는 말을 바꾸거나 '모두 보기'를 누르세요.") : t("위에서 다른 조건을 고르세요.")) : whyLate("nodes", "slurm") || t("Slurm이 연결되면 노드가 표시됩니다."));
+    renderEmptyInline("#nodeCardList", some ? t("해당하는 노드가 없습니다") : t("노드 정보 없음"), some ? (searchInput.value.trim() ? t("검색어를 바꾸거나 '모두 보기'를 누르세요.") : t("위에서 다른 조건을 고르세요.")) : whyLate("nodes", "slurm") || t("Slurm이 연결되면 노드가 표시됩니다."));
     return;
   }
   const bar = (name, note, percent, tone) => `
@@ -546,7 +546,7 @@ async function refreshData() {
   const turnOfData = ++askedData;
   const history = fetchGraphs().then((fresh) => (fresh && drawn ? drawInPieces() : null));
   const answers = await Promise.all([
-    loadOptional("/api/summary", {}),
+    loadOptional("/api/summary", {}, 11000),
     loadOptional("/api/system", {}),
     // Slurm may take ten seconds for hundreds of nodes and thousands of jobs, and is asked again after fifteen.
     loadOptional("/api/nodes", { nodes: [] }, 11000),

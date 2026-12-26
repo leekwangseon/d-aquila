@@ -485,7 +485,7 @@ def explain(exc: Exception, address: str) -> str:
     if isinstance(exc, TimeoutError) or "timed out" in str(exc):
         return f"중앙 서버({place})가 답하지 않습니다. 주소가 맞는지, 방화벽이 막고 있지 않은지 확인하세요."
     if isinstance(exc, ConnectionRefusedError):
-        return f"중앙 서버({place})가 연결을 받지 않습니다. 그 서버의 D-aquila가 켜져 있는지, 포트가 맞는지 확인하세요."
+        return f"중앙 서버({place})가 연결을 거부합니다. 그 서버의 D-aquila가 켜져 있는지, 포트가 맞는지 확인하세요."
     if isinstance(exc, http.client.HTTPException):
         return f"중앙 서버({place})가 D-aquila처럼 답하지 않습니다. 주소와 포트를 확인하세요."
     return f"중앙 서버({place})에 연결하지 못했습니다. ({' '.join(str(exc).split())[:160]})"
@@ -493,16 +493,16 @@ def explain(exc: Exception, address: str) -> str:
 
 def explain_answer(status: int) -> str:
     if status in {301, 302, 303, 307, 308}:
-        return "중앙 서버가 다른 주소로 넘깁니다. 중앙에서, 브라우저에 실제로 열리는 주소를 적어 코드를 새로 만드세요."
+        return "중앙 서버가 접속을 다른 주소로 넘깁니다. 브라우저에서 실제로 열리는 주소를 적어 중앙에서 코드를 새로 만드세요."
     if status in {401, 404, 405}:
-        return "그 주소의 D-aquila가 여러 클러스터를 모르는 예전 버전이거나, 다른 프로그램입니다. 중앙을 업데이트하고 주소를 확인하세요."
-    return f"중앙 서버가 오류를 돌려줬습니다. (HTTP {status})"
+        return "그 주소에 있는 것은 여러 클러스터 기능이 없는 예전 버전의 D-aquila이거나, 다른 프로그램입니다. 중앙을 업데이트하고 주소를 확인하세요."
+    return f"중앙 서버가 오류로 답했습니다. (HTTP {status})"
 
 
 REFUSALS = {
     "code": "중앙이 이 코드를 받지 않습니다. 중앙에서 이 클러스터를 지웠거나 코드를 새로 만들었습니다. 새 코드를 받아 다시 연결하세요.",
     "other": "다른 D-aquila가 이미 이 코드를 쓰고 있습니다. 코드는 클러스터마다 따로 만드세요. 서버를 새로 설치한 것이라면 중앙에서 새 코드를 만드세요.",
-    "form": "중앙이 보낸 내용을 알아듣지 못했습니다. 두 곳의 D-aquila를 모두 새 버전으로 업데이트하세요.",
+    "form": "이쪽에서 보낸 내용을 중앙이 알아듣지 못했습니다. 두 곳의 D-aquila를 모두 새 버전으로 업데이트하세요.",
 }
 
 

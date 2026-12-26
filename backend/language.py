@@ -38,7 +38,8 @@ def _parts() -> dict[str, dict[str, str]]:
 @lru_cache(maxsize=1)
 def _english() -> tuple[dict[str, str], list[tuple[re.Pattern[str], str]]]:
     parts = _parts()
-    texts, alone = parts["server"], {key: capital(text) for key, text in (*parts["names"].items(), *parts["states"].items())}
+    # What an older version has written down is still in its lists, in the words of that time.
+    texts, alone = {**parts["before"], **parts["server"]}, {key: capital(text) for key, text in (*parts["names"].items(), *parts["states"].items())}
     # A text can fit two keys, such as "{} 응답 없음" and "{} 응답 없음 ({})". The one with more of its own letters is right.
     keys = sorted((key for key in texts if "{}" in key), key=lambda key: -len(key.replace("{}", "")))
     return {**alone, **texts}, [*((_pattern(key), texts[key]) for key in keys), *_of_devices(parts["names"], parts["states"])]

@@ -3,12 +3,16 @@
 Wrong passwords are counted for ten minutes: per person and address, per person from
 anywhere, and per address for any person. Whoever reaches a limit has to wait until the
 oldest mistake is ten minutes old. The counts live in memory, so a restart clears them.
+
+Through an SSH tunnel everybody comes from the server itself. That address says nothing
+about who it is, so no limit of its own goes with it: one person could shut out all others.
 """
 
 from __future__ import annotations
 
 import math
 import os
+import re
 import threading
 import time
 from collections import Counter
@@ -31,6 +35,7 @@ BLOCK_SECONDS = _setting("D_AQUILA_LOGIN_BLOCK_MINUTES", 10) * 60
 MAX_PER_NAME = MAX_FAILURES * 4
 MAX_PER_PEER = MAX_FAILURES * 10
 MAX_RECORDS = 20000
+THE_SERVER_ITSELF = re.compile(r"127\..+|::1|::ffff:127\..+")
 # How long a login waits for others of the same person that are being checked right now.
 QUEUE_SECONDS = 30
 
@@ -49,7 +54,7 @@ class LoginGuard:
         for limit, matches in (
             (MAX_FAILURES, lambda who, where: (who, where) == (name, peer)),
             (MAX_PER_NAME, lambda who, where: who == name),
-            (MAX_PER_PEER, lambda who, where: where == peer),
+            *([] if THE_SERVER_ITSELF.fullmatch(peer) else [(MAX_PER_PEER, lambda who, where: where == peer)]),
         ):
             times = [when for when, who, where in self._failures if matches(who, where)]
             if len(times) >= limit:

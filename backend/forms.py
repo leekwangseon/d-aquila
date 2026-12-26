@@ -14,7 +14,7 @@ from typing import Any
 
 
 ABSENT = object()
-SAID = "그 사이에 다른 사람이 같은 곳을 바꿨습니다. 아직 저장하지 않았습니다. 어느 것을 쓸지 고르세요."
+SAID = "그사이에 다른 사람이 같은 곳을 바꿨습니다. 아직 저장하지 않았습니다. 어느 것을 쓸지 고르세요."
 
 
 class Clash(Exception):

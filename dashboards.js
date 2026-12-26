@@ -508,7 +508,7 @@ function nodeCell(node, mode) {
       ...(uptimeText(node) ? [{ name: t("서버"), value: uptimeText(node) }] : []),
       ...(shownName(node.name) !== node.name ? [{ name: t("실제 이름"), value: node.name }] : []),
       ...(node.storage ? [{ name: t("저장소에서 맡은 일"), value: rolesOf(node) }] : []),
-      ...(full >= 0 ? [{ name: t("가장 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
+      ...(full >= 0 ? [{ name: t("가장 많이 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
       ...(Number.isFinite(used) ? [{ name: t("CPU 사용률"), value: Charts.format(used, "%"), color: TONE.cpu }] : []),
       ...(node.kind || isUnsure(node) ? [] : [{ name: t("CPU 할당"), value: `${node.cpu_alloc || 0} / ${node.cpu_total || 0}` }]),
       ...(Number.isFinite(memory) ? [{ name: t("메모리"), value: Charts.format(memory, "%"), color: TONE.memory }] : []),
@@ -559,7 +559,7 @@ function drawNodeMap(selector, nodes, mode, options) {
   if (!nodes.length) {
     Charts.honeycomb(host, []);
     const some = allServers().length > 0;
-    renderEmptyInline(selector, some ? t("해당하는 노드가 없습니다") : t("노드 데이터 없음"), some ? "" : whyLate("nodes", "slurm") || t("Slurm이 연결되면 노드마다 한 칸씩 표시됩니다."));
+    renderEmptyInline(selector, some ? t("해당하는 노드가 없습니다") : t("노드 정보 없음"), some ? "" : whyLate("nodes", "slurm") || t("Slurm이 연결되면 노드마다 한 칸씩 표시됩니다."));
     return;
   }
   Charts.honeycomb(host, sortedNodes(nodes).map((node) => nodeCell(node, mode)), { onSelect: (cell) => showNode(cell.name), moving: onlyNew, ...options });
@@ -621,7 +621,7 @@ function networkUse(wire) {
     rows: [
       { name: t("받는 속도"), value: Charts.format(received, "B/s"), color: TONE.receive },
       { name: t("보내는 속도"), value: Charts.format(sent, "B/s"), color: TONE.send },
-      link ? { name: wire === latestSystem?.network ? t("회선 속도") : t("모든 회선 속도"), value: linkText(link) } : { name: t("최근 최고치"), value: Charts.format(busiestNetwork, "B/s") },
+      link ? { name: wire === latestSystem?.network ? t("회선 속도") : t("회선 속도 합계"), value: linkText(link) } : { name: t("최근 최고치"), value: Charts.format(busiestNetwork, "B/s") },
       { name: link ? t("사용률") : t("최고치 대비"), value: Charts.format(percent, "%") }
     ]
   };
@@ -695,13 +695,13 @@ function drawScene(now) {
   names.hidden = !cluster || !can("racks.arrange");
   if (names.hidden) setNaming(false);
   names.setAttribute("aria-pressed", String(naming));
-  setText("#heroText", naming ? t("이름을 바꿀 서버를 누르세요. D-aquila 화면에서만 바뀌고, 다 했으면 위의 단추를 다시 누르세요.") : !cluster ? (many && whole > 1 ? t`서버 ${whole}대가 지금 쓰는 자원입니다.` : t("이 서버가 지금 쓰는 자원입니다.")) : [
+  setText("#heroText", naming ? t("이름을 바꿀 서버를 누르세요. 이름은 D-aquila 화면에서만 바뀝니다. 다 했으면 위의 버튼을 다시 누르세요.") : !cluster ? (many && whole > 1 ? t`서버 ${whole}대가 지금 쓰는 자원입니다.` : t("이 서버가 지금 쓰는 자원입니다.")) : [
     ...(slurm && now.jobsKnown ? [now.running ? t`노드 ${nodesWithJobs() || now.states.busy}대에서 작업 ${now.running.toLocaleString(LOCALE)}개가 실행 중입니다.` : t("지금 실행 중인 작업이 없습니다."), now.pending ? t`${now.pending.toLocaleString(LOCALE)}개가 차례를 기다립니다.` : ""]
       : isUnknown("nodes") ? [t("서버들이 지금 어떤지 알 수 없습니다."), whyLate("nodes")] : [t`서버 ${now.nodes + beside.length}대를 지켜보고 있습니다.`]),
     storage && !isUnknown("nodes") ? t`저장소 서버 ${storage}대가 함께 보입니다.` : "",
     oldValue("nodes", "slurm", "jobs") ? `(${oldValue("nodes", "slurm", "jobs").text})` : ""
   ].filter(Boolean).join(" "));
-  const waiting = ["dot", TONE.pending, t("가운데 떼: 대기 중인 작업")];
+  const waiting = ["dot", TONE.pending, t("가운데에 모인 점: 대기 중인 작업")];
   const keys = cluster ? [
     ["bar", TONE.busy, slurm && !anyMeasured ? t("기둥 높이: CPU 할당") : t("기둥 높이: CPU 사용률")], ...(storage ? [["bar", TONE.storage, t("저장소 서버: 디스크 사용률")]] : []),
     ...(slurm ? [["stream", TONE.cpu, t("빛줄기: 실행 중인 작업")]] : []), ...(slurm && now.gpuTotal ? [["stream", TONE.gpu, t("GPU 작업")], ["dot", TONE.gpu, t("기둥 위 불빛: 할당된 GPU")]] : now.gpuTotal && !usesSlurm() ? [["dot", TONE.gpu, t`기둥 위 불빛: ${t("사용 중인")} GPU`]] : []), ...(storage ? [["stream", TONE.storage, t("저장소 연결")]] : []),
@@ -761,7 +761,7 @@ function* drawOverview() {
       { key: "network", label: t("네트워크"), value: wire ? Number(wire.rx_bytes_per_sec || 0) + Number(wire.tx_bytes_per_sec || 0) : null, unit: "B/s", color: TONE.receive, points: wire ? totalsNow("net_rx", "net_tx") : [], old, note: t("받기 + 보내기") }
     ] : [
       { key: "disk", label: t("디스크 사용률"), value: now.disk, unit: "%", color: TONE.disk, points: serverTrack("disk"), note: latestSystem?.disk ? t`${formatBytes(latestSystem.disk.free_bytes)} 남음` : "" },
-      { key: "load", label: t("시스템 부하"), value: measured(latestSystem?.cpu?.load1), unit: "load", color: TONE.plain, points: serverTrack("load1"), note: latestSystem?.cpu ? t`${latestSystem.cpu.logical_count || "-"} 코어` : whyLate("system") }
+      ...(noLoadHere(latestSystem) ? [] : [{ key: "load", label: t("시스템 부하"), value: measured(latestSystem?.cpu?.load1), unit: "load", color: TONE.plain, points: serverTrack("load1"), note: latestSystem?.cpu ? t`${latestSystem.cpu.logical_count || "-"} 코어` : whyLate("system") }])
     ])
   ], onlyNew);
   yield;
@@ -911,6 +911,9 @@ function drawWhichServer(system) {
   document.querySelector("#resourceOthers").hidden = allServers().length < 2;
 }
 
+// Windows does not count how much work waits.
+const noLoadHere = (system) => system?.cpu?.load1 === null;
+
 function* drawResources() {
   const system = latestSystem;
   drawWhichServer(system);
@@ -922,7 +925,7 @@ function* drawResources() {
   const temperature = Number(system?.temperature?.max_celsius || 0);
   Charts.stats(document.querySelector("#resourceStats"), [
     { key: "cpu", label: t("CPU 사용률"), value: measured(system?.cpu?.usage_percent), unit: "%", color: TONE.cpu, points: serverTrack("cpu"), note: system?.cpu ? t`${cores} 스레드 / ${system.cpu.physical_count || "-"} 코어` : why, old },
-    { key: "load", label: t("부하 (1분)"), value: load, unit: "load", color: TONE.plain, points: serverTrack("load1"), note: cores ? t`코어당 ${(load / cores).toFixed(2)}` : "" },
+    ...(noLoadHere(system) ? [] : [{ key: "load", label: t("부하 (1분)"), value: load, unit: "load", color: TONE.plain, points: serverTrack("load1"), note: cores && Number.isFinite(load) ? t`코어당 ${(load / cores).toFixed(2)}` : "" }]),
     { key: "memory", label: t("메모리"), value: measured(system?.memory?.usage_percent), unit: "%", color: TONE.memory, points: serverTrack("memory"), note: system?.memory ? t`${formatBytes(system.memory.available_bytes)} 남음` : "" },
     { key: "network", label: t("네트워크"), value: network, unit: "B/s", color: TONE.receive, points: totalsNow("server_net_rx", "server_net_tx"), note: t("받기 + 보내기") },
     { key: "disk", label: t("디스크 사용률"), value: measured(system?.disk?.usage_percent), unit: "%", color: TONE.disk, points: serverTrack("disk"), note: system?.disk ? t`${formatBytes(system.disk.free_bytes)} 남음` : "" },
@@ -931,6 +934,7 @@ function* drawResources() {
   yield;
   drawLines("#serverCpuChart", { unit: "%", min: 0, max: 100, label: t("CPU 사용률") }, [{ key: "server_cpu", name: "CPU", color: TONE.cpu }]);
   yield;
+  element("serverLoadPanel").hidden = noLoadHere(system);
   drawLines("#serverLoadChart", { unit: "load", min: 0, label: t("시스템 부하"), limits: cores ? [{ value: cores, name: t("코어 수"), color: TONE.other }] : [] }, [
     { key: "server_load1", name: t("1분"), color: "#6aabf1" }, { key: "server_load5", name: t("5분"), color: "#2a7fd0" }, { key: "server_load15", name: t("15분"), color: "#0c437f" }
   ]);
@@ -958,7 +962,7 @@ function* drawResources() {
   const count = (times) => (Number.isFinite(measured(times)) ? Number(times).toLocaleString(LOCALE) : "");
   facts("#serverFacts", [
     [t("메모리 사용"), system?.memory ? `${formatBytes(memoryInUse(system.memory))} / ${formatBytes(system.memory.total_bytes)}` : ""],
-    [t("부하 1 / 5 / 15분"), system?.cpu ? `${system.cpu.load1} / ${system.cpu.load5} / ${system.cpu.load15}` : ""],
+    [t("부하 1 / 5 / 15분"), system?.cpu && !noLoadHere(system) ? `${system.cpu.load1} / ${system.cpu.load5} / ${system.cpu.load15}` : ""],
     [t("받은 양 (부팅 후)"), size(system?.network?.bytes_recv)], [t("보낸 양 (부팅 후)"), size(system?.network?.bytes_sent)],
     [t("읽은 양 (부팅 후)"), size(system?.disk_io?.read_bytes)], [t("쓴 양 (부팅 후)"), size(system?.disk_io?.write_bytes)],
     [t("읽기 횟수"), count(system?.disk_io?.read_count)], [t("쓰기 횟수"), count(system?.disk_io?.write_count)],
@@ -984,7 +988,7 @@ function* drawGraphs() {
   if (data && !(onlyNew && host.chart?.source === data)) {
     const chart = host.chart || new Charts.HeatMap(host, { label: t("노드별 추이") });
     chart.source = data;
-    chart.set(withNames(data), { unit: metric.unit, min: metric.min ?? 0, max: metric.max, ramp: metric.ramp, empty: data.error ? t("Prometheus에 연결하지 못했습니다. 관리/설정의 '연결'에서 이유를 볼 수 있습니다.") : t("이 구간에 기록이 없습니다.") });
+    chart.set(withNames(data), { unit: metric.unit, min: metric.min ?? 0, max: metric.max, ramp: metric.ramp, empty: data.error ? t("Prometheus에 연결하지 못했습니다. 관리/설정의 '연결'에서 이유를 볼 수 있습니다.") : t("이 구간에는 기록이 없습니다.") });
     if (!onlyNew) drawAbsent(data);
     yield;
     const rows = Object.entries(data.nodes);
@@ -1027,7 +1031,7 @@ function* drawGraphs() {
     { key: "jobs_running", name: t("실행 중"), color: TONE.running }, { key: "jobs_pending", name: t("대기 중"), color: TONE.pending }
   ]);
   yield;
-  drawWatts("#wattsChart", t("전력 기록이 없습니다. 전력/온도 화면에 모으는 방법이 있습니다."));
+  drawWatts("#wattsChart", t("전력 기록이 없습니다. 모으는 방법은 전력/온도 화면에 있습니다."));
   if (onlyNew) return;
   yield;
   drawStorageHistory();
@@ -1182,7 +1186,7 @@ function* drawPower() {
     { key: "gpu_temp", name: t("GPU 최고"), color: TONE.heat }, { key: "server_temp", name: t("이 서버"), color: TONE.send }
   ]);
   yield;
-  drawWatts("#powerChart", t("전력 기록이 없습니다. 아래 알림에 모으는 방법이 있습니다."));
+  drawWatts("#powerChart", t("전력 기록이 없습니다. 모으는 방법은 아래 알림에 있습니다."));
   yield;
   const strongest = servers.slice().sort((a, b) => b.watts - a.watts).slice(0, 10);
   Charts.bars(document.querySelector("#serverWatts"), strongest.map((server) => ({ name: shownName(server.name), value: (server.watts / strongest[0].watts) * 100, text: Charts.format(Math.round(server.watts), "W"), color: TONE.power })), why || t("서버 전체가 쓰는 전력을 아직 모으지 않습니다. 아래 알림에 방법이 있습니다."));
@@ -1208,14 +1212,14 @@ function* drawPower() {
   if (watts) map("#serverWattsMap", "power", watts, t("서버별 전력 추이"), "");
   setText("#serverWattsCut", watts ? cutText(watts) : "");
   document.querySelector("#serverWattsCut").hidden = !watts?.of;
-  if (heat && gpus) map("#thermalMap", "gpu_temp", heat, t("노드별 GPU 온도"), heat.error ? t("Prometheus에 연결하지 못했습니다.") : t("GPU 온도 기록이 없습니다. GPU 서버에 GPU를 재는 프로그램이 있어야 합니다."));
+  if (heat && gpus) map("#thermalMap", "gpu_temp", heat, t("노드별 GPU 온도"), heat.error ? t("Prometheus에 연결하지 못했습니다.") : t("GPU 온도 기록이 없습니다. GPU 서버에 GPU 측정 프로그램이 있어야 합니다."));
   if (onlyNew) return;
   yield;
   const programs = isUnknown("targets") ? t("확인 안 됨") : t("없음");
   const source = (name, found, none = t("없음")) => `<div class="${found.up ? "on" : ""}"><i></i><span>${name}</span><strong>${found.total ? `${found.up} / ${found.total}` : none}</strong></div>`;
   // One way to ask the management ports is enough.
   const ports = ipmi.total ? source("ipmi_exporter", ipmi) : "";
-  document.querySelector("#powerSources").innerHTML = (gpus ? source(t("GPU를 재는 프로그램"), dcgm, programs) : "") + ports + (boards.count || (!ports && !onWindows()) ? source(t("관리 포트 (BMC)"), { total: boards.count || 0, up: boards.answered || 0 }, isUnknown("ipmi") ? t("확인 안 됨") : t("없음")) : "")
+  document.querySelector("#powerSources").innerHTML = (gpus ? source(t("GPU 측정 프로그램"), dcgm, programs) : "") + ports + (boards.count || (!ports && !onWindows()) ? source(t("관리 보드 (BMC)"), { total: boards.count || 0, up: boards.answered || 0 }, isUnknown("ipmi") ? t("확인 안 됨") : t("없음")) : "")
     + source(t("이 서버의 센서"), { total: sensors.length, up: sensors.length }, latestSystem ? t("없음") : t("확인 안 됨"));
   Charts.bars(document.querySelector("#sensorList"), sensors.slice().sort((a, b) => b.current_celsius - a.current_celsius).slice(0, 10).map((sensor) => ({
     name: sensor.label || sensor.chip || "-", note: sensor.chip === sensor.label ? "" : sensor.chip, value: sensor.current_celsius, text: `${Math.round(sensor.current_celsius)}°C`,
@@ -1226,9 +1230,9 @@ function* drawPower() {
     const hottest = now.gpuTemp >= now.serverTemp ? hotServers(warm) : [shownName(shortName(latestSystem?.hostname || ""))].filter(Boolean);
     events.push({ level, title: now.gpuTemp >= now.serverTemp ? t`GPU가 뜨겁습니다 (${Math.round(now.hottest)}°C)` : t`서버가 뜨겁습니다 (${Math.round(now.hottest)}°C)`, detail: manyNames(hottest) || t("냉각과 먼지를 확인하세요.") });
   }
-  if (dcgm.silent) events.push({ level: "warn", title: t("GPU를 재는 프로그램이 답하지 않는 서버"), detail: dcgm.silent });
-  if (ipmi.silent) events.push({ level: "warn", title: t("전원과 온도를 재는 프로그램이 답하지 않는 서버"), detail: ipmi.silent });
-  if (gpus && !dcgm.total && !isLate("targets")) events.push({ level: "info", title: t("GPU 온도와 전력을 모으려면"), detail: installed.collects ? t("GPU 서버에 GPU를 재는 프로그램(NVIDIA는 dcgm-exporter)을 설치하고 관리/설정의 '연결'에 서버를 넣으세요.") : t("GPU 서버에 GPU를 재는 프로그램(NVIDIA는 dcgm-exporter)을 설치하고 쓰고 있는 Prometheus에 넣으세요.") });
+  if (dcgm.silent) events.push({ level: "warn", title: t("GPU 측정 프로그램이 답하지 않는 서버"), detail: dcgm.silent });
+  if (ipmi.silent) events.push({ level: "warn", title: t("전력과 온도를 측정하는 프로그램이 답하지 않는 서버"), detail: ipmi.silent });
+  if (gpus && !dcgm.total && !isLate("targets")) events.push({ level: "info", title: t("GPU 온도와 전력을 모으려면"), detail: installed.collects ? t("GPU 서버에 GPU 측정 프로그램(NVIDIA는 dcgm-exporter)을 설치하고 관리/설정의 '연결'에 서버를 넣으세요.") : t("GPU 서버에 GPU 측정 프로그램(NVIDIA는 dcgm-exporter)을 설치하고 쓰고 있는 Prometheus에 넣으세요.") });
   // Nothing was measured: that is not the same as nothing is wrong.
   if (!events.length && level === "unknown" && !wholePower) events.push({ level: "info", title: t("온도와 전력을 알 수 없습니다"), detail: why || t("측정값이 들어오지 않습니다.") });
   if (!events.length) events.push({ level: "ok", title: t("확인할 것 없음"), detail: t("온도와 전력이 안정적입니다.") });
@@ -1243,14 +1247,14 @@ function boardEvents({ state, count, file, wrong = [], silent = [], refused = []
   const list = "/etc/d-aquila/bmc.conf";
   const lacking = allServers().length - servers.length;
   return [
-    state === "open" && { level: "bad", title: t`다른 사람도 읽을 수 있어서 쓰지 않는 파일: ${file}`, detail: t`비밀번호가 들어 있습니다. 서버에서 chmod 600 ${file} 명령을 실행하면 바로 읽습니다.` },
+    state === "open" && { level: "bad", title: t`다른 사람도 읽을 수 있어서 D-aquila가 쓰지 않는 파일: ${file}`, detail: t`비밀번호가 들어 있습니다. 서버에서 chmod 600 ${file} 명령을 실행하면 바로 읽습니다.` },
     state === "lost" && { level: "bad", title: t`찾을 수 없는 파일: ${file}`, detail: t`${list}의 accounts 줄에 적은 파일입니다. 위치를 확인하세요.` },
     state === "tool" && count && { level: "bad", title: t("서버에 ipmitool이 없습니다"), detail: t`${list}에 적은 서버의 전력을 읽으려면 이 서버에 ipmitool을 설치하세요.` },
     wrong.length && { level: "warn", title: t`이해할 수 없는 줄이 있는 파일: ${list}`, detail: t`${wrong.join(", ")}번째 줄을 확인하세요.` },
-    refused.length && { level: "bad", title: t`관리 포트가 로그인을 거절한 서버 ${refused.length}대`, detail: t`${manyNames(refused)}. 계정과 비밀번호를 확인하세요. 계정이 잠기지 않도록 15분에 한 번만 다시 시도합니다.` },
-    silent.length && { level: "warn", title: t`관리 포트가 답하지 않는 서버 ${silent.length}대`, detail: t`${manyNames(silent)}. 주소와 네트워크, 관리 포트의 'IPMI over LAN' 설정을 확인하세요.` },
-    without.length && { level: "info", title: t`관리 포트가 전력을 알려 주지 않는 서버 ${without.length}대`, detail: manyNames(without) },
-    state === "none" && !onWindows() && !otherWay && lacking > 0 && { level: "info", title: servers.length ? t("다른 서버의 전력도 보려면") : t("서버의 전력을 보려면"), detail: t`서버마다 있는 관리 포트(BMC: iDRAC, iLO 등)의 주소와 계정을 이 서버의 ${list} 파일에 적으세요. 적는 방법은 설명서(README)의 '전력'에 있습니다.` }
+    refused.length && { level: "bad", title: t`관리 보드가 로그인을 거절한 서버 ${refused.length}대`, detail: t`${manyNames(refused)}. 계정과 비밀번호를 확인하세요. 계정이 잠기지 않도록 15분에 한 번만 다시 시도합니다.` },
+    silent.length && { level: "warn", title: t`관리 보드가 답하지 않는 서버 ${silent.length}대`, detail: t`${manyNames(silent)}. 주소와 네트워크, 관리 보드의 'IPMI over LAN' 설정을 확인하세요.` },
+    without.length && { level: "info", title: t`관리 보드가 전력을 알려 주지 않는 서버 ${without.length}대`, detail: manyNames(without) },
+    state === "none" && !onWindows() && !otherWay && lacking > 0 && { level: "info", title: servers.length ? t("다른 서버의 전력도 보려면") : t("서버의 전력을 보려면"), detail: t`서버마다 있는 관리 보드(BMC: iDRAC, iLO 등)의 주소와 계정을 이 서버의 ${list} 파일에 적으세요. 적는 방법은 설명서(README)의 '전력'에 있습니다.` }
   ].filter(Boolean);
 }
 

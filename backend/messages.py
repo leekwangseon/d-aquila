@@ -10,6 +10,7 @@ import re
 import smtplib
 import socket
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,7 +26,7 @@ from backend import language
 
 # A mail server that looks up names on a network without DNS can take a while to say hello.
 TIMEOUT = 30
-CHANNELS = {"mail": "이메일", "teams": "Teams", "telegram": "텔레그램", "slack": "Slack", "webhook": "Webhook"}
+CHANNELS = {"mail": "메일", "teams": "Teams", "telegram": "텔레그램", "slack": "Slack", "webhook": "Webhook"}
 # People look at these on a phone, so they get a short text, and at first only what is urgent.
 MESSENGERS = ("teams", "telegram", "slack")
 URL_SETTINGS = {"teams": "teams_webhook_url", "slack": "slack_webhook_url", "webhook": "webhook_url"}
@@ -95,23 +96,23 @@ def explain_mail_error(exc: Exception, host: str, port: int) -> str:
         return f"메일 서버가 계정이나 비밀번호를 거절했습니다. 2단계 인증을 쓰는 계정은 앱 비밀번호가 필요할 수 있습니다. ({_said(exc.smtp_error)})"
     if isinstance(exc, smtplib.SMTPRecipientsRefused):
         refused = "; ".join(f"{name}: {_said(answer[1])}" for name, answer in exc.recipients.items())
-        return f"메일 서버가 받는 사람을 거절했습니다. ({refused[:300]})"
+        return f"메일 서버가 받는 사람 주소를 거절했습니다. ({refused[:300]})"
     if isinstance(exc, smtplib.SMTPSenderRefused):
         return f"메일 서버가 보내는 주소({exc.sender})를 거절했습니다. ({_said(exc.smtp_error)})"
     if isinstance(exc, smtplib.SMTPNotSupportedError):
         if "STARTTLS" in str(exc):
             return "메일 서버가 이 포트에서 암호화(TLS)를 지원하지 않습니다. 포트를 확인하거나, 믿을 수 있는 사내망이라면 '보내는 주소와 암호화'에서 '암호화해서 보내기'를 끄세요."
-        return f"메일 서버가 이 방식을 지원하지 않습니다. 로그인이 필요 없는 서버라면 계정을 비우세요. ({_said(exc)})"
+        return f"메일 서버가 이 방식을 지원하지 않습니다. 로그인이 필요 없는 서버라면 계정 칸을 비워 두세요. ({_said(exc)})"
     if isinstance(exc, ssl.SSLCertVerificationError):
         return f"메일 서버의 인증서를 확인할 수 없습니다. 사내 서버라서 괜찮다면 '보내는 주소와 암호화'에서 '메일 서버의 인증서 확인'을 끄세요. ({_said(exc.verify_message)})"
     if isinstance(exc, ssl.SSLError):
         return f"메일 서버와 암호화 연결을 맺지 못했습니다. 포트 465는 처음부터 암호화하고 587과 25는 연결한 뒤에 암호화합니다. ({_said(exc.reason or exc)})"
     if isinstance(exc, socket.gaierror):
-        return f"메일 서버 이름 '{host}'을 찾을 수 없습니다. 주소와 DNS를 확인하세요."
+        return f"메일 서버 '{host}'의 이름을 찾을 수 없습니다. 주소와 DNS를 확인하세요."
     if isinstance(exc, TimeoutError) or "timed out" in str(exc):
         return f"메일 서버({place})가 응답하지 않습니다. 포트 번호와 방화벽을 확인하세요."
     if isinstance(exc, ConnectionRefusedError):
-        return f"메일 서버({place})가 연결을 받지 않습니다. 포트 번호를 확인하세요."
+        return f"메일 서버({place})가 연결을 거부합니다. 포트 번호를 확인하세요."
     if isinstance(exc, smtplib.SMTPServerDisconnected):
         return f"메일 서버({place})가 연결을 끊었습니다. ({_said(exc)})"
     if isinstance(exc, smtplib.SMTPResponseException):
@@ -193,7 +194,7 @@ def explain_web_error(exc: Exception, host: str) -> str:
         if exc.code in {404, 410}:
             return f"받는 쪽에 이 주소가 없습니다. 채널이나 워크플로를 지웠다면 새 주소를 만드세요. (HTTP {exc.code})"
         if exc.code == 429:
-            return "너무 자주 보내서 받는 쪽이 잠시 막았습니다. 조금 뒤에 다시 보냅니다. (HTTP 429)"
+            return "너무 자주 보내서 받는 쪽이 잠시 막았습니다. 조금 지나면 풀립니다. (HTTP 429)"
         if exc.code in MOVED:
             return f"이 주소는 다른 곳으로 넘어갑니다: {leads_to(exc)}. 넘어가면 내용이 사라지므로 보내지 않았습니다. 받는 쪽에서 새 주소를 받아 적으세요. (HTTP {exc.code})"
         return f"받는 쪽이 거절했습니다. (HTTP {exc.code})"
@@ -205,9 +206,9 @@ def explain_web_error(exc: Exception, host: str) -> str:
     if isinstance(reason, TimeoutError) or "timed out" in str(reason):
         return f"받는 쪽({host})이 응답하지 않습니다. 이 서버에서 밖으로 나가는 연결을 방화벽이 막는지 확인하세요."
     if isinstance(reason, ConnectionRefusedError):
-        return f"받는 쪽({host})이 연결을 받지 않습니다. 주소를 확인하세요."
+        return f"받는 쪽({host})이 연결을 거부합니다. 주소를 확인하세요."
     if isinstance(reason, OSError) and reason.errno in {errno.ENETUNREACH, errno.EHOSTUNREACH}:
-        return f"이 서버에서 {host}까지 갈 수 없습니다. 인터넷에 연결되어 있는지 확인하세요."
+        return f"이 서버에서 {host}에 연결할 수 없습니다. 인터넷에 연결되어 있는지 확인하세요."
     if isinstance(reason, (ValueError, http.client.InvalidURL)):  # What Python says about it repeats the address, and the address is a secret.
         return "주소에 쓸 수 없는 글자가 있습니다. 처음부터 끝까지 다시 복사하세요."
     return f"보내지 못했습니다. ({_said(reason)})"
@@ -278,11 +279,12 @@ def beat(url: str) -> None:
 
 
 class Refused(SendError):
-    """Telegram heard the question and said no."""
+    """Telegram heard the question and said no. wait: after so many seconds it may say yes. None: it says no for good."""
 
-    def __init__(self, reason: str, moved_to: Any = None) -> None:
+    def __init__(self, reason: str, moved_to: Any = None, wait: float | None = None) -> None:
         super().__init__(reason)
         self.moved_to = moved_to
+        self.wait = wait
 
 
 def _telegram_says(code: int, words: str) -> str:
@@ -293,7 +295,7 @@ def _telegram_says(code: int, words: str) -> str:
     if code == 409:
         return "다른 프로그램이 이 봇을 쓰고 있어 대화방을 찾을 수 없습니다. 알림에만 쓸 봇을 새로 만드세요."
     if code == 429:
-        return "텔레그램이 너무 잦은 알림을 잠시 막았습니다. 조금 뒤에 다시 보냅니다."
+        return "알림을 너무 자주 보내서 텔레그램이 잠시 막았습니다. 조금 지나면 풀립니다."
     if "chat not found" in words:
         return "텔레그램이 이 대화방을 모릅니다. '대화방 찾기'를 다시 눌러 고르세요."
     return f"텔레그램이 거절했습니다. ({_said(words) or code})"
@@ -302,7 +304,7 @@ def _telegram_says(code: int, words: str) -> str:
 def telegram(token: str, method: str, **fields: Any) -> Any:
     """Ask Telegram for something. The token is part of the address, so an address must never stand in what is told about an error."""
     if not TOKEN.fullmatch(token):
-        raise SendError("봇 토큰이 아닙니다. @BotFather가 보낸 토큰을 처음부터 끝까지 복사하세요. 숫자와 쌍점(:)으로 시작합니다.")
+        raise SendError("봇 토큰이 아닙니다. @BotFather가 보낸 토큰을 처음부터 끝까지 복사하세요. 숫자와 콜론(:)으로 시작합니다.")
     data = json.dumps(fields, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(f"{TELEGRAM}/bot{token}/{method}", data=data, headers={"Content-Type": "application/json"}, method="POST")
     try:
@@ -312,7 +314,10 @@ def telegram(token: str, method: str, **fields: Any) -> Any:
         if not isinstance(refusal, urllib.error.HTTPError) or refusal.code in MOVED:
             raise
         said = _object(refusal.read(65536))
-        raise Refused(_telegram_says(refusal.code, str(said.get("description") or "")), (said.get("parameters") or {}).get("migrate_to_chat_id")) from None
+        more, wait = said.get("parameters") or {}, SOON if refusal.code >= 500 else None
+        if refusal.code == 429:
+            wait = max(more["retry_after"], 1) if isinstance(more.get("retry_after"), int) else SOON
+        raise Refused(_telegram_says(refusal.code, str(said.get("description") or "")), more.get("migrate_to_chat_id"), wait) from None
     return _object(answer).get("result")
 
 
@@ -342,28 +347,50 @@ def telegram_chats(token: str) -> dict[str, Any]:
     return {"bot": {"name": _said(bot.get("first_name") or ""), "username": _said(bot.get("username") or "")}, "chats": list(found.values())}
 
 
+SOON, PATIENCE = 3, 20  # Seconds until a chat is tried once more, and how long that may take at most: nobody watches the cluster meanwhile.
+
+
+def _opens(exc: SendError) -> float | None:
+    """After how many seconds a chat may take the message after all. None: it will not, or nobody can wait for so long."""
+    wait = exc.wait if isinstance(exc, Refused) else SOON
+    return wait if wait is not None and wait <= PATIENCE else None
+
+
 def send_telegram(settings: dict[str, Any], words: str) -> None:
-    token, sent, wrong = str(settings.get("telegram_token") or "").strip(), 0, ""
+    token, sent = str(settings.get("telegram_token") or "").strip(), 0
     message = {"text": words, "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}}
+    failed: list[tuple[dict[str, Any], SendError]] = []
+
+    def to(chat: dict[str, Any]) -> None:
+        try:
+            telegram(token, "sendMessage", chat_id=chat["id"], **message)
+        except Refused as exc:
+            if not exc.moved_to:
+                raise
+            telegram(token, "sendMessage", chat_id=exc.moved_to, **message)  # A group that grows gets another number.
+
     for chat in settings.get("telegram_chats") or []:
         try:
-            try:
-                telegram(token, "sendMessage", chat_id=chat["id"], **message)
-            except Refused as exc:
-                if not exc.moved_to:
-                    raise
-                telegram(token, "sendMessage", chat_id=exc.moved_to, **message)  # A group that grows gets another number.
+            to(chat)
             sent += 1
-        except Refused as exc:
-            wrong = wrong or f"{chat.get('name') or chat['id']}: {exc}"
         except SendError as exc:
-            if not sent:
+            if not sent and not isinstance(exc, Refused):
                 raise  # Without a way to Telegram the others need not be tried.
-            wrong = wrong or str(exc)
-    if wrong and sent:
-        raise PartlySent(f"일부 대화방에만 보냈습니다. {wrong}")
-    if wrong:
-        raise SendError(wrong)
+            failed.append((chat, exc))
+    # Once one chat has it, it counts as told and is not sent again. So a chat that was only out of reach for a moment gets its second chance here.
+    again = [(chat, _opens(exc)) for chat, exc in failed if sent and _opens(exc)]
+    if again:
+        time.sleep(max(wait for _chat, wait in again))
+    for chat, _wait in again:
+        failed = [row for row in failed if row[0] is not chat]
+        try:
+            to(chat)
+        except SendError as exc:
+            failed.append((chat, exc))
+    if failed:
+        chat, exc = failed[0]
+        wrong = f"{chat.get('name') or chat['id']}: {exc}"
+        raise PartlySent(f"일부 대화방에만 보냈습니다. {wrong}") if sent else SendError(wrong)
 
 
 # --- the same message in the form of each messenger --------------------------

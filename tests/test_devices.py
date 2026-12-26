@@ -156,7 +156,7 @@ class GpuTests(Case):
         self.assertEqual((found.bad, found.good, found.gone), ([], set(), set()))
         found = self.gpus([], blind=["gpu01", "gpu02"])
         self.assertEqual(keys(found), ["gpu.failed:gpu01 weak"])
-        self.assertIn("GPU를 재는 프로그램만 다시 시작", found.bad[0].detail)
+        self.assertIn("GPU 측정 프로그램만 다시 시작", found.bad[0].detail)
         self.assertNotIn("gpu.failed:gpu01", found.good)
         self.assertEqual(self.gpus(gpu_rows(), blind=["gpu01"]).bad, [])
 

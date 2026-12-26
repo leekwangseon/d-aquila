@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -214,6 +214,25 @@ class DayAndWeekTests(Case):
         self.assertEqual(len(self.at(1, 8, 2)), 1)
 
 
+class LastDayTests(unittest.TestCase):
+    """The jobs of a day are counted two hours after it. A report that is due at midnight must not go out without them."""
+
+    def ready(self, kind, hour, filled=(), accounting=None):
+        book = mock.Mock(zone=None, fact=lambda name: accounting, filled=lambda name: dict.fromkeys(filled, True))
+        clock = mock.Mock(wraps=datetime, now=lambda zone=None: datetime(2026, 12, 28, hour, 1))
+        with mock.patch.multiple(d_aquila, LEDGER=book, datetime=clock, server_day=lambda: date(2026, 12, 28)):
+            return d_aquila.ready_to_send(kind)
+
+    def test_it_waits_for_the_jobs_of_the_last_day(self):
+        fine = {"ok": True, "why": ""}
+        for kind in ("usage", "whole"):
+            self.assertFalse(self.ready(kind, 0, ["2026-12-26"], fine))
+            self.assertTrue(self.ready(kind, 2, ["2026-12-26", "2026-12-27"], fine))
+            self.assertTrue(self.ready(kind, 3, ["2026-12-26"], fine), "not for ever")
+            self.assertTrue(self.ready(kind, 0, [], {"ok": False, "why": "no accounting"}), "nobody counts jobs here")
+        self.assertTrue(self.ready("devices", 0, [], fine))
+
+
 class SummerTimeTests(Case):
     zone = BERLIN
 
@@ -280,6 +299,14 @@ class ShortTexts(unittest.TestCase):
         self.assertIsNone(language.KOREAN.search(subject + text), text)
         self.assertIn("- Servers: 12", text)
         self.assertIn("- 2026-01-01: n1, n2, n3, n4, n5, n6 and 2 more", text)
+
+    def test_usage_says_that_a_day_is_missing(self):
+        jobs = {"number": 5, "cpu_hours": 9.0, "gpu_hours": 0, "users": [], "days": []}
+        made = {"range": {"begin": "2026-11-23", "end": "2026-11-29"}, "use": {"cpu": 5.0, "memory": None, "gpu": None}, "jobs": jobs, "storage": {"places": []}, "missing": []}
+        self.assertNotIn("기록이 있습니다", report_mail.short_usage(made, "Demo", "ko")[1])
+        made["missing"] = [{"chapter": "jobs", "code": "some-days", "known": 6, "of": 7}, {"chapter": "use", "code": "no-gpus"}]
+        self.assertIn("7일 가운데 6일의 작업만 기록이 있습니다.", report_mail.short_usage(made, "Demo", "ko")[1])
+        self.assertIn("The jobs of only 6 of 7 days are on record.", report_mail.short_usage(made, "Demo", "en")[1])
 
     def test_usage_without_slurm_says_what_is_missing(self):
         made = {"range": {"begin": "2026-11-01", "end": "2026-11-30"}, "use": {"cpu": None, "memory": None, "gpu": None}, "jobs": None, "storage": {"places": []}}

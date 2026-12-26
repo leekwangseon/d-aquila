@@ -16,7 +16,9 @@ NODE_EXPORTER_PORT="${D_AQUILA_NODE_EXPORTER_PORT:-9100}"
 DCGM_EXPORTER_PORT="${D_AQUILA_DCGM_EXPORTER_PORT:-9400}"
 DCGM_EXPORTER_IMAGE="${D_AQUILA_DCGM_EXPORTER_IMAGE:-nvcr.io/nvidia/k8s/dcgm-exporter:3.3.8-3.6.0-ubuntu22.04}"
 OPEN_FIREWALL="${D_AQUILA_OPEN_FIREWALL:-true}"
-WATCH_DISKS="${D_AQUILA_WATCH_DISKS:-true}"
+# What the installer was told once counts for every server, also for one that is added later.
+WATCH_DISKS="${D_AQUILA_WATCH_DISKS:-$(sed -n 's/^D_AQUILA_WATCH_DISKS=//p' "${D_AQUILA_INSTALL_DIR:-/opt/d-aquila}/.env" 2>/dev/null | tr -d "\"'" | tail -n 1 || true)}"
+case "${WATCH_DISKS,,}" in ""|1|true|yes|on) WATCH_DISKS="true" ;; *) WATCH_DISKS="false" ;; esac
 
 # sudo looks in fewer places. Slurm built from source is usually in one of these.
 export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
@@ -197,6 +199,9 @@ write_plan() {
   if [ ! -f "$FILE_SD_DIR/ipmi-exporter.json" ]; then
     printf '[]\n' > "$FILE_SD_DIR/ipmi-exporter.json"
   fi
+  # Prometheus runs as another user than root, and has to read them also where new files are for root alone.
+  chmod a+rx "$FILE_SD_DIR"
+  chmod a+r "$FILE_SD_DIR"/*.json
 
   local total cpu gpu
   total="$(wc -l < "$REPORT_DIR/all-nodes.txt" | tr -d ' ')"
@@ -289,10 +294,24 @@ textfile_folder() {
   echo "$folder"
 }
 
+# An earlier run may have added the timer. What it wrote last goes with it, or it would look like news that stay away.
+leave_disks() {
+  local units=/etc/systemd/system wrote
+  [ -e "$units/d-aquila-disks.timer" ] || return 0
+  wrote="$(sed -n 's/^ExecStart=.* --out \([^ ]*\) .*/\1/p' "$units/d-aquila-disks.service" 2>/dev/null || true)"
+  systemctl disable --now d-aquila-disks.timer >/dev/null 2>&1 || true
+  systemctl stop d-aquila-disks.service >/dev/null 2>&1 || true
+  [ -z "$wrote" ] || rm -f "$wrote"
+  echo "The disks of this server are not watched any more."
+}
+
 # Once a minute a timer writes down how the disks are, and node_exporter passes it on. It only reads.
 watch_disks() {
   local folder="$1" python programs=/opt/d-aquila-exporters
-  [ "${D_AQUILA_WATCH_DISKS:-true}" = "true" ] || return 0
+  if [ "${D_AQUILA_WATCH_DISKS:-true}" != "true" ]; then
+    leave_disks
+    return 0
+  fi
   # Rocky 8 keeps its Python in a place of its own.
   python="$(command -v python3 || ls /usr/libexec/platform-python 2>/dev/null || true)"
   if [ -z "$python" ]; then
@@ -375,7 +394,7 @@ cd "$BASE"
 if ! ./node_exporter --version 2>&1 | grep -F "version $VERSION " >/dev/null; then
   # The server that installs this usually brought the archive along.
   if [ ! -s "node_exporter-$VERSION.tgz" ]; then
-    curl -fsSL "$URL" -o archive.part
+    curl -fsSL --connect-timeout 10 --max-time 300 "$URL" -o archive.part
     mv archive.part "node_exporter-$VERSION.tgz"
   fi
   tar -xzf "node_exporter-$VERSION.tgz" --strip-components=1 --no-same-owner
@@ -437,6 +456,8 @@ EOF
 }
 
 # Nodes often have no way to the internet. This server loads the program once and passes it on.
+# Where the way out is closed without a word, every question would take minutes. One is enough.
+NO_DOWNLOAD=""
 bring_node_exporter() {
   local node="$1" arch name file base="/opt/d-aquila-exporters/node-exporter"
   arch="$(remote "$node" "uname -m")" || return 0
@@ -449,9 +470,13 @@ bring_node_exporter() {
   ! remote "$node" "$base/node_exporter --version 2>&1 | grep -F 'version $NODE_EXPORTER_VERSION ' >/dev/null" || return 0
   file="$REPORT_DIR/downloads/$name.linux-$arch.tar.gz"
   if [ ! -s "$file" ]; then
+    [ -z "$NO_DOWNLOAD" ] || return 0
     mkdir -p "$REPORT_DIR/downloads"
     # Without internet here, the node may still have some.
-    curl -fsSL "https://github.com/prometheus/node_exporter/releases/download/v$NODE_EXPORTER_VERSION/$name.linux-$arch.tar.gz" -o "$file.part" || return 0
+    if ! curl -fsSL --connect-timeout 10 --max-time 300 "https://github.com/prometheus/node_exporter/releases/download/v$NODE_EXPORTER_VERSION/$name.linux-$arch.tar.gz" -o "$file.part"; then
+      NO_DOWNLOAD="yes"
+      return 0
+    fi
     mv "$file.part" "$file"
   fi
   feed "$node" "mkdir -p $base && cat > $base/archive.part && mv $base/archive.part $base/$name.tgz" < "$file" || true
@@ -552,7 +577,7 @@ deploy() {
       "여기서는 D-aquila가 직접 수집하지 않습니다. 쓰고 있는 Prometheus의 수집 대상에 다음 서버를 더하세요:$(printf " %s:$NODE_EXPORTER_PORT" $unwatched)"
   elif [ -n "$unwatched" ] && [ "${#SERVERS[@]}" -gt 0 ]; then
     note "the values of these servers arrive within a minute:$unwatched. Only a server that is neither a node of Slurm nor part of a Lustre storage has to be added on the settings page." \
-      "다음 서버의 값은 1분 안에 저절로 들어옵니다:$unwatched. Slurm 노드도 Lustre 저장소 서버도 아닌 서버만 설정 화면의 '지켜볼 서버'에 이름을 더하세요."
+      "다음 서버의 값은 1분 안에 저절로 들어옵니다:$unwatched. Slurm 노드도 Lustre 저장소 서버도 아닌 서버만 관리/설정의 '지켜볼 서버'에 이름을 더하세요."
   fi
   # The installer goes on without them. Whoever named the servers wants to know.
   [ "${#SERVERS[@]}" -eq 0 ] || ! grep -q -e FAILED -e UNREACHABLE "$REPORT_DIR/deploy-results.txt"

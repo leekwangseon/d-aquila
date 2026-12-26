@@ -719,11 +719,12 @@ def server_in_trouble(row: dict[str, Any]) -> str:
 
 
 def condition_of(state: str) -> str | None:
-    """Sort the state of a node as Slurm wrote it into its accounting. None: the node only slept to save power."""
+    """Sort the state of a node as Slurm wrote it into its accounting, like alerts.node_condition does with what it says now. None: the node only slept to save power."""
     text = state.upper()
     if re.search("MAINT|REBOOT|PLANNED", text):
         return "planned"
-    if re.search("DOWN|FAIL|INVAL|ERROR|RESP|UNKNOWN", re.sub(r"POWER(ED|ING)?_DOWN", "", text)):
+    # With FAIL, ERROR or INVAL the server is on and Slurm gives it no jobs, for example because a GPU is missing.
+    if re.search("DOWN|RESP|UNKNOWN", re.sub(r"POWER(ED|ING)?_DOWN", "", text)):
         return "down"
     return None if "POWER" in text else "drained"
 
@@ -974,12 +975,16 @@ class Past:
     KINDS = ("graphs", "slurm", "prometheus", "storage", "jobs")
     REST = 3600
     MOST_TRIES = 3
+    # Whoever was away for a night or for some days still has the answer later. So long a day is asked for again, now and then.
+    RECENT = 14
+    LATER = 6 * 3600
 
     def __init__(self, ledger: Ledger, sources: Sources) -> None:
         self.ledger = ledger
         self.sources = sources
         self._resting: dict[str, float] = {}
         self._tries: Counter[tuple[str, date]] = Counter()
+        self._later: dict[tuple[str, date], float] = {}
         self._done: dict[str, set[str]] = {}
         self._events_at = 0.0
 
@@ -995,7 +1000,7 @@ class Past:
                 day = newest - timedelta(days=back)
                 if best and day <= best[1]:
                     break
-                if day.isoformat() not in self._done[kind]:
+                if day.isoformat() not in self._done[kind] and now >= self._later.get((kind, day), 0):
                     best = (kind, day)
                     break
         return best
@@ -1017,11 +1022,14 @@ class Past:
         except Exception as exc:  # noqa: BLE001 - whoever is asked may be away, or may never have been there.
             log.debug("Nothing for the ledger from %s for %s: %s", kind, day, exc)
             self._tries[chosen] += 1
-            if self._tries[chosen] >= self.MOST_TRIES and any(self.ledger.filled(kind).values()):
-                self._mark(kind, day, False)  # The others were answered. This day is too much for whoever is asked.
-            else:
+            if self._tries[chosen] < self.MOST_TRIES or not any(self.ledger.filled(kind).values()):
                 self._resting[kind] = now + self.REST
+            elif day_of(now, self.ledger.zone) - day <= timedelta(days=self.RECENT):
+                self._later[chosen] = now + self.LATER  # The older days need not wait for it.
+            else:
+                self._mark(kind, day, False)  # The others were answered. This day is too much for whoever is asked.
             return True
+        self._later.pop(chosen, None)
         self._mark(kind, day, found)
         return True
 

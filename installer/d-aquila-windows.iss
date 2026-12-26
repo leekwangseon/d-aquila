@@ -37,9 +37,9 @@ Name: "desktopicon"; Description: "바탕화면 아이콘 만들기"; GroupDescr
 Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\D-aquila Windows Edition"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\D-aquila Windows Edition"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--run"
 Name: "{group}\Uninstall D-aquila Windows Edition"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\D-aquila Windows Edition"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\D-aquila Windows Edition"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--run"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "D-aquila Windows Edition 실행"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Parameters: "--run"; Description: "D-aquila Windows Edition 실행"; Flags: nowait postinstall skipifsilent

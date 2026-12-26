@@ -87,27 +87,77 @@ $Shortcut.Save()
     run_powershell(script)
 
 
+def desktop_folder() -> Path:
+    """Where the icons of the desktop are. OneDrive or a company network may keep them somewhere else than usual."""
+    try:
+        import ctypes
+
+        found = ctypes.create_unicode_buffer(260)
+        ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, found)  # CSIDL_DESKTOPDIRECTORY
+        if found.value:
+            return Path(found.value)
+    except (AttributeError, OSError):
+        pass
+    return Path.home() / "Desktop"
+
+
+def libraries(program: Path) -> Path:
+    """What lies beside the program in a build as a folder."""
+    return program.parent / "_internal"
+
+
+def built_as_a_folder() -> bool:
+    """A build as one file unpacks itself somewhere else. The folder of another program may lie beside it."""
+    return Path(getattr(sys, "_MEIPASS", "")).resolve() == libraries(current_executable()).resolve()
+
+
+def running_from(program: Path) -> list:
+    """The processes of this program. It has no window, so nobody sees that it runs."""
+    import psutil
+
+    found = []
+    for process in psutil.process_iter():
+        try:
+            if Path(process.exe()) == program:
+                found.append(process)
+        except (psutil.Error, OSError):
+            continue
+    return found
+
+
+def end(processes: list) -> None:
+    import psutil
+
+    for process in processes:
+        try:
+            process.kill()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(processes, timeout=10)
+
+
 def install_app(install_dir: Path, desktop_shortcut: bool = True, start_menu_shortcut: bool = True) -> Path:
     source = current_executable()
     install_dir.mkdir(parents=True, exist_ok=True)
     target = install_dir / EXE_NAME
     if source != target:
         shutil.copy2(source, target)
+        if built_as_a_folder():
+            shutil.copytree(libraries(source), libraries(target), dirs_exist_ok=True)
 
     if start_menu_shortcut:
         start_menu = Path(os.getenv("APPDATA") or str(Path.home() / "AppData" / "Roaming")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "D-aquila"
         create_shortcut(start_menu / "D-aquila Windows Edition.lnk", target, "--run")
 
     if desktop_shortcut:
-        desktop = Path.home() / "Desktop"
-        create_shortcut(desktop / "D-aquila Windows Edition.lnk", target, "--run")
+        create_shortcut(desktop_folder() / "D-aquila Windows Edition.lnk", target, "--run")
 
     return target
 
 
 def uninstall_app(install_dir: Path) -> None:
     start_menu = Path(os.getenv("APPDATA") or str(Path.home() / "AppData" / "Roaming")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "D-aquila"
-    desktop_shortcut = Path.home() / "Desktop" / "D-aquila Windows Edition.lnk"
+    desktop_shortcut = desktop_folder() / "D-aquila Windows Edition.lnk"
     for path in [desktop_shortcut, start_menu / "D-aquila Windows Edition.lnk"]:
         try:
             path.unlink(missing_ok=True)
@@ -179,9 +229,15 @@ def run_installer_gui() -> None:
 
     def do_install() -> None:
         try:
+            folder = Path(install_dir.get()).resolve()
+            running = running_from(folder / EXE_NAME) if current_executable() != folder / EXE_NAME else []
+            if running and not messagebox.askyesno(APP_NAME, "D-aquila가 실행 중입니다. 끝내고 새 버전을 설치할까요?"):
+                status.set("설치하지 않았습니다. 쓰던 D-aquila는 계속 실행됩니다.")
+                return
             status.set("설치 중입니다...")
             root.update_idletasks()
-            target = install_app(Path(install_dir.get()), desktop_shortcut.get(), start_menu_shortcut.get())
+            end(running)
+            target = install_app(folder, desktop_shortcut.get(), start_menu_shortcut.get())
             status.set("설치가 완료되었습니다.")
             if launch_after_install.get():
                 subprocess.Popen(
@@ -192,6 +248,13 @@ def run_installer_gui() -> None:
                 )
             messagebox.showinfo(APP_NAME, "D-aquila Windows Edition 설치가 완료되었습니다.")
             root.destroy()
+        except PermissionError as exc:
+            messagebox.showerror(
+                APP_NAME,
+                f"파일을 쓸 수 없어 설치하지 못했습니다.\n{exc.filename or folder}\n\n"
+                "D-aquila가 다른 사용자 계정에서 실행 중이면 그 계정에서 끝낸 뒤 다시 설치하세요. 이 폴더에 쓸 권한이 없으면 다른 폴더를 고르세요.",
+            )
+            status.set("설치하지 못했습니다.")
         except Exception as exc:
             messagebox.showerror(APP_NAME, f"설치 실패: {exc}")
             status.set("설치에 실패했습니다.")
@@ -219,7 +282,8 @@ def main() -> None:
         uninstall_app(install_dir)
         return
 
-    if args.run or (running_installed_exe and not args.setup):
+    # A build as a folder is ready to use where it lies. Only the one file for customers asks where to install itself.
+    if args.run or ((running_installed_exe or built_as_a_folder()) and not args.setup):
         run_app(args.port, args.host)
         return
 

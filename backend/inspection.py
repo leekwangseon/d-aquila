@@ -32,10 +32,10 @@ AREAS = {
     "slurm": ("cluster", "작업 관리 (Slurm)", "작업을 나누어 주는 프로그램과 그 노드가 일할 수 있는지"),
     "gpus": ("cluster", "GPU", "있던 GPU가 모두 보이고 고장이나 과열이 없는지"),
     "links": ("cluster", "네트워크 연결", "케이블이 이어져 있고 원래 속도가 나오는지"),
-    "clocks": ("cluster", "서버 시계", "서버들의 시각이 서로 맞는지"),
+    "clocks": ("cluster", "서버 시계", "서버들의 시계가 서로 맞는지"),
     "space": ("storage", "남은 저장 공간", "가득 찬 곳이 없는지"),
     "storage": ("storage", "저장소 서버", "파일을 나누어 주는 서버가 답하는지"),
-    "disks": ("storage", "디스크", "고장 났거나 고장의 징후가 있는 디스크가 없는지"),
+    "disks": ("storage", "디스크", "고장 났거나 이상 징후가 있는 디스크가 없는지"),
     "parts": ("room", "서버 부품", "팬, 전원 장치, 메모리 같은 부품에 고장이 없는지"),
     "gear": ("room", "스위치와 전원 장치", "스위치, UPS, 랙 전원 장치가 답하고 고장이나 정전이 없는지"),
     "room": ("room", "서버실 온도와 전력", "서버에 들어가는 공기가 너무 덥지 않은지"),
@@ -49,10 +49,10 @@ GROUPS = {"cluster": "서버와 작업", "storage": "저장 장치", "room": "�
 
 NO_ANSWER = "Prometheus가 답하지 않아 물어보지 못했습니다. Prometheus가 돌고 있는지 확인하세요."
 NEEDS_EXPORTER = "그 서버에서 node_exporter가 돌고 있고 Prometheus가 그 값을 모아야 볼 수 있습니다."
-BOARD_SILENT = "서버 관리 포트가 답하지 않습니다. 그 포트의 주소, 계정, 네트워크를 확인하세요."
+BOARD_SILENT = "서버 관리 보드가 답하지 않습니다. 그 보드의 주소, 계정, 네트워크를 확인하세요."
 IN_A_MOMENT = "2분 뒤에 이 보고서를 다시 만드세요."
-DEVICE_REFUSES = "관리/설정의 연결에서 그 장비의 계정을 다시 적으세요."
-NEEDS_BOARD = "서버 관리 포트(BMC: iDRAC, iLO 등)의 계정을 D-aquila 서버의 파일에 적으면 볼 수 있습니다. 적는 방법은 설명서(README)의 '전력'에 있습니다."
+DEVICE_REFUSES = "관리/설정의 '연결'에서 그 장비의 계정을 다시 적으세요."
+NEEDS_BOARD = "서버 관리 보드(BMC: iDRAC, iLO 등)의 계정을 D-aquila 서버의 파일에 적으면 볼 수 있습니다. 적는 방법은 설명서(README)의 '전력'에 있습니다."
 
 
 @dataclass
@@ -140,7 +140,7 @@ def in_order(names: Iterable[str]) -> str:
 # ---------------------------------------------------------------------------
 
 
-NOT_READ = ("지금 읽지 못했습니다.", "잠시 뒤 다시 확인하세요. 계속 그러면 D-aquila 서버의 로그를 확인하세요.")
+NOT_READ = ("지금 읽지 못했습니다.", "잠시 뒤 다시 확인하세요. 그래도 그대로면 D-aquila 서버의 로그를 확인하세요.")
 
 
 class Sheet:
@@ -234,8 +234,8 @@ class Sheet:
         named = {problem["server"] for problem in told}
         others = [node["name"] for node in facts.nodes if node["condition"] in {"down", "warn"} and not node["planned"] and node["name"] not in named]
         if others:
-            wrong.append(found_here(f"작업에 쓸 수 없는 노드 {len(others)}개", in_order(others)))
-        self.judged("slurm", f"노드 {usable}개를 모두 작업에 쓸 수 있습니다.", f"노드 {len(facts.nodes)}개 중 {usable}개를 작업에 쓸 수 있습니다.", wrong, [f"미리 정한 점검 때문에 쉬는 노드가 {planned}개 있습니다." if planned else ""])
+            wrong.append(found_here(f"작업에 쓸 수 없는 노드 {len(others)}대", in_order(others)))
+        self.judged("slurm", f"노드 {usable}대를 모두 작업에 쓸 수 있습니다.", f"노드 {len(facts.nodes)}대 중 {usable}대를 작업에 쓸 수 있습니다.", wrong, [f"미리 정한 점검 때문에 쉬는 노드가 {planned}대 있습니다." if planned else ""])
 
     def gpus(self) -> None:
         facts = self.facts
@@ -258,19 +258,19 @@ class Sheet:
         warmest = max((server for server in facts.servers if server.get("hottest") is not None), key=lambda server: server["hottest"], default=None)
         heat = f"가장 뜨거운 GPU: {warmest['hottest']:.0f}°C ({warmest['label']})" if warmest else ""
         if seen or wrong:
-            self.judged("gpus", f"GPU {seen}개가 보이고 고장이나 과열이 없습니다.", f"GPU {seen}개가 보입니다.", wrong, [heat])
+            self.judged("gpus", f"GPU {seen}장이 보이고 고장이나 과열이 없습니다.", f"GPU {seen}장이 보입니다.", wrong, [heat])
         if off:
-            self.unseen("gpus", f"꺼진 서버에 있는 GPU {sum(off.values())}개는 확인하지 못했습니다: {in_order(off)}", "서버가 켜지면 다시 확인합니다.", lost=True)
+            self.unseen("gpus", f"꺼진 서버에 있는 GPU {sum(off.values())}장은 확인하지 못했습니다: {in_order(off)}", "서버가 켜지면 다시 확인합니다.", lost=True)
         if lost:
-            self.unseen("gpus", f"GPU {sum(lost.values())}개가 지금 어떤지 알 수 없습니다: {in_order(lost)}", NO_ANSWER if self.away else "그 서버에서 GPU 값을 재는 프로그램이 돌고 있는지 확인하세요.", lost=True)
+            self.unseen("gpus", f"GPU {sum(lost.values())}장이 지금 어떤지 알 수 없습니다: {in_order(lost)}", NO_ANSWER if self.away else "그 서버에서 GPU 측정 프로그램이 돌고 있는지 확인하세요.", lost=True)
         if never:
-            self.unseen("gpus", f"GPU {sum(never.values())}개에 고장이 있는지 볼 수 없습니다: {in_order(never)}", NO_ANSWER if self.away else "그 서버에서 GPU 값을 재는 프로그램(NVIDIA는 dcgm-exporter)이 돌고 있어야 볼 수 있습니다.", lost=self.away)
+            self.unseen("gpus", f"GPU {sum(never.values())}장에 고장이 있는지 볼 수 없습니다: {in_order(never)}", NO_ANSWER if self.away else "그 서버에서 GPU 측정 프로그램(NVIDIA는 dcgm-exporter)이 돌고 있어야 볼 수 있습니다.", lost=self.away)
 
     def links(self) -> None:
         facts = self.facts
         wrong = [trouble(problem) for problem in self.take(lambda problem: problem["kind"] == "link.down" and not gear.is_gear(problem.get("server")))]
         if facts.links or wrong:
-            self.judged("links", f"네트워크 연결 {facts.links}개가 모두 이어져 있고 속도도 그대로입니다.", f"네트워크 연결 {facts.links or len(wrong)}개를 봤습니다.", wrong)
+            self.judged("links", f"네트워크 연결 {facts.links}개가 모두 이어져 있고 속도도 그대로입니다.", f"네트워크 연결 {facts.links or len(wrong)}개를 확인했습니다.", wrong)
         if not facts.links and self.real and not facts.windows:
             if self.away or facts.links_known:
                 self.unseen("links", "네트워크 연결이 지금 어떤지 알 수 없습니다.", NO_ANSWER if self.away else NEEDS_EXPORTER, lost=True)
@@ -281,7 +281,7 @@ class Sheet:
         facts = self.facts
         wrong = [trouble(problem) for problem in self.of("clock.wrong")]
         if facts.clocks or wrong:
-            self.judged("clocks", "서버의 시계가 맞습니다." if facts.clocks == 1 else f"서버 {facts.clocks}대의 시계가 서로 맞습니다.", f"서버 {facts.clocks or len(wrong)}대의 시계를 봤습니다.", wrong)
+            self.judged("clocks", "서버의 시계가 맞습니다." if facts.clocks == 1 else f"서버 {facts.clocks}대의 시계가 서로 맞습니다.", f"서버 {facts.clocks or len(wrong)}대의 시계를 확인했습니다.", wrong)
         if not facts.clocks and not facts.windows:
             self.unseen("clocks", "서버의 시계가 맞는지 알 수 없습니다.", NO_ANSWER if self.away else NEEDS_EXPORTER, lost=self.away)
 
@@ -302,7 +302,7 @@ class Sheet:
             wrong += [found_here(f"{place['name']} {place['percent']:.0f}% 사용") for place in measured if place["percent"] >= facts.limits.storage]
         fullest = max(measured, key=lambda place: place["percent"], default=None)
         if measured or wrong:
-            self.judged("space", f"저장 공간 {len(measured)}곳에 모두 여유가 있습니다.", f"저장 공간 {len(measured)}곳을 봤습니다.", wrong, [f"가장 많이 찬 곳: {fullest['name']} {fullest['percent']:.0f}%" if fullest else ""])
+            self.judged("space", f"저장 공간 {len(measured)}곳에 모두 여유가 있습니다.", f"저장 공간 {len(measured)}곳을 확인했습니다.", wrong, [f"가장 많이 찬 곳: {fullest['name']} {fullest['percent']:.0f}%" if fullest else ""])
         if silent:
             self.unseen("space", f"답하지 않는 저장 공간이 {len(silent)}곳 있습니다: {in_order(silent)}", "그 저장 공간을 나누어 주는 서버와 네트워크를 확인하세요.", lost=True)
         blind = [server["label"] for server in facts.servers or [] if server["on"] is not False and not server["own"] and server["name"] not in facts.spaces_of]
@@ -346,15 +346,15 @@ class Sheet:
                 wrong.append(found_here(f"{disk['name']} 디스크 고장", disk["why"], "bad") if disk["state"] == "failed" else found_here(f"{disk['name']} 디스크 이상 징후", disk["why"]))
         rebuilt = sum(disk["state"] == "rebuild" for disk in seen)
         if seen or wrong:
-            self.judged("disks", f"디스크 {len(seen)}개가 모두 정상입니다.", f"디스크 {len(seen)}개를 봤습니다.", wrong, [f"자료를 다시 채우고 있는 디스크가 {rebuilt}개 있습니다. 끝날 때까지 다른 디스크를 빼지 마세요." if rebuilt else ""])
+            self.judged("disks", f"디스크 {len(seen)}개가 모두 정상입니다.", f"디스크 {len(seen)}개를 확인했습니다.", wrong, [f"자료를 다시 채우고 있는 디스크가 {rebuilt}개 있습니다. 끝날 때까지 다른 디스크를 빼지 마세요." if rebuilt else ""])
         if silent:
-            self.unseen("disks", f"디스크 {len(silent)}개가 지금 어떤지 알 수 없습니다: {in_order(disk['box'] for disk in silent)}", "두 시간 넘게 소식이 없습니다. 그 장비가 켜져 있고 네트워크가 이어져 있는지 확인하세요.", lost=True)
+            self.unseen("disks", f"디스크 {len(silent)}개가 지금 어떤지 알 수 없습니다: {in_order(disk['box'] for disk in silent)}", "두 시간 넘게 응답이 없습니다. 그 장비가 켜져 있고 네트워크가 이어져 있는지 확인하세요.", lost=True)
         if mute:
-            self.unseen("disks", f"디스크 {mute}개는 상태를 알려 주지 않습니다.", "디스크 앞의 불빛을 직접 보고 확인하세요.")
+            self.unseen("disks", f"디스크 {mute}개는 상태를 알려 주지 않습니다.", "디스크 앞의 표시등을 직접 보고 확인하세요.")
         heard = {disk["server"] for disk in there if disk["server"]}
         blind = [server["label"] for server in facts.servers or [] if server["name"].split(".")[0] not in heard and not server["virtual"]]
         if blind and not facts.windows:
-            self.unseen("disks", f"서버 {len(blind)}대의 디스크에 고장이 있는지 볼 수 없습니다: {in_order(blind)}", "그 서버에 D-aquila의 수집 프로그램을 설치하거나, 서버 관리 포트(BMC: iDRAC, iLO 등)의 계정을 적으면 볼 수 있습니다.")
+            self.unseen("disks", f"서버 {len(blind)}대의 디스크에 고장이 있는지 볼 수 없습니다: {in_order(blind)}", "그 서버에 D-aquila의 측정 프로그램을 설치하거나, 서버 관리 보드(BMC: iDRAC, iLO 등)의 계정을 적으면 볼 수 있습니다.")
 
     # --- hardware ---
 
@@ -377,7 +377,7 @@ class Sheet:
                 wrong += [found_here(f"{server['label']} 부품 이상 징후: {name}") for name in server["warn"]]
         if seen or wrong:
             count = sum(server["count"] for server in seen)
-            self.judged("parts", f"서버 {len(seen)}대의 부품 {count}개가 모두 정상입니다.", f"서버 {len(seen)}대의 부품 {count}개를 봤습니다.", wrong)
+            self.judged("parts", f"서버 {len(seen)}대의 부품 {count}개가 모두 정상입니다.", f"서버 {len(seen)}대의 부품 {count}개를 확인했습니다.", wrong)
         if lost:
             self.unseen("parts", f"서버 {len(lost)}대의 부품이 지금 어떤지 알 수 없습니다: {in_order(lost)}", BOARD_SILENT, lost=True)
         if never:
@@ -397,7 +397,7 @@ class Sheet:
         seen, loads = of("ok"), [device["load"] for device in of("ok") if device["kind"] == gear.UPS and device.get("load") is not None]
         if seen or wrong:
             count = len(seen) + len(of("silent"))
-            self.judged("gear", f"장비 {count}대가 모두 답하고 고장이나 정전이 없습니다.", f"장비 {count or len(wrong)}대를 봤습니다.", wrong, [f"UPS의 부하는 가장 높은 곳이 {max(loads):.0f}%입니다."] if loads else [])
+            self.judged("gear", f"장비 {count}대가 모두 답하고 고장이나 정전이 없습니다.", f"장비 {count or len(wrong)}대를 확인했습니다.", wrong, [f"부하가 가장 높은 UPS는 {max(loads):.0f}%입니다."] if loads else [])
         for reach, says, needs in (("refused", "계정을 거절하는 장비가 {}대 있습니다: {}", DEVICE_REFUSES), ("new", "아직 읽지 못한 장비가 {}대 있습니다: {}", IN_A_MOMENT)):
             if names := [device["label"] for device in of(reach)]:
                 self.unseen("gear", says.format(len(names), in_order(names)), needs, lost=True)
@@ -411,7 +411,7 @@ class Sheet:
             warm = ""
             if air:
                 middle = median(air)
-                warm = f"서버에 들어가는 공기: {middle:.0f}°C (서버 {len(air)}대에서 잼)"
+                warm = f"서버에 들어가는 공기: {middle:.0f}°C (서버 {len(air)}대에서 측정)"
                 if middle >= facts.limits.room and not wrong:
                     wrong = [found_here(f"서버실이 너무 더움 ({middle:.0f}°C)")]
             self.judged("room", f"{facts.limits.room}°C보다 낮아 정상입니다.", f"{facts.limits.room}°C부터 너무 더운 것으로 봅니다.", wrong, [warm, watts])
@@ -431,7 +431,7 @@ class Sheet:
                 ends.setdefault((row["days"], row["until"]), []).append(row["label"])
         wrong = [found_here(f"보증이 끝남: {until}" if days < 0 else f"보증이 곧 끝남: {until}", in_order(names)) for (days, until), names in sorted(ends.items())]
         if facts.warranty:
-            self.judged("warranty", f"보증 날짜를 적은 장비 {len(facts.warranty)}대 모두 {upkeep.SOON}일 넘게 남았습니다.", f"보증 날짜를 적은 장비 {len(facts.warranty)}대를 봤습니다.", wrong)
+            self.judged("warranty", f"보증 날짜를 적은 장비 {len(facts.warranty)}대 모두 {upkeep.SOON}일 넘게 남았습니다.", f"보증 날짜를 적은 장비 {len(facts.warranty)}대를 확인했습니다.", wrong)
         if facts.undated:
             self.unseen("warranty", f"장비 {facts.undated}대는 보증이 언제 끝나는지 모릅니다.", "관리/설정의 '장비 보증'에 끝나는 날짜를 적으면 볼 수 있습니다.")
 
@@ -442,7 +442,7 @@ class Sheet:
         if self.facts.problems is None or looked is None:
             self.unseen("watching", "D-aquila가 켜진 뒤 아직 한 번도 다 살펴보지 못했습니다.", IN_A_MOMENT, lost=True)
         elif looked > OLD_LOOK:
-            self.unseen("watching", f"D-aquila가 {round(looked / 60)}분 동안 살펴보지 못했습니다. 위의 결과는 그보다 오래된 것일 수 있습니다.", "D-aquila를 다시 켜고, 그래도 그러면 로그를 확인하세요.", lost=True)
+            self.unseen("watching", f"D-aquila가 {round(looked / 60)}분 동안 살펴보지 못했습니다. 위의 결과는 그보다 오래된 것일 수 있습니다.", "D-aquila를 다시 켜고, 그래도 그대로면 로그를 확인하세요.", lost=True)
         else:
             self.judged("watching", "1분마다 살펴보고 있습니다.", "", [])
 
@@ -459,17 +459,17 @@ class Sheet:
                 self.unseen("collecting", says, "Prometheus가 돌고 있는지 확인하세요.", lost=True)
             return
         if not facts.programs:
-            self.unseen("collecting", "다른 서버의 값을 모으지 않고 있습니다.", "Prometheus와 node_exporter가 있어야 모을 수 있습니다. 이 서버의 값은 그것 없이도 봅니다.")
+            self.unseen("collecting", "다른 서버의 값을 모으지 않고 있습니다.", "Prometheus와 node_exporter가 있어야 모을 수 있습니다. 이 서버의 값은 그것이 없어도 볼 수 있습니다.")
             return
         answered = [row for row in facts.programs if row["answered"]]
         silent = [row["name"] for row in answered if not row["up"]]
         never = [row["name"] for row in facts.programs if not row["answered"]]
         if silent and not wrong:
-            wrong = [found_here(f"수집 프로그램 {len(silent)}개 응답 없음", in_order(silent))]
+            wrong = [found_here(f"측정 프로그램 {len(silent)}개 응답 없음", in_order(silent))]
         if answered:
-            self.judged("collecting", f"수집 프로그램 {len(answered)}개가 모두 답합니다.", f"수집 프로그램 {len(answered)}개 중 {len(answered) - len(silent)}개가 답합니다.", wrong)
+            self.judged("collecting", f"측정 프로그램 {len(answered)}개가 모두 답합니다.", f"측정 프로그램 {len(answered)}개 중 {len(answered) - len(silent)}개가 답합니다.", wrong)
         if never:
-            self.unseen("collecting", f"한 번도 답한 적이 없는 수집 프로그램이 있습니다: {in_order(never)}", "그 서버에 수집 프로그램을 설치했는지 확인하세요.")
+            self.unseen("collecting", f"한 번도 답한 적이 없는 측정 프로그램이 있습니다: {in_order(never)}", "그 서버에 측정 프로그램을 설치했는지 확인하세요.")
 
     def alarms(self) -> None:
         facts = self.facts
@@ -482,12 +482,12 @@ class Sheet:
             self.judged("alarms", "", "알림을 보내는 방법이 모두 꺼져 있습니다.", [nobody, *wrong])
             return
         tried = [facts.ways_last[name] for name in facts.ways if name in facts.ways_last]
-        failed = next((row for row in tried if not row["ok"]), None)
+        failed = min((row for row in tried if not row["ok"]), key=lambda row: bool(row.get("partly")), default=None)  # First the way on which nobody got anything.
         if failed and not wrong:
-            wrong = [found_here("마지막 알림이 나가지 않음", str(failed.get("detail") or "")[:300], since=failed["time"])]
-        got_out = max((row["time"] for row in tried if row["ok"]), default=None)
+            wrong = [found_here("마지막 알림이 일부에게만 나감" if failed.get("partly") else "마지막 알림이 나가지 않음", str(failed.get("detail") or "")[:300], since=failed["time"])]
+        got_out = max((row["time"] for row in tried if row["ok"] or row.get("partly")), default=None)
         if tried or wrong:
-            self.judged("alarms", f"알림을 보내는 방법 {len(facts.ways)}가지가 켜져 있고, 마지막 알림도 잘 나갔습니다.", f"알림을 보내는 방법 {len(facts.ways)}가지가 켜져 있습니다.", wrong, [f"마지막으로 나간 때: {moment(got_out, facts.zone)}" if got_out else ""])
+            self.judged("alarms", f"알림을 보내는 방법 {len(facts.ways)}가지가 켜져 있고, 마지막 알림도 잘 나갔습니다.", f"알림을 보내는 방법 {len(facts.ways)}가지가 켜져 있습니다.", wrong, [f"마지막으로 보낸 시각: {moment(got_out, facts.zone)}" if got_out else ""])
         else:
             self.unseen("alarms", "알림을 켰지만 정말 나가는지는 아직 모릅니다. D-aquila가 켜진 뒤로 보낸 알림이 없습니다.", "관리/설정의 '장애 알림'에서 시험 알림을 보내 보세요.")
 
@@ -571,7 +571,7 @@ def short_form(report: Mapping[str, Any], place: str, reader: str, zone: tzinfo 
     if result["unknown"]:
         subject += f" ({say('확인 못 함')} {result['unknown']})"
     rows = [row for group in report["groups"] for row in group["rows"]]
-    lines = [" ".join(map(say, result["says"])), f"{say('확인한 때')}: {moment(report['time'], zone)}"]
+    lines = [" ".join(map(say, result["says"])), f"{say('확인한 시각')}: {moment(report['time'], zone)}"]
     for state in ("bad", "warn", "unknown"):
         for row in (row for row in rows if row["state"] == state and (state != "unknown" or row["lost"])):
             lines += ["", f"[{say(STATES[state])}] {say(row['name'])}", " ".join(map(say, row["says"]))]
@@ -590,7 +590,7 @@ def short_form(report: Mapping[str, Any], place: str, reader: str, zone: tzinfo 
     if before:
         lines += ["", say(f"{moment(before['begin'], zone)}부터 지금까지 있었던 일"), " ".join(map(say, before["says"]))]
         shown = before["rows"][:2 * MOST_IN_A_MAIL]
-        lines += [f"- {say(row['title'])} ({moment(row['since'], zone)} ~ {moment(row['ended'], zone) if row['ended'] else say('계속됨')})" for row in shown]
+        lines += [f"- {say(row['title'])} ({moment(row['since'], zone)} ~ {moment(row['ended'], zone) if row['ended'] else say('아직')})" for row in shown]
         if len(before["rows"]) + before["more"] > len(shown):
             lines.append(f"- {say('이 밖에')} +{len(before['rows']) + before['more'] - len(shown)}")
         lines += [f"- {say(row['title'])} ({moment(row['time'], zone)})" for row in before["disks"][-MOST_IN_A_MAIL:]]

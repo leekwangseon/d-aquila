@@ -602,7 +602,7 @@ def check_layout(racks: list[dict[str, Any]], devices: list[dict[str, Any]]) -> 
     """What the edit mode sends, ready to be saved. Raises ValueError with the reason for the person."""
     kept = clean_racks(racks)
     if len(kept) != len(racks):
-        raise ValueError("랙 목록이 올바르지 않습니다. 화면을 새로 고친 뒤 다시 하세요.")
+        raise ValueError("랙 목록이 올바르지 않습니다. 화면을 새로 고친 뒤 다시 시도하세요.")
     sizes = {rack["id"]: rack for rack in kept}
     taken: dict[tuple[str, int], str] = {}
     rows = []
@@ -610,9 +610,9 @@ def check_layout(racks: list[dict[str, Any]], devices: list[dict[str, Any]]) -> 
         name, rack = str(device.get("name") or "").strip(), str(device.get("rack") or "")
         start, units = exact(device.get("start_u")), exact(device.get("units"))
         if not name or not rack or not start or not units:
-            raise ValueError("서버 위치가 올바르지 않습니다. 화면을 새로 고친 뒤 다시 하세요.")
+            raise ValueError("서버 위치가 올바르지 않습니다. 화면을 새로 고친 뒤 다시 시도하세요.")
         if start + units - 1 > (sizes[rack]["units"] if rack in sizes else MOST_UNITS):
-            raise ValueError(f"{spoken(name)}: 랙 위로 벗어납니다.")
+            raise ValueError(f"{spoken(name)}: 랙 높이를 벗어납니다.")
         for unit in range(start, start + units):
             other = taken.setdefault((rack, unit), name)
             if other != name:

@@ -556,7 +556,7 @@ class TwoOfThem(unittest.TestCase):
         book._open().commit()
         book.close()
         status, away = self.ask("site", "clusters/page", {"id": site["id"], "page": ""})
-        self.assertEqual((status, away["ok"], "연결을 받지 않습니다" in away["detail"]), (200, False, True))
+        self.assertEqual((status, away["ok"], "연결을 거부합니다" in away["detail"]), (200, False, True))
         self.start("center")
         self.wait("center")
         for _ in range(2):

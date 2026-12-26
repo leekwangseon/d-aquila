@@ -1,7 +1,7 @@
 // The racks in 3D. Every server is drawn from what it reports: its height, the number of its GPUs and disks,
 // and how busy they are. racks.js decides what stands where; this file draws it and tells what was clicked or dragged.
 import * as THREE from "./vendor/three/three.module.min.js";
-import { FULL_VERTEX, Glow, HEAD, instanced, LIGHT, Pace, POINT_FRAGMENT, points, random, shade, SKY_FRAGMENT } from "./scene-kit.js";
+import { FULL_VERTEX, Glow, HEAD, instanced, LIGHT, onOtherScreen, Pace, POINT_FRAGMENT, points, random, shade, SKY_FRAGMENT } from "./scene-kit.js";
 import { BEND, bend, Space, TILE } from "./space3d.js";
 
 // One unit of length is 60 cm, the width of a rack. The tiles of the floor are half of that, so every rack covers whole tiles.
@@ -1569,6 +1569,7 @@ function start() {
     resize();
   });
   new ResizeObserver(resize).observe(host);
+  onOtherScreen(resize);
   const measure = new ResizeObserver(clearHead);
   head.forEach((part) => measure.observe(part));
   new IntersectionObserver((entries) => {

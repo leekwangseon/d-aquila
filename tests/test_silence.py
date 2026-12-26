@@ -5,6 +5,7 @@ from __future__ import annotations
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from collections import Counter
@@ -245,14 +246,42 @@ class Shared(Silence):
         self.assertEqual((told["cpu_alloc"], told["jobs_pending"], told["network"]["rx_bytes_per_sec"]), (7, 7, 7))
         self.assertLess(time.monotonic() - began, 0.5)  # Sixteen questions.
 
+    def test_what_answered_is_looked_through_while_others_write_it_down(self):
+        """The graphs note a meter in the same moment. A set that grows while somebody walks through it breaks the whole look."""
+        seen = d_aquila.WATCHER.problems.seen
+        seen.update(f"up:n{number}:9100 node" for number in range(3000))
+        stop = threading.Event()
+
+        def write():
+            number = 0
+            while not stop.is_set():
+                number += 1
+                seen.add(f"meter:x{number}")
+                seen.discard(f"meter:x{number - 500}")
+
+        writer = threading.Thread(target=write, daemon=True)
+        writer.start()
+        try:
+            for _ in range(60):
+                d_aquila.remember_answers([{"instance": f"n{number}:9100", "job": "node", "health": "up"} for number in range(3000)])
+        finally:
+            stop.set()
+            writer.join()
+
     def test_a_late_answer(self):
         stop = mock.Mock(side_effect=lambda: time.sleep(1.0) or {"x": 1})
         question = d_aquila.InTime(lambda: d_aquila.answer_or_error(stop), {"answer": {"x": 0}, "at": time.monotonic() - 100})
+        self.replace(SHARED_WAIT=0.05)
         with self.assertRaises(HTTPException) as caught:
             d_aquila.shared(question, 0.05)
         self.assertEqual(caught.exception.status_code, 503)
         question.last = {"answer": {"x": 0}, "at": time.monotonic() - 30}
         self.assertEqual(d_aquila.shared(question, 0.05), {"x": 0, "age": 30})
+
+    def test_the_first_page_after_a_quiet_time_waits_for_a_slow_answer(self):
+        """Nobody looked for a while, so the last answer is too old to stand in for the new one. That is no reason to say at once that there is none."""
+        question = d_aquila.InTime(lambda: d_aquila.answer_or_error(lambda: time.sleep(0.4) or {"x": 1}), {"answer": {"x": 0}, "at": time.monotonic() - 100})
+        self.assertEqual(d_aquila.shared(question, 0.05), {"x": 1})
 
     def test_why_there_is_no_answer(self):
         question = d_aquila.InTime(lambda: d_aquila.answer_or_error(mock.Mock(side_effect=GONE)), {"answer": {"x": 0}, "at": time.monotonic()})

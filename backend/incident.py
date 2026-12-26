@@ -128,7 +128,7 @@ def shown_row(row: Row) -> Row:
     behind = BEHIND.search(str(row.get("detail") or ""))
     return {
         "id": id_of(row), "kind": row["kind"], "place": str(row["place"])[:300], "server": str(row.get("server") or "")[:200], "title": str(row["title"])[:200],
-        "detail": str(row.get("detail") or "")[:300], "since": row["since"], "ended": row["ended"],
+        "detail": str(row.get("detail") or "")[:300], "since": row["since"], "ended": row["ended"], "latest": row.get("latest"),
         "urgent": alerts.is_urgent(f"{row['kind']}:{row['place']}"), "behind": behind[1][:200] if behind else "",
     }
 
@@ -147,8 +147,11 @@ class Incidents:
     # --- the troubles ---
 
     def _fresh(self) -> list[Row]:
-        """The ledger hears of a trouble a minute later."""
-        return [{**row, "server": ledger.server_in_trouble(row)} for row in self.sources.troubles()]
+        """The ledger hears of a trouble a minute later. But of one that ended while D-aquila was off it alone knows how long somebody saw it."""
+        rows = [{**row, "server": ledger.server_in_trouble(row)} for row in self.sources.troubles()]
+        over = [row["since"] for row in rows if row["ended"]]
+        late = {key_of(row): {"ended": row["ended"], "latest": row["latest"]} for row in self.book.troubles(min(over), max(over) + 1) if row["latest"]} if over else {}
+        return [{**row, **late.get(key_of(row), {})} for row in rows]
 
     def _between(self, begin: float, end: float) -> dict[str, Row]:
         rows = {key_of(row): row for row in self.book.troubles(begin, end)}
@@ -253,7 +256,7 @@ class Incidents:
             for step in care.checked_story(row["story"]):
                 steps.append({key: step[key] for key in ("time", "what", "who", "until") if key in step} | {"row": place})
             if row["ended"]:
-                steps.append({"time": row["ended"], "what": "over", "who": "", "row": place})
+                steps.append({"time": row.get("latest") or row["ended"], "what": "over", "who": "", "row": place})
         boxes = {row["place"].rpartition(":")[0] for row in rows if row["kind"] == "disk.failed"}
         for event in self.book.disks(min(row["since"] for row in rows), max(row["ended"] or now for row in rows) + DAY) if boxes else ():
             if event["box"] in boxes and event["what"] in {"replaced", "taken-out", "well"}:
@@ -512,7 +515,7 @@ class Incidents:
                 self._keep(name, rows, now)
         self._note_ends()
         kept = dict(self.book.read("SELECT id, time FROM incident_facts"))
-        over = [row for row in self._fresh() if row["ended"] and now - KEEP_WITHIN < row["ended"] < now - SETTLED]
+        over = [row for row in self._fresh() if row["ended"] and now - KEEP_WITHIN < (row.get("latest") or row["ended"]) < now - SETTLED]
         for row in [row for row in reversed(over) if kept.get(id_of(row), 0) < row["ended"] + SETTLED][:KEEP_AT_ONCE]:
             name = id_of(row)
             self._keep(name, self._rows(name)[0] if self._written(name) else [row], now)

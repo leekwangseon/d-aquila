@@ -66,6 +66,12 @@ class Limits(unittest.TestCase):
         self.assertEqual(statuses, [401] * 50 + [429] * 5)
         self.assertEqual(self.attempt(name="hana", peer="b", status=200), 200)
 
+    def test_one_person_on_the_server_does_not_shut_out_all_who_come_through_a_tunnel(self):
+        for here in ("127.0.0.1", "::1"):
+            self.assertEqual({self.attempt(name=f"{here}-{number}", peer=here) for number in range(120)}, {401})
+            self.assertEqual(self.attempt(peer=here, status=200), 200)
+        self.assertEqual([self.attempt(name="alice", peer="127.0.0.1") for _ in range(6)], [401] * 5 + [429])  # The limit of each person stays.
+
 
 class ManyAtOnce(unittest.TestCase):
     def together(self, guard, count, status, expected=1):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -94,6 +95,17 @@ class Installer(Parts):
         self.assertEqual(self.prometheus(soon, ports=(9090, 9091), **own), ("true", "http://localhost:9091", "9091"))
         stopped = {**own, "OWN": own["OWN"].replace("true", "false")}
         self.assertEqual(self.prometheus(ports=(9090, 9091), **stopped), ("true", "http://localhost:9092", "9092"))  # Then the port belongs to somebody else.
+
+    def test_the_first_bundled_one_is_known_as_well(self):
+        """It was started without an address, and every computer reached it. An update has to replace it, not to leave it as somebody else's."""
+        first = "true --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --web.enable-lifecycle"
+        full = "MODE=full; COLLECT=true;"
+        self.assertEqual(self.prometheus(full, answers={"localhost:9090": PROMETHEUS}, ports=(9090,), OWN=first), ("true", "http://localhost:9090", "9090"))
+        there = f'docker() {{ echo "{first}"; }}; MODE=full; PROMETHEUS_URL=http://localhost:9090'
+        self.assertIn("Prometheus에는 로그인이 없어서", self.run_part(f"{there}; tell_closed_prometheus; tell_notes"))
+        self.assertEqual(self.run_part(f"{there}; PROMETHEUS_BIND=0.0.0.0; tell_closed_prometheus; tell_notes").strip(), "")
+        self.assertNotIn("known", self.run_part(f"{there}; PROMETHEUS_URL=http://localhost:9091; own_prometheus && echo known; true"))  # It never had another port.
+        self.assertNotIn("known", self.run_part(f'docker() {{ echo "{first.replace("true", "false", 1)}"; }}; own_prometheus && echo known; true'))
 
     def test_an_own_port_can_be_chosen(self):
         self.assertEqual(self.prometheus(D_AQUILA_PROMETHEUS_URL="http://localhost:19090/"), ("true", "http://localhost:19090", "19090"))
@@ -188,7 +200,7 @@ set +e; (set -e; check_firewall_saved; check_forwarding; tell_notes) 2>&1; echo 
         self.assertEqual(self.firewall(gateway, gateway, FORWARDS="1"), (0, ""))
         self.assertEqual(self.firewall(saved, saved), (0, ""))
 
-    def docker(self, have: str, routes: str = "default via 10.0.2.2 dev eth0", version: str = "Docker version 29", runs: str = "", modules: str = "there") -> tuple[int, list[str], str]:
+    def docker(self, have: str, routes: str = "default via 10.0.2.2 dev eth0", version: str = "Docker version 29", runs: str = "", modules: str = "there", compose: str = "true") -> tuple[int, list[str], str]:
         """The exit code, the steps and the words of install_docker on a server that has these commands."""
         script = f'''STEPS="$D_AQUILA_INSTALL_DIR/steps"; echo "{runs}" > "$STEPS"
 step() {{ echo "$*" >> "$STEPS"; }}
@@ -201,7 +213,7 @@ rpm() {{ [ "$2" = kernel-core-6.12.0-1 ] && [ "{modules}" != foreign ]; }}
 modinfo() {{ [ "{modules}" = there ]; }}
 curl() {{ echo "echo get.docker.com >> '$STEPS'"; }}
 systemctl() {{ step "systemctl $*"; }}
-docker() {{ case "$1" in --version) echo "{version}" ;; info) grep -qE '^(systemctl|runs)' "$STEPS" ;; esac; }}
+docker() {{ case "$1" in --version) echo "{version}" ;; info) grep -qE '^(systemctl|runs)' "$STEPS" ;; compose) {compose} ;; esac; }}
 set +e; (set -e; install_docker; tell_notes) 2>&1; echo "code $?"; cat "$STEPS"'''
         said, steps = self.run_part(script, ROUTES=routes).split("code ")
         code, *steps = steps.split("\n")
@@ -228,6 +240,13 @@ set +e; (set -e; install_docker; tell_notes) 2>&1; echo "code $?"; cat "$STEPS"'
             self.assertIn("Nothing was changed.", said)
         self.assertEqual(self.docker("docker dnf", behind_a_router, runs="runs"), (0, ["runs"], ""))  # What it covers is covered already.
 
+    def test_docker_without_compose_is_told_before_anything_is_changed(self):
+        """The Docker of Ubuntu comes without it."""
+        code, steps, said = self.docker("docker apt-get", runs="runs", compose="false")
+        self.assertEqual((code, steps), (1, ["runs"]))
+        self.assertIn("docker-compose-v2", said)
+        self.assertEqual(self.docker("docker docker-compose apt-get", runs="runs", compose="false")[0], 0)
+
     def test_podman_is_not_taken_for_docker(self):
         code, steps, said = self.docker("docker dnf", version="podman version 6.1.4", runs="runs")
         self.assertEqual((code, steps), (1, ["runs"]))
@@ -237,10 +256,56 @@ set +e; (set -e; install_docker; tell_notes) 2>&1; echo "code $?"; cat "$STEPS"'
 class Disks(Parts):
     @unittest.skipUnless(Path("/run/systemd/system").is_dir(), "needs systemd")
     def test_whoever_did_not_want_them_watched_is_remembered(self):
-        commands = 'OLD_ENV="$(cat "$INSTALL_DIR/.env")"; bash() { echo asked >&3; }; exec 3>&1; watch_own_disks'
         off = "D_AQUILA_WATCH_DISKS='false'\n"
         for before, settings, asked in (("A=1\n", {}, True), (off, {}, False), ("A=1\n", {"D_AQUILA_WATCH_DISKS": "false"}, False), (off, {"D_AQUILA_WATCH_DISKS": "true"}, True)):
-            self.assertEqual("asked" in self.run_part(commands, before=before, **settings), asked, (before, settings))
+            self.assertEqual("asked" in self.disks(before=before, **settings), asked, (before, settings))
+        for word, wanted in (("yes", "true"), ("1", "true"), ("True", "true"), ("on", "true"), ("no", "false"), ("0", "false"), ("FALSE", "false")):  # As with the other switches.
+            self.assertEqual(self.disks(timer="there", D_AQUILA_WATCH_DISKS=word).split(), ["asked:", wanted], word)
+
+    def disks(self, timer: str = "", before: str = "A=1\n", python: str = "yes", **situation) -> str:
+        """What is done and said about the disks of this server. A timer that is there comes from an earlier run."""
+        commands = f'''OLD_ENV="$(cat "$INSTALL_DIR/.env")"; DISK_TIMER="$INSTALL_DIR/d-aquila-disks.timer"; {timer and ': > "$DISK_TIMER";'}
+bash() {{ echo "asked: $D_AQUILA_WATCH_DISKS" >&3; [ -z "{python}" ] || : > "$DISK_TIMER"; }}; exec 3>&1; watch_own_disks; tell_notes'''
+        return self.run_part(commands, before=before, **situation)
+
+    @unittest.skipUnless(Path("/run/systemd/system").is_dir(), "needs systemd")
+    def test_the_timer_is_no_secret(self):
+        """Whoever chose to only watch reads that something was added, once, and how to do without it."""
+        self.assertIn("d-aquila-disks.timer", self.disks())
+        self.assertIn("sudo D_AQUILA_WATCH_DISKS=false bash scripts/install.sh", self.disks())
+        self.assertEqual(self.disks(timer="there").split(), ["asked:", "true"])
+        self.assertEqual(self.disks(timer="there", D_AQUILA_WATCH_DISKS="false").split(), ["asked:", "false"])
+        self.assertEqual(self.disks(D_AQUILA_WATCH_DISKS="false").strip(), "")
+        # The script is content where there is no Python 3, but nobody may read of a timer that is not there.
+        said = self.disks(python="")
+        self.assertIn("The disks of this server are not watched. To see why:", said)
+        self.assertNotIn("d-aquila-disks.timer", said)
+
+    def on_a_server(self, *steps: str) -> list[str]:
+        """Run the part that goes to the nodes, with folders of its own in place of those of the system."""
+        script = (SCRIPTS / "setup-exporters.sh").read_text(encoding="utf-8")
+        part = re.search(r"^disks_part\(\) \{\n.*?(?=^write_generated_scripts\(\) \{)", script, re.S | re.M)[0]
+        with tempfile.TemporaryDirectory() as folder:
+            for path in ("units", "lib", "programs"):
+                (Path(folder) / path).mkdir()
+            for was, now in (("/etc/systemd/system", "units"), ("/var/lib/d-aquila", "lib"), ("/opt/d-aquila-exporters", "programs")):
+                self.assertIn(was, part)
+                part = part.replace(was, f"{folder}/{now}")
+            stubs = f'SCRIPT_DIR="{SCRIPTS}"\nFOLDER="{folder}"\n{part}\nsource <(disks_part)\nset -e\nsystemctl() {{ echo "$*" >> "$FOLDER/calls"; }}\n'
+            done = subprocess.run(["bash", "-c", stubs + "\n".join(steps)], capture_output=True, encoding="utf-8", timeout=30, env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        return done.stdout.replace(folder, "").splitlines()
+
+    @unittest.skipIf(os.name == "nt", "needs bash")
+    def test_a_timer_that_nobody_wants_any_more_leaves_no_old_news(self):
+        """D-aquila would call the disks silent for a week, and send people to look whether the server is on."""
+        there = 'watch_disks "$FOLDER/lib/metrics"; : > "$FOLDER/lib/metrics/d-aquila-disks.prom"; : > "$FOLDER/lib/metrics/other.prom"; rm "$FOLDER/calls"'
+        said = self.on_a_server(there, "export D_AQUILA_WATCH_DISKS=false", 'watch_disks ""', 'cat "$FOLDER/calls"', 'ls "$FOLDER/lib/metrics"')
+        self.assertEqual(said, ["The disks of this server are not watched any more.", "disable --now d-aquila-disks.timer", "stop d-aquila-disks.service", "other.prom"])
+
+    @unittest.skipIf(os.name == "nt", "needs bash")
+    def test_a_server_without_the_timer_is_left_alone(self):
+        self.assertEqual(self.on_a_server("export D_AQUILA_WATCH_DISKS=false", 'watch_disks "$FOLDER/lib/metrics"', 'ls "$FOLDER/lib"'), [])
 
 
 class Modes(Parts):
@@ -710,7 +775,7 @@ esac
 CURL = r"""#!/bin/bash
 echo "$*" >> "$(dirname "$0")/asked"
 case "$*" in
-  *github.com*) while [ "$1" != -o ]; do shift; done; echo archive > "$2" ;;
+  *github.com*) [ -z "$NO_INTERNET" ] || exit 28; while [ "$1" != -o ]; do shift; done; echo archive > "$2" ;;
   *"//$CLOSED:"*) exit 7 ;;
 esac
 """
@@ -751,6 +816,35 @@ class Exporters(unittest.TestCase):
 
     def lines(self, name: str) -> list[str]:
         return (self.folder / name).read_text(encoding="utf-8").splitlines()
+
+    def test_what_the_installer_was_told_about_the_disks_counts_for_every_server(self):
+        installed = self.folder / "installed"
+        installed.mkdir()
+        off = "D_AQUILA_MODE=full\nD_AQUILA_WATCH_DISKS='false'\n"
+        for written, said, passed in (("D_AQUILA_MODE=full\n", {}, "true"), (off, {}, "false"), (off, {"D_AQUILA_WATCH_DISKS": "yes"}, "true"), (off.replace("false", "on"), {}, "true"), ("", {"D_AQUILA_WATCH_DISKS": "no"}, "false")):
+            (installed / ".env").write_text(written, encoding="utf-8")
+            (self.folder / "reached").unlink(missing_ok=True)
+            self.run_mode("deploy", "oss1", D_AQUILA_INSTALL_DIR=str(installed), MACHINE="x86_64", **said)
+            self.assertEqual(set(re.findall(r"D_AQUILA_WATCH_DISKS='(\w*)'", "\n".join(self.lines("reached")))), {passed}, (written, said))
+
+    def test_a_closed_way_to_the_internet_is_tried_once(self):
+        """Where a firewall swallows the question it takes a while until curl gives up, and there can be hundreds of nodes."""
+        self.run_mode("deploy", NO_INTERNET="yes", MACHINE="x86_64")
+        asked = [line for line in self.lines("asked") if "github.com" in line]
+        self.assertEqual(len(asked), 1, asked)
+        self.assertIn("--connect-timeout 10 --max-time 300", asked[0])
+
+    @unittest.skipIf(os.name == "nt", "needs the modes of Linux")
+    def test_prometheus_can_read_the_lists_wherever_new_files_are_private(self):
+        before = os.umask(0o077)
+        try:
+            self.run_mode("plan")
+        finally:
+            os.umask(before)
+        lists = self.folder / "generated" / "prometheus" / "file_sd"
+        self.assertEqual({path.name: oct(path.stat().st_mode & 0o777) for path in [lists, *lists.iterdir()]}, {
+            "file_sd": "0o755", "node-exporter.json": "0o644", "dcgm-exporter.json": "0o644", "ipmi-exporter.json": "0o644",
+        })
 
     def test_every_node_is_served(self):
         said = self.run_mode("deploy")

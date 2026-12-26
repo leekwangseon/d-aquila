@@ -216,7 +216,7 @@ class TheirOwn(Certificates):
         with mock.patch.object(certificates.time, "time", return_value=later), mock.patch.object(certificates, "log"):
             door.renew()
             self.assertTrue(door.on and door.current)
-            self.assertEqual([problem.title for problem in door.judge(later).bad], ["D-aquila 인증서가 끝남"])
+            self.assertEqual([problem.title for problem in door.judge(later).bad], ["D-aquila 인증서 기간이 끝남"])
 
 
 class WhatIsWanted(unittest.TestCase):
@@ -247,6 +247,7 @@ class WhatPeopleHear(unittest.TestCase):
         for problem in found.bad:
             self.assertNotRegex(language.say(problem.title + problem.detail, "ko"), "None")
             self.assertNotRegex(language.say(problem.detail, "en"), "[가-힣]")
+        self.details = [problem.detail for problem in found.bad]
         return [(problem.key, problem.title) for problem in found.bad], found.good, found.gone
 
     def test_when(self):
@@ -259,8 +260,11 @@ class WhatPeopleHear(unittest.TestCase):
         self.assertEqual(self.judge(), ([], set(), {key}))
         self.assertEqual(self.judge(kind="self", trouble=certificates.NO_PROGRAM), ([(key, "D-aquila 접속이 암호화되지 않음")], set(), set()))
         self.assertEqual(self.judge(kind="own", context=context, current=until(15)), ([], {key}, set()))
-        self.assertEqual(self.judge(kind="own", context=context, current=until(13.5))[0], [(key, "D-aquila 인증서가 곧 끝남")])
-        self.assertEqual(self.judge(kind="own", context=context, current=until(-1), trouble="파일을 읽을 수 없습니다: /a (No such file or directory)")[0], [(key, "D-aquila 인증서가 끝남")])
+        self.assertEqual(self.judge(kind="own", context=context, current=until(13.5))[0], [(key, "D-aquila 인증서 기간이 곧 끝남")])
+        self.assertIn("13일 뒤에 끝납니다.", self.details[0])
+        self.assertEqual(self.judge(kind="own", context=context, current=until(0.8))[0], [(key, "D-aquila 인증서 기간이 곧 끝남")])
+        self.assertIn("하루 안에 끝납니다.", self.details[0])
+        self.assertEqual(self.judge(kind="own", context=context, current=until(-1), trouble="파일을 읽을 수 없습니다: /a (No such file or directory)")[0], [(key, "D-aquila 인증서 기간이 끝남")])
 
 
 class TheOldPort(unittest.TestCase):

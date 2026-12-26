@@ -297,7 +297,7 @@ class SmallThings(unittest.TestCase):
         self.assertEqual((gear.whole(2**64 - 1), gear.whole(b"12.9"), gear.whole(-1.5), gear.whole(b"x")), (2**64 - 1, 12, -1, None))
 
     def test_a_text_becomes_one_short_line(self):
-        for said, meant in ((b"  leaf\r\n01 \x07", "leaf 01"), (b"Rack 3\0old", "Rack 3"), ("전산실 2층".encode(), "전산실 2층"), ("전산실 2층".encode("cp949"), "전산실 2층"), (b"caf\xe9", "café"), (17, "17"), (None, ""), (b"a" * 100, "a" * 80)):
+        for said, meant in ((b"  leaf\r\n01 \x07", "leaf 01"), (b"Rack 3\0old", "Rack 3"), ("서버실 2층".encode(), "서버실 2층"), ("서버실 2층".encode("cp949"), "서버실 2층"), (b"caf\xe9", "café"), (17, "17"), (None, ""), (b"a" * 100, "a" * 80)):
             self.assertEqual(gear.words(said), meant)
         self.assertEqual(gear.words(b"spine-01", 5), "spine")
 

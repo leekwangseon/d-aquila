@@ -254,7 +254,7 @@ const CHECKS = {
     todo: () => t("상태를 알려 주는 부품이 아직 없습니다.")
   },
   "prometheus-targets-up": {
-    name: t("모니터링 프로그램"), go: ["care:links", t("연결 보기")],
+    name: t("측정 프로그램"), go: ["care:links", t("연결 보기")],
     ok: ({ count }) => t`서버의 값을 보내 주는 프로그램 ${count}개가 모두 답합니다.`,
     warn: ({ wrong }) => t`값을 보내지 않는 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`,
     todo: ({ missing }) => (missing.length ? t`측정 프로그램이 아직 없는 서버가 ${missing.length}대 있습니다: ${manyNames(missing)}` : t("Prometheus에서 받은 값이 없습니다."))
@@ -280,7 +280,7 @@ const CHECKS = {
   "alerts-ready": {
     name: t("장애 알림"), go: ["care:alarms", t("알림 설정")], needs: "alerts.manage",
     ok: ({ people }) => (people ? t`장애가 나면 ${people}명에게 메일을 보냅니다.` : t("장애가 나면 알려 줍니다.")),
-    warn: () => t("마지막 알림을 보내지 못했습니다."),
+    warn: ({ partly }) => (partly ? t("마지막 알림이 일부에게만 갔습니다.") : t("마지막 알림을 보내지 못했습니다.")),
     todo: () => t("장애가 나도 아직 아무에게도 알리지 않습니다.")
   },
   "login-private": {
@@ -337,7 +337,7 @@ async function changeAtOnce(control, before, path, payload) {
       careData.admin = error.answer.now;
       drawCare();
     }
-    alert(t`바꾸지 못했습니다: ${error.answer?.clash ? t("그 사이에 다른 사람이 바꿨습니다. 이제 그것이 보입니다. 확인하고 다시 고르세요.") : error.message}`);
+    alert(t`바꾸지 못했습니다: ${error.answer?.clash ? t("그사이에 다른 사람이 바꿨습니다. 이제 바뀐 내용이 보입니다. 확인하고 다시 고르세요.") : error.message}`);
   }
   control.disabled = false;
 }
@@ -354,7 +354,7 @@ element("checkAgain").addEventListener("click", async ({ currentTarget: button }
 
 // --- versions ---------------------------------------------------------------------------------
 
-const VERSION_NAMES = { kernel: t("리눅스 커널"), os: t("운영체제"), nvidia_driver: t("GPU 드라이버"), slurm: "Slurm", bios: "BIOS", bmc: t("원격 관리(BMC) 펌웨어"), firmware: t("펌웨어") };
+const VERSION_NAMES = { kernel: t("Linux 커널"), os: t("운영체제"), nvidia_driver: t("GPU 드라이버"), slurm: "Slurm", bios: "BIOS", bmc: t("관리 보드(BMC) 펌웨어"), firmware: t("펌웨어") };
 const othersOf = (row) => row.versions.flatMap((found) => found.wrong);
 const groupOf = (row) => (row.kind === "kernel" || row.kind === "os" ? (row.model ? t("저장소 서버") : "") : row.model);
 
@@ -391,7 +391,7 @@ function drawVersions() {
   // Where servers differ comes first.
   const cards = versions.map((row, index) => [othersOf(row).length ? 0 : 1, versionCard(row, index)]).sort((a, b) => a[0] - b[0]).map(([, card]) => card);
   return put("versionList", cards.join("") || careRow({
-    tone: "todo", title: t("아직 버전 정보가 없습니다"), detail: t("모니터링 프로그램이 켜진 서버의 버전이 여기에 나옵니다."), go: ["care:links", t("연결 보기")]
+    tone: "todo", title: t("아직 버전 정보가 없습니다"), detail: t("측정 프로그램이 켜진 서버의 버전이 여기에 나옵니다."), go: ["care:links", t("연결 보기")]
   }));
 }
 
@@ -458,13 +458,13 @@ function drawWarrantyNews() {
   const mine = can("alerts.manage"), go = mine && ["care:alarms", t("장애 알림 열기")];
   put("warrantyNews", careRow(
     fine.length ? { tone: "ok", title: t`끝나기 전에 미리 알립니다: ${names(fine)}`, detail: t("끝나기 90일, 30일, 7일 전과 끝나는 날 아침 9시에 한 번씩 보냅니다.") }
-    : ways.length ? { tone: "bad", title: t`알림을 보내지 못하고 있습니다: ${names(ways)}`, detail: t("그래서 보증이 끝나기 전에도 알려 드릴 수 없습니다. 이유는 장애 알림에 나옵니다."), go }
+    : ways.length ? { tone: "bad", title: t`알림을 보내지 못하고 있습니다: ${names(ways)}`, detail: t("그래서 보증이 끝나기 전에도 알려 드릴 수 없습니다. 이유는 '장애 알림'에 나옵니다."), go }
     : {
       tone: "todo", title: t("끝나기 전에 알림을 받을 곳이 없습니다"), go,
-      detail: !mine ? t("관리자가 장애 알림에서 켤 수 있습니다.")
-        : !on ? t("장애 알림의 '무엇을 알릴까요?'에서 장비 보증 알림을 켜세요.")
-        : used.length ? t("지금 켜진 알림은 급한 장애만 받습니다. 장애 알림에서 메일을 켜거나 '모든 장애'로 바꾸세요.")
-        : t("장애 알림에서 메일을 켜면 끝나기 90일, 30일, 7일 전과 끝나는 날에 미리 알려 드립니다.")
+      detail: !mine ? t("관리자가 '장애 알림'에서 켤 수 있습니다.")
+        : !on ? t("'장애 알림'의 '무엇을 알릴까요?'에서 장비 보증 알림을 켜세요.")
+        : used.length ? t("지금 켜진 알림은 급한 장애만 받습니다. '장애 알림'에서 메일을 켜거나 '모든 장애'로 바꾸세요.")
+        : t("'장애 알림'에서 메일을 켜면 끝나기 90일, 30일, 7일 전과 끝나는 날에 미리 알려 드립니다.")
     }));
 }
 
@@ -548,7 +548,7 @@ function slurmLink() {
   if (latestNodes.length) return { ...state, tone: "ok", detail: t`노드 ${latestNodes.length}대의 상태와 작업 목록을 받고 있습니다.` };
   if (!Object.values(commands).some(Boolean)) {
     const gone = careData.admin?.checks?.some((check) => check.on && check.away === "slurm");
-    if (gone) return { ...state, tone: "bad", detail: t("전에 쓰던 Slurm 명령을 찾을 수 없습니다. Slurm을 지웠다면 하루 뒤에 저절로 목록에서 빠집니다. 바로 빼려면 아래의 단추를 누르세요.") };
+    if (gone) return { ...state, tone: "bad", detail: t("전에 쓰던 Slurm 명령을 찾을 수 없습니다. Slurm을 지웠다면 하루 뒤에 저절로 목록에서 빠집니다. 바로 빼려면 아래 버튼을 누르세요.") };
     return { ...state, tone: "off", detail: t("이 서버에는 Slurm이 없습니다. 서버 상태와 그래프만 볼 수 있습니다.") };
   }
   const advice = munge.length ? t("서버에서 slurmctld가 켜져 있는지 확인하세요.") : t("서버에서 munge 서비스가 켜져 있는지 확인하세요.");
@@ -577,7 +577,7 @@ function prometheusLink() {
   const { ready, problem } = careData.links.prometheus;
   const state = { title: "Prometheus" };
   if (!ready) return { ...state, tone: "bad", detail: fromServer(problem) || t("Prometheus가 답하지 않습니다.") };
-  if (!latestTargets.length) return { ...state, tone: "warn", detail: t("Prometheus는 켜져 있지만 값을 모으는 서버가 없습니다.") };
+  if (!latestTargets.length) return { ...state, tone: "warn", detail: t("Prometheus는 켜져 있지만 어느 서버의 값도 모으지 않습니다.") };
   const [silent, missing] = [silentTargets().length, missingTargets().length];
   if (silent) return { ...state, tone: "warn", detail: [t`값을 보내 주는 프로그램 ${latestTargets.length}개 중 ${silent}개가 답하지 않습니다.`, missing ? t`${missing}개는 아직 설치하지 않았습니다.` : ""].filter(Boolean).join(" ") };
   if (missing === latestTargets.length) return { ...state, tone: "todo", detail: t("서버의 값을 보내 주는 프로그램을 아직 설치하지 않았습니다. 아래 '지켜볼 서버'에 방법이 있습니다.") };
@@ -588,7 +588,7 @@ function prometheusLink() {
 function loginLink() {
   const auth = careData.links.auth;
   const state = { title: t("로그인", "name") };
-  if (auth.mode === "disabled") return { ...state, tone: "off", detail: t("로그인 없이 쓰도록 설치했습니다. 이 주소에 닿는 사람은 누구나 볼 수 있습니다.") };
+  if (auth.mode === "disabled") return { ...state, tone: "off", detail: t("로그인 없이 쓰도록 설치했습니다. 이 주소에 접속할 수 있는 사람은 누구나 볼 수 있습니다.") };
   if (auth.pam_available) return { ...state, tone: "ok", detail: installed.admins_only ? t("서버의 계정으로 로그인합니다. 역할을 받은 사람만 들어올 수 있습니다.") : t("서버의 계정으로 로그인합니다. 서버에 연결된 LDAP, AD 계정도 됩니다.") };
   if (auth.shadow_fallback_available) return { ...state, tone: "warn", detail: t("서버의 PAM을 쓸 수 없어 로컬 계정만 로그인할 수 있습니다. 서버에 python3가 있는지 확인하세요.") };
   return { ...state, tone: "bad", detail: t("서버의 PAM을 쓸 수 없습니다. 서버에 python3가 있는지, 컨테이너에 /host가 연결됐는지 확인하세요.") };
@@ -603,7 +603,7 @@ function diskLink() {
   if (!latestDisks.count) return { ...state, tone: "todo", detail: t("디스크가 고장 나면 랙 그림에서 그 디스크만 붉게 보여 줄 수 있습니다. 저장소 장비는 아래에서 더하고, 서버의 디스크는 서버에 측정 프로그램을 설치하면 나옵니다.") };
   const servers = new Set([...found.bmc, ...found.server]).size;
   const parts = [found.array.length && t`저장소 장비 ${found.array.length}대`, servers && t`서버 ${servers}대`].filter(Boolean);
-  if (latestDisks.unseen) return { ...state, tone: "warn", detail: t`디스크 ${latestDisks.count}개의 상태를 지금은 알 수 없습니다. D-aquila가 설치된 서버가 너무 바쁘거나 멈춘 디스크가 없는지 확인하세요.` };
+  if (latestDisks.unseen) return { ...state, tone: "warn", detail: t`디스크 ${latestDisks.count}개의 상태를 지금은 알 수 없습니다. D-aquila가 설치된 서버가 너무 바쁘지 않은지, 멈춘 디스크가 없는지 확인하세요.` };
   return { ...state, tone: "ok", detail: t`디스크 ${latestDisks.count}개의 상태를 받고 있습니다. (${parts.join(", ")})` };
 }
 
@@ -623,7 +623,7 @@ function drawDiskLink() {
     });
   });
   // The same accounts read the power. Some of them may do that and nothing else.
-  if (boards.refused.length) rows.push(careRow({ tone: "off", title: t("서버의 원격 관리 보드 (iDRAC, iLO 등)"), detail: t`디스크를 읽으려면 계정에 웹 로그인 권한이 더 필요합니다: ${manyNames(boards.refused)}` }));
+  if (boards.refused.length) rows.push(careRow({ tone: "off", title: t("서버의 관리 보드 (iDRAC, iLO 등)"), detail: t`디스크를 읽으려면 계정에 웹 로그인 권한이 더 필요합니다: ${manyNames(boards.refused)}` }));
   if (arrays.state === "open") rows.push(careRow({ tone: "bad", title: arrays.file, detail: t("다른 사람도 읽을 수 있는 파일이라 비밀번호를 읽지 않았습니다. 파일 권한을 600으로 바꾸세요.") }));
   // An exporter from before D-aquila looked at disks. Those that have none at all stand below, at the servers that are watched.
   const without = new Set(serversToEquip());
@@ -641,7 +641,7 @@ const TARGET_KINDS = [[/dcgm|gpu|nvidia|amd|xpu/i, "GPU"], [/ipmi|bmc|redfish/i,
 
 const SILENT_REASONS = [
   [/deadline|time(?:d )?out/i, t("시간 안에 답하지 않습니다")], [/refused/i, t("꺼져 있거나 막혀 있습니다")],
-  [/no such host|server misbehaving/i, t("서버 이름을 찾을 수 없습니다")], [/no route|unreachable/i, t("서버에 닿을 수 없습니다")]
+  [/no such host|server misbehaving/i, t("서버 이름을 찾을 수 없습니다")], [/no route|unreachable/i, t("서버에 연결할 수 없습니다")]
 ];
 const wordFor = (list, text) => list.find(([pattern]) => pattern.test(text || ""))?.[1];
 const kindOf = (target) => wordFor(TARGET_KINDS, target.job) || target.job;
@@ -695,7 +695,7 @@ function drawLinks() {
     ...(auth.pam_service ? [[t("로그인을 확인하는 PAM 설정"), `/etc/pam.d/${auth.pam_service}`]] : []),
     [t("Prometheus 주소"), prometheus.url],
     [t("디스크 사용량을 재는 폴더"), runtime.disk_path],
-    [t("명령을 기다리는 시간"), t`${runtime.command_timeout}초`],
+    [t("명령의 답을 기다리는 시간"), t`${runtime.command_timeout}초`],
     ...Object.entries(commands).map(([name, path]) => [t`${name} 명령`, path || t("없음")])
   ];
   put("techFacts", facts.map(([name, value]) => `<div class="config-row"><span>${escapeHtml(name)}</span><strong>${escapeHtml(value)}</strong></div>`).join(""));
@@ -735,7 +735,7 @@ element("watchedMissing").addEventListener("click", ({ target }) => {
 
 element("storageLink").addEventListener("click", async ({ target }) => {
   const name = target.dataset.forget;
-  if (!name || !window.confirm(t`저장소 ${name}을(를) 목록에서 지울까요? 다시 연결하면 저절로 돌아옵니다.`)) return;
+  if (!name || !window.confirm(t`${name} 저장소를 목록에서 지울까요? 다시 연결하면 저절로 돌아옵니다.`)) return;
   target.disabled = true;
   try {
     latestStorage = await apiPost("/api/storage/forget", { name });
@@ -822,7 +822,7 @@ careForm("ondemandForm", "links", {
 
 const WATCHED = [
   ["node_targets", t("서버 상태"), t("CPU, 메모리, 디스크, 네트워크를 봅니다. 서버에 node_exporter가 켜져 있어야 합니다."), () => true],
-  ["dcgm_targets", "GPU", t("GPU 사용률, 온도, 전력을 봅니다. 서버에 GPU를 재는 프로그램이 켜져 있어야 합니다. NVIDIA는 dcgm-exporter, AMD는 device-metrics-exporter(gpu01:5000처럼 포트까지), Intel은 XPU Manager입니다."), (node) => Number(node.gpu_total) > 0],
+  ["dcgm_targets", "GPU", t("GPU 사용률, 온도, 전력을 봅니다. 서버에 GPU 측정 프로그램이 켜져 있어야 합니다. NVIDIA는 dcgm-exporter, AMD는 device-metrics-exporter(gpu01:5000처럼 포트까지), Intel은 XPU Manager입니다."), (node) => Number(node.gpu_total) > 0],
   ["ipmi_targets", t("전원과 온도"), t("서버 전체의 전력과 흡기 온도를 봅니다. 이미 ipmi_exporter를 쓰고 있을 때만 적으세요."), null]
 ];
 let watched = {};
@@ -904,7 +904,7 @@ const ARRIVED = {
   slack: t("채널에 올라왔는지 확인하세요."), webhook: t("받는 프로그램에서 확인하세요."), alive: t("신호를 받는 곳의 화면에서 확인하세요.")
 };
 const PROBLEM_NOTES = {
-  "node.down": t("Slurm이 꺼졌다고 하거나, 노드가 답하지 않을 때"),
+  "node.down": t("노드가 답하지 않거나, Slurm이 노드가 꺼졌다고 할 때"),
   "node.drain": t("관리자나 Slurm이 노드를 쉬게 했을 때"),
   "slurm.down": t("작업을 나눠 주는 Slurm이 답하지 않을 때"),
   "server.down": t("Slurm을 쓰지 않는 서버가 꺼졌거나 네트워크가 끊겼을 때"),
@@ -914,21 +914,21 @@ const PROBLEM_NOTES = {
   "disk.full": t("서버의 디스크나 함께 쓰는 저장소가 거의 찼을 때"),
   "storage.down": t("저장소(Lustre, NFS 등)의 연결이 끊기거나 서버가 답하지 않을 때, 디스크가 읽기 전용으로 바뀌었을 때"),
   "disk.failed": t("디스크가 고장 났거나 곧 고장 날 것 같을 때"),
-  "part.failed": t("팬, 전원 장치, 메모리 같은 서버 부품이 고장 났거나 이상할 때"),
+  "part.failed": t("팬, 전원 장치, 메모리 같은 서버 부품이 고장 났거나 이상이 있을 때"),
   "link.down": t("연결되어 있던 InfiniBand나 네트워크 포트가 끊기거나 느려졌을 때"),
   "ups.power": t("정전으로 UPS가 배터리를 쓸 때, 배터리나 UPS에 이상이 있을 때, 전기를 한계까지 쓸 때"),
   "gear.failed": t("스위치나 전원 장치의 팬, 전원, 온도 등에 이상이 있을 때"),
   "gear.down": t("스위치, UPS, 랙 전원 장치가 답하지 않을 때"),
-  "clock.wrong": t("서버의 시각이 30초 넘게 다를 때. 작업과 로그인이 안 될 수 있습니다."),
+  "clock.wrong": t("서버의 시각이 30초 넘게 어긋날 때. 작업과 로그인이 안 될 수 있습니다."),
   "target.down": t("서버나 GPU의 값이 더 들어오지 않을 때"),
-  "aquila.trouble": t("D-aquila가 기록이나 사본을 남기지 못할 때, 서버나 저장소를 확인하지 못하고 있을 때, 알림이나 리포트가 나가지 못할 때, 접속 암호화가 꺼지거나 인증서가 끝날 때"),
+  "aquila.trouble": t("D-aquila가 기록이나 사본을 남기지 못할 때, 서버나 저장소를 확인하지 못하고 있을 때, 알림이나 리포트가 나가지 못할 때, 접속 암호화가 꺼지거나 인증서 기간이 끝날 때"),
   "cluster.silent": t("연결된 클러스터에서 5분 동안 소식이 없을 때"),
   "cluster.problem": t("연결된 클러스터가 장애를 전해 올 때. 전할 클러스터는 클러스터 목록에서 고릅니다."),
   "aquila.off": t("다시 켜지면 언제부터 꺼져 있었는지 알려 줍니다"),
   "warranty.ends": t("끝나기 90일, 30일, 7일 전과 끝나는 날 아침에 한 번씩. 날짜는 '장비 보증'에 적습니다."),
   "approval.request": t("승인할 작업이 들어왔을 때"),
   "approval.decision": t("승인하거나 반려했을 때"),
-  "approval.auto_submit": t("승인한 작업이 저절로 들어갔을 때"),
+  "approval.auto_submit": t("승인된 작업이 자동으로 제출됐을 때"),
   "job.submit": t("누군가 작업을 넣을 때마다"),
   "job.cancel": t("누군가 작업을 멈출 때마다")
 };
@@ -1027,11 +1027,11 @@ function filledIn(name, form) {
 function wayState(name, form) {
   const { ways, status } = careData.alarms;
   const [filled, on] = [filledIn(name, form), name in ways];
-  if (filled === "part") return ["warn", t("덜 채움")];
+  if (filled === "part") return ["warn", t("다 채우지 않음")];
   if (filled === "nothing") return on ? ["warn", t("저장하면 꺼짐")] : ["off", t("쓰지 않음")];
   if (!on) return ["todo", t("저장하면 켜짐")];
   if (!ways[name]) return ["warn", t("받을 알림이 꺼져 있음")];
-  if (status.last[name] && !status.last[name].ok) return ["bad", t("보내지 못함")];
+  if (status.last[name] && !status.last[name].ok) return [status.last[name].partly ? "warn" : "bad", status.last[name].partly ? t("일부에게만 보냄") : t("보내지 못함"), fromServer(status.last[name].detail)];
   if (ways[name] === "events") return ["ok", t("켜짐: 작업과 승인만")];
   return ["ok", t`켜짐: ${form.urgent_only.includes(name) ? t("급한 장애만") : t("모든 장애")}`];
 }
@@ -1041,10 +1041,10 @@ function drawWays() {
   const form = readAlarms();
   alarmWays.forEach((name) => {
     const way = document.querySelector(`.way[data-way="${name}"]`);
-    const [tone, text] = wayState(name, form);
+    const [tone, text, why = ""] = wayState(name, form);
     way.dataset.tone = tone;
     way.querySelector("summary em").textContent = text;
-    way.querySelector(".way-body > .care-hint.bad").textContent = tone === "bad" ? fromServer(careData.alarms.status.last[name].detail) : "";
+    way.querySelector(".way-body > .care-hint.bad").textContent = why;
   });
   element("alarmTeamsOld").hidden = !isOldTeams(form.teams_webhook_url);
 }
@@ -1115,7 +1115,8 @@ function readAlarms() {
 }
 
 // ways: what each way that is set up is used for: "all" or "urgent" problems, "events" for jobs and approvals alone, "" for nothing.
-const brokenAlarms = ({ ways, status }) => Object.keys(ways).filter((name) => ways[name] && status.last[name] && !status.last[name].ok);
+const failedAlarms = ({ ways, status }) => Object.keys(ways).filter((name) => ways[name] && status.last[name] && !status.last[name].ok);
+const brokenAlarms = (alarms) => failedAlarms(alarms).filter((name) => !alarms.status.last[name].partly);
 
 function quietVerdict(ways) {
   const events = Object.keys(ways).filter((name) => ways[name]).map((name) => CHANNEL_NAMES[name]).join(", ");
@@ -1133,7 +1134,9 @@ function drawAlarms() {
   const counted = { mail: () => t`메일 ${channels.email_recipients.length}명`, telegram: () => t`텔레그램 ${channels.telegram_chats.length}곳` };
   const ways = used.map((name) => `${counted[name]?.() || CHANNEL_NAMES[name]}${channels.urgent_only.includes(name) ? ` (${t("급한 장애만")})` : ""}`).join(" · ");
   const broken = brokenAlarms(careData.alarms);
+  const [partly] = failedAlarms(careData.alarms); // One address of several was refused, and the others have it.
   const verdict = broken.length ? careVerdict("bad", t`${broken.map((name) => CHANNEL_NAMES[name]).join(", ")} 알림을 보내지 못했습니다`, fromServer(status.last[broken[0]].detail))
+    : partly ? careVerdict("warn", t`${CHANNEL_NAMES[partly]} 알림이 일부에게만 갔습니다`, fromServer(status.last[partly].detail))
     : !used.length ? quietVerdict(careData.alarms.ways) : careVerdict("ok", t("장애 알림이 켜져 있습니다"), ways);
   put("alarmVerdict", verdict);
   const { alive } = status;
@@ -1193,7 +1196,7 @@ element("alarmChatsFind").addEventListener("click", async ({ currentTarget: butt
     telegramChats = [...chosen, ...others.map(({ id, name }) => ({ id, name, on: !chosen.length && others.length === 1 }))];
     drawTelegram();
     alarmsChanged();
-    says(telegramChats.length ? t`봇: ${bot.name} (@${bot.username}). 알림을 받을 곳을 켜세요.` : t`봇: ${bot.name} (@${bot.username}). 대화방이 아직 없습니다. 봇에게 아무 말이나 보내거나 그룹에 초대한 뒤 다시 누르세요.`, telegramChats.length ? "ok" : "warn");
+    says(telegramChats.length ? t`봇: ${bot.name} (@${bot.username}). 알림을 받을 곳을 켜세요.` : t`봇: ${bot.name} (@${bot.username}). 대화방이 아직 없습니다. 봇에게 아무 말이나 보내거나 봇을 그룹에 초대한 뒤 다시 누르세요.`, telegramChats.length ? "ok" : "warn");
   } catch (error) {
     says(error.message, "bad");
   }
@@ -1219,6 +1222,7 @@ element("alarmTest").addEventListener("click", async ({ currentTarget: button })
     const { results } = await apiPost("/api/alert-channels/test", readAlarms());
     put("alarmTestResult", results.map((item) => careRow(item.ok
       ? { tone: "ok", title: t`${CHANNEL_NAMES[item.channel]} 보냄`, detail: `${item.detail ? `${item.detail}: ` : ""}${ARRIVED[item.channel]}` }
+      : item.partly ? { tone: "warn", title: t`${CHANNEL_NAMES[item.channel]}: 일부에게만 보냄`, detail: fromServer(item.detail) }
       : { tone: "bad", title: t`${CHANNEL_NAMES[item.channel]} 보내지 못함`, detail: fromServer(item.detail) })).join(""));
   } catch (error) {
     put("alarmTestResult", careRow({ tone: "bad", title: t("시험 알림을 보내지 못했습니다"), detail: error.message }));
@@ -1245,7 +1249,7 @@ careForm("alarmForm", "alarms", {
   about: {
     names: {
       smtp_host: t("메일 서버 주소"), smtp_port: t("포트"), smtp_username: t("계정"), smtp_password: t("비밀번호"), smtp_from: t("보내는 주소"), smtp_tls: t("암호화해서 보내기"), smtp_verify: t("메일 서버의 인증서 확인"),
-      teams_webhook_url: "Teams", slack_webhook_url: "Slack", webhook_url: t("다른 프로그램"), telegram_token: t("봇 토큰"), telegram_chats: t("대화방"), language: t("알림을 쓰는 언어"),
+      teams_webhook_url: "Teams", slack_webhook_url: "Slack", webhook_url: t("다른 프로그램"), telegram_token: t("봇 토큰"), telegram_chats: t("대화방"), language: t("알림에 쓸 언어"),
       page_url: t("알림을 누르면 열릴 주소"), alive_url: t("신호를 보낼 주소"), remind: t("매일 아침 9시에 다시 알리기"), gpu: t("GPU 온도"), storage: t("저장 공간"), room: t("서버실 온도")
     },
     many: (fields) => (fields.includes("telegram_chats") ? t("텔레그램") : t("메일 서비스")),
@@ -1359,7 +1363,7 @@ function drawPeoplePage() {
   element("peopleForm").hidden = !model || open;
   element("roleCards").hidden = !model || open;
   if (!model) return put("peopleNote", careVerdict("off", failed ? t("권한을 불러오지 못했습니다") : t("확인하는 중"), failed || t("잠시만 기다리세요.")));
-  put("peopleNote", open ? careVerdict("off", t("로그인 없이 쓰고 있습니다"), t("이 주소에 닿는 사람은 누구나 모든 화면을 봅니다. 사람마다 권한을 나누려면 로그인을 켜서 다시 설치하세요.")) : "");
+  put("peopleNote", open ? careVerdict("off", t("로그인 없이 쓰고 있습니다"), t("이 주소에 접속할 수 있는 사람은 누구나 모든 화면을 봅니다. 사람마다 권한을 나누려면 로그인을 켜서 다시 설치하세요.")) : "");
   element("personRole").innerHTML ||= roleOptions("viewer");
   if (can("access.manage") && !open) loadAccounts();
   return fillForm(careForms.peopleForm);
@@ -1420,7 +1424,7 @@ careForm("placeForm", "place", {
   },
   read: () => ({ name: element("placeName").value.trim(), facility: element("placeRoom").value.trim() }),
   path: "/api/site", take: ({ site }) => { careData.admin.site = site; }, after: () => refreshData(),
-  about: { names: { name: t("클러스터 이름"), facility: t("장소") } }
+  about: { names: { name: t("클러스터 이름"), facility: t("위치") } }
 });
 
 element("arrangeRacks").addEventListener("click", async () => {
@@ -1528,7 +1532,7 @@ careForm("policyForm", "jobs", {
   // The names of the partitions come from Slurm. Without them there would be nothing to choose.
   from: "policy", data: () => (careData.policy?.policy && careData.partitions ? { policy: careData.policy.policy, partitions: partitionNames() } : undefined),
   fill: ({ policy }) => fillPolicy(policy), read: readPolicy,
-  check: () => (element("policyForm").reportValidity() ? "" : t("빈 칸이 있거나 숫자가 맞지 않습니다.")),
+  check: () => (element("policyForm").reportValidity() ? "" : t("빈칸이 있거나 숫자가 맞지 않습니다.")),
   path: "/api/job-policy", take: (answer) => { careData.policy = answer; }, after: () => refreshData(),
   onto: (data, values) => ({ ...data, policy: { ...data.policy, ...values } }),
   about: {
@@ -1593,7 +1597,7 @@ careForm("templateForm", "jobs", {
   refused: ({ status }) => { if (status === 409) careForms.templateForm.filled = openedTemplate = { ...openedTemplate, id: "" }; },
   about: {
     names: {
-      name: t("템플릿 이름"), partition: t("파티션"), cpu: t("CPU 코어"), gpu: t("GPU 개수"), memory: t("메모리"), time: t("제한 시간"), script: t("실행할 명령"), requires_approval: t("승인을 받아야 실행하기")
+      name: t("템플릿 이름"), partition: t("파티션"), cpu: t("CPU 코어"), gpu: t("GPU 수"), memory: t("메모리"), time: t("제한 시간"), script: t("실행할 명령"), requires_approval: t("승인을 받아야 실행하기")
     }
   }
 });
@@ -1612,7 +1616,7 @@ element("templateList").addEventListener("click", async ({ target }) => {
   const item = careData.templates?.templates.find((template) => template.id === target.dataset.template);
   if (!item) return;
   if (target.dataset.action === "edit") return openTemplate(item);
-  if (!window.confirm(t`템플릿 ${ownName(item.name)}을(를) 지울까요?`)) return;
+  if (!window.confirm(t`${ownName(item.name)} 템플릿을 지울까요?`)) return;
   try {
     careData.templates = await apiPost(`/api/job-templates/${encodeURIComponent(item.id)}/delete`, {});
     drawCare();
@@ -1623,7 +1627,7 @@ element("templateList").addEventListener("click", async ({ target }) => {
 
 // --- copies of everything, and which D-aquila this is ----------------------------------------
 
-const BACKUP_KINDS = { night: t("밤에 저절로 만든 사본"), hand: t("버튼으로 만든 사본"), before: t("되살리기 전의 상태") };
+const BACKUP_KINDS = { night: t("밤에 자동으로 만든 사본"), hand: t("버튼으로 만든 사본"), before: t("되살리기 전의 상태") };
 const backupTime = (copy) => formatWhen(copy.time * 1000);
 const backupLink = (name) => `/api/backups/${encodeURIComponent(name)}`;
 
@@ -1631,9 +1635,9 @@ function drawBackups() {
   const { copies, trouble, folder, keeps, failed } = careData.backups || {};
   if (!copies) return put("backupVerdict", failed ? careVerdict("off", t("확인할 수 없음"), failed) : "");
   const [newest] = copies;
-  put("backupVerdict", trouble ? careVerdict("warn", t("밤에 사본을 만들지 못했습니다"), `${fromServer(trouble)} ${t("한 시간마다 다시 해 봅니다.")}`)
-    : newest ? careVerdict("ok", t`마지막 사본: ${backupTime(newest)}`, t`매일 밤 저절로 만들고, 마지막 ${keeps}개를 남깁니다.`)
-      : careVerdict("off", t("아직 사본이 없습니다"), t("오늘 밤부터 저절로 만듭니다. 지금 하나 만들려면 아래 버튼을 누르세요.")));
+  put("backupVerdict", trouble ? careVerdict("warn", t("밤에 사본을 만들지 못했습니다"), `${fromServer(trouble)} ${t("한 시간마다 자동으로 다시 시도합니다.")}`)
+    : newest ? careVerdict("ok", t`마지막 사본: ${backupTime(newest)}`, t`매일 밤 자동으로 만들고, 마지막 ${keeps}개를 남깁니다.`)
+      : careVerdict("off", t("아직 사본이 없습니다"), t("오늘 밤부터 자동으로 만듭니다. 지금 하나 만들려면 아래 버튼을 누르세요.")));
   put("backupRows", copies.map((copy) => careRow({
     tone: "ok", title: backupTime(copy), detail: `${BACKUP_KINDS[copy.kind] || copy.kind} · ${formatBytes(copy.size)}`,
     after: `<a class="ghost-action" href="${backupLink(copy.name)}" download aria-label="${escapeHtml(t`${backupTime(copy)} 사본 내려받기`)}">${t("내려받기")}</a>`
@@ -1702,12 +1706,12 @@ const switchOn = () => `
 const makeKnown = (way) => `
   <section class="care-card">
     <h3>${t("브라우저의 경고 없애기")}</h3>
-    <p class="care-hint">${t("암호화는 이미 됩니다. 다만 브라우저는 이 서버가 스스로 만든 인증서를 모르므로 처음에 경고합니다. 아래 파일을 PC나 휴대전화에 한 번 등록하면 더 묻지 않습니다.")}</p>
-    <a class="primary-action way-file" href="/api/tls/authority" download="d-aquila-authority.crt">${t("인증 파일 내려받기")}</a>
+    <p class="care-hint">${t("암호화는 이미 되고 있습니다. 다만 브라우저는 이 서버가 스스로 만든 인증서를 모르므로 처음에 경고합니다. 아래 파일을 PC나 휴대전화에 한 번 등록하면 더 묻지 않습니다.")}</p>
+    <a class="primary-action way-file" href="/api/tls/authority" download="d-aquila-authority.crt">${t("인증서 파일 내려받기")}</a>
     <ul class="way-steps">
-      <li><strong>Windows</strong> ${t("파일을 두 번 눌러 인증서 설치를 고르고, 저장할 곳으로 신뢰할 수 있는 루트 인증 기관을 정합니다.")}</li>
-      <li><strong>macOS</strong> ${t("파일을 두 번 눌러 키체인 접근에 넣은 뒤, 그 안의 D-aquila 인증서를 열어 신뢰를 항상 신뢰로 바꿉니다.")}</li>
-      <li><strong>${t("휴대전화")}</strong> ${t("아이폰은 파일을 연 뒤 설정에서 프로파일을 설치하고, 일반, 정보, 인증서 신뢰 설정을 차례로 열어 켭니다. 안드로이드는 설정에서 CA 인증서를 찾아 이 파일을 고릅니다.")}</li>
+      <li><strong>Windows</strong> ${t("파일을 두 번 눌러 '인증서 설치'를 고르고, 저장할 곳으로 '신뢰할 수 있는 루트 인증 기관'을 고릅니다.")}</li>
+      <li><strong>macOS</strong> ${t("파일을 두 번 눌러 '키체인 접근'에 넣은 뒤, 그 안의 D-aquila 인증서를 열어 '신뢰'를 '항상 신뢰'로 바꿉니다.")}</li>
+      <li><strong>${t("휴대전화")}</strong> ${t("아이폰은 파일을 연 뒤 설정에서 프로파일을 설치하고, '일반', '정보', '인증서 신뢰 설정'을 차례로 열어 켭니다. 안드로이드는 설정에서 'CA 인증서'를 찾아 이 파일을 고릅니다.")}</li>
     </ul>
     <details class="advanced-fields"><summary>${t("받은 파일이 맞는지 확인하기")}</summary><p class="care-hint">${t("파일을 열면 나오는 지문(SHA-256)이 다음과 같아야 합니다.")}</p><p class="way-mark">${escapeHtml(way.fingerprint)}</p></details>
   </section>`;
@@ -1733,7 +1737,7 @@ function drawPrivate() {
   if (!way?.names) return put("privateState", careVerdict("off", way?.failed ? t("암호화를 확인하지 못했습니다") : t("확인하는 중"), way?.failed || t("잠시만 기다리세요.")));
   if (way.on) {
     const left = way.until - Date.now() / 1000;
-    const [tone, title] = left <= 0 ? ["bad", t("인증서가 끝났습니다")] : left < 14 * 86400 ? ["warn", t("인증서가 곧 끝납니다")] : ["ok", t("접속이 암호화됩니다")];
+    const [tone, title] = left <= 0 ? ["bad", t("인증서 기간이 끝났습니다")] : left < 14 * 86400 ? ["warn", t("인증서 기간이 곧 끝납니다")] : ["ok", t("접속이 암호화됩니다")];
     const until = way.wanted === "self" ? t`인증서는 ${wayDay(way.until)}까지입니다. 끝나기 전에 D-aquila가 스스로 새로 만듭니다.` : t`받아 둔 인증서는 ${wayDay(way.until)}까지입니다. 새 파일을 같은 곳에 두면 10분 안에 바꿔 씁니다.`;
     return put("privateState", careVerdict(tone, title, until) + (way.trouble ? careRow({ tone: "warn", title: t("새 인증서를 쓰지 못했습니다"), detail: fromServer(way.trouble) }) : "") + (way.authority ? makeKnown(way) : "") + wayRows(way));
   }
@@ -1758,15 +1762,15 @@ function careStates() {
     const dated = [...admin.warranty.servers, ...admin.warranty.others].filter((row) => row.days !== null);
     const ending = dated.filter((row) => row.days <= admin.warranty.soon).length;
     states.checks = wrong ? ["warn", t`확인할 것 ${wrong}가지`] : missing ? ["todo", t`설정할 것 ${missing}가지`] : unknown ? ["off", t("확인할 수 없음")] : ["ok", t("모두 정상")];
-    states.versions = !admin.versions.length ? ["off", t("정보 없음")] : different ? ["warn", t`다른 서버 ${different}대`] : ["ok", admin.versions.some((row) => row.versions.length > 1) ? t("이상 없음") : t("모두 같음")];
-    states.warranty = ending ? ["warn", t`확인할 장비 ${ending}대`] : dated.length ? ["ok", t`${dated.length}대 적음`] : ["todo", t("날짜 없음")];
+    states.versions = !admin.versions.length ? ["off", t("정보 없음")] : different ? ["warn", t`${different}대가 다름`] : ["ok", admin.versions.some((row) => row.versions.length > 1) ? t("이상 없음") : t("모두 같음")];
+    states.warranty = ending ? ["warn", t`확인할 장비 ${ending}대`] : dated.length ? ["ok", t`날짜를 적은 장비 ${dated.length}대`] : ["todo", t("날짜 없음")];
     states.place = admin.site.name ? ["ok", admin.site.name] : ["todo", t("이름 없음")];
   }
   if (links?.auth) {
     const wrong = allLinks().filter((link) => ["warn", "bad"].includes(link.tone));
     states.links = wrong.length ? [wrong.some((link) => link.tone === "bad") ? "bad" : "warn", t`${wrong[0].title} 확인`] : ["ok", t("모두 연결됨")];
   }
-  if (alarms?.in_use) states.alarms = brokenAlarms(alarms).length ? ["bad", t("보내지 못함")] : !alarms.in_use.length ? ["todo", Object.values(alarms.ways).includes("events") ? t("작업과 승인만") : t("꺼져 있음")] : ["ok", t`켜짐: ${alarms.in_use.map((name) => CHANNEL_NAMES[name]).join(", ")}`];
+  if (alarms?.in_use) states.alarms = brokenAlarms(alarms).length ? ["bad", t("보내지 못함")] : failedAlarms(alarms).length ? ["warn", t("일부에게만 보냄")] : !alarms.in_use.length ? ["todo", Object.values(alarms.ways).includes("events") ? t("작업과 승인만") : t("꺼져 있음")] : ["ok", t`켜짐: ${alarms.in_use.map((name) => CHANNEL_NAMES[name]).join(", ")}`];
   if (access?.access_model) {
     const { access_model: model } = access;
     const users = new Set([...model.installed_admins.users, ...Object.keys(ROLES).flatMap((role) => model[`${role}_users`])]).size;
@@ -1781,7 +1785,7 @@ function careStates() {
   }
   if (policy?.policy) {
     const waiting = latestApprovals.filter((item) => item.status === "pending").length;
-    states.jobs = waiting ? ["warn", t`승인 요청 ${waiting}개`] : policy.policy.enabled ? ["ok", t("제출할 수 있음")] : ["off", t("제출 꺼짐")];
+    states.jobs = waiting ? ["warn", t`승인 요청 ${waiting}건`] : policy.policy.enabled ? ["ok", t("제출할 수 있음")] : ["off", t("제출 꺼짐")];
   }
   return states;
 }

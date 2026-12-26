@@ -467,7 +467,7 @@ MAKERS: tuple[Maker, ...] = (
     Maker(("21239",), PDU, (
         Get("model", f"{GEIST}1.8.0"), Get("serial", f"{GEIST}1.10.0"), Get("firmware", f"{GEIST}1.2.0"), Get("called", f"{GEIST}1.1.0"), Get("watts", f"{GEIST}3.1.1.9", take="sum"),
         Load("phase", f"{GEIST}3.2.1.8", 0.01, name=f"{GEIST}3.2.1.3"), Load("bank", f"{GEIST}3.3.1.4", 0.01, name=f"{GEIST}3.3.1.3"),
-        State("breaker", f"{GEIST}3.3.1.21", {1: BAD, 2: OK}, f"{GEIST}3.3.1.3", {1: "차단기 뒤의 전기가 끊김"}), State("other", f"{GEIST}3.1.1.5", {0: BAD, 1: OK, 2: WARN}, called("본체")),
+        State("breaker", f"{GEIST}3.3.1.21", {1: BAD, 2: OK}, f"{GEIST}3.3.1.3", {1: "차단기 뒤쪽 전기가 끊김"}), State("other", f"{GEIST}3.1.1.5", {0: BAD, 1: OK, 2: WARN}, called("본체")),
         Get("complaints", f"{GEIST}1.13.0"), Outlets(f"{GEIST}3.5.1.4", some(1), some(2)),
     )),
     Maker(("476",), PDU, (
