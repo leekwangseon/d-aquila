@@ -17,6 +17,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from fastapi.testclient import TestClient
@@ -406,6 +407,20 @@ class Requests(WithABook):
         self.assertEqual(self.send(as_bytes(), number=2).status_code, 403)
         self.assertEqual(self.send(as_bytes(installation="another"), number=2, key=code["key"]).status_code, 200)
         self.assertFalse(client.get("/api/clusters/settings").json()["clusters"][0]["waiting"])
+
+    def test_no_code_for_an_address_that_no_cluster_trusts(self):
+        """The browser of the administrator may know the certificate that this D-aquila made itself. The other cluster does not, and its old code would be lost."""
+        client = self.as_admin()
+        door = SimpleNamespace(on=True, kind="self", port=8443, plain=8000, current=SimpleNamespace(names=frozenset({"192.0.2.10", "2001:db8::5", "hpc.example.org"})))
+        for host in ("192.0.2.10", "[2001:db8::5]", "HPC.example.org"):
+            with mock.patch.object(d_aquila.certificates, "TLS", door):
+                for path, body in {"add": {"name": "New lab"}, "code": {"id": ONE}}.items():
+                    answer = client.post(f"/api/clusters/{path}", json={**body, "address": f"https://{host}:8443/"})
+                    self.assertEqual((answer.status_code, answer.json()["detail"].rpartition(": ")[2]), (400, f"http://{host.lower()}:8000"), (path, host))
+        self.assertEqual([(row["name"], row["key"]) for row in d_aquila.connected_clusters()], [("Physics", KEY)])
+        for address, more in (("http://192.0.2.10:8000", {}), ("https://hpc.example.org", {}), ("https://192.0.2.77:8443", {}), ("https://hpc.example.org:8443", {"kind": "own"}), ("https://hpc.example.org:8443", {"on": False, "kind": "", "current": None})):
+            with mock.patch.object(d_aquila.certificates, "TLS", SimpleNamespace(**{**vars(door), **more})):
+                self.assertEqual(client.post("/api/clusters/code", json={"id": ONE, "address": address}).status_code, 200, (address, more))
 
     def test_wrong_entries_are_told(self):
         client = self.as_admin()

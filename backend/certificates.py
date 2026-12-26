@@ -10,6 +10,7 @@ backend/serve.py prepares all this before the program is loaded. The program `op
 
 from __future__ import annotations
 
+import errno
 import ipaddress
 import logging
 import os
@@ -90,11 +91,19 @@ def openssl(*args: str, folder: str | None = None) -> str:
     program = shutil.which("openssl")
     if not program:
         raise Trouble(NO_PROGRAM)
-    try:
-        done = subprocess.run([program, *args], check=False, capture_output=True, stdin=subprocess.DEVNULL, timeout=COMMAND_TIMEOUT, cwd=folder, env={**os.environ, "LC_ALL": "C"})
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        log.error("openssl did not work: %s", exc)
-        raise Trouble(NOT_MADE) from exc
+    # A server that is short of memory for a moment is no reason to throw away a certificate that people have made known to their PCs.
+    for left in (2, 1, 0):
+        try:
+            done = subprocess.run([program, *args], check=False, capture_output=True, stdin=subprocess.DEVNULL, timeout=COMMAND_TIMEOUT, cwd=folder, env={**os.environ, "LC_ALL": "C"})
+            if done.returncode >= 0:
+                break
+            why: Any = f"signal {-done.returncode}"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            why = exc
+        log.error("openssl did not work: %s", why)
+        if not left:
+            raise Trouble(NOT_MADE)
+        time.sleep(1)
     if done.returncode:
         log.error("openssl %s failed: %s", args[0], done.stderr.decode("utf-8", "replace").strip()[:1000])
         raise Trouble(NOT_MADE)
@@ -132,6 +141,16 @@ def understand(text: str) -> Certificate:
 # Networks of containers and virtual machines. No other computer reaches them, and they come and go.
 INNER_CARDS = re.compile(r"docker|br-|veth|virbr|cni|flannel|cali|podman|lxc|tap|vnet")
 NAME = re.compile(r"(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62}))*")
+IPV6 = Path("/proc/net/if_inet6")
+
+
+def passing_addresses() -> set[str]:
+    """Those that a server takes for its own way to the internet. Every day there is a new one, and nobody opens D-aquila there."""
+    try:
+        rows = [row.split() for row in IPV6.read_text(encoding="ascii").splitlines()]
+    except OSError:
+        return set()
+    return {str(ipaddress.ip_address(bytes.fromhex(row[0]))) for row in rows if len(row) > 4 and int(row[4], 16) & 1}
 
 
 def names_of_server(more: Iterable[str] = ()) -> list[str]:
@@ -143,10 +162,10 @@ def names_of_server(more: Iterable[str] = ()) -> list[str]:
     for card, addresses in sorted(psutil.net_if_addrs().items()):
         if not INNER_CARDS.match(card):
             found += [row.address.partition("%")[0] for row in addresses if row.family in {socket.AF_INET, socket.AF_INET6}]
-    kept: list[str] = []
+    kept, passing = [], passing_addresses()
     for name in map(one_name, found):
         try:
-            fine = not ipaddress.ip_address(name).is_link_local
+            fine = not ipaddress.ip_address(name).is_link_local and name not in passing
         except ValueError:
             fine = bool(NAME.fullmatch(name))
         if fine and name not in kept:
@@ -317,16 +336,17 @@ class Door:
     current: Certificate | None = None
     authority: Certificate | None = None
     trouble: str = ""  # Why there is no certificate, or why the last try to get a new one did not work.
-    context: ssl.SSLContext | None = None
+    taken: bool = False  # Whether another program has the port.
     listener: socket.socket | None = None
     more_names: Callable[[], Iterable[str]] = lambda: ()
+    changed: Callable[[], None] = lambda: None  # What to do when there is a new certificate while D-aquila runs.
     looked: float = 0.0
     started: float = field(default_factory=time.monotonic)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     @property
     def on(self) -> bool:
-        return self.context is not None
+        return self.listener is not None
 
     def prepare(self, settings: Mapping[str, str], bind: str) -> None:
         """At the start, before the program is loaded. The name of the cookie hangs on it."""
@@ -347,13 +367,6 @@ class Door:
         if self.listener is None:
             self.current = None
             log.error("HTTPS is off: %s", in_english(self.trouble))
-            return
-        # A new certificate gets a context of its own, and the callback chooses it for every new connection. Nobody has to start D-aquila again.
-        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        self.context.sni_callback = self.choose
-
-    def choose(self, connection: ssl.SSLObject, _name: str | None, _first: ssl.SSLContext) -> None:
-        connection.context = self.current.context
 
     def listen(self, bind: str) -> None:
         six = ":" in bind
@@ -366,7 +379,10 @@ class Door:
             listener.bind((bind, self.port))
         except OSError as exc:
             listener.close()
-            raise Trouble(f"{self.port} 포트를 열 수 없습니다. 다른 프로그램이 쓰고 있다면 D_AQUILA_TLS_PORT로 다른 포트를 정하세요.") from exc
+            if exc.errno == errno.EADDRNOTAVAIL:  # The usual port cannot be opened there either. Docker starts D-aquila again until the address is there.
+                raise SystemExit(f"This server does not have the address {bind} (yet).") from exc
+            self.taken = exc.errno == errno.EADDRINUSE
+            raise Trouble(f"다른 프로그램이 {self.port} 포트를 쓰고 있습니다." if self.taken else f"{self.port} 포트를 열 수 없습니다. ({exc.strerror or exc})") from exc
         listener.setblocking(False)
         self.listener = listener
 
@@ -395,6 +411,7 @@ class Door:
     def renew(self) -> None:
         """Sees to it that `current` is good, and makes or fetches a new one where that is needed."""
         with self.lock:
+            before = self.current
             self.looked = time.monotonic()
             self.trouble = ""
             try:
@@ -402,6 +419,8 @@ class Door:
             except Trouble as exc:
                 self.trouble = str(exc)
                 log.warning("The certificate is not renewed: %s", in_english(self.trouble))
+        if before and before.text != self.current.text:
+            self.changed()
 
     def renew_brought(self) -> None:
         # The copy goes on when the files are away for a moment, or when somebody put wrong ones there.
@@ -445,7 +464,7 @@ class Door:
     def view(self) -> dict[str, Any]:
         current = self.current
         return {
-            "wanted": self.kind, "on": self.on, "trouble": self.trouble, "port": self.port,
+            "wanted": self.kind, "on": self.on, "trouble": self.trouble, "taken": self.taken, "port": self.port,
             "until": current.until if current else None, "names": sorted(current.names) if current else [],
             "authority": bool(self.on and self.kind == "self" and self.authority), "fingerprint": self.authority.fingerprint if self.on and self.authority else "",
         }

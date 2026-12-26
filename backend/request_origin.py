@@ -172,18 +172,49 @@ class BehindAProxy:
 # that address, no password is in them, and the news is signed.
 AS_BEFORE = {("GET", "/api/health"), ("HEAD", "/api/health"), ("POST", "/api/clusters/news")}
 HOST = re.compile(r"(\[[0-9a-f:.]+\]|[\w.-]+)(:[0-9]*)?", re.A | re.I)
+OWN_COMPUTER = re.compile(r"(localhost|127(\.[0-9]{1,3}){3}|\[::1\])(:[0-9]*)?", re.A | re.I)
+# A browser keeps a cookie with the first name only from an encrypted address. The program knows no other name for it.
+ENCRYPTED, USUAL = b"__Host-d_aquila_session=", b"d_aquila_session="
+
+
+def host_said(scope: dict[str, Any]) -> str:
+    return next((value.decode("latin-1") for name, value in scope["headers"] if name.lower() == b"host"), "")
 
 
 class OnlyEncrypted:
-    """What came in without encryption is shown the way to the encrypted address. A password is never taken here: it was already readable on the way."""
+    """What came in without encryption is shown the way to the encrypted address. A password is never taken here: it was already readable on the way.
+
+    Except through an SSH tunnel, which encrypts by itself and carries one port only: "ssh -L 8000:127.0.0.1:8000" and http://localhost:8000 always work.
+    """
 
     def __init__(self, app: Any, port: int) -> None:
         self.app, self.port = app, port
 
+    def through_a_tunnel(self, scope: dict[str, Any]) -> bool:
+        """The question begins on this server, and the browser asks its own computer. So nothing of it is seen on a network. A program in front of
+        D-aquila also asks from here, and may name this server in place of the name in the address bar. Only the page knows that one: see checkAuth in app.js."""
+        (client, _), (server, port) = scope.get("client") or ("", 0), scope.get("server") or ("", 0)
+        near = client in {"127.0.0.1", "::1"} or client != "" and client == server
+        return near and port != self.port and OWN_COMPUTER.fullmatch(host_said(scope)) is not None
+
+    async def as_usual(self, scope: dict[str, Any], receive: Callable, send: Callable) -> None:
+        def arrives(value: bytes) -> bytes:
+            crumbs = [crumb for crumb in re.split(rb"; *", value) if not crumb.startswith(ENCRYPTED)]
+            return b"; ".join(ENCRYPTED + crumb[len(USUAL):] if crumb.startswith(USUAL) else crumb for crumb in crumbs)
+
+        def leaves(value: bytes) -> bytes:
+            return USUAL + re.sub(rb"; *secure(?=;|$)", b"", value[len(ENCRYPTED):], flags=re.I) if value.startswith(ENCRYPTED) else value
+
+        async def tell(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                message = {**message, "headers": [(name, leaves(value) if name.lower() == b"set-cookie" else value) for name, value in message.get("headers", ())]}
+            await send(message)
+
+        await self.app({**scope, "headers": [(name, arrives(value) if name.lower() == b"cookie" else value) for name, value in scope["headers"]]}, receive, tell)
+
     def address(self, scope: dict[str, Any]) -> str:
         """The encrypted address, by the name that the browser used."""
-        said = next((value.decode("latin-1") for name, value in scope["headers"] if name.lower() == b"host"), "")
-        known, server = HOST.fullmatch(said), (scope.get("server") or ("localhost",))[0]
+        known, server = HOST.fullmatch(host_said(scope)), (scope.get("server") or ("localhost",))[0]
         host = known[1] if known else f"[{server}]" if ":" in server else server
         return f"https://{host}{'' if self.port == 443 else f':{self.port}'}"
 
@@ -196,6 +227,9 @@ class OnlyEncrypted:
         # A proxy of this server that encrypts by itself says so, and BehindAProxy looked whether it is one.
         if scope["type"] == "lifespan" or scope.get("scheme") in {"https", "wss"} or scope["type"] == "http" and (scope["method"], scope["path"]) in AS_BEFORE:
             await self.app(scope, receive, send)
+            return
+        if self.through_a_tunnel(scope):
+            await self.as_usual(scope, receive, send)
             return
         if scope["type"] == "websocket":
             await send({"type": "websocket.close", "code": 1008})

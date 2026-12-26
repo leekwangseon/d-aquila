@@ -270,7 +270,7 @@ class Screen(unittest.TestCase):
                     mock.patch.object(d_aquila, "MODE", replace(d_aquila.MODE, bind="127.0.0.1" if local else "0.0.0.0")):
                 return next(((row["state"], row["by"]) for row in self.ask()["checks"] if row["id"] == "login-private"), None)
 
-        encrypted = {"kind": "self", "context": d_aquila.certificates.ssl.SSLContext(d_aquila.certificates.ssl.PROTOCOL_TLS_SERVER)}
+        encrypted = {"kind": "self", "listener": object()}
         self.assertEqual(seen()[0], "todo")
         self.assertEqual([seen(**encrypted), seen(proxy=True), seen(local=True)], [("ok", "own"), ("ok", "proxy"), ("ok", "tunnel")])
         self.assertEqual(seen(kind="own", trouble="x")[0], "warn")
@@ -282,9 +282,11 @@ class Screen(unittest.TestCase):
         self.assertEqual({name: view[name] for name in ("on", "wanted", "names", "until")}, {"on": False, "wanted": "", "names": [], "until": None})
         self.assertEqual(self.ask(path="/api/tls/authority"), 404)
         certificate = mock.Mock(text="-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----\n-----BEGIN CERTIFICATE-----\npublic\n-----END CERTIFICATE-----\n")
-        with mock.patch.object(d_aquila.certificates, "TLS", d_aquila.certificates.Door(kind="self", context=object(), authority=certificate)):
+        with mock.patch.object(d_aquila.certificates, "TLS", d_aquila.certificates.Door(kind="self", port=9443, listener=object(), authority=certificate)):
             answer = TestClient(d_aquila.app, cookies={d_aquila.SESSION_COOKIE: "user"}).get("/api/tls/authority")
+            self.assertEqual(TestClient(d_aquila.app).get("/api/auth/me").json()["https_port"], 9443)  # For a page that a program in front passed on openly.
         self.assertEqual((answer.status_code, answer.text), (200, "-----BEGIN CERTIFICATE-----\npublic\n-----END CERTIFICATE-----\n"))
+        self.assertEqual(TestClient(d_aquila.app).get("/api/auth/me").json()["https_port"], 0)
 
     def test_choosing_a_version(self):
         view = self.ask(path="/api/admin/version", json={"kind": "kernel", "version": "b"})

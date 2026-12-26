@@ -477,7 +477,7 @@ def explain(exc: Exception, address: str) -> str:
     place = urlsplit(address).netloc
     exc = exc.reason if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, Exception) else exc
     if isinstance(exc, ssl.SSLCertVerificationError):
-        return "중앙 서버의 인증서를 확인할 수 없습니다. 브라우저에서 경고 없이 열리는 https 주소가 필요합니다."
+        return "중앙 서버의 인증서를 확인할 수 없습니다. 중앙의 D-aquila가 스스로 만든 인증서라면, 중앙에서 http://로 시작하고 :8000으로 끝나는 주소로 코드를 새로 만드세요. 아니라면 브라우저에서 경고 없이 열리는 https 주소가 필요합니다."
     if isinstance(exc, ssl.SSLError):
         return "중앙 서버와 암호화 연결을 맺지 못했습니다. 주소가 http인지 https인지 확인하세요."
     if isinstance(exc, socket.gaierror):

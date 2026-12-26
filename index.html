@@ -8,9 +8,9 @@
     <link rel="icon" type="image/png" sizes="180x180" href="./assets/d-aquila-180.png" />
     <link rel="icon" type="image/svg+xml" sizes="any" href="./assets/d-aquila.svg" />
     <link rel="apple-touch-icon" href="./assets/d-aquila-180.png" />
-    <link rel="stylesheet" href="./styles.css?v=20261226-words" />
-    <script src="./english.js?v=20261226-words"></script>
-    <script src="./lang.js?v=20261226-words"></script>
+    <link rel="stylesheet" href="./styles.css?v=20261227-https" />
+    <script src="./english.js?v=20261227-https"></script>
+    <script src="./lang.js?v=20261227-https"></script>
   </head>
   <body>
     <div class="update-notice" id="updateNotice" role="status" hidden>
@@ -18,7 +18,7 @@
       <button class="primary-action" type="button">지금 새로 열기</button>
     </div>
     <section class="login-screen" id="loginScreen">
-      <form class="login-card" id="loginForm">
+      <form class="login-card" id="loginForm" method="post" action="/">
         <div class="brand login-brand">
           <div class="brand-mark" aria-hidden="true"></div>
           <div>
@@ -32,8 +32,8 @@
         </div>
         <label>계정<input name="username" autocomplete="username" required /></label>
         <label>비밀번호<input name="password" type="password" autocomplete="current-password" required /></label>
-        <button class="primary-action" type="submit">로그인</button>
-        <small class="login-message" id="loginMessage">로그인 후 D-aquila 관제 화면이 열립니다.</small>
+        <button class="primary-action" type="submit" disabled>로그인</button>
+        <small class="login-message" id="loginMessage">Loading. If this stays, load the page again. / 여는 중입니다. 계속 이대로면 페이지를 새로 여세요.</small>
         <a class="login-link" id="loginOndemand" target="_blank" rel="noopener" hidden>작업 제출은 Open OnDemand에서 합니다</a>
         <button class="ghost-action language" type="button" data-language="en" lang="en" title="Switch to English"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>EN</button>
         <button class="ghost-action language" type="button" data-language="ko" lang="ko" title="한국어로 보기"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>한국어</button>
@@ -1567,6 +1567,7 @@
                     <label class="care-field">클러스터 이름<input id="clusterNewName" maxlength="80" autocomplete="off" placeholder="예: AI 연구 클러스터" /></label>
                     <label class="care-field">그 클러스터에서 이 D-aquila를 여는 주소<input id="clusterNewAddress" maxlength="300" spellcheck="false" autocomplete="off" placeholder="http://192.0.2.10:8000" /></label>
                     <p class="care-hint">그 클러스터의 서버가 이 주소로 소식을 보냅니다. 이쪽에서 그 클러스터로 접속하는 일은 없습니다.</p>
+                    <p class="care-hint" id="clusterNewWay" hidden>적혀 있는 주소를 그대로 두세요. 사람은 https 주소로 열지만, 소식은 http와 8000 포트로 받습니다.</p>
                     <p class="care-hint" id="clusterAddSay" role="status"></p>
                     <div class="dialog-actions">
                       <button class="primary-action" type="submit">연결 코드 만들기</button>
@@ -1893,31 +1894,31 @@ date</textarea>
         </div>
       </form>
     </dialog>
-    <script type="module" src="./hardware3d.js?v=20261226-words"></script>
-    <script type="module" src="./cluster3d.js?v=20261226-words"></script>
-    <script src="./charts.js?v=20261226-words"></script>
-    <script src="./dashboards.js?v=20261226-words"></script>
-    <script src="./names.js?v=20261226-words"></script>
-    <script src="./bays.js?v=20261226-words"></script>
-    <script src="./racks.js?v=20261226-words"></script>
-    <script src="./clash.js?v=20261226-words"></script>
-    <script src="./settings.js?v=20261226-words"></script>
-    <script src="./pauses.js?v=20261226-words"></script>
-    <script src="./logs.js?v=20261226-words"></script>
-    <script src="./parts.js?v=20261226-words"></script>
-    <script src="./gear.js?v=20261226-words"></script>
-    <script src="./report_kinds.js?v=20261226-words"></script>
-    <script src="./report.js?v=20261226-words"></script>
-    <script src="./inspection.js?v=20261226-words"></script>
-    <script src="./incident.js?v=20261226-words"></script>
-    <script src="./report_more.js?v=20261226-words"></script>
-    <script src="./clusters.js?v=20261226-words"></script>
-    <script src="./answers.js?v=20261226-words"></script>
-    <script src="./troubles.js?v=20261226-words"></script>
-    <script src="./directives.js?v=20261226-words"></script>
-    <script src="./jobs.js?v=20261226-words"></script>
-    <script src="./files.js?v=20261226-words"></script>
-    <script src="./find.js?v=20261226-words"></script>
-    <script src="./app.js?v=20261226-words"></script>
+    <script type="module" src="./hardware3d.js?v=20261227-https"></script>
+    <script type="module" src="./cluster3d.js?v=20261227-https"></script>
+    <script src="./charts.js?v=20261227-https"></script>
+    <script src="./dashboards.js?v=20261227-https"></script>
+    <script src="./names.js?v=20261227-https"></script>
+    <script src="./bays.js?v=20261227-https"></script>
+    <script src="./racks.js?v=20261227-https"></script>
+    <script src="./clash.js?v=20261227-https"></script>
+    <script src="./settings.js?v=20261227-https"></script>
+    <script src="./pauses.js?v=20261227-https"></script>
+    <script src="./logs.js?v=20261227-https"></script>
+    <script src="./parts.js?v=20261227-https"></script>
+    <script src="./gear.js?v=20261227-https"></script>
+    <script src="./report_kinds.js?v=20261227-https"></script>
+    <script src="./report.js?v=20261227-https"></script>
+    <script src="./inspection.js?v=20261227-https"></script>
+    <script src="./incident.js?v=20261227-https"></script>
+    <script src="./report_more.js?v=20261227-https"></script>
+    <script src="./clusters.js?v=20261227-https"></script>
+    <script src="./answers.js?v=20261227-https"></script>
+    <script src="./troubles.js?v=20261227-https"></script>
+    <script src="./directives.js?v=20261227-https"></script>
+    <script src="./jobs.js?v=20261227-https"></script>
+    <script src="./files.js?v=20261227-https"></script>
+    <script src="./find.js?v=20261227-https"></script>
+    <script src="./app.js?v=20261227-https"></script>
   </body>
 </html>

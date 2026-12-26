@@ -312,7 +312,7 @@ class Modes(Parts):
     """Only watching or everything, who may open it, and with which address. All of it is asked before anything is changed."""
 
     RUNNING = {"localhost:9090": PROMETHEUS}
-    QUESTIONS = 'check_settings; choose_mode; choose_access; check_admin; choose_collecting; choose_exporter_mode "$WAY"'
+    QUESTIONS = 'check_settings; choose_mode; choose_access; choose_encryption; check_admin; choose_collecting; choose_exporter_mode "$WAY"'
     STATE = 'echo; echo "$MODE bind=$BIND login=$LOGIN collect=$COLLECT way=$EXPORTER_MODE"'
     FULL = "D_AQUILA_PROMETHEUS_URL=http://localhost:9090\nD_AQUILA_ENABLE_SUBMIT=true\nD_AQUILA_HOME_DIR=/data/home\nD_AQUILA_SITE_NAME='Seoul, Korea'\n"
 
@@ -471,6 +471,7 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
             "D_AQUILA_COLLECT": "false", "D_AQUILA_PROMETHEUS_URL": "http://localhost:9090", "D_AQUILA_PROMETHEUS_PORT": "9090", "D_AQUILA_PROMETHEUS_BIND": "127.0.0.1",
             "D_AQUILA_BUNDLED_PROMETHEUS": "false", "D_AQUILA_COMMAND_TIMEOUT": "10", "D_AQUILA_AUTH_MODE": "pam", "D_AQUILA_AUTH_SESSION_SECONDS": "28800",
             "D_AQUILA_COOKIE_SECURE": "false", "D_AQUILA_ONDEMAND_URL": "'https://ondemand.example.org'",
+            "D_AQUILA_TLS": "self", "D_AQUILA_TLS_PORT": "8443", "D_AQUILA_TLS_CERT": "''", "D_AQUILA_TLS_KEY": "''",
         })
 
     def test_servers_that_count_wrong_passwords(self):
@@ -490,26 +491,29 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
         self.assertEqual(self.written(before=text(monitor)), monitor)
         self.assertEqual(self.written(before=text(monitor), D_AQUILA_MODE="full"), full)
 
-    def encrypted(self, before: str = "", fails: bool = False, **settings: str) -> dict[str, str] | str:
-        """The lines about the encryption. The two files are there when their names begin with "/there"."""
+    def encrypted(self, before: str = "", fails: bool = False, told: bool = False, answers: dict[str, str] | None = None, first: str = "", **settings) -> dict[str, str] | str:
+        """The lines about the encryption, or what was said. The two files are there when their names begin with "/there"."""
         text = self.run_part(
-            f'{ADDRESSES}docker() {{ return 1; }}; id() {{ return 1; }}; findmnt() {{ echo shared; }}\nREPO_ROOT="{SCRIPTS.parent}"; WAY=""; F="$INSTALL_DIR"; : > "$F/a.crt"; : > "$F/b key"\n'
+            f'{ADDRESSES}docker() {{ return 1; }}; {first} id() {{ return 1; }}; findmnt() {{ echo shared; }}\nREPO_ROOT="{SCRIPTS.parent}"; WAY=""; F="$INSTALL_DIR"; : > "$F/a.crt"; : > "$F/b key"\n'
             '[ "${D_AQUILA_TLS_CERT:-}" != there ] || D_AQUILA_TLS_CERT="$F/a.crt" D_AQUILA_TLS_KEY="$F/b key"; OLD_ENV="${OLD_ENV//there/$F}"\n'
-            f'{self.QUESTIONS}; choose_encryption; detect_prometheus; write_env > /dev/null; echo ----; sed "s#$F#there#" "$F/.env"; echo ----',
-            answers=self.RUNNING, before=before, fails=fails, **settings)
-        if fails:
+            f'{self.QUESTIONS}; detect_prometheus; write_env > /dev/null; tell_notes; echo ----; sed "s#$F#there#" "$F/.env"; echo ----',
+            answers=self.RUNNING | (answers or {}), before=before, fails=fails, **settings)
+        if fails or told:
             return text
         rows = [line.split("=", 1) for line in text.split("----\n")[1].splitlines() if line.startswith("D_AQUILA_TLS")]
         self.assertEqual(len(rows), len(dict(rows)), text)
         return {name.removeprefix("D_AQUILA_TLS").strip("_"): value for name, value in rows}
 
-    def test_the_encryption_is_written_down_and_kept(self):
-        def text(settings: dict[str, str]) -> str:
-            return "D_AQUILA_MODE=monitor\nD_AQUILA_BIND=0.0.0.0\n" + "".join(f"D_AQUILA_TLS{name and '_' + name}={value}\n" for name, value in settings.items())
+    # What it looks like on an installation that was open to every computer before.
+    OPEN = "D_AQUILA_MODE=monitor\nD_AQUILA_BIND=0.0.0.0\n"
+    NOTHING = {"CERT": "''", "KEY": "''"}
+    SELF = {"": "self", "PORT": "8443", **NOTHING}
 
-        self.assertEqual(self.encrypted(), {})
-        nothing = {"CERT": "''", "KEY": "''"}
-        own = {"": "self", "PORT": "8443", **nothing}
+    def after(self, settings: dict[str, str]) -> str:
+        return self.OPEN + "".join(f"D_AQUILA_TLS{name and '_' + name}={value}\n" for name, value in settings.items())
+
+    def test_the_encryption_is_written_down_and_kept(self):
+        own, text = self.SELF, self.after
         self.assertEqual(self.encrypted(D_AQUILA_TLS="self"), own)
         self.assertEqual(self.encrypted(before=text(own)), own)
         self.assertEqual(self.encrypted(before=text(own), D_AQUILA_TLS_PORT="443"), {**own, "PORT": "443"})
@@ -524,6 +528,68 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
         self.assertEqual(off, {**own, "": "off"})
         self.assertEqual(self.encrypted(before=text(off)), off)
 
+    def test_a_login_that_opens_to_others_is_encrypted(self):
+        """Nobody has to know about it. But where people use the address without encryption already, an update leaves it to them."""
+        self.assertEqual(self.encrypted(), self.SELF)
+        for settings in ({"D_AQUILA_BIND": "10.0.0.5"}, {"D_AQUILA_MODE": "full"}, {"D_AQUILA_LOGIN": "everyone"}, {"D_AQUILA_COOKIE_SECURE": "false"}):
+            self.assertEqual(self.encrypted(**settings), self.SELF, settings)
+        # A tunnel or the program in front of it encrypts the way, or there is no password.
+        without = [{"D_AQUILA_BIND": "tunnel"}, {"D_AQUILA_BIND": "::1"}, *({"D_AQUILA_COOKIE_SECURE": word} for word in ("true", "1", "Yes", "ON")), {"D_AQUILA_MODE": "full", "D_AQUILA_AUTH_MODE": "disabled"}]
+        for settings in without:
+            self.assertEqual(self.encrypted(**settings), {}, settings)
+        self.assertEqual(self.encrypted(D_AQUILA_TLS="off"), {**self.SELF, "": "off"})
+
+        self.assertEqual(self.encrypted(before=self.OPEN), {})
+        self.assertEqual(self.encrypted(before=self.FULL), {})
+        self.assertEqual(self.encrypted(before=self.OPEN, D_AQUILA_BIND="10.0.0.5", D_AQUILA_LOGIN="everyone"), {})
+        # Now it opens for the first time.
+        tunnel = "D_AQUILA_MODE=monitor\nD_AQUILA_BIND=127.0.0.1\n"
+        self.assertEqual(self.encrypted(before=tunnel), {})
+        self.assertEqual(self.encrypted(before=tunnel, D_AQUILA_BIND="all"), self.SELF)
+        self.assertEqual(self.encrypted(before="D_AQUILA_MODE=monitor\n", D_AQUILA_BIND="all"), self.SELF)
+        self.assertEqual(self.encrypted(before=f"{self.OPEN}D_AQUILA_COOKIE_SECURE=true\n", D_AQUILA_COOKIE_SECURE="false"), self.SELF)
+        self.assertEqual(self.encrypted(before=f"{self.FULL}D_AQUILA_AUTH_MODE=disabled\n", D_AQUILA_AUTH_MODE="pam"), self.SELF)
+        off = {**self.SELF, "": "off"}
+        self.assertEqual(self.encrypted(before=self.after(off).replace("0.0.0.0", "127.0.0.1"), D_AQUILA_BIND="all"), off)
+        # An older installer wrote the settings and got no further, so nobody ever opened D-aquila. Where it runs, only an update was cut off.
+        cut_off = 'mkdir -p "$INSTALL_DIR/generated"; : > "$INSTALL_DIR/generated/new-address";'
+        self.assertEqual(self.encrypted(before=self.OPEN, first=cut_off), self.SELF)
+        self.assertEqual(self.encrypted(before=self.OPEN, first=f'{cut_off} docker() {{ [ "$*" = "inspect d-aquila" ]; }};'), {})
+        self.assertEqual(self.encrypted(before=f"{self.after(self.SELF)}D_AQUILA_COOKIE_SECURE=true\n", first=cut_off), self.SELF)  # Somebody named both.
+
+    def test_a_program_that_is_put_in_front_later_encrypts_instead(self):
+        """It asks at the usual port. D-aquila would send it away from there."""
+        before, proxy = self.after(self.SELF), {"D_AQUILA_COOKIE_SECURE": "true"}
+        self.assertEqual(self.encrypted(before=before, **proxy), {**self.SELF, "": ""})
+        self.assertIn("sudo D_AQUILA_BIND=127.0.0.1 bash scripts/install.sh", self.encrypted(before=before, told=True, **proxy))
+        self.assertNotIn("NOTE", self.encrypted(before=before, told=True, D_AQUILA_BIND="127.0.0.1", **proxy))
+        self.assertEqual(self.encrypted(before=before, D_AQUILA_TLS="self", **proxy), self.SELF)  # Somebody wants both, and that stays.
+        self.assertEqual(self.encrypted(before=f"{before}D_AQUILA_COOKIE_SECURE=true\n"), self.SELF)
+        gone = f"{self.after({**self.SELF, '': '', 'PORT': '9443'})}D_AQUILA_COOKIE_SECURE=true\n"
+        self.assertEqual(self.encrypted(before=gone), {**self.SELF, "": "", "PORT": "9443"})
+        self.assertEqual(self.encrypted(before=gone, D_AQUILA_COOKIE_SECURE="false"), {**self.SELF, "PORT": "9443"})  # Where people know it.
+        theirs = self.after({"": "own", "PORT": "443", "CERT": "'/etc/ssl/a.crt'", "KEY": "'/etc/ssl/a.key'"})
+        self.assertEqual(self.encrypted(before=theirs, **proxy), {**self.SELF, "": "", "PORT": "443"})
+        self.assertIn("D_AQUILA_COOKIE_SECURE=false D_AQUILA_TLS_CERT=/etc/ssl/a.crt D_AQUILA_TLS_KEY=/etc/ssl/a.key bash", self.encrypted(before=theirs, told=True, D_AQUILA_BIND="127.0.0.1", **proxy))
+
+    def test_a_port_that_another_program_has(self):
+        self.assertEqual(self.encrypted(ports=(8443, 8444)), {**self.SELF, "PORT": "8445"})
+        self.assertIn("Port 8443 belongs to another program, so HTTPS uses port 8445.", self.encrypted(ports=(8443, 8444), told=True))
+        self.assertEqual(self.encrypted(ports=(8443,), D_AQUILA_TLS_PORT="8443"), self.SELF)  # Whoever names it knows why.
+        self.assertEqual(self.encrypted(ports=(8443,), before=self.after(self.SELF)), self.SELF)  # D-aquila itself.
+        self.assertEqual(self.encrypted(ports=(8443,), before=self.after({**self.SELF, "": "off"}), D_AQUILA_TLS="self"), {**self.SELF, "PORT": "8444"})
+        self.assertIn("Choose one for HTTPS", self.encrypted(ports=tuple(range(8443, 8450)), fails=True))
+
+    def test_the_port_of_a_d_aquila_whose_folder_is_gone(self):
+        """It still runs, and people know its address."""
+        def port(bind: str, number: int, answer: str = '{"ok":true,"prometheus_url":"http://localhost:9090"}') -> str:
+            first = f'docker() {{ [[ "$*" == "inspect -f "*" d-aquila" ]] && printf "D_AQUILA_BIND={bind}\\nD_AQUILA_TLS=self\\nD_AQUILA_TLS_PORT={number}\\nPATH=/bin\\n"; }};'
+            address = "localhost" if bind == "0.0.0.0" else bind
+            return self.encrypted(ports=(8443, number), answers={f"https://{address}:{number}": answer}, first=first)["PORT"]
+
+        self.assertEqual([port("0.0.0.0", 8443), port("0.0.0.0", 8444), port("10.0.0.5", 8443), port("10.0.0.5", 9443)], ["8443", "8444", "8443", "9443"])
+        self.assertEqual(port("0.0.0.0", 8443, COCKPIT), "8444")  # It has none, because another program was there first.
+
     def test_an_encryption_that_cannot_work_stops_it_before_anything_is_changed(self):
         for settings, words in (
             ({"D_AQUILA_TLS": "maybe"}, "must be self or off, not maybe"), ({"D_AQUILA_TLS": "self", "D_AQUILA_TLS_PORT": "8000"}, "a port other than 8000"),
@@ -534,14 +600,36 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
             self.assertIn(words, self.encrypted(fails=True, **settings), settings)
 
     def test_the_encrypted_port_has_to_answer(self):
-        def told(answers: dict[str, str], log: str = "") -> str:
-            return self.run_part(f'docker() {{ echo "{log}" >&2; }}; BIND=0.0.0.0 TLS=self; check_encryption; echo "TLS=$TLS"; tell_notes', answers=answers)
+        def told(answers: dict[str, str], log: str = "", ports: tuple[int, ...] = ()) -> str:
+            return self.run_part(f'docker() {{ echo "{log}" >&2; }}; BIND=0.0.0.0 TLS=self; check_encryption; echo "TLS=$TLS"; tell_notes', answers=answers, ports=ports)
 
-        self.assertEqual(told({"https://localhost:8443": "ok"}), "TLS=self\n")
-        said = told({}, "ERROR:    HTTPS is off: Port 8443 cannot be opened.")
+        self.assertEqual(told({"https://localhost:8443": '{"ok":true,"prometheus_url":"http://localhost:9090"}'}), "TLS=self\n")
+        self.assertIn("TLS=\n", told({"https://localhost:8443": COCKPIT}))  # Somebody else has the port.
+        said = told({}, "ERROR:    HTTPS is off: This certificate has ended already.")
         self.assertIn("TLS=\n", said)
-        self.assertIn("passwords can be read on the way. Port 8443 cannot be opened.", said)
+        self.assertIn("passwords can be read on the way. This certificate has ended already. Correct it, then start D-aquila again:", said)
+        self.assertIn("sudo docker restart d-aquila", said)
         self.assertIn("docker logs --tail 50 d-aquila", told({}))
+
+    def test_a_port_that_was_lost_to_another_program(self):
+        """Starting D-aquila again would not help, and nobody has to look for a free port."""
+        def told(*ports: int) -> str:
+            return self.run_part('docker() { echo "HTTPS is off: Another program uses port 8443." >&2; }; BIND=0.0.0.0 TLS=self; check_encryption; echo "TLS=$TLS $TLS_FAILED"; tell_notes', ports=ports)
+
+        said = told(8443, 8444)
+        self.assertIn("TLS= port\n", said)
+        self.assertIn("another program has port 8443", said)
+        self.assertIn("sudo D_AQUILA_TLS_PORT=8445 bash scripts/install.sh", said)
+        self.assertNotIn("docker restart", said)
+        self.assertIn("sudo D_AQUILA_TLS_PORT=<port> bash scripts/install.sh", told(*range(8443, 8450)))
+        self.assertIn("docker restart", told())  # It has gone since then.
+
+    def test_what_did_not_work_is_not_advised_again(self):
+        for failed in ("self", "own", "port"):
+            said = self.run_part(f"{ADDRESSES}BIND=0.0.0.0 TLS_FAILED={failed}; say_how_to_open; check_public_address; tell_notes", OUTER="203.0.113.5")
+            self.assertIn("Open http://192.168.7.9:8000", said)
+            self.assertIn("a public address: 203.0.113.5. If", said)
+            self.assertNotIn("D_AQUILA_TLS", said)
 
     def test_pages_that_stayed_open(self):
         def told(page: str) -> str:
@@ -617,7 +705,7 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
         self.assertIn("sudo D_AQUILA_BIND=all bash scripts/install.sh", words("127.0.0.1"))
         self.assertNotIn("D_AQUILA_BIND=all", self.run_part("BIND=127.0.0.1 D_AQUILA_AUTH_MODE=disabled; say_how_to_open"))
         self.assertNotIn("D_AQUILA_BIND=all", words("0.0.0.0"))
-        self.assertRegex(words("0.0.0.0"), r"Open http://10\.0\.0\.5:8000 \(eth0\)\n.*Open http://192\.168\.7\.9:8000 \(eth1\)\n.*gets another address")
+        self.assertRegex(words("0.0.0.0"), r"Open http://10\.0\.0\.5:8000 \(eth0\)\n.*Open http://192\.168\.7\.9:8000 \(eth1\)\n(.*\n)+.*gets another address")
         self.assertNotIn("172.17", words("0.0.0.0"))
         self.assertIn("Open http://192.168.7.9:8000 (eth1)", words("192.168.7.9"))
         self.assertNotIn("10.0.0.5", words("192.168.7.9"))
@@ -629,14 +717,26 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
             return self.run_part(f'{ADDRESSES}{settings}; say_how_to_open')
 
         said = words("BIND=0.0.0.0 TLS=self")
-        self.assertRegex(said, r"Open https://10\.0\.0\.5:8443 \(eth0\)\n.*Open https://192\.168\.7\.9:8443")
-        self.assertIn("The browser warns at first", said)
+        self.assertRegex(said, r"Open https://10\.0\.0\.5:8443 \(eth0\)\n.*Open https://192\.168\.7\.9:8443 \(eth1\)\n.*The browser warns, because(.*\n)+.*gets another address")
+        # Only whoever had it before knows the other port.
+        self.assertNotIn(":8000", said)
+        self.assertIn("Whoever opens http://...:8000 is sent to the https address.", words("BIND=0.0.0.0 TLS=self OLD_ENV=x"))
+        self.assertNotIn("Clusters", words("BIND=127.0.0.1 TLS=self OLD_ENV=x"))  # Nothing reaches the port any more.
         self.assertNotIn("The browser warns", words("BIND=0.0.0.0 TLS=own"))
         self.assertIn("Open https://[2001:db8::5]:9443", words("BIND=2001:db8::5 TLS=own TLS_PORT=9443"))
-        self.assertIn("ssh -L 8443:127.0.0.1:8443 <account>@<this server>", words("BIND=127.0.0.1 TLS=self"))
+        # SSH encrypts by itself, so a tunnel leads to the usual port as ever, and there is no certificate to warn of.
+        self.assertEqual(words("BIND=127.0.0.1 TLS=self"), words("BIND=127.0.0.1"))
         self.assertIn("sudo D_AQUILA_TLS=self bash scripts/install.sh", words("BIND=0.0.0.0"))
         for settings in ("BIND=0.0.0.0 TLS=self", "BIND=0.0.0.0 D_AQUILA_COOKIE_SECURE=true", "BIND=0.0.0.0 D_AQUILA_AUTH_MODE=disabled", "BIND=127.0.0.1"):
             self.assertNotIn("D_AQUILA_TLS=self", words(settings), settings)
+
+    def test_how_to_open_it_behind_another_program(self):
+        for bind in ("127.0.0.1", "0.0.0.0", "10.0.0.5"):
+            said = self.run_part(f"{ADDRESSES}BIND={bind} D_AQUILA_COOKIE_SECURE=true; say_how_to_open")
+            self.assertIn("with the https:// address of the program in front of it", said)
+            for wrong in ("ssh -L", "Open http://", "D_AQUILA_BIND=all", "gets another address"):
+                self.assertNotIn(wrong, said, bind)
+        self.assertIn("Open https://10.0.0.5:8443", self.run_part(f"{ADDRESSES}BIND=0.0.0.0 TLS=self D_AQUILA_COOKIE_SECURE=true; say_how_to_open"))
 
     def test_who_may_sign_in(self):
         def words(settings: str) -> str:
@@ -653,6 +753,7 @@ FIREWALLD = """firewall-cmd() { case "$*" in
   "--permanent --zone=trusted --get-target") echo ACCEPT ;; "--permanent --zone="*" --get-target") echo default ;;
   --list-all-zones) printf '%s\n' "$RULES" ;; *add-port*) echo "$*" >> "$STEPS"; [ -z "$REFUSES" ] ;; *) return 2 ;; esac; }
 """
+TWO_ZONES = FIREWALLD.replace("--get-zone-of-interface=eth1) echo trusted", "--get-zone-of-interface=eth1) echo inside")
 UFW = """ufw() { case "$1" in status) printf 'Status: active\n\nTo         Action      From\n--         ------      ----\n%s\n' "$RULES" ;; *) echo "$*" >> "$STEPS" ;; esac; }
 """
 OWN_RULES = """nft() { printf '%s\n' "table inet filter {" " chain input {" "  type filter hook input priority filter; policy drop;" "  tcp dport { 22, 443$RULES } accept" " }" "}"; }
@@ -663,41 +764,85 @@ OWN_RULES = """nft() { printf '%s\n' "table inet filter {" " chain input {" "  t
 class Firewalls(Parts):
     """Whether other computers get through to D-aquila. The commands are replaced, so the firewall of this computer is left alone."""
 
-    def reach(self, firewall: str = "", rules: str = "", **settings: str) -> tuple[list[str], str]:
-        """What was changed in the firewall, and all that was said."""
+    def reach(self, firewall: str = "", rules: str = "", failed: str = "", **settings: str) -> tuple[list[str], str]:
+        """What was changed in the firewall, and all that was said. "failed" is why HTTPS could not be switched on."""
         absent = "".join(f"{name}() {{ return 1; }}; " for name in ("firewall-cmd", "ufw", "nft", "iptables"))
         commands = f'''{absent}
 {ADDRESSES}{firewall}
-STEPS="$D_AQUILA_INSTALL_DIR/steps"; : > "$STEPS"; choose_mode > /dev/null; choose_access; choose_encryption; open_firewall; check_public_address; tell_notes; echo ----; cat "$STEPS"'''
+STEPS="$D_AQUILA_INSTALL_DIR/steps"; : > "$STEPS"; choose_mode > /dev/null; choose_access; choose_encryption; [ -z "{failed}" ] || TLS_FAILED="{failed}" TLS=""; open_firewall; check_public_address; tell_notes; echo ----; cat "$STEPS"'''
         said, steps = self.run_part(commands, RULES=rules, **{"REFUSES": "", "D_AQUILA_MODE": "monitor", **settings}).split("----\n")
         return steps.splitlines(), said
 
-    OPENED = ["--permanent --zone=public --add-port=8000/tcp", "--zone=public --add-port=8000/tcp"]
+    # The usual port, and the one for HTTPS, which a new installation switches on by itself.
+    USUAL = ["--permanent --zone=public --add-port=8000/tcp", "--zone=public --add-port=8000/tcp"]
+    HTTPS = ["--permanent --zone=public --add-port=8443/tcp", "--zone=public --add-port=8443/tcp"]
     BEFORE = "D_AQUILA_MODE=monitor\nD_AQUILA_BIND=0.0.0.0\n"
 
-    def test_a_new_installation_opens_the_port(self):
+    def test_a_new_installation_opens_the_ports(self):
         steps, said = self.reach(FIREWALLD, FIREWALL.format("(default, active)", "eth0", "443/tcp"))
-        self.assertEqual(steps, self.OPENED)
-        self.assertIn("(firewalld, zone public), so that other computers", said)
-        self.assertIn("sudo firewall-cmd --permanent --zone=public --remove-port=8000/tcp", said)
+        self.assertEqual(steps, self.USUAL + self.HTTPS)
+        self.assertIn("opened port 8000 and port 8443 in the firewall of this server (firewalld, zone public), so that other computers", said)
+        self.assertIn("(firewalld, zone public)에서 8000, 8443 포트를 열었습니다.", said)
+        for port in ("8000", "8443"):
+            self.assertIn(f"sudo firewall-cmd --permanent --zone=public --remove-port={port}/tcp && sudo firewall-cmd --zone=public --remove-port={port}/tcp", said)
         self.assertEqual((said.count("NOTE:"), said.count("참고:")), (1, 1))
         steps, said = self.reach(UFW, "22/tcp     ALLOW       Anywhere")
-        self.assertEqual(steps, ["allow 8000/tcp"])
+        self.assertEqual(steps, ["allow 8000/tcp", "allow 8443/tcp"])
+        self.assertIn("the firewall of this server (ufw), so", said)
         self.assertIn("sudo ufw delete allow 8000/tcp", said)
+        steps, said = self.reach(FIREWALLD, D_AQUILA_TLS="off")
+        self.assertEqual(steps, self.USUAL)
+        self.assertIn("opened port 8000 in the firewall", said)
 
     def test_only_what_is_needed_is_opened(self):
         nothing = ([], "")
         self.assertEqual(self.reach(), nothing)
         self.assertEqual(self.reach(FIREWALLD, D_AQUILA_BIND="192.168.7.9"), nothing)  # Its zone lets everything in.
-        self.assertEqual(self.reach(FIREWALLD, D_AQUILA_BIND="10.0.0.5")[0], self.OPENED)
+        self.assertEqual(self.reach(FIREWALLD, D_AQUILA_BIND="10.0.0.5")[0], self.USUAL + self.HTTPS)
         for firewall in (FIREWALLD, UFW, OWN_RULES):
             self.assertEqual(self.reach(firewall, D_AQUILA_BIND="tunnel"), nothing)
             self.assertEqual(self.reach(firewall, D_AQUILA_COOKIE_SECURE="true"), nothing)  # A proxy is in front of it.
-        self.assertEqual(self.reach(FIREWALLD, FIREWALL.format("(active)", "eth0", "443/tcp 8000/tcp")), nothing)
+        self.assertEqual(self.reach(FIREWALLD, FIREWALL.format("(active)", "eth0", "443/tcp 8000/tcp 8443/tcp")), nothing)
+        self.assertEqual(self.reach(FIREWALLD, FIREWALL.format("(active)", "eth0", "8000-8010/tcp"))[0], self.HTTPS)
+        self.assertEqual(self.reach(UFW, "8000/tcp   ALLOW IN    Anywhere\n8000/tcp (v6)   ALLOW IN    Anywhere (v6)")[0], ["allow 8443/tcp"])
+        self.assertEqual(self.reach(FIREWALLD, FIREWALL.format("(active)", "eth0", "18000/tcp 80/tcp"))[0], self.USUAL + self.HTTPS)
+
+    def test_a_port_that_only_some_computers_reach(self):
+        """Nobody else gets in, neither there nor at the port for HTTPS."""
         only_some = FIREWALL.format("(active)", "eth0", "") + '\n\trule family="ipv4" source address="192.0.2.0/24" port port="8000" protocol="tcp" accept'
-        self.assertEqual(self.reach(FIREWALLD, only_some), nothing)
-        self.assertEqual(self.reach(UFW, "8000/tcp   ALLOW       192.0.2.0/24"), nothing)
-        self.assertEqual(self.reach(FIREWALLD, FIREWALL.format("(active)", "eth0", "18000/tcp 80/tcp"))[0], self.OPENED)
+        for firewall, rules, open_it, steps in (
+            (FIREWALLD, only_some, "sudo firewall-cmd --permanent --zone=public --add-port=8443/tcp", self.HTTPS),
+            (UFW, "8000/tcp   ALLOW       192.0.2.0/24", "sudo ufw allow 8443/tcp", ["allow 8443/tcp"]),
+            (UFW, "8000/tcp   DENY        Anywhere", "sudo ufw allow 8443/tcp", ["allow 8443/tcp"]),
+        ):
+            self.assertEqual(self.reach(firewall, rules, D_AQUILA_TLS="off"), ([], ""))
+            changed, said = self.reach(firewall, rules)
+            self.assertEqual(changed, [])
+            self.assertIn("keeps other computers away from port 8443.", said)
+            self.assertIn(open_it, said)
+            self.assertIn("give port 8443 the same rule instead.", said)
+            self.assertIn("8443 포트에도 같은 규칙을 만드세요.", said)
+            self.assertIn("the same rule", self.reach(firewall, rules, before=f"{self.BEFORE}D_AQUILA_TLS=self\nD_AQUILA_TLS_PORT=8443\n")[1])
+            changed, said = self.reach(firewall, rules, D_AQUILA_OPEN_FIREWALL="true")
+            self.assertEqual(changed, steps)
+            self.assertNotIn("the same rule", said)
+
+    def test_a_port_that_is_open_on_one_side_only(self):
+        """On a server with an inner and an outer network. ufw writes the network card or the address behind the port or before it."""
+        for rule in ("8000/tcp on eth1           ALLOW       Anywhere", "192.168.7.9 8000/tcp       ALLOW       Anywhere", "8000/tcp                   DENY        203.0.113.0/24\n8000/tcp                   ALLOW       Anywhere"):
+            changed, said = self.reach(UFW, rule)
+            self.assertEqual(changed, [], rule)
+            self.assertIn("give port 8443 the same rule instead.", said)
+        both = "\n\n".join((FIREWALL.format("(active)", "eth0", ""), FIREWALL.format("(active)", "eth1", "8000/tcp").replace("public", "inside", 1)))
+        inside = [step.replace("public", "inside") for step in self.HTTPS]
+        # Switched on where people use D-aquila already: only there where they come in.
+        changed, said = self.reach(TWO_ZONES, both, before=self.BEFORE, D_AQUILA_TLS="self")
+        self.assertEqual(changed, inside)
+        self.assertIn("(firewalld, zone public) keeps other computers away from port 8000 and port 8443.", said)
+        self.assertNotIn("the same rule", said)
+        self.assertEqual(self.reach(UFW, "22/tcp     ALLOW       Anywhere", before=self.BEFORE, D_AQUILA_TLS="self")[0], [])
+        # Now it opens to others for the first time.
+        self.assertEqual(self.reach(TWO_ZONES, both)[0], self.USUAL + inside + self.HTTPS)
 
     def test_an_update_opens_nothing_and_says_how(self):
         for firewall, command in ((FIREWALLD, "sudo firewall-cmd --permanent --zone=public --add-port=8000/tcp"), (UFW, "sudo ufw allow 8000/tcp")):
@@ -705,40 +850,45 @@ STEPS="$D_AQUILA_INSTALL_DIR/steps"; : > "$STEPS"; choose_mode > /dev/null; choo
             self.assertEqual(steps, [])
             self.assertIn(command, said)
             self.assertIn("keeps other computers away", said)
-            self.assertEqual(self.reach(firewall, before=self.BEFORE, D_AQUILA_OPEN_FIREWALL="true")[0], self.OPENED if firewall == FIREWALLD else ["allow 8000/tcp"])
+            self.assertEqual(self.reach(firewall, before=self.BEFORE, D_AQUILA_OPEN_FIREWALL="true")[0], self.USUAL if firewall == FIREWALLD else ["allow 8000/tcp"])
         # The installation before this one was cut off, for example because an image could not be loaded.
         cut_off = 'mkdir -p "$INSTALL_DIR/generated"; : > "$INSTALL_DIR/generated/new-address"'
-        self.assertEqual(self.reach(f"{FIREWALLD}{cut_off}", before=self.BEFORE)[0], self.OPENED)
+        self.assertEqual(self.reach(f"{FIREWALLD}{cut_off}", before=self.BEFORE)[0], self.USUAL)
         # From now on with an address. That was chosen in this run.
-        self.assertEqual(self.reach(FIREWALLD, before="D_AQUILA_MODE=monitor\nD_AQUILA_BIND=127.0.0.1\n", D_AQUILA_BIND="all")[0], self.OPENED)
+        self.assertEqual(self.reach(FIREWALLD, before="D_AQUILA_MODE=monitor\nD_AQUILA_BIND=127.0.0.1\n", D_AQUILA_BIND="all")[0], self.USUAL + self.HTTPS)
 
     def test_the_second_port_for_the_encryption(self):
-        both = [*self.OPENED, *(step.replace("8000", "8443") for step in self.OPENED)]
-        steps, said = self.reach(FIREWALLD, D_AQUILA_TLS="self", OUTER="203.0.113.5")
-        self.assertEqual(steps, both)
-        self.assertIn("--zone=public --remove-port=8443/tcp", said)
-        self.assertNotIn("public address", said)
         self.assertEqual(self.reach(UFW, D_AQUILA_TLS="self", D_AQUILA_TLS_PORT="443")[0], ["allow 8000/tcp", "allow 443/tcp"])
-        self.assertIn("open TCP port 8443", self.reach(OWN_RULES, ", 8000", D_AQUILA_TLS="self")[1])
+        self.assertIn("open TCP port 8443 where", self.reach(OWN_RULES, ", 8000", D_AQUILA_TLS="self")[1])
         # Switched on later: only its own port. An update after that opens nothing.
         rules = FIREWALL.format("(active)", "eth0", "8000/tcp")
-        self.assertEqual(self.reach(FIREWALLD, rules, before=self.BEFORE, D_AQUILA_TLS="self")[0], both[2:])
-        self.assertEqual(self.reach(FIREWALLD, rules, before=self.BEFORE + "D_AQUILA_TLS=off\nD_AQUILA_TLS_PORT=8443\n", D_AQUILA_TLS="self")[0], both[2:])
+        self.assertEqual(self.reach(FIREWALLD, rules, before=self.BEFORE, D_AQUILA_TLS="self")[0], self.HTTPS)
+        self.assertEqual(self.reach(FIREWALLD, rules, before=self.BEFORE + "D_AQUILA_TLS=off\nD_AQUILA_TLS_PORT=8443\n", D_AQUILA_TLS="self")[0], self.HTTPS)
         before = self.BEFORE + "D_AQUILA_TLS=self\nD_AQUILA_TLS_PORT=8443\n"
         steps, said = self.reach(FIREWALLD, rules, before=before)
         self.assertEqual(steps, [])
         self.assertIn("away from port 8443", said)
-        self.assertEqual(self.reach(FIREWALLD, rules, before=before, D_AQUILA_TLS_PORT="443")[0], [step.replace("8443", "443") for step in both[2:]])
+        self.assertNotIn("the same rule", said)
+        self.assertEqual(self.reach(FIREWALLD, rules, before=before, D_AQUILA_TLS_PORT="443")[0], [step.replace("8443", "443") for step in self.HTTPS])
         self.assertEqual(self.reach(FIREWALLD, rules, D_AQUILA_TLS="self", D_AQUILA_BIND="tunnel"), ([], ""))
+
+    def test_an_encryption_that_comes_on_later(self):
+        """As soon as the certificate is right, everybody is sent to the port for HTTPS. But that of another program is none of our business."""
+        for failed in ("self", "own"):
+            self.assertEqual(self.reach(FIREWALLD, failed=failed)[0], self.USUAL + self.HTTPS)
+        steps, said = self.reach(FIREWALLD, failed="port")
+        self.assertEqual(steps, self.USUAL)
+        self.assertNotIn("8443", said)
 
     def test_somebody_else_looks_after_the_firewall(self):
         steps, said = self.reach(FIREWALLD, D_AQUILA_OPEN_FIREWALL="false")
         self.assertEqual(steps, [])
+        self.assertIn("keeps other computers away from port 8000 and port 8443.", said)
         self.assertIn("sudo firewall-cmd --permanent --zone=public --add-port=8000/tcp", said)
         steps, said = self.reach(OWN_RULES)
         self.assertEqual(steps, [])
-        self.assertIn("open TCP port 8000", said)
-        self.assertEqual(self.reach(OWN_RULES, ", 8000"), ([], ""))
+        self.assertIn("open TCP port 8000 and port 8443 where", said)
+        self.assertEqual(self.reach(OWN_RULES, ", 8000, 8443"), ([], ""))
 
     def test_without_a_login_the_port_stays_closed(self):
         steps, said = self.reach(FIREWALLD, D_AQUILA_MODE="full", D_AQUILA_AUTH_MODE="disabled")
@@ -751,7 +901,13 @@ STEPS="$D_AQUILA_INSTALL_DIR/steps"; : > "$STEPS"; choose_mode > /dev/null; choo
         self.assertNotIn("was opened", said)
 
     def test_an_address_on_the_internet_is_pointed_out_once(self):
-        self.assertIn("a public address: 203.0.113.5. If", self.reach(OUTER="203.0.113.5")[1])
+        said = self.reach(OUTER="203.0.113.5")[1]
+        self.assertIn("a public address: 203.0.113.5. If", said)
+        self.assertNotIn("without encryption", said)
+        self.assertNotIn("D_AQUILA_TLS", said)
+        said = self.reach(OUTER="203.0.113.5", D_AQUILA_TLS="off")[1]
+        self.assertIn("passwords travel without encryption", said)
+        self.assertIn("sudo D_AQUILA_TLS=self", said)
         self.assertEqual(self.reach(OUTER="203.0.113.5", D_AQUILA_BIND="192.168.7.9")[1], "")
         self.assertEqual(self.reach(OUTER="203.0.113.5", before=self.BEFORE)[1], "")
 
@@ -992,7 +1148,7 @@ docker() { case "$*" in
   "rmi "*) echo "removed $2" > "$S/removed" ;;
 esac; }
 compose_cmd() { echo compose; }
-compose() { echo "compose $* in $(pwd -P | sed 's/.*tmp.*/there/')"; case "$*" in *--build*) [ -z "${BUILD_FAILS:-}" ] || return 1; echo new > "$S/tag" ;; esac; cp "$S/tag" "$S/running"; }
+compose() { echo "compose $* in $(pwd -P | sed 's/.*tmp.*/there/') TLS=${D_AQUILA_TLS-}"; case "$*" in *--build*) [ -z "${BUILD_FAILS:-}" ] || return 1; echo new > "$S/tag" ;; esac; cp "$S/tag" "$S/running"; }
 curl() { [[ " $WORKS " == *" $(sed "s/-again//" "$S/running") "* ]] && echo '{"prometheus_url":"http://localhost:9090"}'; }
 sleep() { :; }
 mkdir -p "$INSTALL_DIR/generated" "$INSTALL_DIR/backend"
@@ -1022,6 +1178,12 @@ show() { cat "$S/removed" 2>/dev/null; echo "NOW $(cat "$S/running") $(cat "$INS
         self.assertIn("전에 쓰던 D-aquila가 다시 돌고 있습니다", said)
         self.assertIn("update-failed.log", said.split("NOW")[1])
 
+    def test_what_this_run_asked_for_does_not_reach_the_one_from_before(self):
+        said = self.played("update", fails=True, WORKS="old", D_AQUILA_TLS="self")
+        self.assertIn("compose up -d --build d-aquila in there TLS=self\n", said)
+        self.assertIn("compose up -d --no-build d-aquila in there TLS=\n", said)
+        self.assertIn(self.BEFORE, said)
+
     def test_one_that_cannot_be_built(self):
         said = self.played("update", fails=True, WORKS="old", BUILD_FAILS="yes")
         self.assertIn(self.BEFORE, said)
@@ -1047,6 +1209,22 @@ show() { cat "$S/removed" 2>/dev/null; echo "NOW $(cat "$S/running") $(cat "$INS
         self.assertIn('NOW old old D_AQUILA_BIND=0.0.0.0 {"a": 2}', said)  # What was set meanwhile stays.
         self.assertIn("runs again", said)
         self.assertIn("There is nothing to go back to", self.played("go_back", fails=True, WORKS="old"))
+
+    def test_back_to_one_without_encryption(self):
+        def said(settings: str, before: str = "D_AQUILA_BIND=0.0.0.0") -> str:
+            return self.played(f'echo {before} >> "$INSTALL_DIR/.env"; update; printf "{settings}" >> "$INSTALL_DIR/.env"; OLD_ENV="$(cat "$INSTALL_DIR/.env")"; go_back', WORKS="old new")
+
+        self.assertNotIn("HTTPS", said("D_AQUILA_TLS=off\\n"))
+        self.assertIn("HTTPS was switched on with the last update, so it is off again.", said("D_AQUILA_TLS=self\\n"))
+        self.assertIn("sudo D_AQUILA_TLS=self bash scripts/install.sh", said("D_AQUILA_TLS=self\\n"))
+        self.assertIn("sudo D_AQUILA_TLS=self bash", said("D_AQUILA_TLS=self\\nD_AQUILA_TLS_PORT=8443\\n"))
+        theirs = said("D_AQUILA_TLS=own\\nD_AQUILA_TLS_PORT=443\\nD_AQUILA_TLS_CERT='/a.crt'\\nD_AQUILA_TLS_KEY='/b key'\\n")
+        self.assertIn("sudo D_AQUILA_TLS_CERT=/a.crt D_AQUILA_TLS_KEY=/b\\ key D_AQUILA_TLS_PORT=443 bash scripts/install.sh", theirs)
+        # It had one before, or there is only the tunnel.
+        for before in ("D_AQUILA_TLS=self", "D_AQUILA_BIND=127.0.0.1"):
+            kept = said("D_AQUILA_TLS=self\\n", before)
+            self.assertNotIn("HTTPS", kept)
+            self.assertIn("sudo bash scripts/install.sh\n", kept)
 
     def test_back_to_one_that_does_not_know_its_version(self):
         """What the newer one was called must not stay behind as the name of the older one."""

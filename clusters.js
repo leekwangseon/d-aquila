@@ -423,7 +423,7 @@ const newsAddress = () => {
 // Whatever somebody is typing stays when the next answer comes.
 const isTypingIn = (id) => [...element(id).querySelectorAll("input:not([type=checkbox]), textarea")].some((field) => field.value !== field.defaultValue);
 
-const OPEN_WAY = () => careRow({ tone: "warn", title: t("인터넷에서 암호화되지 않습니다"), detail: t("http 주소라서 중간에서 다른 사람이 소식을 엿볼 수 있습니다. 내용을 지어내거나 바꿀 수는 없습니다. VPN을 쓰거나 https 주소로 바꾸세요.") });
+const OPEN_WAY = () => careRow({ tone: "warn", title: t("인터넷에서 암호화되지 않습니다"), detail: t("http 주소라서 중간에서 다른 사람이 소식을 엿볼 수 있습니다. 내용을 지어내거나 바꿀 수는 없습니다. 막으려면 VPN을 쓰거나, 받아 둔 인증서 또는 HTTPS 프록시를 쓰는 https 주소로 바꾸세요.") });
 
 function clusterSetRow(row) {
   const [open, manages] = [clusterChosen === row.id, can("admin.manage")];
@@ -566,6 +566,7 @@ function openClusterAdd(open) {
   sayIn("clusterAddSay")("");
   element("clusterNewName").value = "";
   element("clusterNewAddress").value = newsAddress();
+  element("clusterNewWay").hidden = !careData.clusterSetup?.news_port;
   element("clusterNewName").focus();
 }
 

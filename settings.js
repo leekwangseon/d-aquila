@@ -1706,7 +1706,7 @@ const switchOn = () => `
 const makeKnown = (way) => `
   <section class="care-card">
     <h3>${t("브라우저의 경고 없애기")}</h3>
-    <p class="care-hint">${t("암호화는 이미 되고 있습니다. 다만 브라우저는 이 서버가 스스로 만든 인증서를 모르므로 처음에 경고합니다. 아래 파일을 PC나 휴대전화에 한 번 등록하면 더 묻지 않습니다.")}</p>
+    <p class="care-hint">${t("암호화는 이미 되고 있습니다. 다만 브라우저는 이 서버가 스스로 만든 인증서를 모르므로 처음에, 그리고 그 뒤로도 가끔 경고합니다. 아래 파일을 PC나 휴대전화에 한 번 등록하면 더 묻지 않습니다.")}</p>
     <a class="primary-action way-file" href="/api/tls/authority" download="d-aquila-authority.crt">${t("인증서 파일 내려받기")}</a>
     <ul class="way-steps">
       <li><strong>Windows</strong> ${t("파일을 두 번 눌러 '인증서 설치'를 고르고, 저장할 곳으로 '신뢰할 수 있는 루트 인증 기관'을 고릅니다.")}</li>
@@ -1727,7 +1727,7 @@ function wayRows(way) {
     <p class="way-names">${names.map((name) => `<code>${escapeHtml(name)}</code>`).join(" ")}</p>
     ${known || location.protocol !== "https:" ? "" : careRow({
       tone: "warn", title: t`지금 연 주소가 인증서에 없습니다: ${location.hostname}`,
-      detail: way.wanted === "self" ? t("'장애 알림'의 '알림을 누르면 열릴 주소'에 이 주소를 적으면, 10분 안에 그 이름을 넣은 인증서를 새로 만듭니다.") : t("이 이름이 들어 있는 인증서를 새로 받으세요."),
+      detail: way.wanted === "self" ? t("'장애 알림'의 '알림을 누르면 열릴 주소'에 이 주소를 적으면, 10분 안에 그 이름을 넣은 인증서를 새로 만듭니다. 그러면 브라우저가 한 번 더 경고합니다.") : t("이 이름이 들어 있는 인증서를 새로 받으세요."),
       go: way.wanted === "self" && can("alerts.manage") ? ["care:alarms", t("장애 알림 열기")] : null
     })}</section>`;
 }
@@ -1741,7 +1741,12 @@ function drawPrivate() {
     const until = way.wanted === "self" ? t`인증서는 ${wayDay(way.until)}까지입니다. 끝나기 전에 D-aquila가 스스로 새로 만듭니다.` : t`받아 둔 인증서는 ${wayDay(way.until)}까지입니다. 새 파일을 같은 곳에 두면 10분 안에 바꿔 씁니다.`;
     return put("privateState", careVerdict(tone, title, until) + (way.trouble ? careRow({ tone: "warn", title: t("새 인증서를 쓰지 못했습니다"), detail: fromServer(way.trouble) }) : "") + (way.authority ? makeKnown(way) : "") + wayRows(way));
   }
-  if (way.wanted) return put("privateState", careVerdict("bad", t("암호화를 켜지 못했습니다"), `${fromServer(way.trouble)} ${t("그래서 암호화 없이 켜졌습니다. 고친 뒤 서버에서 다음을 실행하세요.")}`) + `<div class="command"><code>sudo docker restart d-aquila</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>`);
+  if (way.wanted) {
+    const [next, command] = way.taken
+      ? [t("그래서 암호화 없이 켜졌습니다. 다른 포트로 열려면, 설치할 때 받은 d-aquila 폴더로 가서 다음을 실행하세요. 그 프로그램을 껐다면 D-aquila만 다시 켜면 됩니다."), INSTALL_WITH("D_AQUILA_TLS_PORT=9443")]
+      : [t("그래서 암호화 없이 켜졌습니다. 고친 뒤 서버에서 다음을 실행하세요."), `<div class="command"><code>sudo docker restart d-aquila</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>`];
+    return put("privateState", careVerdict("bad", t("암호화를 켜지 못했습니다"), `${fromServer(way.trouble)} ${next}`) + command);
+  }
   if (way.proxy || location.protocol === "https:") return put("privateState", careVerdict("ok", t("접속이 암호화됩니다"), t("D-aquila 앞에 둔 프록시가 암호화합니다. 인증서도 그 프록시에서 관리합니다.")));
   if (way.local_only) return put("privateState", careVerdict("ok", t("접속이 암호화됩니다"), t("SSH 터널로만 열리고, 터널이 암호화합니다. 따로 할 일이 없습니다.")));
   return put("privateState", careVerdict("todo", t("로그인 비밀번호가 암호화되지 않은 채 오갑니다"), t("같은 네트워크를 엿볼 수 있는 사람이 비밀번호를 알아낼 수 있습니다. 이 비밀번호로는 서버에도 로그인할 수 있습니다.")) + switchOn());

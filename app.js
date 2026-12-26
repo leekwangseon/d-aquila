@@ -196,7 +196,7 @@ function errorDetail(data, fallback = t("서버가 요청을 처리하지 못했
 // What the browser says about a failed request is always in English.
 function connectionError(error) {
   if (error.name === "AbortError") return new Error(t("서버의 응답이 늦습니다."));
-  if (error instanceof TypeError) return new Error(t("서버에 연결하지 못했습니다."));
+  if (error instanceof TypeError) return Object.assign(new Error(t("서버에 연결하지 못했습니다.")), { unreached: true });
   if (error instanceof SyntaxError) return new Error(t("서버가 보낸 답을 읽을 수 없습니다."));
   return error;
 }
@@ -228,7 +228,7 @@ function checkPage(response) {
   const there = response.headers.get("X-Aquila-Page");
   const notice = document.querySelector("#updateNotice");
   if (!there || there === own) {
-    notice.hidden = true;
+    if (!missedSince || !signedIn()) notice.hidden = true;
     return;
   }
   // It was loaded for this one already and is still the old one: something on the way keeps old files. Once is enough.
@@ -246,6 +246,17 @@ function checkPage(response) {
 }
 
 document.querySelector("#updateNotice button").addEventListener("click", loadAgain);
+
+// Where D-aquila made its certificate itself, a browser lets people go on for a week, and only with that certificate. Then every request of an open
+// page fails without a word, as if the server were off. The browser asks again only when the page is loaded again. checkPage takes the words away.
+let missedSince = 0; // Since when no round of questions came through whole. One old connection may go on answering while all new ones are refused.
+
+function tellUnreached() {
+  if (window.location.protocol !== "https:" || leaving) return;
+  const notice = document.querySelector("#updateNotice");
+  notice.querySelector("p").textContent = t("서버에 연결되지 않습니다. 서버가 켜져 있다면 페이지를 새로 여세요. 브라우저가 인증서를 다시 묻는 것일 수 있습니다.");
+  notice.hidden = false;
+}
 
 // timeoutMs: until the server begins to answer. A long list on a slow line gets some seconds more to arrive.
 async function apiGet(path, timeoutMs = 5000) {
@@ -290,6 +301,11 @@ async function apiPost(path, payload) {
 async function checkAuth() {
   try {
     const auth = await apiGet("/api/auth/me");
+    // A program in front of D-aquila passed the page on without encryption. Nobody can sign in there, so it goes on where that is possible.
+    if (auth.https_port && window.location.protocol === "http:" && !LOCAL_ONLY) {
+      window.location.replace(`https://${window.location.hostname}:${auth.https_port}/${window.location.hash}`);
+      return;
+    }
     if (auth.authenticated) {
       await startSession(auth);
     } else {
@@ -298,6 +314,7 @@ async function checkAuth() {
     }
   } catch (error) {
     showLogin(t("인증 상태를 확인할 수 없습니다."), true);
+    if (error.unreached) tellUnreached();
   }
 }
 
@@ -305,7 +322,7 @@ async function loadOptional(path, fallback, timeoutMs = 5000) {
   try {
     return await apiGet(path, timeoutMs);
   } catch (error) {
-    return { ...fallback, unavailable: true, error: error.message, told: error.told, refused: error.refused };
+    return { ...fallback, unavailable: true, error: error.message, told: error.told, refused: error.refused, unreached: error.unreached };
   }
 }
 
@@ -562,6 +579,8 @@ async function refreshData() {
   // Somebody else may sit here by now, and what was asked later may have come earlier.
   if (!signedIn() || currentUser.username !== asker || turnOfData < newestData) return;
   newestData = turnOfData;
+  if (!answers.some((answer) => answer?.unreached)) missedSince = 0;
+  else if (Date.now() - (missedSince ||= Date.now()) > 60000) tellUnreached();
   const [summary, system, nodeData, jobData, targetData, ipmiData, policyData, approvalData, partsData] = answers;
   serverAnswers = [summary, system, nodeData, jobData, targetData, ipmiData].some((answer) => !answer.unavailable);
   // One that did not come this time is no reason to show nothing: see answers.js.
@@ -695,8 +714,11 @@ loginForm?.addEventListener("submit", async (event) => {
     await startSession(await apiGet("/api/auth/me"));
   } catch (error) {
     loginMessage.textContent = t`로그인 실패: ${error.message}`;
+    if (error.unreached) tellUnreached();
   }
 });
+// Only from here on is the password sent as it should be. The page may be there without this file.
+loginForm.querySelector("[type=submit]").disabled = false;
 
 document.querySelector("#logoutButton")?.addEventListener("click", async () => {
   try {

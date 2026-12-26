@@ -66,6 +66,8 @@ LOGIN="${D_AQUILA_LOGIN:-}"
 COLLECT="${D_AQUILA_COLLECT:-}"
 CHOICE=""
 TLS=""  # self, own or nothing: whether the way to the browsers is encrypted, and with whose certificate.
+TLS_OFF=""  # "off" where somebody does not want that.
+TLS_FAILED=""  # Why it could not be switched on: "port" where another program has the port, or TLS where the certificate is wrong.
 TLS_PORT="8443"
 
 log() {
@@ -205,6 +207,26 @@ every_address() {
   esac
 }
 
+# Is there a program in front of D-aquila that encrypts the way, such as nginx?
+behind_proxy() {
+  local said="${D_AQUILA_COOKIE_SECURE:-}"
+  case "${said,,}" in
+    1|true|yes|on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Do other computers send passwords to D-aquila itself?
+open_login() {
+  ! local_only && ! behind_proxy && [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ]
+}
+
+# Whether something was so before this run: "before open_login".
+before() {
+  [ -n "$OLD_ENV" ] || return 1
+  (BIND="$OLD_BIND" D_AQUILA_COOKIE_SECURE="$(previous D_AQUILA_COOKIE_SECURE)" D_AQUILA_AUTH_MODE="$(previous D_AQUILA_AUTH_MODE)"; "$1")
+}
+
 # The addresses of this server and their network cards, beginning with the one it goes out with. Those of containers and
 # virtual machines are left out: no other computer reaches them.
 addresses() {
@@ -309,27 +331,42 @@ choose_access() {
   fi
 }
 
-# Whether the way to the browsers is encrypted. An update keeps what was chosen. Whoever names one of the two ways leaves the other one.
+# Whether the way to the browsers is encrypted. It is where passwords come from other computers for the first time, unless somebody says otherwise.
+# An update keeps what was there. Whoever names one of the two ways leaves the other one.
 choose_encryption() {
-  local name value
+  local name value old
+  old="$(previous D_AQUILA_TLS)"
   TLS="${D_AQUILA_TLS:-}"
   TLS="${TLS,,}"
   if [ -z "$TLS" ] && [ -n "${D_AQUILA_TLS_CERT:-}${D_AQUILA_TLS_KEY:-}" ]; then
     TLS="own"
+  elif [ -z "$TLS" ] && [[ "$old" =~ ^(self|own)$ ]] && behind_proxy && ! before behind_proxy; then
+    # That program asks at the usual port, and D-aquila would send it away from there.
+    local_only || note "the program in front of D-aquila encrypts the way from now on, so D-aquila itself does not do it any more. Whoever goes around that program is not protected. If it runs on this server, let D-aquila answer nobody else:" \
+      "이제 앞에 둔 프록시가 접속을 암호화하므로 D-aquila 자체의 암호화는 껐습니다. 프록시를 거치지 않고 열면 암호화되지 않습니다. 프록시가 이 서버에 있다면 D-aquila가 프록시에만 답하게 하세요." \
+      "sudo D_AQUILA_BIND=127.0.0.1 bash scripts/install.sh"
+    [ "$old" != "own" ] || note "D-aquila itself no longer uses the certificate that you gave it. If that program goes away one day, name it again:" \
+      "D-aquila 자체에 쓰던 인증서는 이제 쓰지 않습니다. 나중에 프록시를 없애면 다시 적어 주세요." \
+      "sudo D_AQUILA_COOKIE_SECURE=false $(own_certificate) bash scripts/install.sh"
   elif [ -z "$TLS" ]; then
-    TLS="$(previous D_AQUILA_TLS)"
+    TLS="$old"
+    if [ -z "$TLS" ] && open_login && { ! before open_login || never_ran; }; then
+      TLS="self"
+    fi
   fi
-  case "$TLS" in
-    ""|off) TLS="" D_AQUILA_TLS_CERT="" D_AQUILA_TLS_KEY=""; return 0 ;;
-    self) D_AQUILA_TLS_CERT="" D_AQUILA_TLS_KEY="" ;;
-    own) ;;
-    *) die "D_AQUILA_TLS must be self or off, not $TLS. For a certificate that you have: D_AQUILA_TLS_CERT and D_AQUILA_TLS_KEY." ;;
-  esac
-  TLS_PORT="${D_AQUILA_TLS_PORT:-$(previous D_AQUILA_TLS_PORT)}"
+  TLS_PORT="${D_AQUILA_TLS_PORT:-$(previous D_AQUILA_TLS_PORT)}"  # Also while it is off, for the day when it comes on again.
   TLS_PORT="${TLS_PORT:-8443}"
   if [[ ! "$TLS_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$TLS_PORT" -gt 65535 ] || [ "$TLS_PORT" = 8000 ]; then
     die "D_AQUILA_TLS_PORT must be a port other than 8000, not $TLS_PORT."
   fi
+  case "$TLS" in
+    ""|off) TLS_OFF="$TLS" TLS="" D_AQUILA_TLS_CERT="" D_AQUILA_TLS_KEY=""; return 0 ;;
+    self) D_AQUILA_TLS_CERT="" D_AQUILA_TLS_KEY="" ;;
+    own) ;;
+    *) die "D_AQUILA_TLS must be self or off, not $TLS. For a certificate that you have: D_AQUILA_TLS_CERT and D_AQUILA_TLS_KEY." ;;
+  esac
+  # Whoever names a port gets that one. And D-aquila may have it already.
+  [ -n "${D_AQUILA_TLS_PORT:-}" ] || [[ "$old" =~ ^(self|own)$ ]] || find_tls_port
   [ "$TLS" = "own" ] || return 0
   for name in D_AQUILA_TLS_CERT D_AQUILA_TLS_KEY; do
     value="${!name:-$(previous "$name")}"
@@ -341,6 +378,41 @@ choose_encryption() {
     esac
     printf -v "$name" '%s' "$value"
   done
+}
+
+# Whether the first installation stopped before D-aquila ran at all. Then nobody has opened it, whatever is written down.
+never_ran() {
+  [ -e "$INSTALL_DIR/generated/new-address" ] && ! docker inspect d-aquila >/dev/null 2>&1
+}
+
+# The certificate that was written down, as somebody names it for this script.
+own_certificate() {
+  printf 'D_AQUILA_TLS_CERT=%q D_AQUILA_TLS_KEY=%q' "$(previous D_AQUILA_TLS_CERT)" "$(previous D_AQUILA_TLS_KEY)"
+}
+
+# Other programs with a page of their own like the port 8443 as well, for example those of storage systems.
+find_tls_port() {
+  local port had
+  # Where only the folder of an earlier installation was deleted, D-aquila still runs, and keeps the port that people know.
+  had="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' d-aquila 2>/dev/null || true)"
+  port="$(sed -n 's/^D_AQUILA_TLS_PORT=//p' <<< "$had")"
+  if [ -n "$port" ] && (BIND="$(sed -n 's/^D_AQUILA_BIND=//p' <<< "$had")" TLS_PORT="$port"; answers_encrypted); then
+    TLS_PORT="$port"
+    return 0
+  fi
+  port_in_use "$TLS_PORT" || return 0
+  port="$(free_tls_port)" ||
+    die "Ports 8443-8449 are in use. Choose one for HTTPS: D_AQUILA_TLS_PORT=<port> / 8443-8449 포트를 모두 다른 프로그램이 쓰고 있습니다. HTTPS에 쓸 포트를 정하세요."
+  log "Port $TLS_PORT belongs to another program, so HTTPS uses port $port. / $TLS_PORT 포트는 다른 프로그램이 쓰고 있어서 HTTPS는 $port 포트로 엽니다."
+  TLS_PORT="$port"
+}
+
+free_tls_port() {
+  local port
+  for port in 8443 8444 8445 8446 8447 8448 8449; do
+    port_in_use "$port" || { echo "$port"; return 0; }
+  done
+  return 1
 }
 
 # The groups whose members are administrators of D-aquila.
@@ -877,7 +949,7 @@ update_worked() {
 
 # Puts the program from before the last update in place and starts it. The settings of the screens are left alone.
 start_before() {
-  local tries=60
+  local tries=60 name
   copy_program "$KEPT/files" "$INSTALL_DIR" && cp -p "$KEPT/files/.env" "$INSTALL_DIR/.env.new" && mv -f "$INSTALL_DIR/.env.new" "$INSTALL_DIR/.env" || return 1
   rm -f "$INSTALL_DIR/.env.whole"
   [ -f "$KEPT/files/VERSION" ] || rm -f "$INSTALL_DIR/VERSION"  # An older one does not know its version. It must not bear the name of the newer one.
@@ -886,6 +958,8 @@ start_before() {
   BIND="$(previous D_AQUILA_BIND)"
   BIND="${BIND:-127.0.0.1}"
   [ -n "$(previous D_AQUILA_BIND)" ] || [ "$(previous D_AQUILA_MODE)" = "monitor" ] || BIND="0.0.0.0"
+  # What this run was asked for is not in that .env. Docker Compose would give it to the one from before all the same.
+  for name in "${!D_AQUILA_@}"; do unset "$name"; done
   if [ "$(docker inspect -f '{{.State.Running}}' d-aquila-prometheus 2>/dev/null || true)" = "true" ]; then
     COMPOSE_PROFILES=bundled-prometheus run_compose up -d --no-build || return 1
   else
@@ -926,11 +1000,17 @@ undo_update() {
 
 # "--back": somebody does not want the new version after all.
 go_back() {
-  local now
+  local now port again=""
   if [ ! -f "$KEPT/image" ] || [ ! -f "$KEPT/files/docker-compose.yml" ] || ! docker image inspect d-aquila:before >/dev/null 2>&1; then
     die "There is nothing to go back to. The version from before is kept at each update from now on. / 돌아갈 버전이 없습니다. 이제부터 업데이트할 때마다 이전 버전을 보관합니다."
   fi
   now="$(version_in "$INSTALL_DIR")"
+  case "$(previous D_AQUILA_TLS)" in
+    self) again="D_AQUILA_TLS=self " ;;
+    own) again="$(own_certificate) " ;;
+  esac
+  port="$(previous D_AQUILA_TLS_PORT)"
+  [ -z "$again" ] || [ "${port:-8443}" = 8443 ] || again="${again}D_AQUILA_TLS_PORT=$port "
   # An older version drops the settings that it does not know as soon as somebody saves something.
   [ ! -f "$INSTALL_DIR/generated/d-aquila-config.json" ] || cp -p "$INSTALL_DIR/generated/d-aquila-config.json" "$KEPT/config-of-the-newer.json"
   start_before || {
@@ -939,7 +1019,13 @@ go_back() {
   }
   log "D-aquila $(version_in "$INSTALL_DIR" | grep . || echo "from before the last update") runs again${now:+ (it was $now)}. Settings and records are kept."
   log "마지막 업데이트 전의 D-aquila가 다시 돌고 있습니다. 설정과 기록은 그대로입니다."
-  log "To update again / 다시 업데이트하려면: sudo bash scripts/install.sh"
+  if [ -n "$again" ] && [[ ! "$(previous D_AQUILA_TLS)" =~ ^(self|own)$ ]] && ! local_only; then
+    log "HTTPS was switched on with the last update, so it is off again. Open D-aquila at http://...:8000. Passwords travel without encryption there."
+    log "HTTPS는 마지막 업데이트 때 켠 것이라 다시 꺼졌습니다. http://...:8000 으로 여세요. 이 주소에서는 비밀번호가 암호화되지 않은 채 오갑니다."
+  else
+    again=""
+  fi
+  log "To update again / 다시 업데이트하려면: sudo ${again}bash scripts/install.sh"
 }
 
 # "--restore FILE": bring back a copy of everything that D-aquila knows. The program checks it and exchanges the files when it starts again.
@@ -1099,8 +1185,8 @@ EOF
   fi
   [ -z "$BIND" ] || printf 'D_AQUILA_BIND=%s\n' "$BIND" >> "$INSTALL_DIR/.env"
   # All four, or the lines of the way that was chosen before would come back below.
-  [ -z "$TLS$(previous D_AQUILA_TLS)" ] || printf "D_AQUILA_TLS=%s\nD_AQUILA_TLS_PORT=%s\nD_AQUILA_TLS_CERT='%s'\nD_AQUILA_TLS_KEY='%s'\n" \
-    "${TLS:-off}" "$TLS_PORT" "${D_AQUILA_TLS_CERT:-}" "${D_AQUILA_TLS_KEY:-}" >> "$INSTALL_DIR/.env"
+  [ -z "$TLS$TLS_OFF$(previous D_AQUILA_TLS)" ] || printf "D_AQUILA_TLS=%s\nD_AQUILA_TLS_PORT=%s\nD_AQUILA_TLS_CERT='%s'\nD_AQUILA_TLS_KEY='%s'\n" \
+    "$TLS$TLS_OFF" "$TLS_PORT" "${D_AQUILA_TLS_CERT:-}" "${D_AQUILA_TLS_KEY:-}" >> "$INSTALL_DIR/.env"
   [ -z "$LOGIN" ] || printf 'D_AQUILA_LOGIN=%s\n' "$LOGIN" >> "$INSTALL_DIR/.env"
   [ -z "$PROMETHEUS_BIND" ] || printf 'D_AQUILA_PROMETHEUS_BIND=%s\n' "$PROMETHEUS_BIND" >> "$INSTALL_DIR/.env"
   [ -z "$EXPORTER_MODE" ] || printf 'D_AQUILA_EXPORTER_MODE=%s\n' "$EXPORTER_MODE" >> "$INSTALL_DIR/.env"
@@ -1207,19 +1293,29 @@ answers() {
   curl -fsS --noproxy '*' -m 5 "$(own_address)/api/health" >/dev/null 2>&1
 }
 
-# Does the encrypted port answer? D-aquila goes on without encryption when something is wrong with the certificate, and its log says what.
-check_encryption() {
-  local address reason
-  [ -n "$TLS" ] || return 0
+# The same with encryption. Nobody has made the authority of D-aquila known to this server.
+answers_encrypted() {
+  local address answer
   address="$(own_address)"
   address="https://${address#http://}"
-  # Nobody has made its authority known to this server.
-  if curl -kfsS --noproxy '*' -m 10 "${address%:8000}:$TLS_PORT/api/health" >/dev/null 2>&1; then
+  answer="$(curl -kfsS --noproxy '*' -m 10 "${address%:8000}:$TLS_PORT/api/health" 2>/dev/null)" || return 1
+  [[ "$answer" == *'"prometheus_url"'* ]]
+}
+
+# D-aquila goes on without encryption when something is wrong with the certificate, and its log says what.
+check_encryption() {
+  local reason
+  [ -n "$TLS" ] && ! answers_encrypted || return 0
+  reason="$(docker logs --tail 200 d-aquila 2>&1 | sed -n 's/.*HTTPS is off: //p' | tail -n 1 || true)"
+  TLS_FAILED="$TLS" TLS=""  # It is not said below that it opens there.
+  if [ -n "$reason" ] && port_in_use "$TLS_PORT"; then
+    TLS_FAILED="port"
+    note "another program has port $TLS_PORT, so HTTPS could not be switched on. D-aquila answers without encryption, and passwords can be read on the way. To use another port:" \
+      "다른 프로그램이 $TLS_PORT 포트를 쓰고 있어서 HTTPS를 켜지 못했습니다. D-aquila는 암호화 없이 켜졌고, 로그인 비밀번호가 암호화되지 않은 채 오갑니다. 다른 포트로 열려면:" \
+      "sudo D_AQUILA_TLS_PORT=$(free_tls_port || echo "<port>") bash scripts/install.sh"
     return 0
   fi
-  reason="$(docker logs --tail 200 d-aquila 2>&1 | sed -n 's/.*HTTPS is off: //p' | tail -n 1 || true)"
-  TLS=""  # It is not said below that it opens there.
-  note "HTTPS could not be switched on, so D-aquila answers without encryption, and passwords can be read on the way. ${reason:-See: docker logs --tail 50 d-aquila}" \
+  note "HTTPS could not be switched on, so D-aquila answers without encryption, and passwords can be read on the way. ${reason:-See: docker logs --tail 50 d-aquila} Correct it, then start D-aquila again:" \
     "HTTPS를 켜지 못했습니다. D-aquila는 암호화 없이 켜졌고, 로그인 비밀번호가 암호화되지 않은 채 오갑니다. 이유는 관리/설정의 '접속 암호화'에 나와 있습니다. 고친 뒤 다시 켜세요." \
     "sudo docker restart d-aquila"
 }
@@ -1313,10 +1409,47 @@ firewall_zones() {
 # Rocky Linux closes every port but SSH, and on Ubuntu somebody may have switched ufw on. The port is opened together with a new
 # address, the one for HTTPS together with the encryption. An update opens nothing: somebody may have closed it on purpose since then.
 open_firewall() {
+  local kind="" where narrow="" opened=() opened_in=() undo=() closed=() closed_in=() todo=() theirs=()  # open_port fills these.
   # Behind an HTTPS proxy the port stays closed on purpose.
-  [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ] && ! local_only || return 0
+  ! behind_proxy && ! local_only || return 0
   open_port 8000
-  [ -z "$TLS" ] || open_port "$TLS_PORT"
+  # Where only the certificate is wrong, HTTPS comes on later without this script. The port of another program is not touched.
+  [ -z "$TLS$TLS_FAILED" ] || [ "$TLS_FAILED" = "port" ] || open_port "$TLS_PORT"
+
+  if [ "${#opened[@]}" -gt 0 ]; then
+    where="$(firewall_name "${opened_in[@]}")"
+    note "this script opened $(ports_en "${opened[@]}") in the firewall of this server ($where), so that other computers reach D-aquila. To undo that:" \
+      "다른 PC에서 D-aquila를 열 수 있게 이 서버의 방화벽($where)에서 $(ports_ko "${opened[@]}")를 열었습니다. 다시 닫으려면:" "${undo[@]}"
+  fi
+  if [ "${#closed[@]}" -gt 0 ]; then
+    where="$(firewall_name "${closed_in[@]}")"
+    note "the firewall of this server ($where) keeps other computers away from $(ports_en "${closed[@]}"). To let them in:" \
+      "이 서버의 방화벽($where) 때문에 다른 PC에서 $(ports_ko "${closed[@]}")에 접속할 수 없습니다. 열려면 다음을 실행하세요." "${todo[@]}"
+  fi
+  [ -z "$narrow" ] || note "port 8000 has a rule here that does not let everybody in, but the command above opens port $TLS_PORT for everybody. To keep it as it is, give port $TLS_PORT the same rule instead." \
+    "8000 포트에는 모두에게 열지는 않는 규칙이 있는데, 위 명령은 $TLS_PORT 포트를 모두에게 엽니다. 전처럼 하려면 대신 $TLS_PORT 포트에도 같은 규칙을 만드세요."
+  if [ "${#theirs[@]}" -gt 0 ]; then
+    note "this server has firewall rules of its own (nftables or iptables). D-aquila leaves them alone. To let other computers in, open TCP $(ports_en "${theirs[@]}") where these rules are kept." \
+      "이 서버에는 직접 만든 방화벽 규칙(nftables 또는 iptables)이 있습니다. D-aquila는 그 규칙을 바꾸지 않습니다. 다른 PC에서 열려면 그 규칙을 두는 곳에서 TCP $(ports_ko "${theirs[@]}")를 여세요."
+  fi
+}
+
+# "port 8000 and port 8443"
+ports_en() {
+  local all
+  all="$(printf ' and port %s' $(printf '%s\n' "$@" | uniq))"
+  echo "${all# and }"
+}
+
+ports_ko() {
+  local all
+  all="$(printf ', %s' $(printf '%s\n' "$@" | uniq))"
+  echo "${all#, } 포트"
+}
+
+# "firewalld, zone public"
+firewall_name() {
+  [ "$kind" = "ufw" ] && echo "ufw" || echo "firewalld, zone" $(printf '%s\n' "$@" | sort -u)
 }
 
 port_is_new() {
@@ -1327,10 +1460,33 @@ port_is_new() {
   esac
 }
 
+# The rules for the usual port, in one zone of firewalld or of ufw.
+usual_rules() {
+  grep -E "$1(^|[^0-9])8000([^0-9]|\$)" <<< "$rules"
+}
+
+# Whether one of them does not let everybody in. Then the other port is not opened for everybody either.
+some_only() {
+  local usual
+  usual="$(usual_rules "$1")" || return 1
+  if [ "$kind" = "ufw" ]; then  # A rule for one network card or one address of this server names it, and one that keeps somebody out says so.
+    grep -qvE '^[0-9:,]+(/tcp)?( \(v6\))? +ALLOW( IN)? +Anywhere' <<< "$usual"
+  else
+    ! grep -q ': port ' <<< "$usual"
+  fi
+}
+
+# Whether open_port opens it. Where other computers came in before, somebody may have closed the usual port on purpose.
+shall_open() {
+  [ "$wanted" = "true" ] && return 0
+  [ "$wanted" = "new" ] && ! some_only "$1" || return 1
+  address_is_new || ! before open_login || usual_rules "$1" >/dev/null
+}
+
 open_port() {
-  local port="$1" wanted="${D_AQUILA_OPEN_FIREWALL:-}" kind="" where="" zone rules opened=() closed=() undo=() todo=()
+  local port="$1" wanted="${D_AQUILA_OPEN_FIREWALL:-}" zone rules
   if [ -z "$wanted" ] && port_is_new "$port" && [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ]; then
-    wanted="true"
+    wanted="new"
   fi
 
   if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
@@ -1340,67 +1496,62 @@ open_port() {
       [ "$(firewall-cmd --permanent --zone="$zone" --get-target 2>/dev/null || true)" != "ACCEPT" ] || continue
       ! grep -qE "^$zone: .*(^|[^0-9])$port([^0-9]|\$)" <<< "$rules" || continue
       # Both at once, because reading the files again would drop what others opened without saving it.
-      if [ "$wanted" = "true" ] && firewall-cmd --permanent --zone="$zone" --add-port="$port/tcp" >/dev/null 2>&1 &&
+      if shall_open "^$zone: .*" && firewall-cmd --permanent --zone="$zone" --add-port="$port/tcp" >/dev/null 2>&1 &&
         firewall-cmd --zone="$zone" --add-port="$port/tcp" >/dev/null 2>&1; then
-        opened+=("$zone")
+        opened+=("$port") opened_in+=("$zone")
         undo+=("sudo firewall-cmd --permanent --zone=$zone --remove-port=$port/tcp && sudo firewall-cmd --zone=$zone --remove-port=$port/tcp")
       else
-        closed+=("$zone")
+        closed+=("$port") closed_in+=("$zone")
         todo+=("sudo firewall-cmd --permanent --zone=$zone --add-port=$port/tcp && sudo firewall-cmd --zone=$zone --add-port=$port/tcp")
+        ! some_only "^$zone: .*" || narrow="yes"
       fi
     done
   elif rules="$(LC_ALL=C ufw status 2>/dev/null)" && [[ "$rules" == *"Status: active"* ]]; then
     kind="ufw"
     if ! grep -qE "(^|[^0-9])$port([^0-9]|\$)" <<< "$rules"; then
-      if [ "$wanted" = "true" ] && ufw allow "$port/tcp" >/dev/null 2>&1; then
-        opened=("ufw") undo=("sudo ufw delete allow $port/tcp")
+      if shall_open "" && ufw allow "$port/tcp" >/dev/null 2>&1; then
+        opened+=("$port") opened_in+=("ufw") undo+=("sudo ufw delete allow $port/tcp")
       else
-        closed=("ufw") todo=("sudo ufw allow $port/tcp")
+        closed+=("$port") closed_in+=("ufw") todo+=("sudo ufw allow $port/tcp")
+        ! some_only "" || narrow="yes"
       fi
     fi
   else
     rules="$(nft list ruleset 2>/dev/null || true; iptables -S INPUT 2>/dev/null || true)"
     if grep -qE 'hook input .*policy drop|^-P INPUT DROP|^-A INPUT -j (DROP|REJECT)' <<< "$rules" && ! grep -qE "(^|[^0-9])$port([^0-9]|\$)" <<< "$rules"; then
-      note "this server has firewall rules of its own (nftables or iptables). D-aquila leaves them alone. To let other computers in, open TCP port $port where these rules are kept." \
-        "이 서버에는 직접 만든 방화벽 규칙(nftables 또는 iptables)이 있습니다. D-aquila는 그 규칙을 바꾸지 않습니다. 다른 PC에서 열려면 그 규칙을 두는 곳에서 TCP $port 포트를 여세요."
+      theirs+=("$port")
     fi
-  fi
-
-  if [ "${#opened[@]}" -gt 0 ]; then
-    [ "$kind" = "ufw" ] && where="ufw" || where="firewalld, zone ${opened[*]}"
-    note "port $port was opened in the firewall of this server ($where), so that other computers reach D-aquila. To close it again:" \
-      "다른 PC에서 D-aquila를 열 수 있게 이 서버의 방화벽($where)에서 $port 포트를 열었습니다. 다시 닫으려면:" "${undo[@]}"
-  fi
-  if [ "${#closed[@]}" -gt 0 ]; then
-    [ "$kind" = "ufw" ] && where="ufw" || where="firewalld, zone ${closed[*]}"
-    note "the firewall of this server ($where) keeps other computers away from port $port. To let them in:" \
-      "이 서버의 방화벽($where) 때문에 다른 PC에서 $port 포트에 접속할 수 없습니다. 열려면 다음을 실행하세요." "${todo[@]}"
   fi
 }
 
-# An address from the internet is more than most people want for a page with a login and without encryption.
+# An address from the internet is more than most people want for a page with a login, all the more without encryption.
 check_public_address() {
   local address found=""
-  address_is_new && [ -z "$TLS" ] && [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ] || return 0
+  address_is_new && ! behind_proxy || return 0
   while read -r address _; do
     overlaps_any "$address" 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 || found="$found $address"
   done < <(open_addresses)
-  [ -z "$found" ] || note "this server has a public address:$found. If no other firewall is in front of it, everybody on the internet can reach the login page, and passwords travel without encryption. Switch HTTPS on, or open D-aquila with an inner address or an SSH tunnel only:" \
-    "이 서버에는 공인 IP가 있습니다:$found. 앞에 다른 방화벽이 없으면 인터넷에서 누구나 로그인 화면을 열 수 있고, 비밀번호가 암호화되지 않은 채 오갑니다. HTTPS를 켜거나, 내부 IP 하나로만 또는 SSH 터널로만 여세요." \
-    "sudo D_AQUILA_TLS=self bash scripts/install.sh   # HTTPS" \
-    "sudo D_AQUILA_BIND=<inner address / 내부 IP> bash scripts/install.sh" \
-    "sudo D_AQUILA_BIND=tunnel bash scripts/install.sh"
+  if [ -n "$found" ] && [ -n "$TLS$TLS_FAILED" ]; then
+    note "this server has a public address:$found. If no other firewall is in front of it, everybody on the internet can reach the login page. To open D-aquila with an inner address or an SSH tunnel only:" \
+      "이 서버에는 공인 IP가 있습니다:$found. 앞에 다른 방화벽이 없으면 인터넷에서 누구나 로그인 화면을 열 수 있습니다. 내부 IP 하나로만 또는 SSH 터널로만 열려면:" \
+      "sudo D_AQUILA_BIND=<inner address / 내부 IP> bash scripts/install.sh" \
+      "sudo D_AQUILA_BIND=tunnel bash scripts/install.sh"
+  elif [ -n "$found" ]; then
+    note "this server has a public address:$found. If no other firewall is in front of it, everybody on the internet can reach the login page, and passwords travel without encryption. Switch HTTPS on, or open D-aquila with an inner address or an SSH tunnel only:" \
+      "이 서버에는 공인 IP가 있습니다:$found. 앞에 다른 방화벽이 없으면 인터넷에서 누구나 로그인 화면을 열 수 있고, 비밀번호가 암호화되지 않은 채 오갑니다. HTTPS를 켜거나, 내부 IP 하나로만 또는 SSH 터널로만 여세요." \
+      "sudo D_AQUILA_TLS=self bash scripts/install.sh   # HTTPS" \
+      "sudo D_AQUILA_BIND=<inner address / 내부 IP> bash scripts/install.sh" \
+      "sudo D_AQUILA_BIND=tunnel bash scripts/install.sh"
+  fi
 }
 
 # How to open D-aquila, and as whom.
 say_how_to_open() {
   local name address card some="" who="root" ko="root"
-  if local_only && [ -n "$TLS" ]; then
-    address="$(bound_to)"
-    log "D-aquila answers on this server only. Run this on your own computer, then open https://localhost:$TLS_PORT there:"
-    log "D-aquila는 이 서버에서만 열립니다. 내 PC에서 다음을 실행한 뒤 https://localhost:$TLS_PORT 를 여세요."
-    log "      ssh -L $TLS_PORT:${address%:8000}:$TLS_PORT <account>@<this server>"
-  elif local_only; then
+  if behind_proxy && [ -z "$TLS" ]; then
+    log "Open D-aquila with the https:// address of the program in front of it. That program reaches D-aquila at port 8000 of this server."
+    log "앞에 둔 HTTPS 프록시의 주소로 여세요. 프록시는 이 서버의 8000 포트로 D-aquila에 연결합니다."
+  elif local_only; then  # Also with HTTPS: see through_a_tunnel in backend/request_origin.py.
     log "D-aquila answers on this server only. Run this on your own computer, then open http://localhost:8000 there:"
     log "D-aquila는 이 서버에서만 열립니다. 내 PC에서 다음을 실행한 뒤 http://localhost:8000 을 여세요."
     log "      ssh -L 8000:$(bound_to) <account>@<this server>"
@@ -1417,21 +1568,21 @@ say_how_to_open() {
     address="$(own_address)"
     [ -z "$TLS" ] || address="$(sed "s#^http:#https:#; s#:8000\$#:$TLS_PORT#" <<< "$address")"
     [ -n "$some" ] || log "Open $address"
-    if every_address; then
-      log "When this server gets another address, open D-aquila with the new one. Nothing has to be installed again."
-      log "서버의 IP가 바뀌면 새 IP로 여세요. 다시 설치하지 않아도 됩니다."
-    fi
   fi
-  if [ -n "$TLS" ]; then
-    log "Whoever opens http://...:8000 is sent there. Clusters that are connected go on sending to port 8000."
-    log "http://...:8000 으로 열어도 그 주소로 넘어갑니다. 연결된 클러스터는 계속 8000 포트로 소식을 보냅니다."
-  fi
-  if [ "$TLS" = "self" ]; then
-    log "The browser warns at first, because it does not know a certificate that this server made itself. Go on there. Settings, Encryption, tells how to end the warning."
-    log "이 서버가 스스로 만든 인증서라서 브라우저가 처음에 경고합니다. 그대로 계속하면 되고, 경고를 없애는 방법은 관리/설정의 '접속 암호화'에 있습니다."
-  elif [ -z "$TLS" ] && ! local_only && [ "${D_AQUILA_AUTH_MODE:-pam}" != "disabled" ] && [ "${D_AQUILA_COOKIE_SECURE:-false}" != "true" ]; then
+  if [ "$TLS" = "self" ] && ! local_only; then
+    log "The browser warns, because this server made its certificate itself. The way is encrypted all the same: press 'Advanced' (Safari: 'Show Details'), then the link below it. Settings, Encryption, tells how to end the warning."
+    log "브라우저가 경고합니다. 이 서버가 스스로 만든 인증서라서 그렇고, 암호화는 됩니다. 고급(Safari는 세부사항 보기)을 누르면 그 아래에 계속하는 링크가 나옵니다. 경고를 없애는 방법은 관리/설정의 '접속 암호화'에 있습니다."
+  elif [ -z "$TLS$TLS_FAILED" ] && open_login; then
     log "Passwords travel without encryption on this address. To encrypt them (HTTPS): sudo D_AQUILA_TLS=self bash scripts/install.sh"
     log "이 주소에서는 비밀번호가 암호화되지 않은 채 오갑니다. 암호화하려면(HTTPS): sudo D_AQUILA_TLS=self bash scripts/install.sh"
+  fi
+  if [ -n "$TLS" ] && [ -n "$OLD_ENV" ] && ! local_only; then
+    log "Whoever opens http://...:8000 is sent to the https address. Clusters that are connected go on sending to port 8000."
+    log "http://...:8000 으로 열어도 https 주소로 넘어갑니다. 연결된 클러스터는 계속 8000 포트로 소식을 보냅니다."
+  fi
+  if every_address && ! behind_proxy; then
+    log "When this server gets another address, open D-aquila with the new one. Nothing has to be installed again."
+    log "서버의 IP가 바뀌면 새 IP로 여세요. 다시 설치하지 않아도 됩니다."
   fi
   if [ "${D_AQUILA_AUTH_MODE:-pam}" = "disabled" ]; then
     log "Nobody has to sign in. Everybody with an account on this server can open D-aquila, its logs included."

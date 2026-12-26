@@ -1135,6 +1135,7 @@ def me(d_aquila_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)
         "role": user_role(username),
         "clusters": has_permission(username, "ops.view") and bool(connected_clusters()),
         "slurm": bool(username) and slurm_here(),
+        "https_port": certificates.TLS.port if certificates.TLS.on else 0,
         "as_root": works_as_root(username),
         "permissions": [key for key in permission_matrix() if has_permission(username, key)] if username else [],
     }
@@ -7797,10 +7798,20 @@ def cluster_admin(token: str | None) -> str | None:
     return user
 
 
+def address_for_news(text: str) -> str:
+    """An address of this D-aquila to which another cluster can send. No other server knows the certificate that D-aquila made itself, even if the browser of the administrator does."""
+    address, way = address_in(text), certificates.TLS
+    parts = urllib.parse.urlsplit(address)
+    if way.on and way.kind == "self" and way.current and parts.scheme == "https" and (parts.port or 443) == way.port and parts.hostname in way.current.names:
+        host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+        raise HTTPException(status_code=400, detail=f"다른 클러스터는 이 D-aquila가 스스로 만든 인증서를 확인할 수 없습니다. 이 주소를 적으세요: http://{host}:{way.plain}")
+    return address
+
+
 @app.post("/api/clusters/add")
 def add_cluster(request: ClusterAddRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     """Let another cluster send its news here. The code is in this answer and in no other."""
-    user, address = cluster_admin(username), address_in(request.address)
+    user, address = cluster_admin(username), address_for_news(request.address)
     row = {"id": clusters.new_id(), "key": clusters.new_key(), "address": address, "in_the_open": in_the_open(address), "added": time.time(), "code_at": time.time(), "tell": False}
     with CLUSTERS_LOCK:
         if len(connected_clusters()) >= clusters.MOST_CLUSTERS:
@@ -7816,7 +7827,7 @@ def add_cluster(request: ClusterAddRequest, username: str = Cookie(default=None,
 def renew_cluster_code(request: ClusterCodeRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     """Another code for the same cluster, also with another address. The old one stops working."""
     user = cluster_admin(username)
-    address = address_in(request.address) if request.address.strip() else one_of(connected_clusters(), request.id)["address"]
+    address = address_for_news(request.address.strip() or one_of(connected_clusters(), request.id)["address"])
     changes = {"key": clusters.new_key(), "address": address, "in_the_open": in_the_open(address), "code_at": time.time()}
     with CLUSTERS_LOCK:
         row = {**one_of(connected_clusters(), request.id), **changes}
