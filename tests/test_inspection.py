@@ -57,6 +57,28 @@ def states(given, area):
 
 
 class SheetTests(unittest.TestCase):
+    def test_memory_errors_and_damaged_connections(self):
+        said = lambda given, area: [text for row in rows(given) if row["id"] == area for text in row["says"]]  # noqa: E731
+        fine = "자꾸 끊기거나 전송 오류가 늘고 있는 연결도 없습니다."
+        self.assertNotIn(fine, said(facts(), "links"))
+        self.assertIn(fine, said(facts(damage=True), "links"))
+        broken = problem("link.down:n1:eno1 errors weak", server="n1")
+        self.assertEqual((states(facts(damage=True, problems=[broken]), "links"), fine in said(facts(damage=True, problems=[broken]), "links")), (["warn"], False))
+        self.assertIn("서버 2대의 메모리 오류 기록도 확인했습니다.", said(facts(counted=2), "parts"))
+        self.assertIn("서버 2대의 메모리 오류 기록에 고장 징후가 없습니다.", said(facts(counted=2, parts=[]), "parts"))
+        bad = problem("part.failed:n1:memory errors", server="n1")
+        self.assertEqual((states(facts(counted=2, parts=[], problems=[bad]), "parts"), said(facts(counted=2, parts=[], problems=[bad]), "parts")), (["bad"], ["서버 2대의 메모리 오류 기록을 확인했습니다."]))
+
+    def test_a_problem_with_a_part_where_nobody_can_count_the_parts(self):
+        """Less memory is seen without any board. And right after a start nobody knows the parts yet."""
+        less = problem("part.failed:n1:memory size weak", server="n1", urgent=False)
+        silent = [{"name": "n1", "label": "n1", "count": 0, "old": False, "bad": [], "warn": []}]
+        for parts in (silent, [], None):
+            with self.subTest(parts):
+                first, *others = [row for row in rows(facts(parts=parts, problems=[less])) if row["id"] == "parts"]
+                self.assertEqual((first["state"], first["says"], [one["title"] for one in first["wrong"]]), ("warn", ["서버 1대의 부품에 문제가 있습니다."], [less["title"]]))
+                self.assertEqual([row["state"] for row in others], ["unknown"] if parts != [] else [])
+
     def test_a_good_day(self):
         made = inspection.make(facts())
         self.assertEqual((made["result"]["state"], made["result"]["unknown"]), ("ok", 0))
@@ -262,6 +284,10 @@ class MailTests(unittest.TestCase):
         self.assertNotIn("BMC", text)
         self.assertIn("- 서버실 온도와 전력: 서버실의 온도를 볼 수 없습니다.", text)
         self.assertIn("D-aquila를 다시 켜고", text)
+
+    def test_names_at_the_end_do_not_run_into_the_next_sentence(self):
+        _, text = inspection.short_form(inspection.make(facts(inside={"n1": {"stopped": ["lldpd"], "missing": ["/data"]}, "n2": FINE})), "Demo", "ko", SEOUL)
+        self.assertRegex(text, r"1개 있습니다: n1 lldpd\. D-aquila가 .* 1개 있습니다: n1 /data\n")
 
     def test_english(self):
         begin = NOW - 86400

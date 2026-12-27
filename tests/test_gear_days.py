@@ -38,6 +38,19 @@ class Days(Case):
         self.look(device("sw"), after=3600.0)
         self.assertEqual(self.whole()["ok"], 3.0)
 
+    def test_somebody_works_on_it(self):
+        """That counts apart, as for the servers."""
+        self.look(device("sw"), times=11)
+        for works in (True, False):
+            self.now += 60
+            self.days_of.look([device("sw", reach="silent")], self.now, lambda name, works=works: works and name == "gear:sw")
+        self.look(device("sw"), times=9)
+        self.assertEqual((self.whole()["ok"], self.whole()["silent"], self.whole()["work"]), (19.0, 1.0, 1.0))
+        made = self.make()
+        [row] = made["devices"]["rows"]
+        self.assertEqual((row["share"], row["silent_minutes"], row["planned_minutes"]), (95.0, 1, 1))
+        self.assertIn("계획된 작업 (분)", [heading for sheet in report.sheets_of(made, "ko") if sheet.title == "스위치와 전원 장치" for heading, _ in sheet.columns])
+
     def test_one_that_does_not_take_the_account_is_neither_well_nor_silent(self):
         self.look(device("sw", reach="refused"), device("new", reach="new"), times=3)
         self.assertEqual((self.whole(), self.whole("new")), (None, None))

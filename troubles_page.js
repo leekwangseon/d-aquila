@@ -30,7 +30,7 @@ function drawTroublesPage() {
   element("pauseAll").hidden = !mayCare() || pauses.some((pause) => !pause.server);
   if (!mayCare()) element("pauseForm").hidden = true;
   const planned = troubleRows().filter(({ id }) => id === "own planned");
-  put("pauseRows", pauses.map(pausedRow).join("") + planned.map(({ title, detail }) => careRow({ tone: "off", title, detail, go: canOpen("nodes") && ["view:nodes", t("노드에서 보기")] })).join(""));
+  put("pauseRows", pauses.filter(({ plan }) => !plan).map(pausedRow).join("") + planned.map(({ title, detail }) => careRow({ tone: "off", title, detail, go: canOpen("nodes") && ["view:nodes", t("노드에서 보기")] })).join(""));
   // What has just ended belongs into the list of what was at once. The rest of it changes seldom.
   const keys = problems.map(({ key }) => key).sort().join("\n");
   if (arrived && (keys !== troublesListed.keys || Date.now() - troublesListed.at > 60000)) {

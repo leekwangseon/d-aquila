@@ -70,6 +70,18 @@ class ThePage(unittest.TestCase):
         self.assertEqual(re.findall(r"<(page .*?|past .*?)>", now + past), ["page look", "page a", "page b", "page c", "past p2", "past p1"])
         self.assertIn("<span>3</span>", now)  # As the sign counts them: not the one that is paused, and the list that may be old as well.
 
+    def test_a_pause_holds_for_what_the_page_sees_by_itself(self):
+        """The alarms were paused for all, and the menu still counted a storage that the page finds rather full."""
+        first, then = run_page(self, f"""{{
+          const troubleLook = () => "fresh", lookRow = () => null, isUnknown = () => false, toldTroubles = () => [{{ id: "told", level: "bad", paused: false, server: "node01" }}];
+          const ownTroubles = () => [{{ id: "storage", level: "warn" }}, {{ id: "node", level: "bad", server: "node02.lab" }}, {{ id: "planned", level: "info" }}, {{ id: "slurm", level: "unknown" }}];
+          {re.search(r"^const pausesOf = .*$", TROUBLES, re.M)[0]}
+          {part(TROUBLES, "troubleRows")}
+          const seen = () => troubleRows().filter(({{ paused }}) => paused).map(({{ id }}) => id);
+          troubleAnswer.pauses = [{{ server: "node02", until: 9 }}]; const one = seen(); troubleAnswer.pauses.push({{ server: "", until: 9 }}); tell([one, seen()]);
+        }}""", files="")
+        self.assertEqual((first, sorted(then)), (["node"], ["node", "storage"]))
+
     def test_the_filters_are_for_both_lists(self):
         seen = run_page(self, SOME + """
           const look = (more) => {
@@ -178,7 +190,7 @@ class OnTheOverview(unittest.TestCase):
         """The place of a row in the list is not the place on the screen. With it in the names the keyboard lost its button when a row moved."""
         real = part(TROUBLES, "troubleLine").replace("function troubleLine(", "troubleLine = function (")
         text = run_page(self, f"""
-          const TROUBLES_SHOWN = 5, pausedUntil = () => "", whenTrouble = () => "", can = () => true, sumTroubles = () => ({{ detail: "" }}), drawTroubleSign = () => {{}}, drawWall = () => {{}}; let troublesOpen = false, troubleRowsNow, troubleBusy = "";
+          const TROUBLES_SHOWN = 5, pausedUntil = () => "", whenTrouble = () => "", can = () => true, sumTroubles = () => ({{ detail: "" }}), drawTroubleSign = () => {{}}, drawIncidentCare = () => {{}}, drawPlans = () => {{}}, drawWall = () => {{}}; let troublesOpen = false, troubleRowsNow, troubleBusy = "";
           {real}; {part(TROUBLES, "drawTroubles")}
           currentView = "overview"; rows = [1, 2, 3].map((n) => ({{ id: `node.down:node0${{n}}`, server: `node0${{n}}`, level: "bad", title: "꺼짐", detail: "", keys: ["k"], way: ["보기", () => {{}}] }}));
           drawTroubles(); const there = shown.alerts; currentView = "troubles"; drawTroubles(); tell([there, shown.troublesNow]);

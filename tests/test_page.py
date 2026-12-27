@@ -170,6 +170,23 @@ class TheField(unittest.TestCase):
         self.assertIn("job.workdir && opensFiles()", (ROOT / "jobs.js").read_text(encoding="utf-8"))
 
 
+class TheMenu(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_last_entry_is_in_sight_as_long_as_there_is_something_to_leave_out(self):
+        """With twelve entries in English the settings were cut off on a screen of 1440 points."""
+        fit = re.search(r"^function fitMenu\(\) {.*?^}", (ROOT / "app.js").read_text(encoding="utf-8"), re.M | re.S)[0]
+        done = subprocess.run(["node", "-"], input=f"""
+          let room = 0; const needs = [1500, 1300, 1200, 850, 800];
+          const menuBar = {{ dataset: {{}} }}, menuList = {{ get clientWidth() {{ return room; }}, get scrollWidth() {{ return Math.max(room, needs[menuBar.dataset.less]); }} }};
+          {fit}
+          console.log(JSON.stringify([1600, 1299, 900, 700, 1600].map((wide) => {{ room = wide; fitMenu(); return menuBar.dataset.less; }})));
+        """, capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        self.assertEqual(json.loads(done.stdout), [0, 2, 3, 4, 0])
+        for step in range(1, 5):  # Every step has something that goes.
+            self.assertIn(f'[data-less="{step}"]', (ROOT / "styles.css").read_text(encoding="utf-8"))
+
+
 class SigningIn(unittest.TestCase):
     def test_the_button_rests_while_a_password_is_checked(self):
         """Refusing a wrong one takes seconds, and backend/login_guard.py counts every question. The fifth shuts the person out for ten minutes."""
@@ -186,6 +203,8 @@ class SigningOut(unittest.TestCase):
         self.assertIn("return;", failed)
         self.assertNotIn("showLogin", failed)
         self.assertIn("showLogin", done)
+        # Names of servers and people stayed in the covered page, for whoever sat down there next.
+        self.assertRegex(done, r"(?s)if \(isBusy\(\)\) return;.*loadAgain\(\);")
 
 
 class LateAnswers(unittest.TestCase):
@@ -234,7 +253,7 @@ class LateAnswers(unittest.TestCase):
 
     def test_a_report_keeps_what_was_saved_while_an_older_answer_was_on_its_way(self):
         script = (ROOT / "incident.js").read_text(encoding="utf-8")
-        for start in (r"async function loadIncident\(\)", r"setInterval\(async \(\) =>"):
+        for start in (r"async function loadIncident\(\)", r"async function renewIncident\(\)"):
             ask = re.search(rf"^{start} \{{\n(.*?)^\}}", script, re.M | re.S).group(1)
             self.assertRegex(ask, r"(?s)before\] = \[.*incidentData\];.* await apiGet.*incidentData [!=]== before.*takeIncident\(answer\)", start)
 

@@ -250,7 +250,7 @@ def checked(data: Any) -> dict[str, Any]:
     storage = [{"name": text_in(row.get("name"), 80), "percent": number_in(row.get("percent"), SHARE), "total_bytes": number_in(row.get("total_bytes"), BYTES)} for row in rows_in(data.get("storage"), MOST_STORAGE)]
     found["storage"] = [row for row in storage if row["name"] and row["percent"] is not None]
     problems = [
-        {"kind": text_in(row.get("kind"), 40), "key": text_in(row.get("key"), 200), "title": text_in(row.get("title"), 200), "detail": text_in(row.get("detail"), 500), "since": number_in(row.get("since"), TIME)}
+        {"kind": text_in(row.get("kind"), 40), "key": text_in(row.get("key"), 200), "title": text_in(row.get("title"), 200), "detail": text_in(row.get("detail"), 500), "since": number_in(row.get("since"), TIME), **({"cared": row["cared"]} if isinstance(row.get("cared"), bool) else {})}
         for row in rows_in(data.get("problems"), MOST_PROBLEMS)
     ]
     found["problems"] = [row for row in problems if re.fullmatch(r"[a-z]+(\.[a-z_]+)+", row["kind"]) and row["key"] and row["title"]]
@@ -615,8 +615,8 @@ def card(summary: dict[str, Any], heard: float) -> dict[str, Any]:
 
 
 def each_once(shown: dict[str, Any]) -> dict[str, Any]:
-    """The same for the page."""
-    return {**shown, "problems": once(shown["problems"])}
+    """The same for the page. What somebody works on is not for everybody who may look at it."""
+    return {**shown, "problems": [{name: value for name, value in problem.items() if name != "cared"} for problem in once(shown["problems"])]}
 
 
 def state_of(shown: dict[str, Any], heard: float | None, quiet: float | None) -> str:

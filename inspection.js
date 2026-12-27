@@ -30,7 +30,7 @@ function reportHead(title, under, rows) {
 function checkWrong({ title, detail, since, state, taken, new: fresh }) {
   // The whole detail, with the words of the maker, stands on the log screen.
   const what = detail ? fromServer(detail) : "";
-  const notes = [what.length > 110 ? `${what.slice(0, 109)}…` : what, since && t`${checkTime(since)}부터`, taken && t("담당자가 확인하고 있음"), fresh && t("방금 생겨서 아직 지켜보는 중")].filter(Boolean);
+  const notes = [what.length > 220 ? `${what.slice(0, 219)}…` : what, since && t`${checkTime(since)}부터`, taken && t("담당자가 확인하고 있음"), fresh && t("방금 생겨서 아직 지켜보는 중")].filter(Boolean);
   return `<li class="${state === "bad" ? "bad" : "warn"}"><strong>${escapeHtml(fromServer(title))}</strong>${notes.length ? `<small>${escapeHtml(notes.join(" · "))}</small>` : ""}</li>`;
 }
 
@@ -40,7 +40,7 @@ function checkRow({ id, name, about, state, says, wrong, count, needs }, index, 
     <tr>
       ${all[index - 1]?.id === id ? "" : `<th scope="rowgroup" rowspan="${all.filter((row) => row.id === id).length}">${escapeHtml(fromServer(name))}<small>${escapeHtml(fromServer(about))}</small></th>`}
       <td class="check-state">${reportSign(CHECK_STATES[state] || CHECK_STATES.unknown)}</td>
-      <td class="check-says">${says.map((text) => `<span>${escapeHtml(fromServer(text))}</span>`).join(" ")}
+      <td class="check-says"><span>${escapeHtml(inSentences(says.map(fromServer)))}</span>
         ${wrong.length ? `<ul>${wrong.map(checkWrong).join("")}${more > 0 ? `<li>${t`이 밖에 ${more}건이 더 있습니다.`}</li>` : ""}</ul>` : ""}
         ${needs ? `<small>${escapeHtml(fromServer(needs))}</small>` : ""}</td>
     </tr>`;

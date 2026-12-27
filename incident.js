@@ -122,6 +122,7 @@ function buildIncidents(host) {
           <button class="primary-action" type="button" id="incidentPrint" title="${t("인쇄 창에서 'PDF로 저장'을 고르면 파일이 됩니다.")}">${t("인쇄 · PDF")}</button>
         </div>
       </div>
+      <div class="incident-care screen-only" id="incidentCare" role="status"></div>
       <div class="incident-desk">
         <article class="report-paper incident-paper" id="incidentPaper"></article>
         <aside class="incident-side" id="incidentNear"></aside>
@@ -153,6 +154,7 @@ function buildIncidents(host) {
     field?.focus({ preventScroll: true });
   });
   followIncidentPaper(element("incidentPaper"));
+  element("incidentCare").addEventListener("click", pressIncidentCare);
   element("incidentNear").addEventListener("change", ({ target }) => {
     incidentChoice[target.value] = target.checked;
     saveIncident();
@@ -366,7 +368,7 @@ function takeIncident(answer) {
 }
 
 // Others write as well, and a trouble that goes on has news.
-setInterval(async () => {
+async function renewIncident() {
   if (document.hidden || currentView !== "report" || reportKind !== "incident" || !incidentData || incidentSaving || incidentHasDrafts()) return;
   const [name, turn, before] = [incidentName, incidentTurn, incidentData];
   try {
@@ -377,7 +379,8 @@ setInterval(async () => {
     takeIncident(answer);
     if (more) loadIncidentFacts(turn);
   } catch (error) { /* The next time. What stands there is still right. */ }
-}, 30000);
+}
+setInterval(renewIncident, 30000);
 
 // --- saving -----------------------------------------------------------------------------------------
 
@@ -549,6 +552,7 @@ function drawIncident(wide) {
   fillIncidentWords(paper);
   drawIncidentNear();
   drawIncidentNext();
+  drawIncidentCare();
   showReportPages(currentView === "report");
 }
 
@@ -630,7 +634,7 @@ function incidentDid({ rows, now }, facts) {
 // --- the course -------------------------------------------------------------------------------------
 
 function incidentStepWords(what, steps, rows) {
-  const [{ who, until }] = steps;
+  const [{ who, until, plan }] = steps;
   const troubles = [...new Set(steps.map(({ row }) => row))].map((row) => rows[row]);
   const whose = rows.length > troubles.length ? ` (${incidentTogether(troubles, 2)})` : "";
   const ways = [...new Set(steps.map((step) => INCIDENT_WAYS[step.who] || step.who))].join(", ");
@@ -639,19 +643,22 @@ function incidentStepWords(what, steps, rows) {
     began: () => (rows.length > 1 ? t`시작: ${incidentTogether(troubles)}` : t("시작됨")),
     over: () => (rows.length > 1 && troubles.length < rows.length ? t`해결: ${incidentTogether(troubles)}` : t("모두 해결됨")),
     noticed: () => t("일시적인 문제가 아니라 장애라고 D-aquila가 판단함") + whose,
-    told: () => t`알림을 보냄: ${ways}` + whose, "told-over": () => t`해결되었다는 알림을 보냄: ${ways}` + whose,
+    told: () => t`알림을 보냄: ${ways}` + whose,
+    again: () => t`맡은 사람이 없어 한 번 더 알림: ${ways}` + whose, next: () => t`맡은 사람이 없어 ${who} 님께도 알림` + whose,
+    "told-over": () => t`해결되었다는 알림을 보냄: ${ways}` + whose,
     taken: () => t`${who} 님이 맡음` + whose, released: () => t`${who} 님이 맡기를 취소함` + whose,
-    paused: () => t`${who} 님이 알림을 멈춤 (${incidentWhen(until)}까지)` + whose
+    paused: () => (plan ? t`계획한 작업 '${plan}' 동안 알림을 멈춤 (${incidentWhen(until)}까지)` : t`${who} 님이 알림을 멈춤 (${incidentWhen(until)}까지)`) + whose
   }[what]?.() || what;
 }
 
 const INCIDENT_WAYS = { mail: t("메일", "way"), teams: "Teams", telegram: t("텔레그램"), slack: "Slack", webhook: t("다른 프로그램") };
+const INCIDENT_BY_WAY = new Set(["told", "again", "told-over"]);
 
 function incidentCourse({ rows, steps, written: words, may }) {
   const lines = [];
   steps.forEach((step) => {
     // Everybody is told at nearly the same time, through each way. That is one line, and so is a rack that went out.
-    const line = lines.find(([first]) => first.what === step.what && (first.who === step.who || step.what.startsWith("told")) && incidentAtOnce(first.time, step.time));
+    const line = lines.find(([first]) => first.what === step.what && first.plan === step.plan && (first.who === step.who || INCIDENT_BY_WAY.has(step.what)) && incidentAtOnce(first.time, step.time));
     if (line) line.push(step);
     else lines.push([step]);
   });

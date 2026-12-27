@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from collections import Counter
 from datetime import date
 from pathlib import Path
@@ -15,9 +16,9 @@ from unittest import mock
 
 from fastapi import HTTPException
 
-from backend import alerts, d_aquila, ledger, live, parts, report, slurm_jobs
+from backend import alerts, d_aquila, ledger, live, parts, patience, report, slurm_jobs
 
-GONE = HTTPException(status_code=503, detail="Prometheus에 연결하지 못했습니다. (timed out)")
+GONE = HTTPException(status_code=503, detail="Prometheus에 연결하지 못했습니다. 답이 없습니다. 주소와 방화벽을 확인하세요.")
 
 
 class Silence(unittest.TestCase):
@@ -288,6 +289,36 @@ class Shared(Silence):
         with self.assertRaises(HTTPException) as caught:
             d_aquila.shared(question, 3)
         self.assertEqual(caught.exception.detail, GONE.detail)
+
+
+class WhyNothingComes(unittest.TestCase):
+    """A person reads it in the alarm, on the pages and in the settings: no names of errors, and what to look at."""
+
+    def said(self, error):
+        with mock.patch.object(d_aquila, "ASKERS", {}), mock.patch.object(patience.Asker, "ask", side_effect=error), self.assertRaises(HTTPException) as caught:
+            d_aquila.prometheus("/api/v1/targets")
+        return caught.exception.detail
+
+    def test_in_words(self):
+        refused, no_name = "서버는 있지만 이 포트에서 답하는 것이 없습니다.", "이런 이름의 서버를 찾을 수 없습니다."
+        for error, words in (
+            (urllib.error.URLError(ConnectionRefusedError(111, "Connection refused")), refused), (patience.NoAnswer("[Errno 111] Connection refused"), refused),
+            (patience.NoAnswer("[WinError 10061] 대상 컴퓨터에서 연결을 거부했으므로 연결하지 못했습니다"), refused),
+            (urllib.error.URLError(socket.gaierror(-2, "Name or service not known")), no_name), (patience.NoAnswer("[Errno -3] Temporary failure in name resolution"), no_name),
+        ):
+            with self.subTest(error=error):
+                said = self.said(error)
+                self.assertTrue(said.startswith(f"Prometheus에 연결하지 못했습니다. {words}"), said)
+                self.assertNotRegex(said, "Errno|WinError|urlopen")
+        for error in (patience.NoAnswer("timed out"), urllib.error.URLError(TimeoutError("timed out"))):
+            self.assertEqual(self.said(error), "Prometheus에 연결하지 못했습니다. 답이 없습니다. 주소와 방화벽을 확인하세요.")
+        self.assertIn("(No route to host)", self.said(patience.NoAnswer("No route to host")))  # What nobody has words for stands there as it came.
+
+    def test_something_else_answers(self):
+        self.assertEqual(self.said(urllib.error.HTTPError("http://x", 503, "Service Unavailable", {}, None)), "Prometheus가 오류로 답했습니다. (HTTP 503)")
+        with mock.patch.object(d_aquila, "ASKERS", {}), mock.patch.object(patience.Asker, "ask", return_value=b"<html>"), self.assertRaises(HTTPException) as caught:
+            d_aquila.prometheus("/api/v1/targets")
+        self.assertEqual((caught.exception.status_code, caught.exception.detail), (503, "이 주소에 있는 것은 Prometheus가 아닙니다."))
 
 
 class Slurm(Silence):

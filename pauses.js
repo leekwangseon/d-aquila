@@ -28,7 +28,7 @@ function unwatchedRows(rows) {
 async function careFor(what, payload, control, says = "#troubleSays") {
   if (control) control.disabled = true;
   try {
-    const answer = await apiPost(`/api/problems/${what}`, payload);
+    const answer = await apiPost(what.startsWith("/") ? what : `/api/problems/${what}`, payload);
     troubleTurn += 1; // An answer that is on its way was asked before this change.
     keepTroubles(answer);
     setText(says, "");
@@ -67,13 +67,18 @@ function morning(days) {
 const dayOf = (date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
 const pauseUntil = () => element("pauseForm").querySelector('input[name="pause-until"]:checked').value;
 
+// Every server and device by the name that counts, in the order of what people read. more: those that have to be there in any case.
+function pausableNames(more = []) {
+  const names = new Map([...allServers().map(({ name }) => name), ...typedGear().map(({ name }) => `gear:${name}`), ...(troubleAnswer?.problems || []).map((row) => row.server), ...more].filter(Boolean).map((name) => [oneName(name), name]));
+  return [...names.values()].sort((a, b) => shownName(a).localeCompare(shownName(b), LOCALE, { numeric: true }));
+}
+
 function openPause(server = "") {
-  const names = new Map([...allServers().map(({ name }) => name), ...typedGear().map(({ name }) => `gear:${name}`), ...(troubleAnswer?.problems || []).map((row) => row.server), server].filter(Boolean).map((name) => [oneName(name), name]));
-  const list = [...names.values()].sort((a, b) => shownName(a).localeCompare(shownName(b), LOCALE, { numeric: true }));
+  const list = pausableNames([server]);
   rememberOpener(element("pauseForm"));
   element("pauseForm").reset();
   element("pauseServer").innerHTML = `<option value="">${t("모든 서버와 장비")}</option>${list.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(shownName(name))}</option>`).join("")}`;
-  element("pauseServer").value = names.get(oneName(server)) || "";
+  element("pauseServer").value = list.find((name) => server && oneName(name) === oneName(server)) || "";
   const last = morning(MOST_PAUSE_DAYS);
   if (last - pauseClock() > MOST_PAUSE_DAYS * 86400000) last.setDate(last.getDate() - 1);
   Object.assign(element("pauseDay"), { min: dayOf(morning(1)), max: dayOf(last), value: dayOf(morning(2)) });

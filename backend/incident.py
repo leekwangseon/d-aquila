@@ -63,7 +63,7 @@ HOURLY = {"cpu": "cpu", "memory": "memory", "gpu": "gpu", "gpu_temp": "gpu_heat"
 OF_JOBS = {"node.down", "node.drain", "server.down", "server.restarted", "slurm.down", "storage.down", "gpu.failed", "gpu.hot", "room.hot", "link.down", "disk.full", "ups.power", "gear.down"}
 ENDED_BADLY = {"failed", "node_fail", "boot_fail", "timeout", "out_of_memory", "deadline"}
 JOB_FIELDS = "JobID,User,Partition,State,Eligible,Start,End,NodeList"
-STEPS = ("began", "noticed", "told", "taken", "released", "paused", "over", "told-over")
+STEPS = ("began", "noticed", "told", "again", "next", "taken", "released", "paused", "over", "told-over")
 
 Row = dict[str, Any]
 
@@ -257,7 +257,7 @@ class Incidents:
         for place, row in enumerate(self._with_stories(rows)):
             steps.append({"time": row["since"], "what": "began", "who": "", "row": place})
             for step in care.checked_story(row["story"]):
-                steps.append({key: step[key] for key in ("time", "what", "who", "until") if key in step} | {"row": place})
+                steps.append({key: step[key] for key in ("time", "what", "who", "until", "plan") if key in step} | {"row": place})
             if row["ended"]:
                 steps.append({"time": row.get("latest") or row["ended"], "what": "over", "who": "", "row": place})
         boxes = {row["place"].rpartition(":")[0] for row in rows if row["kind"] == "disk.failed"}

@@ -13,7 +13,7 @@ from datetime import datetime, tzinfo
 from statistics import median
 from typing import Any
 
-from backend import alerts, gear, inside, language, services, tasks, upkeep
+from backend import alerts, gear, inside, language, services, signs, tasks, upkeep
 from backend.hardware import natural
 
 
@@ -76,6 +76,8 @@ class Facts:
     gpus: dict[str, int] = field(default_factory=dict)  # Server -> how many it used to have.
     links: int | None = None  # So many connections of servers that answer now.
     links_known: int = 0
+    damage: bool = False  # Whether somebody could look for connections that come and go, or that damage what goes through them.
+    counted: int | None = None  # So many servers count the errors of their memory.
     clocks: int | None = None
     spaces: list[Row] | None = None  # name, percent, silent
     spaces_of: set[str] = field(default_factory=set)  # The servers whose disks somebody measured just now.
@@ -292,7 +294,7 @@ class Sheet:
         facts = self.facts
         wrong = [trouble(problem) for problem in self.take(lambda problem: problem["kind"] == "link.down" and not gear.is_gear(problem.get("server")))]
         if facts.links or wrong:
-            self.judged("links", f"네트워크 연결 {facts.links}개가 모두 이어져 있고 속도도 그대로입니다.", f"네트워크 연결 {facts.links or len(wrong)}개를 확인했습니다.", wrong)
+            self.judged("links", f"네트워크 연결 {facts.links}개가 모두 이어져 있고 속도도 그대로입니다.", f"네트워크 연결 {facts.links or len(wrong)}개를 확인했습니다.", wrong, ["자꾸 끊기거나 전송 오류가 늘고 있는 연결도 없습니다."] if facts.damage and not wrong else [])
         if not facts.links and self.real and not facts.windows:
             if self.away or facts.links_known:
                 self.unseen("links", "네트워크 연결이 지금 어떤지 알 수 없습니다.", NO_ANSWER if self.away else NEEDS_EXPORTER, lost=True)
@@ -388,20 +390,27 @@ class Sheet:
         wrong = [trouble(problem) for problem in told]
         if facts.windows and not wrong:
             return
+        known = f"서버 {len({problem['server'] for problem in told})}대의 부품에 문제가 있습니다."  # What stands there when nobody can say how many parts were looked at.
         if facts.parts is None:
+            if wrong:
+                self.judged("parts", "", known, wrong)
             self.unseen("parts", *NOT_READ, lost=True)
             return
         seen = [server for server in facts.parts if server["count"]]
         lost = [server["label"] for server in facts.parts if not server["count"] and server["old"]]
         never = [server["label"] for server in facts.parts if not server["count"] and not server["old"]]
-        named = {problem["server"] for problem in told}
+        named = {problem["server"] for problem in told if not signs.is_mine(problem["key"])}
         for server in seen:
             if server["name"] not in named:
                 wrong += [found_here(f"{server['label']} 부품 고장: {name}", state="bad") for name in server["bad"]]
                 wrong += [found_here(f"{server['label']} 부품 이상 징후: {name}") for name in server["warn"]]
-        if seen or wrong:
+        if not seen and facts.counted:
+            self.judged("parts", f"서버 {facts.counted}대의 메모리 오류 기록에 고장 징후가 없습니다.", f"서버 {facts.counted}대의 메모리 오류 기록을 확인했습니다.", wrong)
+        elif seen:
             count = sum(server["count"] for server in seen)
-            self.judged("parts", f"서버 {len(seen)}대의 부품 {count}개가 모두 정상입니다.", f"서버 {len(seen)}대의 부품 {count}개를 확인했습니다.", wrong)
+            self.judged("parts", f"서버 {len(seen)}대의 부품 {count}개가 모두 정상입니다.", f"서버 {len(seen)}대의 부품 {count}개를 확인했습니다.", wrong, [f"서버 {facts.counted}대의 메모리 오류 기록도 확인했습니다."] if facts.counted else [])
+        elif wrong:
+            self.judged("parts", "", known, wrong)
         if lost:
             self.unseen("parts", f"서버 {len(lost)}대의 부품이 지금 어떤지 알 수 없습니다: {in_order(lost)}", BOARD_SILENT, lost=True)
         if never:
@@ -604,6 +613,12 @@ def make(facts: Facts) -> Row:
 # ---------------------------------------------------------------------------
 
 
+def one_after_the_other(sentences: Iterable[str]) -> str:
+    """One that ends with names has no full stop of its own."""
+    said = list(sentences)
+    return " ".join([*(text if text.endswith((".", "!", "?")) else f"{text}." for text in said[:-1]), *said[-1:]])
+
+
 def short_form(report: Mapping[str, Any], place: str, reader: str, zone: tzinfo | None) -> tuple[str, str]:
     """The subject tells the result, so that nobody has to open the mail on a good day. The text is for a phone: what is wrong comes first, and what is fine gets one line each."""
     say = lambda text: language.say(text, reader)
@@ -615,7 +630,7 @@ def short_form(report: Mapping[str, Any], place: str, reader: str, zone: tzinfo 
     lines = [" ".join(map(say, result["says"])), f"{say('확인한 시각')}: {moment(report['time'], zone)}"]
     for state in ("bad", "warn", "unknown"):
         for row in (row for row in rows if row["state"] == state and (state != "unknown" or row["lost"])):
-            lines += ["", f"[{say(STATES[state])}] {say(row['name'])}", " ".join(map(say, row["says"]))]
+            lines += ["", f"[{say(STATES[state])}] {say(row['name'])}", one_after_the_other(map(say, row["says"]))]
             for one in row["wrong"][:MOST_IN_A_MAIL]:
                 detail = say(one["detail"])
                 lines.append(f"- {say(one['title'])}" + (f" ({say('시작')}: {moment(one['since'], zone)})" if one["since"] else ""))
@@ -625,7 +640,7 @@ def short_form(report: Mapping[str, Any], place: str, reader: str, zone: tzinfo 
             lines += [say(row["needs"])] if row["needs"] else []
     # What was never set up is the same every morning. One line each, and the screen says what it needs.
     for state in ("unknown", "ok"):
-        short = [f"- {say(row['name'])}: {' '.join(map(say, row['says']))}" for row in rows if row["state"] == state and not row["lost"]]
+        short = [f"- {say(row['name'])}: {one_after_the_other(map(say, row['says']))}" for row in rows if row["state"] == state and not row["lost"]]
         lines += ["", f"[{say(STATES[state])}]", *short] if short else []
     before = report.get("past")
     if before:

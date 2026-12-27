@@ -462,6 +462,20 @@ class AboutTheOthers(unittest.TestCase):
         self.assertEqual((len(found["problems"]), found["problems"][0]["key"], found["problems"][1]["key"], len(found["more"]), found["problems_all"]), (50, "slurm.down:slurm", "node.drain:n119", 71, 121))
         self.assertEqual(clusters.state_of(clusters.card(found, 9000), 9000, 0), "trouble")
 
+    def test_whether_somebody_looks_after_it_but_not_who(self):
+        """A center that does not know it must not say that nobody took it."""
+        with mock.patch.object(d_aquila.WATCHER.problems, "cared", return_value={"node.drain:n1"}):
+            found = self.summary([self.row("node.drain", "n1", 1000), self.row("node.drain", "n2", 1000)])
+        self.assertEqual({row["key"]: row["cared"] for row in found["problems"]}, {"node.drain:n1": True, "node.drain:n2": False})
+        shown = clusters.card(found, 9000)
+        self.assertNotIn("cared", json.dumps(clusters.each_once(shown)))
+        for quiet, more, says in ((0.0, {}, {True, False}), (400.0, {}, {None}), (0.0, {"cared": "no"}, {None})):
+            rows = clusters.checked({"problems": [{**row, **more} for row in found["problems"]]})["problems"]
+            cluster = {"id": "one", "name": "B", "tell": True, "heard": 1.0, "quiet": quiet, "problems": rows, "problems_all": 2, "more": []}
+            known = {f"cluster.problem:one:node.drain:{name}": True for name in ("n1", "n2")}
+            judged = alerts.judge_clusters([cluster], known, str, clusters.OLD)
+            self.assertEqual({problem.cared for problem in judged.bad if problem.kind == "cluster.problem"}, says)
+
     def test_the_end_is_known_also_when_not_all_have_room(self):
         old = [self.row("node.drain", f"n{number}", 1000 + number) for number in range(60)]
         found = self.summary(old)

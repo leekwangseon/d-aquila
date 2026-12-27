@@ -58,9 +58,12 @@ HIGHEST = {"cpu_max": "cpu", "memory_max": "memory", "gpu_max": "gpu", "watts_ma
 # How often it stopped being usable in this hour, how often it fell and was not only drained, and how many minutes the stop had lasted that was the longest by then.
 # The minutes alone cannot tell a server that was away for an hour from one that fell again and again.
 STOPS = ("stops", "fell", "stopped")
+# For how many minutes it was away because somebody worked on it: a pause of the alarms or a plan covered it, see planned.Works. They stand in none of the minutes above.
+AT_WORK = "work"
 # The order in which they are written. New ones go to the end, then old days stay readable.
-FIELDS = (*MINUTES, *MEANS, *HIGHEST, *STOPS)
+FIELDS = (*MINUTES, *MEANS, *HIGHEST, *STOPS, AT_WORK)
 OF_SLURM = ("usable", "drained", "down", "planned")
+AWAY = ("drained", "down")
 # The kinds of servers that Slurm gives no jobs.
 BESIDE_SLURM = {"watched", "self", "storage"}
 SIZES = ("cores", "memory_mb", "gpus")
@@ -83,6 +86,7 @@ CREATE TABLE IF NOT EXISTS troubles (kind TEXT, place TEXT, since REAL, ended RE
 CREATE TABLE IF NOT EXISTS stories (kind TEXT, place TEXT, since REAL, data TEXT, PRIMARY KEY (kind, place, since));
 CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY, since REAL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS incident_facts (id TEXT PRIMARY KEY, since REAL, time REAL, data BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS works (id TEXT PRIMARY KEY, since REAL, until REAL, data TEXT);
 CREATE TABLE IF NOT EXISTS slurm (server TEXT, since REAL, ended REAL, state TEXT, reason TEXT, PRIMARY KEY (server, since));
 CREATE TABLE IF NOT EXISTS storage (day TEXT, place TEXT, label TEXT, kind TEXT, total REAL, used REAL, PRIMARY KEY (day, place));
 CREATE TABLE IF NOT EXISTS gear (day TEXT, name TEXT, data TEXT, PRIMARY KEY (day, name));
@@ -147,15 +151,17 @@ def put(cells: Cells, hour: int, row: dict[str, Any], minutes: float, lengths: d
     lengths: for how many minutes of this hour each mean is known. After a restart nobody remembers that, and all minutes count.
     """
     lengths = {} if lengths is None else lengths
-    before = cells["seen"][hour] or 0.0
+    before, work = cells["seen"][hour] or 0.0, was_planned(row)
     total = before + minutes
     cells["seen"][hour] = total
+    if work:
+        cells[AT_WORK][hour] = (cells[AT_WORK][hour] or 0.0) + minutes
     if isinstance(row.get("on"), bool):
-        for field, here in (("up", row["on"]), ("off", not row["on"])):
+        for field, here in (("up", row["on"]), ("off", not row["on"] and not work)):
             cells[field][hour] = (cells[field][hour] or 0.0) + (minutes if here else 0)
     if row.get("slurm") in OF_SLURM:
         for field in OF_SLURM:
-            cells[field][hour] = (cells[field][hour] or 0.0) + (minutes if row["slurm"] == field else 0)
+            cells[field][hour] = (cells[field][hour] or 0.0) + (minutes if row["slurm"] == field and not (work and field in AWAY) else 0)
     for field in MEANS:
         value, old = usable_number(row.get(field)), cells[field][hour]
         if value is not None:
@@ -168,8 +174,15 @@ def put(cells: Cells, hour: int, row: dict[str, Any], minutes: float, lengths: d
             cells[field][hour] = value if old is None else max(old, value)
 
 
+def was_planned(row: dict[str, Any]) -> bool:
+    """Whether a server is away because somebody works on it. While it can be used, that is time like any other."""
+    return bool(row.get(AT_WORK)) and (row["slurm"] in AWAY if row.get("slurm") in OF_SLURM else row.get("on") is False)
+
+
 def stop_of(row: dict[str, Any]) -> str | None:
     """"down", "drained" or "" when it could be used. For a node counts what Slurm says, for the others whether they were on. None: nobody knows, or it was planned."""
+    if was_planned(row):
+        return None
     if row.get("slurm") in OF_SLURM:
         return {"usable": "", "planned": None}.get(row["slurm"], row["slurm"])
     return ("" if row["on"] else "down") if isinstance(row.get("on"), bool) else None
@@ -740,6 +753,7 @@ class Ledger:
             for table in ("troubles", "slurm"):
                 db.execute(f"DELETE FROM {table} WHERE ended < ?", (moment,))
             db.execute("DELETE FROM latest WHERE latest < ?", (moment,))
+            db.execute("DELETE FROM works WHERE until < ?", (moment,))
             for table in ("disks", "changes"):
                 db.execute(f"DELETE FROM {table} WHERE time < ?", (moment,))
             db.execute("DELETE FROM stories WHERE since < ?", (moment - 366 * 86400,))

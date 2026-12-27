@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date
 from typing import Any
 
@@ -34,11 +34,12 @@ def numbers_of(row: Row) -> Row:
     return {key: value for key, value in values.items() if value is not None}
 
 
-def added(kept: Row, row: Row, minutes: float) -> Row:
-    """The day with one more look. Of a device that does not take its account nobody knows how it is."""
+def added(kept: Row, row: Row, minutes: float, works: bool = False) -> Row:
+    """The day with one more look. Of a device that does not take its account nobody knows how it is. works: somebody works on it, and it is away because of that."""
     kept = {**kept, **{key: row[key] for key in ABOUT if row.get(key)}}
     if row["reach"] == "silent":
-        kept["silent"] = round(kept.get("silent", 0.0) + minutes, 2)
+        away = ledger.AT_WORK if works else "silent"
+        kept[away] = round(kept.get(away, 0.0) + minutes, 2)
     if row["reach"] != "ok":
         return kept
     kept["ok"], found = round(kept.get("ok", 0.0) + minutes, 2), numbers_of(row)
@@ -62,7 +63,8 @@ class Days:
     def __init__(self, book: ledger.Ledger) -> None:
         self.book, self.last = book, 0.0
 
-    def look(self, rows: Iterable[Row], now: float) -> None:
+    def look(self, rows: Iterable[Row], now: float, on_purpose: Callable[[str], bool] = lambda _name: False) -> None:
+        """on_purpose: tells for one that is away whether somebody planned that."""
         rows = [row for row in rows if row["reach"] in {"ok", "silent"}]
         minutes = (now - self.last) / 60 if 0 < now - self.last <= ledger.LONGEST_LOOK else 0.0
         self.last, day = now, ledger.day_of(now, self.book.zone).isoformat()
@@ -70,7 +72,7 @@ class Days:
         def work(db: sqlite3.Connection) -> None:
             before = dict(db.execute("SELECT name, data FROM gear WHERE day = ?", (day,)).fetchall())
             for row in rows:
-                kept = added(json.loads(before.get(row["id"]) or "{}"), row, minutes)
+                kept = added(json.loads(before.get(row["id"]) or "{}"), row, minutes, on_purpose(row["id"]))
                 db.execute("INSERT OR REPLACE INTO gear VALUES (?, ?, ?)", (day, row["id"], json.dumps(kept, ensure_ascii=False)))
 
         if rows:
@@ -111,9 +113,9 @@ def together(book: ledger.Ledger, begin: date, end: date) -> dict[str, Row]:
     found: dict[str, Row] = {}
     for name, data in book.read("SELECT name, data FROM gear WHERE day >= ? AND day <= ? ORDER BY day", (begin.isoformat(), end.isoformat())):
         day = json.loads(data)
-        whole = found.setdefault(name, {"ok": 0.0, "silent": 0.0, **{key: [0.0, 0.0, None] for key in MEANS}})
+        whole = found.setdefault(name, {"ok": 0.0, "silent": 0.0, ledger.AT_WORK: 0.0, **{key: [0.0, 0.0, None] for key in MEANS}})
         whole.update({key: day[key] for key in (*ABOUT, "used", "sockets") if key in day})
-        for key in ("ok", "silent"):
+        for key in ("ok", "silent", ledger.AT_WORK):
             whole[key] += day.get(key, 0.0)
         for key in MEANS:
             if key in day:
@@ -177,7 +179,7 @@ def chapter(book: ledger.Ledger, days: tuple[date, date], span: tuple[float, flo
         found.append({
             "server": name, "label": known["label"] or name.removeprefix(gear.PREFIX), "kind": known["kind"] or gear.OTHER, "watched": bool(row), **{key: known[key] or "" for key in ("maker", "model", "serial", "firmware")},
             "place": row.get("rack") or "", "tag": date_of.get("tag") or "", "until": date_of.get("until") or "", "days": date_of.get("days"),
-            "share": share_of(answered, silent), "silent_minutes": round(silent), "restarts": sum(span[0] <= at < span[1] for at in row.get("restarts") or ()),
+            "share": share_of(answered, silent), "silent_minutes": round(silent), "planned_minutes": round(day.get(ledger.AT_WORK, 0.0)), "restarts": sum(span[0] <= at < span[1] for at in row.get("restarts") or ()),
             "load": mean_of(load), "load_max": rounded(load[2]), "load_at": day.get("at") or "", "watts": mean_of(watts, 0), "watts_max": rounded(watts[2], 0), "kwh": rounded(watts[0] / 60_000) if watts[1] >= 1 else None,
             "charge": rounded(day.get("charge"), 0), "heat": rounded(day.get("heat"), 0), "used": day.get("used"), "sockets": day.get("sockets"),
             "cuts": len(mine), "cut_seconds": sum(cut["seconds"] for cut in mine), "troubles": told[name, False], "links": told[name, True],

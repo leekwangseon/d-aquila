@@ -163,6 +163,7 @@
           <span id="findNoteText"></span>
           <button class="ghost-action" type="button" id="findNoteAll">모두 보기</button>
         </div>
+        <div class="find-note plan-note" id="planNote" role="status" hidden></div>
         <div class="find-note" id="addressNote" role="status" hidden><span id="addressNoteText"></span></div>
         <div class="moment" id="moment" hidden>
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.500 2"/></svg>
@@ -305,6 +306,7 @@
                 </div>
               </div>
               <div class="event-list" id="alerts"></div>
+              <div id="planNext"></div>
             </article>
             <article class="panel wide-4">
               <div class="panel-header">
@@ -323,6 +325,7 @@
             <div class="trouble-head">
               <p>지금 있는 장애와 끝난 장애입니다. 장애마다 보고서를 쓸 수 있습니다.</p>
               <div class="trouble-does">
+                <button class="ghost-action" type="button" id="planAdd" hidden>점검 일정 잡기</button>
                 <button class="ghost-action" type="button" id="pauseAll" hidden>알림 잠시 멈추기</button>
                 <button class="ghost-action" type="button" data-go="care:alarms">알림 설정</button>
               </div>
@@ -344,6 +347,45 @@
                 <button class="primary-action" type="submit">알림 멈추기</button>
               </div>
             </form>
+            <form class="care-card" id="planForm" hidden novalidate>
+              <h3 id="planTitle">점검 일정 잡기</h3>
+              <p class="care-hint">서버를 끄거나 고칠 때를 미리 적어 두면, 그동안 그 서버의 장애를 알리지 않습니다. 화면과 기록에는 그대로 나옵니다. 끝나고 15분 뒤에도 답하지 않거나 고장 난 것이 남아 있으면 그때 한 번 알려 드립니다.</p>
+              <label class="care-field">점검 이름<input id="planName" maxlength="60" autocomplete="off" placeholder="예: 펌웨어 업데이트" /></label>
+              <div class="pick-list" id="planWhere" role="radiogroup" aria-label="어디를 점검하나요?">
+                <label><input type="radio" name="plan-where" value="some" checked />몇 대만 고르기</label>
+                <label><input type="radio" name="plan-where" value="all" />모든 서버와 장비</label>
+              </div>
+              <div id="planServers">
+                <div class="plan-racks" id="planRacks" role="group" aria-label="랙으로 고르기" hidden></div>
+                <div class="plan-names" id="planNames" role="group" aria-label="점검할 서버"></div>
+                <p class="care-hint" id="planCount" aria-live="polite"></p>
+                <label class="care-field">이름을 직접 적기 (비워 두어도 됩니다)<input id="planMore" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="예: gpu[01-16], login1" /></label>
+              </div>
+              <p class="care-hint" id="planQuiet"></p>
+              <label class="care-field">얼마나 자주 하나요?<select id="planRepeat">
+                <option value="">한 번만</option>
+                <option value="week">매주</option>
+                <option value="month">매달</option>
+              </select></label>
+              <div class="pick-list" id="planDays" role="group" aria-label="요일" hidden></div>
+              <div class="plan-times" id="planMonth" hidden>
+                <label class="care-field">몇째 주<select id="planNth"></select></label>
+                <label class="care-field">요일<select id="planWeekday"></select></label>
+              </div>
+              <div class="plan-times">
+                <label class="care-field"><span id="planDayText">시작하는 날</span><input id="planDay" type="date" /></label>
+                <label class="care-field">시작 시각<input id="planFrom" type="time" /></label>
+                <label class="care-field" id="planEndField">끝나는 날<input id="planEndDay" type="date" /></label>
+                <label class="care-field">끝나는 시각<input id="planTo" type="time" /></label>
+              </div>
+              <p class="care-hint" id="planClock"></p>
+              <p class="care-hint bad" id="planSays" role="status"></p>
+              <div class="trouble-does">
+                <button class="ghost-action" type="button" id="planCancel">취소</button>
+                <button class="primary-action" type="submit">저장</button>
+              </div>
+            </form>
+            <div class="care-rows" id="planRows"></div>
             <div class="care-rows" id="pauseRows"></div>
             <p class="care-hint bad" id="troubleSays" role="status"></p>
           </div>
@@ -1513,6 +1555,14 @@
                       <label>서버실 온도<span class="with-unit"><input id="limitRoom" type="number" step="1" /><i>°C</i></span><small></small></label>
                     </div>
                     <label class="switch-row"><input class="switch" id="alarmRemind" type="checkbox" role="switch" /><span><strong>급한 장애가 남아 있으면 매일 아침 9시에 다시 알리기</strong><small>누가 맡았거나 알림을 멈춘 장애는 다시 알리지 않습니다.</small></span></label>
+                    <label class="switch-row"><input class="switch" id="alarmQuiet" type="checkbox" role="switch" /><span><strong>급하지 않은 알림은 아침에 모아서 받기</strong><small>급한 장애는 밤에도 바로 알립니다. 아침까지 이어지지 않은 것은 알리지 않고 장애 목록에만 남깁니다.</small></span></label>
+                    <div class="quiet-hours" id="quietHours" hidden>
+                      <div class="form-grid">
+                        <label>기다리기 시작하는 시각<select id="quietFrom"></select></label>
+                        <label>모아서 알리는 시각<select id="quietTo"></select></label>
+                      </div>
+                      <label class="switch-row"><input class="switch" id="quietWeekend" type="checkbox" role="switch" /><span><strong>주말에도 기다리기</strong><small>토요일과 일요일에는 하루 종일 기다렸다가 월요일 아침에 모아서 알립니다.</small></span></label>
+                    </div>
                     <div class="form-grid">
                       <label>알림에 쓸 언어
                         <select id="alarmLanguage">
@@ -1524,7 +1574,29 @@
                     </div>
                   </section>
                   <section class="step">
-                    <h3><i>3</i><span>이 서버가 꺼졌을 때</span></h3>
+                    <h3><i>3</i><span>아무도 맡지 않으면</span></h3>
+                    <p class="care-hint">알림을 받은 사람이 '장애' 화면에서 '제가 볼게요'를 누르면 맡은 것입니다. 누가 맡았는지 Teams, 텔레그램, Slack에도 한 번 알립니다.</p>
+                    <label class="care-field">급한 장애를 한 번 더 알리기<select id="alarmAgain"></select></label>
+                    <details class="advanced-fields" id="alarmNext">
+                      <summary>그래도 맡은 사람이 없으면 한 사람에게 더 알리기</summary>
+                      <p class="care-hint">한 번 더 알린 뒤에도 맡은 사람이 없을 때만 알립니다. 해결되면 이 사람에게도 알립니다.</p>
+                      <div class="form-grid">
+                        <label>이름<input id="nextName" maxlength="60" autocomplete="off" /></label>
+                        <label>얼마나 더 기다릴까요?<select id="nextAfter"></select></label>
+                      </div>
+                      <label class="care-field">메일 주소<input id="nextMails" type="email" multiple maxlength="2000" autocomplete="off" placeholder="name@example.com" /></label>
+                      <div id="nextOnTelegram" hidden>
+                        <h4>텔레그램 대화방</h4>
+                        <p class="care-hint">이 사람이 봇에게 아무 말이나 보낸 뒤 위 1번의 텔레그램에서 '대화방 찾기'를 누르면 여기에 나옵니다.</p>
+                        <div class="switch-list" id="nextChats"></div>
+                      </div>
+                      <div class="care-rows" id="nextState"></div>
+                      <button class="ghost-action" type="button" id="nextTest">이 사람에게 시험 알림 보내기</button>
+                      <div class="care-rows" id="nextTestResult" role="status"></div>
+                    </details>
+                  </section>
+                  <section class="step">
+                    <h3><i>4</i><span>이 서버가 꺼졌을 때</span></h3>
                     <p class="care-hint">꺼진 서버는 스스로 알림을 보낼 수 없습니다. 그래서 다시 켜지면 언제부터 언제까지 꺼져 있었는지 바로 알려 드립니다.</p>
                     <details class="advanced-fields" id="aliveMore">
                       <summary>꺼진 동안에도 알고 싶다면</summary>
@@ -1536,7 +1608,7 @@
                     </details>
                   </section>
                   <section class="step">
-                    <h3><i>4</i><span>잘 도착하는지 시험하세요</span></h3>
+                    <h3><i>5</i><span>잘 도착하는지 시험하세요</span></h3>
                     <p class="care-hint">저장하기 전에도 지금 적은 내용으로 보내 볼 수 있습니다.</p>
                     <button class="ghost-action" type="button" id="alarmTest">시험 알림 보내기</button>
                     <div class="care-rows" id="alarmTestResult" role="status"></div>
@@ -2050,6 +2122,8 @@ date</textarea>
     <script src="./clash.js?v=20261227-hidden"></script>
     <script src="./settings.js?v=20261227-hidden"></script>
     <script src="./pauses.js?v=20261227-hidden"></script>
+    <script src="./plans.js?v=20261227-hidden"></script>
+    <script src="./hears.js?v=20261227-hidden"></script>
     <script src="./services.js?v=20261227-hidden"></script>
     <script src="./logs.js?v=20261227-hidden"></script>
     <script src="./parts.js?v=20261227-hidden"></script>

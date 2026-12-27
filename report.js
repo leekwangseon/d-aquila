@@ -13,6 +13,7 @@ const REPORT_LIGHTS = {
 const REPORT_REASONS = {
   "disk.failed": t("고장 난 디스크", "reason"), "part.bad": t("고장 난 부품"), "node.down": t("꺼져 있는 서버"), "storage.full": t("거의 다 찬 저장 공간"), "storage.soon": t("많이 찬 저장 공간"), "storage.grows": t("빨리 차는 저장 공간"), "storage.part": t("일부가 끊긴 저장소"), "storage.back": t("연결을 되찾고 있는 저장소"),
   "disk.warn": t("이상 징후가 있는 디스크"), "disk.hidden": t("볼 수 없는 디스크", "reason"), "part.warn": t("주의가 필요한 부품"), "node.often": t("자주 멈추는 서버"), "node.drained": t("점검 상태로 남은 노드"), "gpu.hot": t("뜨거워지는 GPU"), "gpu.failed": t("고장 난 GPU"), "room.hot": t("더웠던 서버실"), "link.down": t("끊긴 네트워크 연결"),
+  "memory.failed": t("고장 난 메모리"), "memory.wrong": t("이상 징후가 있는 메모리"), "link.errors": t("오류가 나는 네트워크 연결"),
   "gear.down": t("응답이 없는 스위치·전원 장치"), "gear.bad": t("고장을 알린 스위치·전원 장치"), "gear.warn": t("주의가 필요한 스위치·전원 장치"), "ups.old": t("교체할 때가 된 UPS 배터리"), "ups.cuts": t("잦은 정전"), "ups.full": t("부하가 높은 UPS"), "pdu.full": t("한계에 가까운 랙 전원"),
   "folder.missing": t("빠진 폴더"), "server.restarted": t("저절로 다시 켜지는 서버"), "service.failed": t("멈춘 서비스"), "memory.out": t("메모리가 모자라는 서버"),
   "service.down": t("응답하지 않는 서비스"), "service.certificate": t("인증서가 곧 끝나는 서비스"), "task.bad": t("끝나지 않은 정기 작업"),
@@ -450,10 +451,11 @@ function reportAvailability({ availability: there, range }) {
   if (!there.servers.length) return "";
   const servers = there.servers.slice().sort((a, b) => a.share - b.share || b.times - a.times || Charts.byName.compare(a.server, b.server));
   const slurm = servers.some((row) => isKnown(row.usable));
+  const planned = servers.some((row) => row.planned_minutes);
   // Servers of which there is nothing to tell stand in one line.
   const lines = new Map();
   servers.forEach((row) => {
-    const key = row.times ? row.server : [row.share, row.on, ...row.days].join();
+    const key = row.times ? row.server : [row.share, row.on, row.planned_minutes, ...row.days].join();
     lines.set(key, { ...row, names: [...(lines.get(key)?.names || []), row.server] });
   });
   return `
@@ -464,30 +466,53 @@ function reportAvailability({ availability: there, range }) {
   ])}
     ${reportPart(t("서버별 가동률"), reportTable([
     [t("서버"), (row) => reportGroup(row.names), "wide names"], [t("쓸 수 있던 시간"), (row) => reportPercent(row.share, 2), "number"], ...(slurm ? [[t("켜져 있던 시간"), (row) => reportPercent(row.on, 2), "number"]] : []),
-    [reportTurns() ? `${reportDate(range.begin)} ~ ${reportDate(range.end)}` : `${reportShortDay(range.begin)} ~ ${reportShortDay(range.end)}`, (row) => reportStrip(there.days, row.days), "strip"], [t("멈춘 횟수"), (row) => (row.times ? reportNumber(row.times) : ""), "number"], [t("가장 길게"), (row) => (row.times ? reportLasted(row.longest_minutes * 60) : ""), "number"]
-  ], [...lines.values()]) + reportStripKey(range.days), slurm ? t("계산 노드는 Slurm이 작업을 보낼 수 있던 시간을 셉니다. 서버가 켜져 있어도 점검 상태였던 시간은 쓸 수 없던 시간으로 셉니다. 미리 계획한 점검은 빼고 셉니다.") : "")}`;
+    [reportTurns() ? `${reportDate(range.begin)} ~ ${reportDate(range.end)}` : `${reportShortDay(range.begin)} ~ ${reportShortDay(range.end)}`, (row) => reportStrip(there.days, row.days), "strip"], [t("멈춘 횟수"), (row) => (row.times ? reportNumber(row.times) : ""), "number"], [t("가장 길게"), (row) => (row.times ? reportLasted(row.longest_minutes * 60) : ""), "number"],
+    ...(planned ? [[t("계획된 작업"), (row) => (row.planned_minutes ? reportLasted(row.planned_minutes * 60) : ""), "number"]] : [])
+  ], [...lines.values()]) + reportStripKey(range.days), slurm ? t("계산 노드는 Slurm이 작업을 보낼 수 있던 시간을 셉니다. 서버가 켜져 있어도 점검 상태였던 시간은 쓸 수 없던 시간으로 셉니다. 미리 계획한 점검은 빼고 셉니다.") : "")}
+    ${planned ? `<p class="report-note">${t("계획된 작업 제외: 점검 일정이 있거나 알림을 멈춘 동안 멈춰 있던 시간은 쓸 수 있던 시간으로도, 쓸 수 없던 시간으로도 세지 않습니다.")}</p>` : ""}`;
 }
 
 function reportTroubles({ troubles, glance, availability: there }) {
   const planned = new Map();
   troubles.planned.forEach((row) => {
-    const key = [Math.round(row.since / 600), row.ended && Math.round(row.ended / 600), row.reason].join();
-    planned.set(key, { ...row, servers: [...(planned.get(key)?.servers || []), row.server] });
+    // One without servers is about all of them.
+    const key = [Math.round(row.since / 600), row.ended && Math.round(row.ended / 600), row.reason, row.servers.length > 0].join();
+    planned.set(key, { ...row, servers: [...new Set([...(planned.get(key)?.servers || []), ...row.servers])] });
   });
-  const plans = reportPart(t("계획된 점검"), reportTable([
-    [t("시작"), (row) => reportTime(row.since)], [t("끝"), (row) => (row.ended ? reportTime(row.ended) : t("아직"))], [t("서버"), (row) => reportGroup(row.servers), "wide"], [t("이유"), (row) => escapeHtml(row.reason), "wide"]
-  ], [...planned.values()]));
+  const { handled } = troubles;
+  const usual = (value) => value && [t`보통 ${reportLasted(value.middle)}`, t`가장 길게 ${reportLasted(value.longest)}`];
+  const people = [
+    handled.unnamed && t`급한 장애 ${handled.number}건 가운데 ${handled.unnamed}건은 누가 맡았는지 적혀 있지 않습니다.`,
+    handled.untold && t`${handled.untold}건은 알림을 보낸 기록이 없습니다.`,
+    handled.left_out && t`알림을 멈춘 동안 생겼거나 시작이나 끝을 D-aquila가 보지 못한 급한 장애 ${handled.left_out}건은 세지 않았습니다.`
+  ].filter(Boolean).join(" ");
+  const times = [[t("알리기까지"), usual(handled.told)], [t("알린 뒤 맡기까지"), usual(handled.taken)], [t("해결까지"), usual(handled.solved)]].filter(([, value]) => value);
+  const work = !times.length ? "" : reportPart(t("어떻게 처리했나"), reportFacts(times.map(([name, value]) => [name, ...value])), `${t("급한 장애만 셉니다. 보통 걸린 시간은 짧은 것부터 줄 세웠을 때 한가운데 있는 값입니다.")} ${people}`);
+  const plans = reportPart(t("계획된 작업"), reportTable([
+    [t("시작"), (row) => reportTime(row.since)], [t("끝"), (row) => (row.ended ? reportTime(row.ended) : t("아직"))],
+    [t("서버"), (row) => (row.servers.length ? reportGroup(row.servers) : t("모든 서버와 장비")), "wide"],
+    [t("무슨 작업"), (row) => escapeHtml(row.reason) || (row.from === "pause" ? t("알림 멈춤") : ""), "wide"]
+  ], [...planned.values()]), troubles.wanted ? t`이 시간에 꺼졌다가 제때 다시 켜진 일 ${troubles.wanted}번은 장애로 세지 않았습니다.` : "");
   if (!troubles.number) return (isKnown(glance.troubles.value) ? reportSay(t("이 기간에는 장애가 없었습니다.")) : reportSay(t("이 기간에 장애가 있었는지 알 수 없습니다."))) + plans;
   const sums = (title, name) => [[title, name], [t("횟수"), (row) => reportNumber(row.number), "number"], [t("모두 더해"), (row) => reportLasted(row.seconds), "number"], [t("가장 길게"), (row) => reportLasted(row.longest), "number"]];
   return `
     ${reportSay(t`장애가 ${troubles.number}건 있었고, 모두 더하면 ${reportLasted(troubles.seconds)}입니다.`, troubles.open ? t`그 가운데 ${troubles.open}건은 아직 끝나지 않았습니다.` : t("모두 해결되었습니다."))}
     ${there.servers.length && troubles.number !== there.times ? `<p class="report-note">${t("'가동률'의 멈춘 횟수와 다를 수 있습니다. 서버가 멈추지 않은 장애(과열, 저장소 문제)도 세고, 서버가 꺼졌다가 이어서 점검 상태가 되면 따로 셉니다.")}</p>` : ""}
     ${reportPair(reportPart(t("종류별"), reportTable(sums(t("종류"), (row) => escapeHtml(REPORT_TROUBLES[row.kind] || row.kind)), troubles.kinds)), reportPart(t("서버별"), reportTable(sums(t("서버"), (row) => reportServer(row.server)), troubles.servers, { most: 10 })))}
+    ${work}
     ${reportPart(t("장애 목록"), reportTable([
     [t("시작"), reportThen], [t("끝"), (row) => (row.ended ? `${reportTime(row.ended)}${row.latest ? ` ~<br>${reportTime(row.latest)}` : ""}` : `<b>${t("아직")}</b>`)], [t("이 기간 안의 길이"), (row) => reportLasted(row.seconds), "number"],
-    [t("무슨 일"), (row) => escapeHtml(fromServer(row.title)), "wide"], [t("이유"), (row) => escapeHtml(row.reason || fromServer(row.detail)), "wide"]
+    [t("무슨 일"), (row) => `${escapeHtml(fromServer(row.title))}${reportHandled(row)}`, "wide"], [t("이유"), (row) => escapeHtml(row.reason || fromServer(row.detail)), "wide"]
   ], troubles.rows), `${troubles.rows.some((row) => row.latest) ? `${t("'끝'에 시각이 둘 있는 것은 D-aquila가 꺼져 있는 동안 끝난 장애입니다. 길이는 마지막으로 본 때까지만 셉니다.")} ` : ""}${troubles.rows.some((row) => hasGraphsOf(row.since)) ? `<span class="screen-only">${t("시작 시각을 누르면 그때의 그래프가 열립니다.")}</span>` : ""}`)}
     ${plans}`;
+}
+
+// What people did about a trouble. All of it stands in its own report, where they write it. Who took it is not printed.
+function reportHandled(row) {
+  const lines = [[t("원인"), row.cause], [t("한 일"), row.done]].filter(([, text]) => text).map(([name, text]) => `<small class="report-did">${name}: ${escapeHtml(text)}</small>`);
+  const work = row.planned ? `<small class="report-did">${t("계획된 작업 중에 생김")}</small>` : "";
+  if (!row.id) return work;
+  return `${work}${lines.join("")}<small class="report-did screen-only">${row.by ? `${t`${escapeHtml(row.by)} 님이 맡음`} · ` : ""}<a href="#report/incident/${escapeHtml(row.id)}">${lines.length ? t("장애 보고서 열기") : t("원인과 한 일 적기")}</a></small>`;
 }
 
 // When a trouble began. It leads to the graphs of that time as far back as these reach.
@@ -640,7 +665,7 @@ function reportDevices({ devices: { rows, cuts } }) {
   const has = (key) => (row) => isKnown(row[key]);
   const watts = (key) => (row) => (isKnown(row[key]) ? `${reportNumber(row[key])} W` : "");
   const name = [t("이름"), (row) => `${escapeHtml(row.label)}<small>${escapeHtml([row.maker, row.model].filter(Boolean).join(" "))}</small>`, "wide"];
-  const answered = (some) => (some.some((row) => isKnown(row.share) || !row.watched) ? [[t("응답한 시간"), (row) => `${isKnown(row.share) ? reportPercent(row.share, 2) : ""}${row.watched ? "" : `<small>${t("지금은 지켜보지 않음")}</small>`}`, "number"]] : []);
+  const answered = (some) => (some.some((row) => isKnown(row.share) || row.planned_minutes || !row.watched) ? [[t("응답한 시간"), (row) => `${isKnown(row.share) ? reportPercent(row.share, 2) : ""}${row.planned_minutes ? `<small>${t`계획된 작업 ${reportLasted(row.planned_minutes * 60)}`}</small>` : ""}${row.watched ? "" : `<small>${t("지금은 지켜보지 않음")}</small>`}`, "number"]] : []);
   const now = rows.some(({ level }) => level) ? [[t("지금 상태"), (row) => (row.level ? `${reportSign(REPORT_DEVICES[row.level] || ["off", t("모름")])}${row.wrong.length ? `<small>${escapeHtml(row.wrong.slice(0, 3).map(fromServer).join(", "))}${row.wrong.length > 3 ? " …" : ""}</small>` : ""}` : ""), "wide"]] : [];
   const used = (some) => (some.some(has("kwh")) ? [[t("평균 전력"), watts("watts"), "number"], [t("전력량"), (row) => (isKnown(row.kwh) ? `${reportNumber(row.kwh)} kWh` : ""), "number"]] : []);
   const [ups, units, switches] = [of("ups"), of("pdu", "ats"), of("switch", "other")];

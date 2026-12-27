@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
-from backend import alerts, gear, gear_days, inside, inventory, language, ledger, service_days, services, upkeep
+from backend import alerts, gear, gear_days, handled, inside, inventory, language, ledger, service_days, services, signs, upkeep
+from backend import planned as planned_work
 from backend.hardware import BOX, has_disk, natural
 
 
@@ -126,14 +127,16 @@ class One:
 OF_AN_HOUR = ("cpu", "memory", "gpu", "gpu_given", "network")
 
 
-def silent_slurm(book: ledger.Ledger, begin: float, end: float) -> dict[tuple[date, int], float]:
-    """For how many minutes of every hour Slurm did not answer."""
+def silent_slurm(book: ledger.Ledger, begin: float, end: float, wanted: planned_work.Works | None = None) -> dict[tuple[date, int], float]:
+    """For how many minutes of every hour Slurm did not answer. wanted: only those in which somebody worked on it."""
     found: dict[tuple[date, int], float] = {}
     rows = [row for row in book.troubles(begin, end) if row["kind"] == "slurm.down" and not row["place"].startswith("slurmdbd")]
-    for since, ended in ((row["since"], row["ended"] if row["ended"] is not None else end) for row in rows):
-        since, ended = max(since, begin), min(ended, end)
-        if ended - since < SLURM_AWAY * 60:
-            continue
+    spans = []
+    for row in rows:
+        since, ended = max(row["since"], begin), min(row["ended"] if row["ended"] is not None else end, end)
+        if ended - since >= SLURM_AWAY * 60:
+            spans += [(max(since, first), min(ended, last)) for first, last in wanted.wanted("", row["since"])] if wanted else [(since, ended)]
+    for since, ended in spans:
         while since < ended:
             local = datetime.fromtimestamp(int(since), book.zone)
             until = min(ended, since - since % 1 - local.minute * 60 - local.second + 3600)  # By this clock: in some countries it is half an hour off.
@@ -174,6 +177,7 @@ class Measured:
         self.first: date | None = None  # when somebody first looked at the servers
         self.span = (ledger.start_of(begin, book.zone), min(ledger.start_of(end + timedelta(days=1), book.zone), now or math.inf))
         self.silent = silent_slurm(book, *self.span)
+        self.silent_at_work = silent_slurm(book, *self.span, planned_work.works_around(book, *self.span)) if self.silent else {}
         # A mean by size is only right when the size of every server is known. Otherwise all of them count the same.
         self.unsized: set[str] = set()
         # The storage and the login server would make a cluster look idle that is not.
@@ -196,7 +200,7 @@ class Measured:
         known = self.known_servers.get(name) or {"kind": "", "about": {}}
         one = self.servers.setdefault(name, One(kind=known["kind"] or ""))
         about = known["about"]
-        for field in ledger.MINUTES:
+        for field in (*ledger.MINUTES, ledger.AT_WORK):
             if one.kind in ledger.BESIDE_SLURM and field in ledger.OF_SLURM:
                 continue
             one.minutes[field] += sum([value for value in cells[field] if value is not None])
@@ -212,12 +216,12 @@ class Measured:
         one.hot_hours += sum([value is not None and value >= self.limits.gpu for value in cells["gpu_heat"]])
         bit = self._bits.setdefault(name, 1 << len(self._bits))
         watts, told, still = self._drawn.setdefault(day, ({}, [0] * 24, [0] * 24))
-        for hour, (value, seen, off, down) in enumerate(zip(*(cells[field] for field in ("watts", "seen", "off", "down")))):
+        for hour, (value, seen, off, down, work) in enumerate(zip(*(cells[field] for field in ("watts", "seen", "off", "down", ledger.AT_WORK)))):
             if value is not None:
                 one.kwh = (one.kwh or 0.0) + value / 1000
                 watts[hour] = watts.get(hour, 0.0) + value
                 told[hour] |= bit
-            if (seen or value is not None) and not off and not down:
+            if (seen or value is not None) and not off and not down and not work:
                 still[hour] |= bit
         weights = {"cpu": about.get("cores"), "memory": about.get("memory_mb"), "gpu": about.get("gpus"), "gpu_given": about.get("gpus")} if counts else {}
         sums = self._sums.setdefault(day, {field: tuple([0.0] * 24 for _ in range(4)) for field in OF_AN_HOUR})
@@ -252,14 +256,20 @@ class Measured:
                 good, fallen, bad = usable, down or 0.0, (down or 0.0) + (drained or 0.0)
             else:
                 good, fallen, bad = up or 0.0, off or 0.0, off or 0.0
+            seen, work = cells["seen"][hour] or 0.0, cells[ledger.AT_WORK][hour] or 0.0
+            if work:  # What the accounting filled in for the same time does not know of the work.
+                bad = min(bad, max(0.0, seen - work))
+                good, fallen = min(good, max(0.0, seen - work - bad)), min(fallen, bad)
             # While Slurm did not answer nobody could start a job. That is no stop of this server.
             silent = self.silent.get((day, hour), 0.0) if one.kind == "slurm" else 0.0
             if silent:
-                seen = cells["seen"][hour] or 0.0
-                unknown = max(0.0, seen - good - bad - (cells["planned"][hour] or 0.0))
+                unknown = max(0.0, seen - good - bad - (cells["planned"][hour] or 0.0) - work)
                 lost = min(good, max(0.0, silent - unknown - bad))
                 good -= lost
+                at_work = min(1.0, round(self.silent_at_work.get((day, hour), 0.0) / silent, 6))
                 silent = lost + min(silent, unknown)
+                one.minutes["planned"] += silent * at_work
+                silent *= 1 - at_work
             if not good and not bad and not silent:
                 continue
             of_day[0] += good
@@ -338,7 +348,7 @@ class Measured:
 def on_share(minutes: Counter[str]) -> float | None:
     """None when nobody could tell for most of the time, as in the days of which only Slurm knows something."""
     known = minutes["up"] + minutes["off"]
-    return share(minutes["up"], known) if known >= 0.95 * minutes["seen"] else None
+    return share(minutes["up"], known) if known >= 0.95 * (minutes["seen"] - minutes[ledger.AT_WORK]) else None
 
 
 def usable_share(minutes: Counter[str]) -> float | None:
@@ -378,7 +388,7 @@ def availability(measured: Measured, troubles: Iterable[dict[str, Any]] = (), no
             "share": share(minutes["good"], minutes["good"] + minutes["bad"]),
             "on": on_share(minutes),
             "usable": usable_share(minutes),
-            "off_minutes": round(minutes["off"]), "down_minutes": round(minutes["down"]), "drained_minutes": round(minutes["drained"]), "planned_minutes": round(minutes["planned"]),
+            "off_minutes": round(minutes["off"]), "down_minutes": round(minutes["down"]), "drained_minutes": round(minutes["drained"]), "planned_minutes": round(minutes["planned"] + minutes[ledger.AT_WORK]),
             "silent_minutes": round(minutes["silent"]), "times": times, "fell": fell, "longest_minutes": round(longest),
             "days": [share(one.days[day][0], sum(one.days[day])) if day in one.days else None for day in measured.days],
         })
@@ -388,6 +398,7 @@ def availability(measured: Measured, troubles: Iterable[dict[str, Any]] = (), no
         "on": on_share(whole),
         "usable": usable_share(whole),
         "silent_minutes": round(whole["silent"] / max(1, sum(row["kind"] == "slurm" for row in rows))),
+        "planned_minutes": round(whole["planned"] + whole[ledger.AT_WORK]),
         "times": times,
         "hours_between": round(whole["good"] / 60 / times, 1) if times else None,
         "hours_to_repair": round((whole["bad"] - whole["silent"]) / 60 / times, 2) if times else None,
@@ -408,8 +419,9 @@ REASON = re.compile(r"사유: (.*)$")
 def troubles(book: ledger.Ledger, begin: float, end: float, now: float) -> dict[str, Any]:
     """What D-aquila saw itself, and from the time when it did not watch what Slurm wrote down about its nodes."""
     end = min(end, now)
-    rows, planned = [], []
-    for row in without_twins(book.troubles(begin, end)):
+    rows, works = [], planned_work.noted(book, begin, end)
+    planned = [{"servers": work["servers"], "since": work["since"], "ended": work["until"] if work["until"] <= now else None, "reason": work["name"] or work["why"], "by": work["by"], "from": "plan" if work["name"] else "pause"} for work in works]
+    for row in without_twins(handled.with_story(book, book.troubles(begin, end))):
         reason = REASON.search(row["detail"])
         rows.append({**row, "server": server_named(row["server"]), "reason": reason[1] if reason else "", "from": "watch"})
     seen = {}
@@ -420,7 +432,7 @@ def troubles(book: ledger.Ledger, begin: float, end: float, now: float) -> dict[
     for event in together(book.slurm(begin, end)):
         until = event["ended"] or now
         if event["condition"] == "planned":
-            planned.append({key: event[key] for key in ("server", "since", "ended", "reason")})
+            planned.append({"servers": [event["server"]], **{key: event[key] for key in ("since", "ended", "reason")}, "by": "", "from": "slurm"})
             continue
         same = [row for row in seen.get(event["server"], ()) if row["since"] < until + 60 and (row["ended"] or now) > event["since"] - 60]
         for row in same:
@@ -438,6 +450,7 @@ def troubles(book: ledger.Ledger, begin: float, end: float, now: float) -> dict[
             "kind": "node.down" if down else "node.drain", "place": name, "since": event["since"], "ended": event["ended"], "server": name,
             "title": f"{name} 꺼짐" if down else f"{name} 점검 상태", "detail": detail, "reason": event["reason"], "from": "slurm",
         })
+    around = planned_work.works_around(book, begin, end)
     for row in rows:
         # D-aquila was off when it ended, and saw only later that it was over. Slurm wrote down when. Its records are read every hour.
         over, known = ends.get(id(row), math.inf), row["ended"]
@@ -445,7 +458,13 @@ def troubles(book: ledger.Ledger, begin: float, end: float, now: float) -> dict[
             row.update(ended=over, latest=None)
         row["seconds"] = round(ledger.overlap(begin, end, row["since"], row["ended"] or now))
         row["open"] = row["ended"] is None or row["ended"] > end
+        row["planned"] = around.goes_on(row["server"], row["since"])
+        # Whoever works on a server switches it off. Once it is on again when the work is over, that was no trouble.
+        row["wanted"] = row["kind"] in planned_work.AWAY and not row["place"].endswith(" weak") and around.is_wanted(row["server"], row["since"], row["ended"])
+    wanted = sum(row["wanted"] for row in rows)
+    rows = [row for row in rows if not row.pop("wanted")]
     rows.sort(key=lambda row: row["since"])
+    planned.sort(key=lambda row: row["since"])
     kinds, servers = {}, {}
     for row in rows:
         for table, key in ((kinds, row["kind"]), (servers, row["server"])):
@@ -455,7 +474,7 @@ def troubles(book: ledger.Ledger, begin: float, end: float, now: float) -> dict[
                 place["seconds"] += row["seconds"]
                 place["longest"] = max(place["longest"], row["seconds"])
     most = lambda table, name: [{name: key, **table[key]} for key in sorted(table, key=lambda key: (-table[key]["number"], -table[key]["seconds"], natural(key)))]
-    return {"number": len(rows), "seconds": sum(row["seconds"] for row in rows), "open": sum(row["ended"] is None for row in rows), "rows": rows, "kinds": most(kinds, "kind"), "servers": most(servers, "server"), "planned": planned}
+    return {"number": len(rows), "seconds": sum(row["seconds"] for row in rows), "open": sum(row["ended"] is None for row in rows), "rows": rows, "kinds": most(kinds, "kind"), "servers": most(servers, "server"), "planned": planned, "wanted": wanted, "handled": handled.numbers(rows, begin)}
 
 
 def server_named(name: str) -> str:
@@ -484,6 +503,7 @@ def without_twins(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             one["place"] = row["place"]
         if ended(row) > ended(one):
             one.update(ended=row["ended"], latest=row.get("latest"))
+        one.update(handled.joined(one, row))
     return [{name: value for name, value in row.items() if name != "worst"} for row in found]
 
 
@@ -773,19 +793,24 @@ def urgent_time(report: dict[str, Any]) -> list[str]:
 def still(kind: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
     """The servers with a trouble of this kind that was not over yet. A mere sign of one is not among them. The switches and power devices are asked themselves, see devices_that()."""
     return lambda report: one_line([
-        row["server"] for row in report["troubles"]["rows"] if row["kind"] == kind and row["open"] and row["server"] and not gear.is_gear(row["server"]) and (kind == "link.down" or not row["place"].endswith(" weak"))
+        row["server"] for row in report["troubles"]["rows"] if row["kind"] == kind and row["open"] and row["server"] and not gear.is_gear(row["server"]) and (kind == "link.down" or not row["place"].endswith(" weak")) and not signs.is_mine(f"{kind}:{row['place']}")
     ])
 
 
-def open_inside(kind: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
-    """The servers with a stopped service or a missing folder that was not over yet. Several servers with the same have one trouble, and get a line of their own."""
+def open_alike(wanted: Callable[[str], Any]) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
+    """The servers with a trouble of this sort that was not over yet. Several servers with the same have one trouble, and get a line of their own."""
     def find(report: dict[str, Any]) -> list[dict[str, Any]]:
-        rows = [row for row in report["troubles"]["rows"] if row["kind"] == kind and row["open"] and inside.thing_of(f"{kind}:{row['place']}")]
+        rows = [row for row in report["troubles"]["rows"] if row["open"] and wanted(f"{row['kind']}:{row['place']}")]
         # Their detail begins with the names, and the title with how many there are.
         together = [{"servers": [row["detail"].partition(" · ")[0]], "count": int(re.search(r"\d+", row["title"])[0])} for row in rows if not row["server"]]
         return one_line([row["server"] for row in rows if row["server"]]) + together
 
     return find
+
+
+def open_inside(kind: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
+    """A stopped service or a missing folder."""
+    return open_alike(lambda key: key.startswith(f"{kind}:") and inside.thing_of(key))
 
 
 def often(kind: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
@@ -824,6 +849,7 @@ RULES = (
     Rule("disk.failed", "now", bays_that("failed"), "고장 난 디스크를 교체하세요.", "{names}: 고장 난 디스크가 {count}개 있습니다. 하나가 더 고장 나면 데이터를 잃을 수 있습니다."),
     Rule("part.bad", "now", parts_that("bad"), "고장 난 부품을 교체하세요.", "{names}: 서버의 관리 보드가 고장이라고 알린 부품이 {count}개 있습니다."),
     Rule("gpu.failed", "now", still("gpu.failed"), "고장 난 GPU를 점검하세요.", "{names}: 리포트를 만든 시점에 GPU가 고장을 알리거나 보이지 않는 서버가 {count}대 있습니다. 서버를 다시 켜 보고, 그대로면 제조사에 문의하세요."),
+    Rule("memory.failed", "now", open_alike(lambda key: signs.OF_MEMORY.fullmatch(key) and alerts.is_urgent(key)), "고장 난 메모리를 교체하세요.", "{names}: 고치지 못한 메모리 오류가 난 서버가 {count}대 있습니다. 어느 메모리 모듈인지 서버의 관리 보드에서 확인하고 제조사에 교체를 문의하세요."),
     Rule("node.down", "now", nodes_that("down"), "꺼져 있는 서버를 확인하세요.", "{names}: 리포트를 만든 시점에 응답하지 않는 서버가 {count}대 있습니다."),
     Rule("folder.missing", "now", open_inside(inside.FOLDER), "서버에서 빠진 폴더를 다시 연결하세요.", "{names}: 리포트를 만든 시점에, 켜질 때마다 연결하던 폴더가 빠져 있는 서버가 {count}대 있습니다. 작업이 파일을 찾지 못하거나 시스템 디스크에 저장할 수 있습니다."),
     Rule("service.down", "now", on_lists("services", lambda row: row["state"] == "bad"), "응답하지 않는 서비스를 확인하세요.", "{names}: 리포트를 만든 시점에 답하지 않거나 오류를 내는 서비스가 {count}개 있습니다."),
@@ -835,6 +861,7 @@ RULES = (
     Rule("disk.warn", "soon", bays_that("warn"), "이상 징후가 있는 디스크를 미리 교체하세요.", "{names}: 곧 고장 날 수 있다고 스스로 알린 디스크가 {count}개 있습니다."),
     Rule("disk.hidden", "soon", lambda report: one_line(report["storage"]["hidden"]), "고장을 볼 수 없는 디스크를 볼 수 있게 하세요.", "{names}: 디스크가 RAID 컨트롤러 뒤에 있어서, 고장 나도 알림이 가지 않는 서버가 {count}대 있습니다. 할 일은 관리/설정의 '연결'에 나옵니다."),
     Rule("part.warn", "soon", parts_that("warn"), "이상을 알린 부품을 확인하세요.", "{names}: 서버의 관리 보드가 주의가 필요하다고 알린 부품이 {count}개 있습니다."),
+    Rule("memory.wrong", "soon", open_alike(lambda key: signs.OF_MEMORY.fullmatch(key) and not alerts.is_urgent(key)), "이상 징후가 있는 메모리를 점검하세요.", "{names}: 메모리 오류가 여러 날 되풀이되거나 메모리가 줄어든 서버가 {count}대 있습니다."),
     Rule("node.often", "soon", lambda report: one_line([row["server"] for row in report["availability"]["servers"] if row["fell"] >= OFTEN], times=OFTEN), "자주 멈추는 서버를 점검하세요.", "{names}: 이 기간에 {times}번 이상 멈춘 서버가 {count}대 있습니다. 메모리, 전원, 온도를 차례로 확인하세요.", of_now=False),
     Rule("server.restarted", "soon", often(inside.RESTARTED), "저절로 다시 켜지는 서버를 점검하세요.", "{names}: 이 기간에 {times}번 이상 저절로 다시 켜진 서버가 {count}대 있습니다. 전원, 메모리, 온도를 차례로 확인하세요.", of_now=False),
     Rule("service.failed", "soon", open_inside(inside.SERVICE), "멈춘 서비스를 다시 켜세요.", "{names}: 리포트를 만든 시점에 멈춰 있는 서비스가 있습니다. 어느 서비스인지는 장애 목록에 나옵니다."),
@@ -849,6 +876,7 @@ RULES = (
     Rule("pdu.full", "soon", devices_that(lambda row: row["kind"] in {gear.PDU, gear.ATS} and is_full(row)), "한쪽으로 몰린 전원선을 나누어 꽂으세요.", "{names}: 가장 많이 쓴 곳이 한계의 {most}%까지 올랐습니다. 차단기가 내려가면 연결된 서버가 모두 꺼집니다.", of_now=False),
     Rule("gear.warn", "soon", devices_that(lambda row: row["level"] == "warn" and not row["old"]), "이상을 알린 스위치나 전원 장치를 확인하세요.", "{names}: 주의가 필요한 장비가 {count}대 있습니다. 하드웨어 화면의 스위치·전원에서 이유를 볼 수 있습니다."),
     Rule("link.down", "soon", still("link.down"), "끊기거나 느려진 네트워크 연결을 확인하세요.", "{names}: 전에 연결되어 있던 포트가 끊기거나 느려진 서버가 {count}대 있습니다. 케이블과 스위치를 확인하세요."),
+    Rule("link.errors", "soon", open_alike(signs.OF_A_LINE.fullmatch), "오류가 나는 네트워크 연결을 점검하세요.", "{names}: 연결이 자꾸 끊겼다가 붙거나 전송 오류가 늘고 있는 서버가 {count}대 있습니다. 케이블과 광모듈을 확인하고, 여러 서버에서 함께 생겼으면 스위치부터 확인하세요."),
     Rule("service.certificate", "soon", on_lists("services", lambda row: row["days"] is not None and row["days"] < services.STEPS[0]), "서비스의 인증서를 새것으로 바꾸세요.", "{names}: 인증서의 기간이 끝났거나 30일 안에 끝나는 서비스가 {count}개 있습니다. 끝나면 브라우저가 경고하고, 다른 프로그램은 접속을 거부할 수 있습니다."),
     Rule("warranty.over", "soon", lambda report: warranties(report, True), "보증이 끝난 장비의 연장 견적을 받으세요.", "{names}: 보증이 끝난 장비가 {count}대 있습니다. 고장 나면 부품을 따로 사야 합니다."),
     Rule("warranty.ends", "plan", lambda report: warranties(report, False), "보증이 곧 끝나는 장비의 연장 견적을 받으세요.", "{names}: 90일 안에 보증이 끝나는 장비가 {count}대 있습니다. 가장 빠른 날은 {until}입니다."),
@@ -1428,7 +1456,11 @@ SHEETS = {
 
 
 # Columns that only stand there when one of the rows has something in them.
-OF_SOME, OF_SLURM = re.compile("Slurm|작업에 준|GPU|BIOS|BMC"), re.compile("Slurm|작업에 준|점검")
+OF_SOME, OF_SLURM = re.compile("Slurm|작업에 준|GPU|BIOS|BMC|계획된 작업"), re.compile("Slurm|작업에 준|점검")
+
+
+HANDLED_WORDS = (("told", "처음 알린 시각", "time"), ("taken", "맡은 시각", "time"), ("by", "맡은 사람", "text"), ("cause", "원인", "text"), ("done", "한 일", "text"), ("prevent", "다시 생기지 않게 할 일", "text"))
+PLANNED_IN = {"plan": "점검 일정", "pause": "알림 멈춤", "slurm": "Slurm"}
 
 
 def sheets_of(report: dict[str, Any], reader: str, which: str = "whole") -> list[Sheet]:
@@ -1465,15 +1497,18 @@ def sheets_of(report: dict[str, Any], reader: str, which: str = "whole") -> list
     sheet("권고", [("언제", "text"), ("할 일", "text"), ("이유", "text")], [[URGENT_WORDS[row["urgent"]], row["what"], row["why"]] for row in report["advice"]])
     sheet(unknown, [("이유", "text")], [[text] for text in why_missing(report, say, which)])
     there = report["availability"]
-    sheet("서버별 가동률", [("서버", "text"), ("종류", "text"), ("가동률 (%)", "percent"), ("서버가 켜진 시간 (%)", "percent"), ("Slurm이 쓸 수 있던 시간 (%)", "percent"), ("멈춘 횟수", "whole"), ("꺼진 시간 (분)", "whole"), ("Slurm에서 꺼짐 (분)", "whole"), ("점검 상태 (분)", "whole"), ("계획된 점검 (분)", "whole"), ("가장 길게 멈춤 (분)", "whole")], [
-        [row["server"], kind(row["kind"]), row["share"], row["on"], row["usable"], row["times"], row["off_minutes"], row["down_minutes"], row["drained_minutes"], row["planned_minutes"], row["longest_minutes"]] for row in there["servers"]
+    sheet("서버별 가동률", [("서버", "text"), ("종류", "text"), ("가동률 (%)", "percent"), ("서버가 켜진 시간 (%)", "percent"), ("Slurm이 쓸 수 있던 시간 (%)", "percent"), ("멈춘 횟수", "whole"), ("꺼진 시간 (분)", "whole"), ("Slurm에서 꺼짐 (분)", "whole"), ("점검 상태 (분)", "whole"), ("계획된 작업 (분)", "whole"), ("가장 길게 멈춤 (분)", "whole")], [
+        [row["server"], kind(row["kind"]), row["share"], row["on"], row["usable"], row["times"], row["off_minutes"], row["down_minutes"], row["drained_minutes"], row["planned_minutes"] or None, row["longest_minutes"]] for row in there["servers"]
     ])
     sheet("날짜별 가동률", [("서버", "text"), *((day, "percent") for day in there["days"])], [[row["server"], *row["days"]] for row in there["servers"]])
     latest = any(row.get("latest") for row in report["troubles"]["rows"])  # D-aquila was off when it ended.
-    sheet("장애 목록", [("시작", "time"), ("끝", "time"), *([("늦어도 이 시각에는 끝남", "time")] if latest else []), ("이 기간 안의 길이 (시간)", "number"), ("서버", "text"), ("종류", "text"), ("내용", "text"), ("자세히", "text"), ("Slurm에 적힌 이유", "text")], [
-        [row["since"], row["ended"], *([row.get("latest")] if latest else []), hours(row["seconds"]), row["server"].removeprefix(gear.PREFIX), alerts.PROBLEMS.get(row["kind"], row["kind"]), row["title"], row["detail"], row["reason"]] for row in report["troubles"]["rows"]
+    told = [(name, heading, form) for name, heading, form in HANDLED_WORDS if any(row.get(name) for row in report["troubles"]["rows"])]
+    sheet("장애 목록", [("시작", "time"), ("끝", "time"), *([("늦어도 이 시각에는 끝남", "time")] if latest else []), ("이 기간 안의 길이 (시간)", "number"), ("서버", "text"), ("종류", "text"), ("내용", "text"), ("자세히", "text"), ("Slurm에 적힌 이유", "text"), *((heading, form) for _, heading, form in told)], [
+        [row["since"], row["ended"], *([row.get("latest")] if latest else []), hours(row["seconds"]), row["server"].removeprefix(gear.PREFIX), alerts.PROBLEMS.get(row["kind"], row["kind"]), row["title"], row["detail"], row["reason"], *(row.get(name) or None for name, _, _ in told)] for row in report["troubles"]["rows"]
     ])
-    sheet("계획된 점검", [("서버", "text"), ("시작", "time"), ("끝", "time"), ("Slurm에 적힌 이유", "text")], [[row["server"], row["since"], row["ended"], row["reason"]] for row in report["troubles"]["planned"]])
+    sheet("계획된 작업", [("서버", "text"), ("시작", "time"), ("끝", "time"), ("무슨 작업", "text"), ("누가", "text"), ("어디에 적힌 것", "text")], [
+        [", ".join(name.removeprefix(gear.PREFIX) for name in row["servers"]) or "모든 서버와 장비", row["since"], row["ended"], row["reason"], row["by"], PLANNED_IN[row["from"]]] for row in report["troubles"]["planned"]
+    ])
     used = report["use"]
     sheet("날짜별 사용률", [("날짜", "date"), ("CPU (%)", "percent"), ("메모리 (%)", "percent"), ("GPU (%)", "percent"), ("작업에 준 CPU (%)", "percent"), ("작업에 준 GPU (%)", "percent"), ("서버 한 대의 네트워크 (MB/s)", "number")], [
         [row["day"], *(row[name] for name in USE), None if row["network"] is None else round(row["network"] / 1024, 2)] for row in used["days"] if any(row[name] is not None for name in USE)
@@ -1508,11 +1543,11 @@ def sheets_of(report: dict[str, Any], reader: str, which: str = "whole") -> list
     ])
     named = lambda name: gear.KINDS.get(name, "")
     sheet("스위치와 전원 장치", [
-        ("이름", "text"), ("종류", "text"), ("랙과 자리", "text"), ("제조사", "text"), ("모델", "text"), ("서비스 태그", "text"), ("일련번호", "text"), ("펌웨어", "text"), ("보증 끝", "date"), ("응답한 시간 (%)", "percent"), ("응답이 없던 시간 (분)", "whole"),
+        ("이름", "text"), ("종류", "text"), ("랙과 자리", "text"), ("제조사", "text"), ("모델", "text"), ("서비스 태그", "text"), ("일련번호", "text"), ("펌웨어", "text"), ("보증 끝", "date"), ("응답한 시간 (%)", "percent"), ("응답이 없던 시간 (분)", "whole"), ("계획된 작업 (분)", "whole"),
         ("장애", "whole"), ("끊긴 연결", "whole"), ("다시 시작한 횟수", "whole"), ("평균 부하 (%)", "percent"), ("최고 부하 (%)", "percent"), ("가장 많이 쓴 곳", "text"), ("평균 (W)", "whole"), ("최고 (W)", "whole"), ("전력량 (kWh)", "number"),
         ("정전 횟수", "whole"), ("배터리로 버틴 시간 (분)", "number"), ("배터리 최저 (%)", "whole"), ("배터리 최고 온도 (°C)", "whole"), ("쓰는 포트", "whole"), ("전체 포트", "whole"), ("지금 상태", "text"), ("이유", "text"),
     ], [
-        [row["label"], named(row["kind"]), row["place"], row["maker"], row["model"], row["tag"], row["serial"], row["firmware"], row["until"] or None, row["share"], row["silent_minutes"], row["troubles"],
+        [row["label"], named(row["kind"]), row["place"], row["maker"], row["model"], row["tag"], row["serial"], row["firmware"], row["until"] or None, row["share"], row["silent_minutes"], row["planned_minutes"] or None, row["troubles"],
          row["links"] if row["sockets"] else None, row["restarts"], row["load"], row["load_max"], row["load_at"], row["watts"], row["watts_max"], row["kwh"], row["cuts"] if row["kind"] == gear.UPS else None, round(row["cut_seconds"] / 60, 1) if row["kind"] == gear.UPS else None,
          row["charge"], row["heat"], row["used"], row["sockets"], DEVICE_WORDS.get(row["level"] or "", ""), ", ".join(map(say, row["wrong"]))] for row in report["devices"]["rows"]
     ], sparse=True)

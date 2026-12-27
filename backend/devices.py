@@ -37,17 +37,18 @@ WORDS = {
 Memory = dict[str, dict[str, tuple[float, ...]]]
 
 
-def remembered(seen: Iterable[str]) -> Memory:
-    memory: Memory = {kind: {} for kind in WORDS}
+def remembered(seen: Iterable[str], kinds: Mapping[str, int] = WORDS) -> Memory:
+    """kinds: signs.py has others."""
+    memory: Memory = {kind: {} for kind in kinds}
     for word in seen:
         kind, _, rest = word.partition(":")
-        if kind in WORDS:
-            place, *values = rest.rsplit(":", WORDS[kind])
+        if kind in kinds:
+            place, *values = rest.rsplit(":", kinds[kind])
             try:
                 numbers = tuple(float(value) for value in values)
             except ValueError:
                 continue
-            if place and len(numbers) == WORDS[kind]:
+            if place and len(numbers) == kinds[kind]:
                 memory[kind][place] = numbers
     return memory
 

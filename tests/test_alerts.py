@@ -1202,7 +1202,7 @@ class JobTests(WithMailServer):
         self.assertIn("7", alerts.JobBook(self.folder / "job-alerts.json").items)
 
 
-class SettingsTests(WithMailServer):
+class SettingsCase(WithMailServer):
     def setUp(self):
         super().setUp()
         patches = [
@@ -1221,6 +1221,8 @@ class SettingsTests(WithMailServer):
         fields = {key: value for key, value in self.server.settings(**more).items()}
         return d_aquila.AlertChannelsRequest(**fields)
 
+
+class SettingsTests(SettingsCase):
     def test_the_password_is_kept_but_never_shown(self):
         shown = d_aquila.set_alert_channels(self.form(smtp_username="me"), "t")
         self.assertNotIn("kept", json.dumps(shown))
@@ -1767,6 +1769,15 @@ class WarrantyTests(WithMailServer):
     @property
     def said(self):
         return [subject.removeprefix("[D-aquila] 장비 보증 ") for subject in self.subjects]
+
+    def test_not_on_a_weekend_that_is_quiet(self):
+        self.ends = {"gpu01": "2027-03-12"}
+        self.options.update(quiet=True, quiet_from=22, quiet_to=8, quiet_weekend=True)
+        self.at("2026-12-12", 9)
+        self.at("2026-12-13", 9)
+        self.assertEqual(self.subjects, [])
+        self.at("2026-12-14", 9)
+        self.assertEqual(self.said, ["88일 남음: gpu01"])
 
     def test_four_times_until_the_last_day(self):
         self.at("2026-12-10", 8, 59)

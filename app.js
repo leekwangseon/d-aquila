@@ -231,6 +231,7 @@ function showApp(auth) {
   if (isNewUser) resetParts();
   if (isNewUser) resetCare();
   if (isNewUser) resetTroubles();
+  if (isNewUser) resetPlans();
   if (isNewUser) resetLogs();
   if (isNewUser) resetReportKinds();
   if (isNewUser) resetClusters();
@@ -379,7 +380,9 @@ async function checkAuth() {
       await startSession(auth);
     } else {
       learnInstallation(auth);
-      showLogin(auth.auth_mode !== "pam" ? t("로그인이 필요합니다.") : installed.admins_only ? t("관리자 계정으로 로그인하세요.") : t("이 서버의 계정으로 로그인하세요."));
+      const signedOut = sessionStorage.getItem("signedOut");
+      sessionStorage.removeItem("signedOut");
+      showLogin(signedOut ? t("로그아웃되었습니다.") : auth.auth_mode !== "pam" ? t("로그인이 필요합니다.") : installed.admins_only ? t("관리자 계정으로 로그인하세요.") : t("이 서버의 계정으로 로그인하세요."));
     }
   } catch (error) {
     showLogin(t("인증 상태를 확인할 수 없습니다."), true);
@@ -774,6 +777,25 @@ function openView(view) {
   switchView(view);
 }
 
+// The menu has up to thirteen entries, and the words are longer in one language than in the other. It does without more and more of its trimmings until
+// the last entry is in sight as well. styles.css has the steps. On a phone it stays a row to push aside.
+const menuBar = document.querySelector(".menu");
+const menuList = menuBar.querySelector(".nav-list");
+
+function fitMenu() {
+  for (let less = 0; less <= 4; less += 1) {
+    menuBar.dataset.less = less;
+    if (menuList.scrollWidth <= menuList.clientWidth) return;
+  }
+}
+
+new ResizeObserver(fitMenu).observe(menuBar);
+// Entries come and go with the rights of a person and with what the cluster has, the number of problems grows, and the sign beside them changes its words.
+const menuWatch = new MutationObserver(fitMenu);
+menuWatch.observe(menuList, { subtree: true, childList: true, attributeFilter: ["hidden"] });
+menuWatch.observe(menuBar.querySelector(".cluster-health"), { subtree: true, childList: true });
+menuWatch.observe(document.body, { attributeFilter: ["class"] });
+
 // --- addresses ---------------------------------------------------------------------------------
 
 // Every screen has an address behind the "#", so that back, forward, loading the page again and a link that somebody sent lead to it:
@@ -992,6 +1014,10 @@ document.querySelector("#logoutButton")?.addEventListener("click", async () => {
   showLogin(t("로그아웃되었습니다."));
   resetLogs();
   window.history.replaceState({ at: historyAt }, "", window.location.pathname + window.location.search); // The next person does not begin where this one was.
+  // What this person saw is only covered so far. Loaded again, the page has nothing of it any more. Where something was not saved it stays, for the case that they come back.
+  if (isBusy()) return;
+  sessionStorage.setItem("signedOut", "yes");
+  loadAgain();
 });
 
 checkAuth();

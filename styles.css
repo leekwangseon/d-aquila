@@ -3487,7 +3487,8 @@ fieldset[data-manage]:disabled .chip {
   justify-content: flex-end;
 }
 
-#pauseForm .trouble-does {
+#pauseForm .trouble-does,
+#planForm .trouble-does {
   margin-top: 14px;
 }
 
@@ -3496,7 +3497,87 @@ fieldset[data-manage]:disabled .chip {
 }
 
 #pauseForm .care-hint:empty,
+#planForm .care-hint:empty,
 #troubleSays:empty {
+  display: none;
+}
+
+/* Planned work. */
+.plan-note {
+  justify-content: space-between;
+}
+
+.plan-note > div {
+  display: grid;
+  flex: 1 1 260px;
+  gap: 4px;
+}
+
+/* The plans stand right below it there. */
+.main:has([data-view-panel="troubles"].active) .plan-note button {
+  display: none;
+}
+
+#planRows h3 {
+  margin: 14px 0 2px;
+  font-size: 15px;
+}
+
+#planNext:not(:empty) {
+  margin-top: 10px;
+}
+
+.plan-racks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.plan-racks[hidden] {
+  display: none;
+}
+
+/* Hundreds of servers stay in a box of their own. */
+.plan-names {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 2px 12px;
+  max-height: 260px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.plan-names label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  overflow-wrap: anywhere;
+}
+
+.plan-names input,
+#planDays input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  min-height: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.plan-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+}
+
+.plan-times[hidden],
+.plan-times > [hidden],
+#planDays[hidden] {
   display: none;
 }
 
@@ -3534,6 +3615,25 @@ fieldset[data-manage]:disabled .chip {
 .step .form-grid,
 .step > .ghost-action {
   margin-top: 14px;
+}
+
+#nextTest {
+  margin-top: 12px;
+}
+
+/* From when to when messages wait. It belongs to the switch above it. */
+.quiet-hours {
+  max-width: 420px;
+  margin: 0 0 10px 54px;
+}
+
+.step .quiet-hours .form-grid {
+  margin-top: 0;
+}
+
+.step > .care-field {
+  max-width: 340px;
+  margin-top: 12px;
 }
 
 .step .switch-row em {
@@ -5745,6 +5845,7 @@ button.log-head:hover {
 }
 
 .report-table td.wide {
+  min-width: 88px; /* Beside a very long text a short one would be broken inside its words. */
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -5757,6 +5858,11 @@ button.log-head:hover {
   margin-left: 6px;
   font-size: inherit;
   color: var(--muted);
+}
+
+.report-table td small.report-did {
+  display: block;
+  margin-left: 0;
 }
 
 .report-table td.names {
@@ -6276,7 +6382,7 @@ button.log-head:hover {
   body:has([data-view-panel="report"].active) {
     background: #ffffff;
 
-    :is(.masthead, .menu, .topbar, .report-kinds, .report-bar, .report-side, .update-notice, .chart-tip, .report-more button, .report-opinion-form, .screen-only) {
+    :is(.masthead, .menu, .topbar, .report-kinds, .report-bar, .report-side, .update-notice, .find-note, .chart-tip, .report-more button, .report-opinion-form, .screen-only) {
       display: none !important;
     }
 
@@ -6635,6 +6741,37 @@ button.log-head:hover {
 
 .incident-saved.ok { color: var(--good); }
 .incident-saved.bad { color: var(--bad); }
+
+/* Who looks after what stands in the report. Only on the screen, and only while it goes on. */
+.incident-care {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+  padding: 12px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round);
+  background: var(--panel);
+}
+
+.incident-care:empty {
+  display: none;
+}
+
+.incident-care small {
+  display: block;
+  color: var(--muted);
+}
+
+.incident-care small:empty {
+  display: none;
+}
+
+.incident-care small.bad {
+  color: var(--bad);
+}
 
 /* It can be selected and copied, and nobody has to see it. */
 .incident-link {
@@ -10198,13 +10335,19 @@ button.file-name:hover strong {
 
 /* --- small screens and preferences --- */
 
-@media (max-width: 1420px) {
-  /* The menu may have eleven entries. */
-  .nav-item {
-    padding-inline: 11px;
+/* What the menu does without, step by step, until its last entry is in sight. See fitMenu in app.js. */
+@media (min-width: 861px) {
+  .menu:is([data-less="1"], [data-less="2"], [data-less="3"], [data-less="4"]) .cluster-health small {
+    display: none;
   }
 
-  .cluster-health small {
+  .menu:is([data-less="2"], [data-less="3"], [data-less="4"]) .nav-item {
+    gap: 6px;
+    padding-inline: 8px;
+  }
+
+  .menu:is([data-less="3"], [data-less="4"]) .nav-item .icon,
+  .menu[data-less="4"] .cluster-health > div {
     display: none;
   }
 }

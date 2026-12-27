@@ -119,6 +119,7 @@ function troubleWay({ kind, place, server }) {
     if (clusterData) showCluster(first);
   });
   if (kind === "disk.failed") return toDisk(place) || toServer(server);
+  if (kind === "part.failed" && /^memory (errors|size)/.test(second)) return toServer(server); // The server tells this itself. No list of parts has it.
   if (kind === "part.failed" && !can("ops.view")) return null;
   if (kind === "part.failed") return toView("hardware", t("부품 상태 보기"), () => openPartServer(first, second || null));
   if (isGearName(server)) return toView("hardware", t("장비 보기"), () => openGear(server.slice(5)));
@@ -155,7 +156,7 @@ function troubleNext({ kind, title, place, detail, server }) {
     "link.down": isGearName(server) ? t("케이블 양쪽이 잘 꽂혀 있는지, 맞은편 장비가 켜져 있는지 확인하세요.") : t("케이블과 스위치 쪽 연결을 확인하세요."),
     "ups.power": /배터리로 동작 중$/.test(title) ? t("정전인지, 차단기가 내려갔는지 바로 확인하세요. 전기가 곧 돌아오지 않으면 서버를 안전하게 끄세요.") : /과부하$|부하가 높음$|한계에 가까움$/.test(title) ? t("서버 몇 대의 전원선을 여유가 있는 다른 전원으로 옮기세요.") : t("UPS 화면에서 이유를 확인하고, 그대로면 제조사에 문의하세요."),
     "gear.failed": /온도/.test(title) ? cooler : t("장비를 확인하고, 그대로면 제조사에 점검이나 교체를 문의하세요."),
-    "target.down": t("서버가 켜져 있는지, 그 서버의 측정 프로그램이 돌고 있는지 확인하세요."),
+    "target.down": place === "prometheus" ? "" : t("서버가 켜져 있는지, 그 서버의 측정 프로그램이 돌고 있는지 확인하세요."),
     "service.down": place.startsWith("every") ? "" : t("그 서비스가 돌고 있는지, 이 서버에서 그 주소로 갈 수 있는지 확인하세요."),
     "service.certificate": t("그 서비스의 인증서를 새것으로 바꾸세요. 자동으로 바뀌게 해 두었다면 그 프로그램이 돌고 있는지 확인하세요."),
     "task.late": t("작업이 도는 서버와 작업 일정(cron 등)을 확인하세요. 작업은 끝났는데 신호만 못 왔을 수도 있습니다."),
@@ -383,7 +384,9 @@ function troubleRows() {
   if (look === "asking" || (look === "away" && isUnknown("nodes"))) return first;
   // Nobody has time while a UPS runs on its battery.
   const place = (row) => (row.paused ? 2 : row.hurry ? -1 : { unknown: 0, bad: 0, warn: 1 }[row.level] ?? 3);
-  const rows = [...toldTroubles(), ...ownTroubles(look === "fresh")].sort((a, b) => place(a) - place(b) || (b.since || 0) - (a.since || 0));
+  // Who pauses the alarms of a server or of all means these, too.
+  const own = ownTroubles(look === "fresh").map((row) => (isOpen(row) && pausesOf(row).length ? { ...row, paused: true } : row));
+  const rows = [...toldTroubles(), ...own].sort((a, b) => place(a) - place(b) || (b.since || 0) - (a.since || 0));
   return [...first, ...rows];
 }
 
@@ -446,9 +449,10 @@ function whenTrouble({ since, sure }) {
   return Number.isFinite(seconds) ? (seconds < 60 ? t("방금 시작") : t`${roughSpan(seconds)} 전부터`) : "";
 }
 
-function pausedUntil({ server }) {
-  const pauses = Array.isArray(troubleAnswer?.pauses) ? troubleAnswer.pauses : [];
-  const ends = pauses.filter((pause) => pause && (!pause.server || oneName(pause.server) === oneName(server))).map((pause) => Number(pause.until)).filter((until) => until > 0);
+const pausesOf = ({ server }) => (Array.isArray(troubleAnswer?.pauses) ? troubleAnswer.pauses : []).filter((pause) => pause && (!pause.server || (pause.servers || [pause.server]).some((name) => oneName(name) === oneName(server || ""))));
+
+function pausedUntil(row) {
+  const ends = pausesOf(row).map((pause) => Number(pause.until)).filter((until) => until > 0);
   return ends.length ? t`${formatWhen(Math.max(...ends) * 1000)}까지 알림 멈춤` : t("Slurm의 점검 예약 동안에는 알리지 않습니다");
 }
 
@@ -511,6 +515,8 @@ function drawTroubles() {
     + (rows.length > TROUBLES_SHOWN ? `<button class="more-events" id="troublesMore" type="button" aria-expanded="${troublesOpen}">${more}</button>` : "")
     + (troubleSaid ? `<p class="form-error" role="alert">${escapeHtml(troubleSaid)}</p>` : ""));
   drawTroublesPage();
+  drawPlans();
+  drawIncidentCare();
   drawWall();
 }
 

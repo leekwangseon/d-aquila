@@ -231,6 +231,13 @@ class ReminderTests(CareCase):
         self.until(at(4, 10), [node("n1"), hot, node("n2")], every=300)
         self.assertEqual(len(self.subjects[told:]), 3)
 
+    def test_what_is_cared_for(self):
+        """The other clusters do not hear who it is, and not why."""
+        self.until(at(2, 2), [node("n1"), node("n2"), node("n3")])
+        self.watcher.problems.take("node.down:n1", "alice", self.now)
+        self.watcher.pauses.add("n2", at(2, 9), "alice", "", self.now)
+        self.assertEqual(self.watcher.problems.cared(self.now), {"node.down:n1", "node.down:n2"})
+
     def test_who_heard_of_it_only_just_now_is_not_reminded(self):
         self.until(at(2, 6), [])
         self.until(at(2, 12), [node("n1")])

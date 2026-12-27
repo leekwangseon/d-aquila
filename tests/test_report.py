@@ -6,6 +6,8 @@ import io
 import json
 import random
 import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -25,6 +27,7 @@ from backend import alerts, d_aquila, language, ledger, messages, metrics_histor
 from tests.test_mail_look import shown, words
 
 
+ROOT = Path(__file__).resolve().parents[1]
 SEOUL = timezone(timedelta(hours=9))
 BEGIN, END = date(2026, 11, 1), date(2026, 11, 10)
 T0 = ledger.start_of(BEGIN, SEOUL)
@@ -179,7 +182,7 @@ class Troubles(Case):
         ])
         found = self.make()["troubles"]
         self.assertEqual([(row["server"], row["kind"], row["from"], row["reason"], row["seconds"]) for row in found["rows"]], [("n2", "node.drain", "slurm", "fan", 2 * HOUR), ("n1", "node.down", "watch", "Not responding", HOUR + 100)])
-        self.assertEqual([row["server"] for row in found["planned"]], ["n4"])
+        self.assertEqual([row["servers"] for row in found["planned"]], [["n4"]])
         self.assertEqual((found["number"], found["seconds"], found["kinds"][0]["kind"]), (2, 3 * HOUR + 100, "node.drain"))
 
     def test_a_trouble_that_began_before_d_aquila_watched(self):
@@ -201,6 +204,126 @@ class Troubles(Case):
         self.book.keep_troubles([{"kind": "node.down", "place": "n1", "title": "n1 꺼짐", "detail": "Slurm 상태 DOWN, 사유: x", "since": NOW - 2 * HOUR, "ended": None}], NOW)
         found = self.make(END, END + timedelta(days=1))["troubles"]
         self.assertEqual((found["open"], found["rows"][0]["open"], found["rows"][0]["seconds"], found["rows"][0]["reason"]), (1, True, 2 * HOUR, "x"))
+
+
+class Handled(Case):
+    """Who was told, who took it, and what people wrote about it."""
+
+    def trouble(self, name, since, minutes, *steps, kind="node.down", place="", detail=""):
+        """steps: (what, minutes after the begin, who)."""
+        place = place or name
+        self.book.keep_stories([{"kind": kind, "place": place, "since": since, "story": [{"time": since + 60 * after, "what": what, "who": who} for what, after, who in steps]}] if steps else [])
+        return {"kind": kind, "place": place, "server": name, "title": f"{name} 꺼짐", "detail": detail, "since": since, "ended": minutes and since + 60 * minutes}
+
+    def written(self, name, rows, when=NOW, **texts):
+        data = {"texts": {field: {"text": text, "rev": 1, "by": "kim", "time": when} for field, text in texts.items()}, "rows": rows, "with": {}, "lines": [], "first": {"by": "kim", "time": when}, "last": {"by": "kim", "time": when}}
+        self.book.write(lambda db: db.execute("INSERT INTO incidents VALUES (?, ?, ?)", (name, rows[0]["since"], json.dumps(data))))
+
+    def test_the_middle_and_not_the_mean(self):
+        rows = [
+            self.trouble("n1", T0 + HOUR, 60, ("told", 2, "mail"), ("told", 9, "teams"), ("taken", 12, "kim")),
+            self.trouble("n2", T0 + 3 * HOUR, 120, ("told", 4, "mail"), ("taken", 5, "lee"), ("released", 6, "lee"), ("taken", 30, "kim")),
+            self.trouble("n3", T0 + 9 * HOUR, 3000, ("taken", 1, "kim"), ("told", 3, "mail")),
+            self.trouble("n4", T0 + 90 * HOUR, None, ("told", 3, "mail")),
+            self.trouble("n5", T0 + 95 * HOUR, 5),  # Over before anybody was told.
+        ]
+        self.book.keep_troubles(rows, NOW)
+        had = self.make()["troubles"]
+        self.assertEqual(had["handled"], {
+            "number": 5, "left_out": 0, "untold": 1, "unnamed": 2, "told": {"middle": 180, "longest": 240}, "taken": {"middle": 600, "longest": 1560}, "solved": {"middle": 5400, "longest": 180000},
+        })
+        self.assertEqual([(row["server"], row["by"]) for row in had["rows"]], [("n1", "kim"), ("n2", "kim"), ("n3", "kim"), ("n4", ""), ("n5", "")])
+
+    def test_whoever_gave_it_back_did_not_take_it(self):
+        self.book.keep_troubles([
+            self.trouble("n1", T0 + HOUR, 60, ("told", 2, "mail"), ("taken", 9, "kim"), ("released", 10, "kim")),
+            self.trouble("n2", T0 + HOUR, 60, ("told", 2, "mail"), ("taken", 3, "kim"), ("released", 4, "kim"), ("taken", 20, "lee")),
+        ], NOW)
+        had = self.make()["troubles"]
+        self.assertEqual([(row["by"], row["taken"]) for row in had["rows"]], [("", None), ("lee", T0 + HOUR + 1200)])
+        self.assertEqual(had["handled"]["unnamed"], 1)
+
+    def test_two_say_nothing_about_the_usual(self):
+        self.book.keep_troubles([self.trouble(name, T0 + HOUR, 60, ("told", 2, "mail"), ("taken", 9, "kim")) for name in ("n1", "n2")], NOW)
+        found = self.make()["troubles"]["handled"]
+        self.assertEqual((found["number"], found["told"], found["taken"], found["solved"]), (2, None, None, None))
+
+    def test_which_ones_say_nothing_about_the_people(self):
+        away = self.trouble("n3", T0 + HOUR, 120)  # D-aquila was off when it ended.
+        self.book.keep_troubles([{**away, "ended": None}], T0 + HOUR + 60)
+        self.book.keep_troubles([
+            self.trouble("n1", T0 + HOUR, 60, ("told", 2, "mail")),
+            self.trouble("n2", T0 - HOUR, 120, ("told", 2, "mail")),  # Of the month before.
+            self.trouble("w weak", T0 + HOUR, 60, ("told", 2, "mail"), kind="disk.failed"),  # Not urgent.
+            away,
+        ], NOW)
+        self.book.write(lambda db: db.execute("INSERT INTO works VALUES ('p', ?, ?, ?)", (T0 + 20 * HOUR, T0 + 22 * HOUR, json.dumps({"name": "x", "servers": ["n4"], "by": "", "why": ""}))))
+        self.book.keep_troubles([self.trouble("n4", T0 + 21 * HOUR, 600)], NOW)
+        self.book.keep_slurm([("n9", T0 + 5 * HOUR, T0 + 9 * HOUR, "DOWN", "Not responding")])  # Only Slurm knows of it.
+        found = self.make()["troubles"]
+        self.assertEqual((found["handled"]["number"], found["handled"]["left_out"]), (1, 3))
+
+    def test_what_people_wrote(self):
+        """Also into the report about another trouble of the same event, and before the trouble became worse."""
+        first, second, third = self.trouble("n1", T0 + HOUR, 60), self.trouble("n2", T0 + HOUR + 60, 60), self.trouble("n3", T0 + 50 * HOUR, 60)
+        full, worse = self.trouble("n5", T0 + 60 * HOUR, 60, kind="disk.full"), self.trouble("n5", T0 + 61 * HOUR, 60, ("told", 1, "mail"), kind="disk.full", place="n5 severe")
+        self.book.keep_troubles([first, second, third, full, worse], NOW)
+        self.written("a", [first, second], cause="정전 <b>", done="다시 켬")
+        self.written("b", [second], when=NOW - 50, cause="older")
+        self.written("c", [full], cause="로그가 쌓임 " * 100, prevent="")
+        rows = {row["server"]: row for row in self.make()["troubles"]["rows"]}
+        self.assertEqual({name: (row["cause"][:7], row["done"], row["prevent"]) for name, row in rows.items()}, {"n1": ("정전 <b>", "다시 켬", ""), "n2": ("정전 <b>", "다시 켬", ""), "n3": ("", "", ""), "n5": ("로그가 쌓임 ", "", "")})
+        self.assertEqual((len(rows["n5"]["cause"]), rows["n5"]["cause"][-1], rows["n5"]["told"]), (300, "…", worse["since"] + 60))
+
+    def test_the_columns_in_excel(self):
+        self.book.keep_troubles([self.trouble("n1", T0 + HOUR, 60)], NOW)
+        headings = lambda: [heading for heading, _ in {sheet.title: sheet for sheet in report.sheets_of(self.make(), "ko")}["장애 목록"].columns]  # noqa: E731
+        self.assertNotIn("맡은 사람", headings())
+        row = self.trouble("n2", T0 + 5 * HOUR, 60, ("told", 1, "mail"), ("taken", 2, "kim"))
+        self.book.keep_troubles([row], NOW)
+        self.written("a", [row], cause="fan", done="new fan", prevent="look every month")
+        self.assertEqual(headings()[-6:], ["처음 알린 시각", "맡은 시각", "맡은 사람", "원인", "한 일", "다시 생기지 않게 할 일"])
+
+
+@unittest.skipUnless(shutil.which("node"), "node is not installed")
+class OnThePage(Case):
+    def chapter(self, name, made):
+        page = (ROOT / "report.js").read_text(encoding="utf-8")
+        pieces = [page[(begin := page.index(start)):page.index(end, begin) + len(end)] for start, end in (
+            ("const reportPart = ", ";\n"), ("const reportPair = ", ";\n"), ("const reportSay = ", ";\n"), ("const reportFacts = ", ";\n"), ("function reportTable(", "\n}\n"),
+            ("function reportAvailability(", "\n}\n"), ("function reportTroubles(", "\n}\n"), ("function reportHandled(", "\n}\n"),
+        )]
+        program = """
+            const t = (text, ...values) => (Array.isArray(text) ? String.raw({ raw: text }, ...values) : text);
+            const escapeHtml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;"), isKnown = (value) => value !== null && value !== undefined, fromServer = (text) => text;
+            const REPORT_ROWS = 40, REPORT_TROUBLES = {}, Charts = { byName: { compare: () => 0 } };
+            const reportLasted = (seconds) => `${seconds / 60} min`, reportNumber = String, reportPercent = String, reportTime = String, reportThen = () => "", reportServer = escapeHtml, reportGroup = (names) => names.join("+");
+            const hasGraphsOf = () => false, reportTurns = () => false, reportShortDay = String, reportStrip = () => "", reportStripKey = () => "";
+        """
+        done = subprocess.run(["node", "-"], input=f"{program}{''.join(pieces)}console.log(JSON.stringify({name}({json.dumps(made)})));", capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        found = json.loads(done.stdout)
+        self.assertNotRegex(found, "null|undefined|NaN")
+        return found
+
+    def test_planned_work_and_how_troubles_were_handled(self):
+        rows = [{"kind": "server.down", "place": name, "server": name, "title": f"{name} 응답 없음", "detail": "", "since": T0 + hour * HOUR, "ended": T0 + (hour + 1) * HOUR} for hour, name in enumerate(("n1", "n2", "n3", "w1"), 1)]
+        self.book.keep_troubles(rows, NOW)
+        self.book.keep_stories([{**row, "story": [{"time": row["since"] + 120, "what": "told", "who": "mail"}, {"time": row["since"] + 720, "what": "taken", "who": "<kim>"}]} for row in rows[:3]])
+        self.book.write(lambda db: db.execute("INSERT INTO incidents VALUES ('a', 1, ?)", (json.dumps({"texts": {"cause": {"text": "<b>fan"}, "done": {"text": "new fan"}}, "rows": rows[:1], "last": {"time": 1}}),)))
+        for number, servers in enumerate((["w1", "w2"], [])):
+            self.book.write(lambda db, number=number, servers=servers: db.execute("INSERT INTO works VALUES (?, ?, ?, ?)", (str(number), T0 + 4 * HOUR + number, T0 + 6 * HOUR, json.dumps({"name": "" if number else "펌웨어", "servers": servers, "by": "", "why": ""}))))
+        self.days("w1", kind="watched", number=1, up=30.0, off=0.0, work=30.0)
+        made = self.make()
+        troubles = self.chapter("reportTroubles", made)
+        for text in ("장애가 3건 있었고", "보통 2 min", "가장 길게 10 min", "보통 60 min", "원인: &lt;b>fan", "한 일: new fan", "&lt;kim> 님이 맡음", "장애 보고서 열기", "원인과 한 일 적기", "<h3>계획된 작업</h3>", "w1+w2", "모든 서버와 장비", "알림 멈춤", "일 1번은 장애로 세지 않았습니다"):
+            self.assertIn(text, troubles)
+        self.assertNotIn("적혀 있지 않습니다", troubles)
+        availability = self.chapter("reportAvailability", made)
+        for text in ("계획된 작업 제외", "720 min", "이 기간의 100"):
+            self.assertIn(text, availability)
+        self.days("w1", kind="watched")
+        self.assertNotIn("계획된 작업", self.chapter("reportAvailability", self.make(END, END)))
 
 
 class Numbers(Case):
@@ -306,6 +429,29 @@ class WhatWasWrong(Case):
         self.book.fill(BEGIN, {"n1": cells}, {"n1": "slurm"})
         self.book.keep_troubles([self.trouble("slurm.down", "slurm", T0 + 5 * HOUR + 1200, T0 + 5 * HOUR + 3000, server=""), self.trouble("slurm.down", "slurm", T0 + 9 * HOUR, T0 + 9 * HOUR + 300, server="")], NOW)
         self.assertEqual(self.make(BEGIN, BEGIN)["availability"]["share"], report.share(1410, 1440))  # Five minutes of a restart cost nobody a job.
+
+    def test_slurm_that_was_switched_off_on_purpose(self):
+        """The nodes stay on while somebody updates Slurm. That is planned work, unless it had failed before somebody paused the alarms."""
+        silent = {name: values if name in {"seen", "up", "off"} else [None if hour in {2, 3} else value for hour, value in enumerate(values)] for name, values in day_of().items()}
+        self.book.fill(BEGIN, {"n1": silent}, {"n1": "slurm"})
+        self.book.keep_troubles([self.trouble("slurm.down", "slurm", T0 + 2 * HOUR, T0 + 4 * HOUR + 300, server="")], NOW)
+        for name, servers, since, found in (("Slurm", [], 2, (100.0, 0, 125, 0, 1)), ("", [], 2, (100.0, 0, 125, 0, 1)), ("Slurm", [], 3, (95.64, 60, 65, 1, 0)), ("", [], 3, (91.32, 125, 0, 1, 0)), ("Slurm", ["n1"], 2, (91.32, 125, 0, 1, 0))):
+            with self.subTest(name=name, servers=servers, since=since):
+                self.book.write(lambda db: db.execute("INSERT OR REPLACE INTO works VALUES ('p', ?, ?, ?)", (T0 + since * HOUR, T0 + 4 * HOUR, json.dumps({"name": name, "servers": servers, "by": "", "why": ""}))))
+                made = self.make(BEGIN, BEGIN)
+                [row], had = made["availability"]["servers"], made["troubles"]
+                self.assertEqual((row["share"], row["silent_minutes"], row["planned_minutes"], had["number"], had["wanted"]), found)
+                self.assertEqual("silent-slurm" in [one["code"] for one in made["missing"]], bool(row["silent_minutes"]))
+
+    def test_slurm_and_its_nodes_off_in_the_same_work(self):
+        """The accounting takes them for usable in that time, because nobody told it anything else."""
+        cells = day_of()
+        cells["up"][2], cells["work"][2] = 0.0, 60.0
+        self.book.fill(BEGIN, {"n1": cells}, {"n1": "slurm"})
+        self.book.keep_troubles([self.trouble("slurm.down", "slurm", T0 + 2 * HOUR, T0 + 3 * HOUR, server="")], NOW)
+        self.book.write(lambda db: db.execute("INSERT INTO works VALUES ('p', ?, ?, ?)", (T0 + 2 * HOUR, T0 + 3 * HOUR, json.dumps({"name": "x", "servers": [], "by": "", "why": ""}))))
+        [row] = self.make(BEGIN, BEGIN)["availability"]["servers"]
+        self.assertEqual((row["share"], row["planned_minutes"], row["silent_minutes"]), (100.0, 60, 0))
 
     def test_a_time_with_long_troubles_is_not_called_one_without(self):
         self.days("n1")
@@ -592,6 +738,8 @@ class Advice(Case):
         self.book.keep_troubles([
             trouble("gpu.failed", "n1", "n1"), trouble("gpu.failed", "n3:GPU-1 weak", "n3"), trouble("gpu.failed", "n2", "n2", ledger.start_of(END, SEOUL) + 900), trouble("room.hot", "room", "", ledger.start_of(END, SEOUL) + 900), trouble("link.down", "n2:eno1 weak", "n2"),
             trouble("service.failed", "n4:lldpd.service weak", "n4"), {**trouble("storage.down", "* folder /data", ""), "title": "서버 3대에서 /data 연결 안 됨", "detail": "n5, n6, n7 · 빠져 있습니다."},
+            trouble("part.failed", "n6:memory errors", "n6"), trouble("part.failed", "n7:memory errors weak", "n7"), trouble("part.failed", "n8:memory size weak", "n8"), trouble("part.failed", "n9:memory:DIMM A7", "n9"), trouble("part.failed", "n9:memory errors", "n9", ledger.start_of(END, SEOUL) + 900),
+            trouble("link.down", "n8:mlx5_0/1 errors weak", "n8"), {**trouble("link.down", "*1798070400:Ethernet errors weak", ""), "title": "서버 3대의 네트워크 연결에 전송 오류가 늘고 있음", "detail": "n5, n6, n7 · 많을 때는"},
             *({**trouble(kind, "n4", "n4", ledger.start_of(END, SEOUL) + hour * 3600 + 900), "since": ledger.start_of(END, SEOUL) + hour * 3600} for kind in ("server.restarted", "memory.out") for hour in range(3)),
         ], NOW)
         cut = ledger.start_of(END, SEOUL)
@@ -609,8 +757,8 @@ class Advice(Case):
             "warranty": {"servers": [{"name": "n1", "label": "n1", "tag": "ABC1234", "until": "2026-10-01", "days": -40}, {"name": "n2", "label": "n2", "tag": "", "until": "2026-12-01", "days": 20}, {"name": "n3", "label": "n3", "tag": "", "until": "2028-12-01", "days": 800}], "others": []},
         }
         self.assertEqual(self.codes(), [
-            ("gear.down", "now", ["silent"]), ("gear.bad", "now", ["broken"]), ("disk.failed", "now", ["oss01 #1"]), ("part.bad", "now", ["n1 Fan 1"]), ("gpu.failed", "now", ["n1"]), ("node.down", "now", ["n1"]), ("folder.missing", "now", ["n5, n6, n7"]), ("service.down", "now", ["portal"]), ("task.bad", "now", ["backup", "copy"]), ("storage.part", "now", ["oss01"]), ("storage.full", "now", ["/full"]),
-            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("disk.hidden", "soon", ["n3"]), ("part.warn", "soon", ["n2 B3"]), ("node.often", "soon", ["n1"]), ("server.restarted", "soon", ["n4"]), ("service.failed", "soon", ["n4"]), ("memory.out", "soon", ["n4"]), ("node.drained", "soon", ["n2"]), ("storage.back", "soon", ["oss02"]), ("gpu.hot", "soon", ["n1"]), ("room.hot", "soon", []), ("ups.old", "soon", ["ups-old"]), ("ups.cuts", "soon", ["ups-cuts"]), ("ups.full", "soon", ["ups-full"]), ("pdu.full", "soon", ["pdu-full"]), ("gear.warn", "soon", ["sick"]), ("link.down", "soon", ["n2"]), ("service.certificate", "soon", ["wiki"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
+            ("gear.down", "now", ["silent"]), ("gear.bad", "now", ["broken"]), ("disk.failed", "now", ["oss01 #1"]), ("part.bad", "now", ["n1 Fan 1"]), ("gpu.failed", "now", ["n1"]), ("memory.failed", "now", ["n6"]), ("node.down", "now", ["n1"]), ("folder.missing", "now", ["n5, n6, n7"]), ("service.down", "now", ["portal"]), ("task.bad", "now", ["backup", "copy"]), ("storage.part", "now", ["oss01"]), ("storage.full", "now", ["/full"]),
+            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("disk.hidden", "soon", ["n3"]), ("part.warn", "soon", ["n2 B3"]), ("memory.wrong", "soon", ["n7", "n8"]), ("node.often", "soon", ["n1"]), ("server.restarted", "soon", ["n4"]), ("service.failed", "soon", ["n4"]), ("memory.out", "soon", ["n4"]), ("node.drained", "soon", ["n2"]), ("storage.back", "soon", ["oss02"]), ("gpu.hot", "soon", ["n1"]), ("room.hot", "soon", []), ("ups.old", "soon", ["ups-old"]), ("ups.cuts", "soon", ["ups-cuts"]), ("ups.full", "soon", ["ups-full"]), ("pdu.full", "soon", ["pdu-full"]), ("gear.warn", "soon", ["sick"]), ("link.down", "soon", ["n2"]), ("link.errors", "soon", ["n8"]), ("link.errors", "soon", ["n5, n6, n7"]), ("service.certificate", "soon", ["wiki"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
             ("warranty.ends", "plan", ["n2"]), ("gpu.idle", "plan", ["n1"]), ("versions.differ", "plan", ["n3"]),
         ])
         # With other limits for the alarms, the report speaks of these. The kept numbers stay the same.
@@ -1018,9 +1166,12 @@ class ThePast(unittest.TestCase):
     def test_what_the_ledger_hears_of_a_server(self):
         of = lambda name, **more: {"name": name, "kind": "slurm", "state": "IDLE", "condition": "idle", "on": True, "gpus": [], "gpu_total": 0, "gpu_alloc": 0, "cpu_usage_percent": 5.0, "memory_usage_percent": 6.0, "watts": None, "watts_from": "", "vendor": "", "model": "", "serial": "", "gpu_model": "", "versions": {}, "cpu_total": 0, "mem_total_mb": 0, **more}
         servers = [of("n1", cpu_total=64), of("login1", state="MONITORED", condition="watched"), of("w1", kind="watched", state="MONITORED", measured_size={"cores": 32, "memory_mb": 64000})]
-        with mock.patch.object(d_aquila, "hardware_servers", return_value=servers), mock.patch.object(d_aquila, "hardware_names", return_value={}), mock.patch.object(d_aquila, "names_in_prometheus", return_value=None), mock.patch.object(d_aquila, "LEDGER", mock.Mock(names=dict)):
+        with mock.patch.object(d_aquila, "hardware_servers", return_value=servers), mock.patch.object(d_aquila, "hardware_names", return_value={}), mock.patch.object(d_aquila, "names_in_prometheus", return_value=None), mock.patch.object(d_aquila, "LEDGER", mock.Mock(names=dict, read=lambda *_: [])):
             rows = d_aquila.ledger_servers()
+            with mock.patch.object(d_aquila, "away_on_purpose", return_value=lambda name: name == "w1"):
+                at_work = [row["name"] for row in d_aquila.ledger_servers() if row["work"]]
         self.assertEqual([(row["name"], row["kind"], row["slurm"], row["about"]["cores"], row["about"]["memory_mb"]) for row in rows], [("n1", "slurm", "usable", 64, None), ("login1", "watched", None, None, None), ("w1", "watched", None, 32, 64000)])
+        self.assertEqual(at_work, ["w1"])
 
     def test_how_full_a_storage_was_is_counted_as_today(self):
         """The file system has 1000, of which 50 are kept for root. Every day 10 more are used."""

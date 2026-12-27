@@ -45,7 +45,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from backend import accounts, alerts, care, certificates, clusters, devices, disk_words, disks, file_transfer, filling, forms, gear, gear_days, gpu_makers, happened, hardware, host_mounts, incident, inside, inspection, jupyter, keeping, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, own_files, parts, patience, power, reach, report, report_mail, request_origin, service_days, services, shorter, sight, slurm_jobs, snmp, spaces, sums, tasks, upkeep, version, watched
+from backend import accounts, alerts, care, certificates, clusters, devices, disk_words, disks, file_transfer, filling, forms, gear, gear_days, gpu_makers, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, own_files, parts, patience, planned, power, reach, report, report_mail, request_origin, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, tasks, upkeep, version, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 from backend.own_files import keep_private, write_whole
@@ -410,6 +410,18 @@ class AlertChannelsRequest(BaseModel):
     # None: as before, for a page from before an update.
     limits: AlertLimits | None = None
     remind: bool | None = None
+    # Minutes until what nobody took is told once more. 0: never.
+    again: Literal[(0, *hears.WAITS)] | None = None
+    # Who hears of it when nobody takes it after the second time either.
+    next_name: str | None = Field(default=None, max_length=60)
+    next_mails: list[str] | None = Field(default=None, max_length=20)
+    next_chats: list[TelegramChat] | None = Field(default=None, max_length=20)
+    next_after: Literal[hears.WAITS] | None = None
+    # What is not urgent waits for the end of these hours.
+    quiet: bool | None = None
+    quiet_from: int | None = Field(default=None, ge=0, le=23)
+    quiet_to: int | None = Field(default=None, ge=0, le=23)
+    quiet_weekend: bool | None = None
     before: dict[str, Any] | None = None
 
 
@@ -436,6 +448,25 @@ class WatchRequest(BaseModel):
 
 class ResumeRequest(BaseModel):
     id: str = Field(min_length=1, max_length=64)
+
+
+class PlanRequest(BaseModel):
+    id: str = Field(default="", max_length=40)
+    name: str = Field(max_length=200)
+    everything: bool  # So that nobody chooses all servers by choosing none.
+    servers: list[Annotated[str, Field(max_length=255)]] = Field(default_factory=list, max_length=planned.MOST_SERVERS)
+    more: str = Field(default="", max_length=2000)  # Typed names, also as gpu[01-16].
+    repeat: Literal[planned.REPEATS] = ""
+    days: list[Annotated[int, Field(ge=0, le=6)]] = Field(default_factory=list, max_length=7)  # From Monday on.
+    nth: int = Field(default=0, ge=0, le=planned.LAST)
+    begin: str = Field(max_length=16)
+    end: str = Field(max_length=16)
+
+
+class PlanTimeRequest(BaseModel):
+    id: str = Field(min_length=1, max_length=40)
+    key: str = Field(max_length=16)
+    skip: bool = True
 
 
 class CheckRequest(BaseModel):
@@ -635,6 +666,15 @@ def default_alert_channels() -> dict[str, Any]:
         "urgent_only": list(messages.MESSENGERS),
         "limits": asdict(alerts.Limits()),
         "remind": True,
+        "again": 30,
+        "next_name": "",
+        "next_mails": [],
+        "next_chats": [],
+        "next_after": 30,
+        "quiet": False,
+        "quiet_from": 22,
+        "quiet_to": 8,
+        "quiet_weekend": False,
         "page_url": "",
         "alive_url": "",
         "language": "ko",
@@ -658,18 +698,19 @@ def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
     if "urgent_only" not in stored:
         # Where somebody reads the messages already, everything goes on as before.
         stored = {**stored, "urgent_only": [name for name in messages.MESSENGERS if not messages.is_ready(name, stored)]}
+    usual = {**default_alert_channels(), "again": 0}  # Who worked with D-aquila before this was there has to switch it on.
     known = stored.get("known_problems")
     if not known:
         if not messages.mail_ready(stored) and not messages.channels_in_use(stored):
             # Nobody chose anything yet. The old defaults would send a mail for every job.
-            return {**default_alert_channels(), **stored, "enabled_events": default_alert_channels()["enabled_events"]}
+            return {**usual, **stored, "enabled_events": usual["enabled_events"]}
         # Before the watching existed, only these two could be chosen, and nothing ever sent them.
         known = ["node.down", "target.down"]
     events = list(stored.get("enabled_events") or [])
     # Kinds that the screen does not show stay in the list. They do not mean that somebody wants to hear anything.
     if any(kind in alerts.PROBLEMS and not kind.startswith("cluster.") and (not IS_WINDOWS or kind in ON_WINDOWS) for kind in events):
         events += [kind for kind in alerts.PROBLEMS if kind not in known]
-    return {**default_alert_channels(), **stored, "enabled_events": events, "known_problems": sorted(alerts.PROBLEMS)}
+    return {**usual, **stored, "enabled_events": events, "known_problems": sorted(alerts.PROBLEMS)}
 
 
 def chosen_prometheus(saved: dict[str, Any]) -> dict[str, Any]:
@@ -703,6 +744,7 @@ def load_runtime_config() -> dict[str, Any]:
             "gear": [],
             "services": [],
             "tasks": [],
+            "planned_work": [],
             "report": default_report(),
             "clusters": [],
             "centers": [],
@@ -737,6 +779,7 @@ def complete_settings(data: dict[str, Any]) -> dict[str, Any]:
         "gear": data.get("gear") or [],
         "services": data.get("services") or [],
         "tasks": data.get("tasks") or [],
+        "planned_work": data.get("planned_work") or [],
         "report": {**default_report(), **(data.get("report") or {})},
         "clusters": clusters.kept_rows(data.get("clusters")),
         "centers": clusters.kept_rows(data.get("centers")),
@@ -1206,6 +1249,19 @@ def run_command_optional(args: list[str], timeout: int | None = None) -> tuple[s
     return proc.stdout, None
 
 
+def why_silent(exc: object) -> str:
+    """Why nothing comes from the address of Prometheus, and where to look. Of a question that was given up only the words are left, see patience.py."""
+    reason = getattr(exc, "reason", None) or exc
+    said = " ".join(str(reason).split())[:200]
+    if isinstance(reason, socket.gaierror) or re.search(r"name resolution|name or service|nodename|getaddrinfo|No address associated", said, re.I):
+        return "이런 이름의 서버를 찾을 수 없습니다. 주소를 확인하세요."
+    if isinstance(reason, ConnectionRefusedError) or re.search(r"Errno 111\b|WinError 10061\b|connection refused", said, re.I):
+        return "서버는 있지만 이 포트에서 답하는 것이 없습니다. 포트 번호가 맞는지, Prometheus가 켜져 있는지 확인하세요."
+    if isinstance(reason, TimeoutError) or "timed out" in said:
+        return "답이 없습니다. 주소와 방화벽을 확인하세요."
+    return f"답이 없습니다. 주소와 방화벽을 확인하세요. ({said})"
+
+
 # By address: each Prometheus is waited for in its own way. See patience.py.
 ASKERS: dict[str, patience.Asker] = {}
 
@@ -1215,8 +1271,13 @@ def prometheus(path: str, params: dict[str, str] | None = None) -> Any:
     asker = ASKERS.get(base) or ASKERS.setdefault(base, patience.Asker(base, COMMAND_TIMEOUT))
     try:
         payload = json.loads(asker.ask(f"{path}?{query}" if query else path).decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        number = f"HTTP {exc.code}"
+        raise HTTPException(status_code=503, detail=f"Prometheus가 오류로 답했습니다. ({number})") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail="이 주소에 있는 것은 Prometheus가 아닙니다.") from exc
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"Prometheus에 연결하지 못했습니다. ({exc})") from exc
+        raise HTTPException(status_code=503, detail=f"Prometheus에 연결하지 못했습니다. {why_silent(exc)}") from exc
 
     if payload.get("status") != "success":
         raise HTTPException(status_code=502, detail=f"Prometheus가 오류로 답했습니다. ({payload})")
@@ -2391,12 +2452,7 @@ def prometheus_test(url: str) -> dict[str, Any]:
     except urllib.error.HTTPError as exc:
         return {"ok": False, "detail": f"이 주소에 있는 것은 Prometheus가 아니거나, 로그인을 요구합니다. (HTTP {exc.code})"}
     except (urllib.error.URLError, OSError) as exc:
-        reason = getattr(exc, "reason", exc)
-        if isinstance(reason, socket.gaierror):
-            return {"ok": False, "detail": "이런 이름의 서버를 찾을 수 없습니다. 주소를 확인하세요."}
-        if isinstance(reason, ConnectionRefusedError):
-            return {"ok": False, "detail": "서버는 있지만 이 포트에서 답하는 것이 없습니다. 포트 번호가 맞는지, Prometheus가 켜져 있는지 확인하세요."}
-        return {"ok": False, "detail": f"답이 없습니다. 주소와 방화벽을 확인하세요. ({reason})"}
+        return {"ok": False, "detail": why_silent(exc)}
     except (ValueError, AttributeError, http.client.HTTPException):
         found = False
     return {"ok": found, "detail": "" if found else "이 주소에 있는 것은 Prometheus가 아닙니다."}
@@ -2552,7 +2608,7 @@ def discovery() -> dict[str, Any]:
     except HTTPException as exc:
         asker = ASKERS.get(prometheus_base_url())
         # It was waited for long enough. A second question would only take the same time again.
-        prometheus_problem = f"답이 없습니다. 주소와 방화벽을 확인하세요. ({asker.silent})" if asker and asker.silent else prometheus_test(prometheus_base_url())["detail"] or str(exc.detail)
+        prometheus_problem = why_silent(asker.silent) if asker and asker.silent else prometheus_test(prometheus_base_url())["detail"] or str(exc.detail)
 
     try:
         pam_service = accounts.pam_service() if AUTH_MODE == "pam" else ""
@@ -3486,7 +3542,7 @@ def disks_that_left(boxes: list[disks.Box], with_pools: Iterable[str] = ()) -> s
 
 # GPUs, cables and clocks change seldom, and a large cluster has thousands of values about them. One look serves two rounds of the watching.
 DEVICES_SECONDS = 50
-DEVICES: dict[str, Any] = {"at": -math.inf, "found": alerts.Findings(), "nodes": [], "measured": set(), "there": None}
+DEVICES: dict[str, Any] = {"at": -math.inf, "found": alerts.Findings(), "nodes": [], "measured": set(), "there": None, "ports": {}}
 WIRES = f'{{__name__=~"node_network_(up|speed_bytes)",device!~"{network.NOT_REAL}|{devices.COME_AND_GO}"}}'
 INFINIBAND = '{__name__=~"node_infiniband_(state_id|rate_bytes_per_second)"}'
 GPU_PROGRAMS = re.compile(r"dcgm|gpu|nvidia|amd|xpu", re.I)  # The names of the jobs that ask for GPUs and nothing else.
@@ -3604,6 +3660,8 @@ def judge_exporters(up: list[dict[str, Any]], memory: devices.Memory, now: float
         wires, infiniband = asked_strictly(WIRES), asked_strictly(INFINIBAND)
         ports = devices.ports_of(wires, infiniband, named)
         devices.leave_out_ethernet(ports, {named(row["metric"]) for row in prom_vector('group by (instance) (node_network_info{device=~"ib.*"})')} if infiniband else set(), memory)
+        if wires is not None and infiniband is not None:  # Or a port that nobody could ask about would look like one that is gone.
+            DEVICES["ports"] = ports
         found.add(devices.judge_links(ports, ahead, {False: devices.told(wires, False, memory), True: devices.told(infiniband, True, memory)}, memory, now))
 
     # A silent server that is known only by its address may be any of those that are missed.
@@ -3617,6 +3675,39 @@ def judge_exporters(up: list[dict[str, Any]], memory: devices.Memory, now: float
         found.gone |= {key for key, item in list(WATCHER.problems.items.items()) if item["kind"] in devices.KINDS and item.get("server") and item["server"] not in there and not gear.is_gear(item["server"])}
         # The exporters of GPUs may call a server otherwise. One that still says how hot it is has not left.
         found.gone |= {key for key, item in list(WATCHER.problems.items.items()) if item["kind"] == "gpu.hot" and item.get("server") and item["server"] not in there | LOOKED["heat"].keys()}
+    return found
+
+
+# Memory that goes bad and connections that damage what goes through them (signs.py). For the inspection: how many servers count the errors of their memory, None when nobody could tell, and whether the connections could be looked at.
+SIGNS: dict[str, Any] = {"at": -math.inf, "found": alerts.Findings(), "counted": None, "lines": False}
+
+
+def look_at_signs() -> alerts.Findings:
+    if not IS_WINDOWS and time.monotonic() - SIGNS["at"] >= signs.EVERY:
+        names, now = hardware_names(), time.time()
+        begin = signs.reach_back(signs.remembered(list(WATCHER.problems.seen)), now)[1]
+        seen = None if names is None else signs.look(asked_strictly, names_in_lists(names), begin, now, LEDGER.zone)
+        if seen is None:
+            return alerts.Findings()  # Everything stays as it was.
+        SIGNS.update(found=judge_signs(seen, now), at=time.monotonic(), counted=None if seen.counted is None else len(seen.counted), lines=seen.lines is not None)
+    return SIGNS["found"]
+
+
+def judge_signs(seen: signs.Seen, now: float) -> alerts.Findings:
+    book, called, facts, there = WATCHER.problems, called_in_lists(), HARDWARE_FACTS, DEVICES.get("there")
+    memory = signs.remembered(list(book.seen))
+    about = {called.get(name, name): fact for name, fact in list(facts["servers"].items())}
+    found = signs.judge(seen, memory, signs.Around(
+        today=ledger.day_of(now, LEDGER.zone).toordinal(),
+        known={key: (bool(item["opened"] and not item.get("closed")), (item["server"],) if item.get("server") else tuple(item.get("servers") or ())) for key, item in list(book.items.items()) if item["kind"] in signs.KINDS},
+        there=there and there | {socket.gethostname().split(".")[0]}, ports=DEVICES.get("ports") or {},
+        # Before anybody knows what the servers are, a virtual one would look like any other.
+        real=lambda server: bool(facts["at"]) and not hardware.is_virtual(about.get(server, {}).get("vendor") or "", about.get(server, {}).get("model") or ""),
+        by_switch=signs.told_by_switches(gear_view()),
+    ), now)
+    kept = devices.words(memory)
+    book.seen.difference_update({word for word in list(book.seen) if signs.is_word(word)} - kept)
+    book.seen.update(kept)
     return found
 
 
@@ -3765,6 +3856,8 @@ def parts_that_left(servers: list[dict[str, Any]]) -> set[str]:
         return found  # Who does not answer cannot say which servers there are.
     rows = {server["name"]: server for server in servers}
     for key in book.known({"part.failed"}):
+        if signs.is_mine(key):
+            continue  # No board lists these.
         place = key.split(":", 1)[1].removesuffix(" weak")
         server = rows.get(place.partition(":")[0])
         listed = {f"{server['name']}:{kind}:{part['name']}" for kind, several in server["parts"].items() for part in several} if server else set()
@@ -3829,7 +3922,7 @@ def message_writer() -> alerts.Writer:
 # By the names in sight.py.
 LOOKS = {
     "servers": alerts.Look(look_at_cluster), "space": alerts.Look(look_at_disks, alerts.DISKS_SILENT), "spaces": alerts.Look(look_at_spaces), "disks": alerts.Look(look_at_bays),
-    "parts": alerts.Look(look_at_parts), "devices": alerts.Look(look_at_devices), "inside": alerts.Look(look_at_inside), "clusters": alerts.Look(look_at_clusters), "gear": alerts.Look(look_at_gear),
+    "parts": alerts.Look(look_at_parts), "devices": alerts.Look(look_at_devices), "inside": alerts.Look(look_at_inside), "signs": alerts.Look(look_at_signs), "clusters": alerts.Look(look_at_clusters), "gear": alerts.Look(look_at_gear),
     "services": alerts.Look(look_at_services),
 }
 
@@ -3875,6 +3968,7 @@ WATCHER = alerts.Watcher(
     lambda: told_here(),
     message_writer,
 )
+WATCHER.plans = lambda now: planned.pauses(RUNTIME_CONFIG.get("planned_work"), now, SERVER_ZONE)
 NAMING.recall(WATCHER.problems.seen)
 recall_resting()
 if not IS_WINDOWS and not MODE.monitor:
@@ -6198,9 +6292,11 @@ def rename_servers(names: dict[str, str]) -> None:
         warranty = [row for row in upkeep_now["warranty_inventory"] if isinstance(row, dict)]
         moved = {**layout, "devices": renamed(devices, "name"), "labels": {names.get(name, name): label for name, label in sorted(labels.items(), key=lambda item: item[0] not in names)}}
         dated = {**upkeep_now, "warranty_inventory": renamed(warranty, "node")}
-        changed = (moved["devices"], moved["labels"], dated["warranty_inventory"]) != (devices, labels, warranty)
+        plans = planned.checked(RUNTIME_CONFIG.get("planned_work"))
+        work = planned.renamed(plans, names)
+        changed = (moved["devices"], moved["labels"], dated["warranty_inventory"], work) != (devices, labels, warranty, plans)
         if changed:
-            RUNTIME_CONFIG.update(facility_layout=moved, admin_lifecycle=dated)
+            RUNTIME_CONFIG.update(facility_layout=moved, admin_lifecycle=dated, planned_work=work)
             save_runtime_config()
     if changed:
         # Without the lock: whoever asks for the racks holds it while the servers are looked up, and that leads here.
@@ -6348,6 +6444,7 @@ def ways_in_use() -> dict[str, str]:
 
 def alert_settings(user: str | None) -> dict[str, Any]:
     channels = dict(RUNTIME_CONFIG.get("alert_channels") or {})
+    status = WATCHER.status()
     channels["marks"] = secret_marks(channels) if has_permission(user, "alerts.manage") else {}
     # What opens a door goes in, but never out again.
     for secret in ("smtp_password", "telegram_token"):
@@ -6355,11 +6452,12 @@ def alert_settings(user: str | None) -> dict[str, Any]:
     if not has_permission(user, "alerts.manage"):
         for key in ("webhook_url", "slack_webhook_url", "teams_webhook_url", "smtp_username", "alive_url"):
             channels[key] = ""
-        channels["telegram_chats"] = []
+        channels.update(telegram_chats=[], next_name="", next_mails=[], next_chats=[])
+        status = {**status, "next": None}  # It says which address was refused.
     channels["enabled_events"] = [event for event in channels.get("enabled_events") or [] if event in alert_events()]
     return {
         "alert_channels": channels, "in_use": alarms_in_use(), "ways": ways_in_use(), "events": alert_events(), "problem_events": alert_problems(),
-        "urgent_events": [kind for kind in alert_problems() if kind in alerts.URGENT], "status": WATCHER.status(),
+        "urgent_events": [kind for kind in alert_problems() if kind in alerts.URGENT], "status": status,
         "limits": {name: {"value": getattr(alert_limits(), name), "usual": usual, "least": alerts.LIMITS[name][0], "most": alerts.LIMITS[name][1]} for name, usual in asdict(alerts.Limits()).items()},
     }
 
@@ -6379,11 +6477,16 @@ def shown_problems(user: str | None) -> dict[str, Any]:
     rows, pauses, mine = WATCHER.problems.now(now), WATCHER.pauses.now(now), has_permission(user, "ops.view")
     if not mine:  # Who works here, and on what, is not for everybody.
         rows, pauses = [{**row, "taken": None} for row in rows if row["kind"] in FOR_EVERYBODY], []
+    plans = planned.shown(RUNTIME_CONFIG.get("planned_work"), now, SERVER_ZONE)
+    works = [plan for plan in plans if plan["now"] and now < plan["now"]["end"]]
     # Which service or folder it is about: somebody can say that nobody has to watch it.
     rows = [{**row, "thing": thing[0].what} if (thing := inside.thing_of(row["key"])) and thing[0].what else row for row in rows]
     return {
         "looked": WATCHER.looked, "problems": rows, "limits": asdict(alert_limits()), "pauses": pauses, "may": mine and has_permission(user, "alerts.care"),
         "unwatched": [{"server": row["server"], "what": row["what"]} for row in unwatched()] if mine else [],
+        "plans": plans if mine else [], "zone": time_zone_name(),
+        # Everybody may know that somebody works on the servers, so that nobody wonders why one is away.
+        "work": {"until": max(plan["now"]["end"] for plan in works), "all": any(not plan["servers"] for plan in works)} if works else None,
     }
 
 
@@ -6413,12 +6516,16 @@ def name_to_pause(wanted: str) -> str:
     name = care.one_name(wanted)
     known = {care.one_name(row["server"]): row["server"] for row in WATCHER.problems.now() if row["server"]}
     if name not in known:
-        everything = nodes()
-        known = {care.one_name(box["id"]): box["id"] for box in [*(box for box in disks_view() or [] if not box["inside"]), *gear_view()]}
-        known |= {care.one_name(other): row["name"] for row in everything["nodes"] + (everything.get("others") or []) for other in names_of(row)}
+        known = servers_to_pause()
     if not name or name not in known:
         raise HTTPException(status_code=404, detail="지금은 이 서버를 찾을 수 없습니다. 잠시 뒤에 다시 시도하세요.")
     return known[name]
+
+
+def servers_to_pause() -> dict[str, str]:
+    everything = nodes()
+    known = {care.one_name(box["id"]): box["id"] for box in [*(box for box in disks_view() or [] if not box["inside"]), *gear_view()]}
+    return known | {care.one_name(other): row["name"] for row in everything["nodes"] + (everything.get("others") or []) for other in names_of(row)}
 
 
 @app.post("/api/problems/pause")
@@ -6442,6 +6549,106 @@ def resume_alerts(request: ResumeRequest, username: str = Cookie(default=None, a
     if row:
         audit("alerts.resume", user, {"name": row["server"]}, "ok")
     return shown_problems(user)
+
+
+def names_to_plan(request: PlanRequest, before: list[str]) -> list[str]:
+    """The servers of a plan by the names that the lists have. before: those that the plan has already. One of them may just be away."""
+    if request.everything:
+        return []
+    typed = hardware.expand_hosts(re.sub(r"\s+(?![^\[]*\])", ",", request.more.strip()), planned.MOST_SERVERS)
+    if request.more.strip() and not typed:
+        raise HTTPException(status_code=422, detail="적은 서버 이름을 알아볼 수 없습니다. gpu01, gpu02 또는 gpu[01-16]처럼 적으세요.")
+    wanted = [*request.servers, *typed]
+    if not wanted:
+        raise HTTPException(status_code=422, detail="서버를 하나 이상 고르세요.")
+    known = {care.one_name(name): name for name in before}
+    if any(care.one_name(name) not in known for name in wanted):
+        known |= servers_to_pause()
+    unknown = [name for name in wanted if care.one_name(name) not in known]
+    if unknown:
+        raise HTTPException(status_code=404, detail=f"찾을 수 없는 서버가 있습니다: {', '.join(unknown[:5])}. 이름을 확인하세요.")
+    return sorted({known[care.one_name(name)] for name in wanted}, key=hardware.natural)[:planned.MOST_SERVERS]
+
+
+def change_plan(user: str | None, action: str, wanted: str, change: Callable[[dict[str, Any], float], dict[str, Any] | None]) -> dict[str, Any]:
+    """change: gives the plan as it is from now on, or None when it is taken away."""
+    now = WATCHER.time()
+    with changing_settings("planned_work"):
+        rows = planned.checked(RUNTIME_CONFIG.get("planned_work"))
+        before = next((row for row in rows if row["id"] == wanted), None)
+        if not before:
+            raise HTTPException(status_code=404, detail="이 점검은 이미 지워졌습니다.")
+        after = change(before, now)
+        RUNTIME_CONFIG["planned_work"] = [after if row is before else row for row in rows if row is not before or after]
+        save_runtime_config()
+    follow_plans(now)
+    audit(action, user, about_plan(after or before), "ok")
+    return shown_problems(user)
+
+
+def away_on_purpose() -> Callable[[str], bool]:
+    """Tells for a server that is away whether somebody works on it, as a plan or a pause of the alarms says."""
+    now = WATCHER.time()
+    return planned.on_purpose(planned.worked(LEDGER, WATCHER.pauses.now(now), now), WATCHER.problems.now(now), now)
+
+
+def follow_plans(now: float) -> None:
+    """At once, and not only in the next round."""
+    WATCHER.pauses.follow(planned.pauses(RUNTIME_CONFIG.get("planned_work"), now, SERVER_ZONE))
+
+
+def about_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    return {"name": plan["name"], "servers": ", ".join(plan["servers"][:20]), "count": len(plan["servers"]), **{key: plan[key] for key in ("begin", "end", "repeat")}}
+
+
+@app.post("/api/plans")
+def save_plan(request: PlanRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Another plan, or a change of one that is here."""
+    user = carer(username)
+    find = lambda: next((row for row in planned.checked(RUNTIME_CONFIG.get("planned_work")) if row["id"] == request.id), None)  # noqa: E731
+    servers = names_to_plan(request, (find() or {}).get("servers") or [])  # Before the lock: Slurm may take a while.
+    now = WATCHER.time()
+    with changing_settings("planned_work"):
+        before = find()
+        if request.id and not before:
+            raise HTTPException(status_code=404, detail="이 점검은 이미 지워졌습니다.")
+        rows = [row for row in planned.kept(planned.checked(RUNTIME_CONFIG.get("planned_work")), now, SERVER_ZONE) if row["id"] != request.id]
+        if len(planned.shown(rows, now, SERVER_ZONE)) >= planned.MOST:
+            raise HTTPException(status_code=422, detail=f"점검은 {planned.MOST}개까지 잡을 수 있습니다. 필요 없는 것을 먼저 지우세요.")
+        try:
+            plan = planned.wanted({**request.model_dump(include={"name", "repeat", "days", "nth", "begin", "end"}), "servers": servers}, before, user or "D-aquila", now, SERVER_ZONE)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        RUNTIME_CONFIG["planned_work"] = [*rows, plan]
+        save_runtime_config()
+    follow_plans(now)
+    audit("plans.change" if before else "plans.add", user, about_plan(plan), "ok")
+    return shown_problems(user)
+
+
+@app.post("/api/plans/skip")
+def skip_plan(request: PlanTimeRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """One time of a plan that comes back is left out, or it is not left out after all."""
+    user = carer(username)
+
+    def change(plan: dict[str, Any], now: float) -> dict[str, Any]:
+        row = next((row for row in planned.shown([plan], now, SERVER_ZONE) for time in (row["next"], row["left_out"]) if time and time["key"] == request.key), None)
+        if not row:
+            raise HTTPException(status_code=409, detail="그사이에 점검이 시작되었거나 바뀌었습니다. 목록을 다시 확인하세요.")
+        return planned.left_out(plan, request.key, now, SERVER_ZONE, 0 if request.skip else None)
+
+    return change_plan(user, "plans.skip" if request.skip else "plans.unskip", request.id, change)
+
+
+@app.post("/api/plans/end")
+def end_plan(request: ResumeRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The work was done earlier. Whoever is second finds it ended already."""
+    return change_plan(carer(username), "plans.end", request.id, lambda plan, now: planned.ended(plan, now, SERVER_ZONE) or plan)
+
+
+@app.post("/api/plans/remove")
+def remove_plan(request: ResumeRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    return change_plan(carer(username), "plans.remove", request.id, lambda _plan, _now: None)
 
 
 @app.post("/api/problems/ignore")
@@ -6549,11 +6756,20 @@ def read_alert_form(request: AlertChannelsRequest) -> dict[str, Any]:
     channels["telegram_chats"] = list({chat["id"]: chat for chat in channels["telegram_chats"]}.values())
     channels["email_recipients"] = sorted(set(item.strip() for item in channels["email_recipients"] if item.strip()))
     channels["limits"] = read_limits(request.limits)
-    channels["remind"] = bool(stored.get("remind", True)) if request.remind is None else request.remind
+    for name in ("remind", "again", "next_name", "next_mails", "next_chats", "next_after", "quiet", "quiet_from", "quiet_to", "quiet_weekend"):
+        if channels[name] is None:
+            channels[name] = complete_alert_channels(stored)[name]
+    if channels["quiet"] and channels["quiet_from"] == channels["quiet_to"]:
+        raise HTTPException(status_code=400, detail="아침까지 기다리는 시간의 시작과 끝이 같습니다. 서로 다른 시각을 고르세요.")
+    channels["next_mails"] = sorted({item.strip() for item in channels["next_mails"] if item.strip()})
+    if channels["again"] and channels["next_name"] and not channels["next_mails"] and not channels["next_chats"]:
+        raise HTTPException(status_code=400, detail=f"{channels['next_name']} 님께 알릴 메일 주소나 텔레그램 대화방이 없습니다. 하나를 정하거나 이름을 지우세요.")
+    if channels["again"] and not channels["next_name"] and (channels["next_mails"] or channels["next_chats"]):
+        raise HTTPException(status_code=400, detail="한 사람에게 더 알리려면 그 사람의 이름도 적으세요. 필요 없으면 메일 주소와 대화방을 비우세요.")
     hidden = set(stored.get("enabled_events") or []) & (set(alerts.EVENTS) - set(alert_events()))
     channels["enabled_events"] = sorted({item.strip() for item in channels["enabled_events"] if item.strip()} | hidden)
     channels["known_problems"] = sorted(alerts.PROBLEMS)
-    wrong = next((item for item in channels["email_recipients"] if not messages.valid_address(item)), None)
+    wrong = next((item for item in [*channels["email_recipients"], *channels["next_mails"]] if not messages.valid_address(item)), None)
     if wrong:
         raise HTTPException(status_code=400, detail=f"메일 주소가 올바르지 않습니다: {wrong}")
     # The screen does not know the stored password, so an empty field means "as before". It is not for another mail server.
@@ -6577,7 +6793,10 @@ def set_alert_channels(request: AlertChannelsRequest, username: str = Cookie(def
         RUNTIME_CONFIG["alert_channels"] = channels
         save_runtime_config()
     REPORTS.forget()  # The limits are in every report.
-    WATCHER.retry.start_over([name for name in messages.CHANNELS if not messages.same_way(name, before, channels)])
+    changed = [name for name in messages.CHANNELS if not messages.same_way(name, before, channels)]
+    WATCHER.retry.start_over([*changed, *([] if hears.same_next(before, channels) else [hears.NEXT])])
+    if hears.another_next(before, channels):
+        WATCHER.problems.another_next()
     audit("alerts.update", user, {"enabled_events": channels["enabled_events"], "channels": messages.channels_in_use(channels), "urgent_only": channels["urgent_only"], "smtp": messages.mail_ready(channels), "alive": bool(channels["alive_url"])}, "ok")
     return alert_settings(user)
 
@@ -6653,6 +6872,11 @@ def remove_array(request: ArrayNameRequest, username: str = Cookie(default=None,
     return disk_sources()
 
 
+def test_message(writer: alerts.Writer, reader: str, user: str | None, says: str) -> tuple[str, str]:
+    writer.language = reader
+    return writer.say("시험 알림"), "\n".join([writer.say(says), "", f"{writer.say('보낸 사람')}: {user}", f"{writer.say('시각')}: {writer.when(time.time())}"])
+
+
 @app.post("/api/alert-channels/test")
 def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     """Send a test with what is in the form, saved or not, and say for every channel how it went."""
@@ -6667,18 +6891,12 @@ def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(de
             raise HTTPException(status_code=400, detail="알림을 받을 텔레그램 대화방이 없습니다. '대화방 찾기'를 눌러 고르세요.")
         raise HTTPException(status_code=400, detail="아직 보낼 곳이 없습니다. 메일, Teams, 텔레그램, Slack 가운데 하나를 먼저 채우세요.")
     writer = message_writer()
-    writer.language = channels["language"]
-    text = "\n".join([
-        writer.say(f"{writer.place}의 D-aquila가 보낸 시험 알림입니다. 이 알림이 보이면 장애가 났을 때도 여기로 옵니다."),
-        "",
-        f"{writer.say('보낸 사람')}: {user}",
-        f"{writer.say('시각')}: {writer.when(time.time())}",
-    ])
+    subject, text = test_message(writer, channels["language"], user, f"{writer.place}의 D-aquila가 보낸 시험 알림입니다. 이 알림이 보이면 장애가 났을 때도 여기로 옵니다.")
     results = []
     for name in names:
         error, partly = "", False
         try:
-            messages.send(name, channels, writer.say("시험 알림"), text, "alert.test", {"message": "D-aquila alert channel test", "user": user})
+            messages.send(name, channels, subject, text, "alert.test", {"message": "D-aquila alert channel test", "user": user})
         except messages.SendError as exc:
             error, partly = str(exc), isinstance(exc, messages.PartlySent)
         if messages.same_way(name, channels, RUNTIME_CONFIG.get("alert_channels") or {}):
@@ -6694,6 +6912,27 @@ def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(de
     failed = [item["label"] for item in results if not item["ok"] and not item.get("partly")]
     audit("alerts.test", user, {"channels": names, "failed": failed}, "error" if failed else "ok")
     return {"sent": not failed, "results": results}
+
+
+@app.post("/api/alert-channels/test-next")
+def test_next_person(request: AlertChannelsRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The same for the next person alone, who gets no message when somebody only tries the usual ways."""
+    user = session_user(username)
+    require_permission(user, "alerts.manage")
+    channels = read_alert_form(request)
+    if not hears.ways_to_next(channels):
+        raise HTTPException(status_code=400, detail="다음 사람에게 알릴 방법이 없습니다. 이름을 적고, 메일 서버와 메일 주소 또는 텔레그램 대화방을 정하세요.")
+    writer = message_writer()
+    subject, text = test_message(writer, channels["language"], user, f"{writer.place}의 D-aquila가 보낸 시험 알림입니다. 급한 장애를 아무도 맡지 않으면 {channels['next_name']} 님께 이렇게 알립니다.")
+    error, partly = "", False
+    try:
+        hears.send_to_next(channels, subject, text, "alert.test", {})
+    except messages.SendError as exc:
+        error, partly = str(exc), isinstance(exc, messages.PartlySent)
+    if hears.same_next(channels, RUNTIME_CONFIG.get("alert_channels") or {}):
+        (WATCHER.retry.partly if partly else WATCHER.retry.record)(hears.NEXT, time.time(), error)
+    audit("alerts.test", user, {"channels": [hears.NEXT], "failed": [hears.NEXT] if error and not partly else []}, "error" if error and not partly else "ok")
+    return {"sent": not error, "partly": partly, "detail": error}
 
 
 # --- switches, UPS and the power units of the racks. See gear.py -------------------------------
@@ -7250,12 +7489,14 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
         boards = boards_view()
         mend = boards["state"] in {"open", "lost"} or bool(boards["wrong"]) or (boards["state"] == "tool" and boards["count"] > 0)
         asleep = sorted({*silent(sensors), *(labels.get(name, name) for name in boards["silent"] + boards["refused"])}, key=hardware.natural)
+        planned_away = away_on_purpose()
+        works = lambda server: alerts.is_planned(server["state"]) or server["condition"] in {"down", "warn"} and planned_away(server["name"])  # noqa: E731
         in_slurm = [server for server in servers if server["kind"] == "slurm"]
         all_of_them = [server for server in servers if server["kind"] != hardware.BOX]
         if slurm_here():
-            found.append(check("nodes-up", len(in_slurm), [server["label"] for server in in_slurm if server["condition"] in {"down", "warn"} and not alerts.is_planned(server["state"])], away="slurm" if "slurm" in used and not in_slurm else "", planned=sum(alerts.is_planned(server["state"]) for server in in_slurm)))
+            found.append(check("nodes-up", len(in_slurm), [server["label"] for server in in_slurm if server["condition"] in {"down", "warn"} and not works(server)], away="slurm" if "slurm" in used and not in_slurm else "", planned=sum(map(works, in_slurm))))
         elif len(all_of_them) > 1:  # One alone is the one that D-aquila runs on, so there is nothing to ask.
-            found.append(check("nodes-up", len(all_of_them), [server["label"] for server in all_of_them if server["condition"] == "down"], of="servers"))
+            found.append(check("nodes-up", len(all_of_them), [server["label"] for server in all_of_them if server["condition"] == "down" and not works(server)], of="servers", planned=sum(map(works, all_of_them))))
         storage = [server for server in servers if server.get("storage")]
         compared = max((sum(len(version["servers"]) for version in row["versions"]) for row in versions), default=0)
         found += [
@@ -7465,7 +7706,7 @@ def ledger_servers() -> list[dict[str, Any]]:
         for row in prom_series_value(query):
             if row["value"] is not None:
                 more.setdefault(server_of(row["metric"], names), {})[key] = in_ledger(key, row["value"])
-    rows = []
+    rows, planned_away = [], away_on_purpose()
     for server in hardware_servers():
         if server["kind"] == hardware.BOX:
             continue
@@ -7481,7 +7722,7 @@ def ledger_servers() -> list[dict[str, Any]]:
         else:
             slurm = {"down": "down", "warn": "drained"}.get(server["condition"], "usable")
         rows.append({
-            "name": server["name"], "kind": kind, "on": None if asleep else server["on"], "slurm": slurm,
+            "name": server["name"], "kind": kind, "on": None if asleep else server["on"], "slurm": slurm, ledger.AT_WORK: planned_away(server["name"]),
             "cpu": server["cpu_usage_percent"], "memory": server["memory_usage_percent"], "gpu": sum(usage) / len(usage) if usage else None,
             "gpu_given": min(100.0, 100 * server["gpu_alloc"] / server["gpu_total"]) if slurm in {"usable", "drained"} and server["gpu_total"] else None,
             "watts": server["watts"] if server["watts_from"] == "server" else None, "gpu_heat": max(temperatures, default=None),
@@ -7638,7 +7879,8 @@ KEEPER = ledger.Keeper(LEDGER, ledger.Sources(
     servers=lambda: ledger_servers(), troubles=lambda: own_troubles(), storage=lambda: storage_now(), disks=lambda: ledger_disks(), graphs=lambda day: past_of_graphs(day),
     prometheus=lambda day: {} if IS_WINDOWS else past_of_prometheus(day), old_storage=lambda begin, end: past_of_storage(begin, end), slurm=lambda command, timeout: ask_accounting(command, timeout),
     stories=lambda: WATCHER.problems.stories(), beside={
-        "gear": lambda now: GEAR_DAYS.look(gear_view(), now) if typed_gear() else None,
+        "work": lambda now: planned.note(LEDGER, WATCHER.pauses.now(WATCHER.time()), WATCHER.time()),
+        "gear": lambda now: GEAR_DAYS.look(gear_view(), now, away_on_purpose()) if typed_gear() else None,
         "services": lambda now: SERVICE_DAYS.look(SERVICES.rows(now), TASKS.rows(now), TASKS.counted(), now) if typed_services() or typed_tasks() else None,
     },
 ))
@@ -7946,6 +8188,8 @@ def save_incident(name: str, request: IncidentRequest, username: str = Cookie(de
         raise HTTPException(status_code=404, detail=NO_INCIDENT)
     if not done["saved"]:
         raise HTTPException(status_code=503, detail="보고서를 저장하지 못했습니다. 서버의 디스크가 가득 찼거나 읽기 전용인지 확인하세요.")
+    if done["changed"]:
+        REPORTS.forget()  # The report of the month has the cause and what was done.
     if done["changed"] and INCIDENTS.is_news(name, user or "", now):
         audit("report.incident", user, {"name": done["report"]["rows"][0]["title"], "id": name})
     return {"clash": done["clash"], "report": with_cover(done["report"], user)}
@@ -8062,19 +8306,21 @@ def inspection_facts() -> inspection.Facts:
     everything = asked("servers", upkeep_servers)
     if everything is not None:
         servers = [server for server in everything if server["kind"] != hardware.BOX]
-        resting = {server["name"] for server in servers if is_resting(server["state"])}
+        planned_away = away_on_purpose()
+        facts.problems = [row for row in facts.problems if not (row["kind"] in planned.ABSENT and planned_away(row["server"]))]
+        resting = {server["name"] for server in servers if is_resting(server["state"]) or planned_away(server["name"])}
         facts.programs = facts.programs and [{**row, "resting": not row["up"] and row["answered"] and row["server"] in resting} for row in facts.programs]
         facts.servers = [
             {
                 "name": server["name"], "label": server["label"], "on": server["on"], "own": server["name"].split(".")[0] == own, "virtual": server["virtual"], "gpu_total": server["gpu_total"], "gpus": len(server["gpus"]),
-                "asleep": bool(ASLEEP.search(server["state"])), "planned": alerts.is_planned(server["state"]),
+                "asleep": bool(ASLEEP.search(server["state"])), "planned": alerts.is_planned(server["state"]) or planned_away(server["name"]),
                 "hottest": max((card["temp"] for card in server["gpus"] if card["temp"] is not None), default=None),
             }
             for server in servers
         ]
         nodes_here = [server for server in servers if server["kind"] == "slurm"]
         facts.slurm = "ok" if nodes_here else "away" if "slurm" in seen else "none"
-        facts.nodes = [{"name": server["name"], "condition": server["condition"], "planned": alerts.is_planned(server["state"])} for server in nodes_here if server["condition"] != "watched"]  # A login server that Slurm lists takes no jobs.
+        facts.nodes = [{"name": server["name"], "condition": server["condition"], "planned": alerts.is_planned(server["state"]) or server["condition"] in {"down", "warn"} and planned_away(server["name"])} for server in nodes_here if server["condition"] != "watched"]  # A login server that Slurm lists takes no jobs.
         there = {name for server in servers for name in (server["name"], server["name"].split(".")[0])}
         facts.noted = [name for name, about in LEDGER.servers().items() if about["last"] > now - 86400 and not {name, name.split(".")[0]} & there]
         warranty = asked("warranty", lambda: upkeep.warranties(with_devices(everything), upkeep_settings()["warranty_inventory"], server_day()))
@@ -8096,6 +8342,8 @@ def inspection_facts() -> inspection.Facts:
     if facts.prometheus == "ok" and time.monotonic() - DEVICES["at"] < inspection.OLD_LOOK:
         facts.clocks = len(DEVICES["measured"])
         facts.links = sum(place.rpartition(":")[0] in DEVICES["measured"] for place in memory["link"])
+    if facts.prometheus == "ok" and time.monotonic() - SIGNS["at"] < signs.EVERY + inspection.OLD_LOOK:
+        facts.counted, facts.damage = SIGNS["counted"], SIGNS["lines"]
     facts.spaces = asked("disk space", lambda: places_with_disks(own))
     facts.storage = asked("storage", lambda: [] if IS_WINDOWS else [{"name": server["name"], "state": server["state"]} for server in storage_view()["servers"]])
     facts.disks = asked("disks", bays_to_inspect)
@@ -8243,11 +8491,12 @@ def cluster_summary(wait: float = 20) -> dict[str, Any]:
     # There is only room for some. What is urgent has to be among them, and then what is new.
     going_on = sorted((row for row in own_troubles() if row["ended"] is None), key=lambda row: (not alerts.is_urgent(f"{row['kind']}:{row['place']}"), -row["since"]))
     sent, rest = going_on[:clusters.MOST_PROBLEMS], going_on[clusters.MOST_PROBLEMS:]
+    cared = WATCHER.problems.cared(WATCHER.time())  # Not by whom: the names of people stay here.
     zone = SERVER_ZONE.key if SERVER_ZONE and SERVER_ZONE.key else datetime.now(SERVER_ZONE).astimezone(SERVER_ZONE).strftime("%z")
     return {
         "form": clusters.FORM, "name": own_cluster_name(), "time": round(time.time(), 1), "zone": zone, "build": PAGE_MARK, "version": OWN_VERSION.line if OWN_VERSION else "",
         **{key: value for key, value in measured.items() if key != "at"},
-        "problems": [{"kind": row["kind"], "key": f"{row['kind']}:{row['place']}", "title": row["title"][:200], "detail": SET_BY.sub("", row["detail"])[:300], "since": round(row["since"], 1)} for row in sent],
+        "problems": [{"kind": row["kind"], "key": f"{row['kind']}:{row['place']}", "title": row["title"][:200], "detail": SET_BY.sub("", row["detail"])[:300], "since": round(row["since"], 1), "cared": f"{row['kind']}:{row['place']}" in cared} for row in sent],
         "more": [f"{row['kind']}:{row['place']}" for row in rest],
         "problems_all": max(len(alerts.as_one(going_on)), len(sent) + 1 if rest else 0),
     }
@@ -8629,7 +8878,7 @@ def disconnect_center(request: ClusterRequest, username: str = Cookie(default=No
     return cluster_settings()
 
 
-PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "hardware3d.js", "incident.js", "index.html", "inspection.js", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "pauses.js", "racks.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "troubles.js", "troubles_page.js", "wall.js"}
+PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "pauses.js", "plans.js", "racks.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "troubles.js", "troubles_page.js", "wall.js"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -8683,9 +8932,10 @@ WATCHING = {
     # These change D-aquila's own settings, and nothing else.
     "POST": {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
-        "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/backups/make", "/api/clusters/add", "/api/clusters/change", "/api/clusters/code",
+        "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/alert-channels/test-next", "/api/backups/make", "/api/clusters/add", "/api/clusters/change", "/api/clusters/code",
         "/api/clusters/connect", "/api/clusters/disconnect", "/api/clusters/news", "/api/clusters/page", "/api/clusters/remove", "/api/gear", "/api/gear/accept", "/api/gear/remove", "/api/gear/search", "/api/hardware/layout",
         "/api/incidents/{name}", "/api/ondemand", "/api/problems/ignore", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/problems/watch", "/api/programs/forget", "/api/prometheus/address", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/site",
+        "/api/plans", "/api/plans/end", "/api/plans/remove", "/api/plans/skip",
         "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/services", "/api/services/remove", "/api/services/try", "/api/tasks", "/api/tasks/key", "/api/tasks/remove",
         "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/empty", "/api/storage/forget",
     },

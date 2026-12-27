@@ -26,7 +26,7 @@ LONGEST = 30 * 86400
 LONGEST_WHY = 200
 # More steps than this belong to a problem that nobody can tell the course of any more. The first one stays.
 LONGEST_STORY = 60
-STEPS = {"noticed", "told", "told-over", "taken", "released", "paused"}
+STEPS = {"noticed", "told", "again", "next", "told-over", "taken", "released", "paused"}
 
 
 def one_name(server: str) -> str:
@@ -70,8 +70,14 @@ def _checked(row: Any) -> dict[str, Any] | None:
     return {**{key: row[key] for key in ("id", "server", "since", "until", "by")}, "why": str(row.get("why") or "")[:LONGEST_WHY]}
 
 
+def covers(pause: dict[str, Any]) -> Callable[[str], bool]:
+    """Tells for a server whether this pause is about it. A plan can be about several."""
+    names = {one_name(name) for name in pause.get("servers") or [pause["server"]] if name.strip()}
+    return lambda server: not pause["server"] or bool(server) and one_name(server) in names
+
+
 class Pauses:
-    """server "" is everything. There is one pause at most for each server."""
+    """server "" is everything. There is one pause at most for each server, and besides those the ones that plans make (planned.py)."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -82,17 +88,26 @@ class Pauses:
             data = {}
         rows = data.get("pauses") if isinstance(data, dict) else None
         self._rows = [row for row in map(_checked, rows if isinstance(rows, list) else []) if row]
+        self._planned: list[dict[str, Any]] = []
 
     def now(self, now: float) -> list[dict[str, Any]]:
-        """Those that go on, the first one to end first. One from the future was made while the clock was wrong."""
-        rows = [row for row in self._rows if row["since"] - 3600 <= now < row["until"]]
-        return sorted((dict(row) for row in rows), key=lambda row: (row["until"], row["server"]))
+        """Those that go on, the first one to end first."""
+        planned = [row for row in self._planned if row["since"] <= now < row["until"]]
+        return sorted([*self._typed(now), *map(dict, planned)], key=lambda row: (row["until"], row["server"]))
+
+    def _typed(self, now: float) -> list[dict[str, Any]]:
+        """Without those of the plans. One from the future was made while the clock was wrong."""
+        return [dict(row) for row in self._rows if row["since"] - 3600 <= now < row["until"]]
+
+    def follow(self, planned: list[dict[str, Any]]) -> None:
+        """What the plans want at this moment. They are asked in each round, so nothing of it is written down."""
+        self._planned = planned
 
     def add(self, server: str, until: float, by: str, why: str, now: float) -> dict[str, Any]:
         """A new one for the same server takes the place of the old one."""
         row = {"id": secrets.token_hex(8), "server": server, "since": now, "until": until, "by": by, "why": " ".join(why.split())[:LONGEST_WHY]}
         with self._lock:
-            self._keep([*(other for other in self.now(now) if one_name(other["server"]) != one_name(server)), row])
+            self._keep([*(other for other in self._typed(now) if one_name(other["server"]) != one_name(server)), row])
         return row
 
     def rename(self, old: str, new: str) -> None:
@@ -115,7 +130,7 @@ class Pauses:
     def end(self, pause: str, now: float) -> dict[str, Any] | None:
         """Returns the one that was ended. None when it was over already."""
         with self._lock:
-            rows = self.now(now)
+            rows = self._typed(now)
             found = next((row for row in rows if row["id"] == pause), None)
             if found:
                 self._keep([row for row in rows if row is not found])
@@ -138,5 +153,5 @@ class Pauses:
         """Tells for a server whether nobody wants to hear of it now. resting: the ones in maintenance."""
         rows = self.now(now)
         everything = any(not row["server"] for row in rows)
-        names = {one_name(name) for name in (*(row["server"] for row in rows), *resting) if name.strip()}
+        names = {one_name(name) for name in (*(name for row in rows for name in row.get("servers") or [row["server"]]), *resting) if name.strip()}
         return lambda server: everything or (bool(server) and one_name(server) in names)

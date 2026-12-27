@@ -278,7 +278,7 @@ const CHECKS = {
   "nodes-up": {
     name: t("노드 상태"), go: ["view:nodes", t("노드 보기")],
     // of: "servers" where there is no Slurm that could say more about them.
-    ok: ({ count, of, planned }) => (of ? t`서버 ${count}대가 모두 켜져 있습니다.` : planned ? t`노드 ${count}대에 문제가 없습니다. 그중 ${planned}대는 계획된 점검 중입니다.` : t`노드 ${count}대가 모두 정상입니다.`),
+    ok: ({ count, of, planned }) => (of && planned ? t`서버 ${count}대에 문제가 없습니다. 그중 ${planned}대는 계획된 작업 때문에 꺼져 있습니다.` : of ? t`서버 ${count}대가 모두 켜져 있습니다.` : planned ? t`노드 ${count}대에 문제가 없습니다. 그중 ${planned}대는 계획된 점검 중입니다.` : t`노드 ${count}대가 모두 정상입니다.`),
     warn: ({ wrong, of }) => (of ? t`꺼졌거나 답하지 않는 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}` : t`꺼졌거나 점검 중인 노드가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`),
     todo: () => t("Slurm에서 받은 노드 정보가 없습니다. Slurm을 쓰지 않으면 이 점검을 끄세요.")
   },
@@ -980,7 +980,7 @@ const PROBLEM_NOTES = {
   "storage.down": t("저장소(Lustre, NFS 등)의 연결이 끊기거나 서버가 답하지 않을 때, 디스크가 읽기 전용으로 바뀌었을 때"),
   "disk.failed": t("디스크가 고장 났거나 곧 고장 날 것 같을 때"),
   "part.failed": t("팬, 전원 장치, 메모리 같은 서버 부품이 고장 났거나 이상이 있을 때"),
-  "link.down": t("연결되어 있던 InfiniBand나 네트워크 포트가 끊기거나 느려졌을 때"),
+  "link.down": t("연결되어 있던 InfiniBand나 네트워크 포트가 끊기거나 느려졌을 때, 연결에 오류가 계속 날 때"),
   "ups.power": t("정전으로 UPS가 배터리를 쓸 때, 배터리나 UPS에 이상이 있을 때, 전기를 한계까지 쓸 때"),
   "gear.failed": t("스위치나 전원 장치의 팬, 전원, 온도 등에 이상이 있을 때"),
   "gear.down": t("스위치, UPS, 랙 전원 장치가 답하지 않을 때"),
@@ -1071,6 +1071,7 @@ function fillAlarms({ alert_channels: channels, ways, events, problem_events: pr
     element(id).closest("label").querySelector("small").textContent = t`보통 ${usual}${unit}, ${least}부터 ${most}까지`;
   });
   element("alarmRemind").checked = channels.remind;
+  fillHears(channels);
   if (channels.alive_url) element("aliveMore").open = true;
   telegramChats = channels.telegram_chats.map((chat) => ({ ...chat, on: true }));
   telegramForgotten = false;
@@ -1116,6 +1117,7 @@ function drawWays() {
     way.querySelector(".way-body > .care-hint.bad").textContent = why;
   });
   element("alarmTeamsOld").hidden = !isOldTeams(form.teams_webhook_url);
+  drawHears();
 }
 
 // The connectors of Microsoft 365 are gone. The same as is_old_teams in backend/messages.py.
@@ -1178,6 +1180,7 @@ function readAlarms() {
     // An empty field means the usual one, which stands in it in grey.
     limits: Object.fromEntries(Object.entries(ALARM_LIMITS).map(([name, [id]]) => [name, Math.round(Number(value(id)) || Number(element(id).placeholder))])),
     remind: element("alarmRemind").checked,
+    ...readHears(),
     // Kinds that this screen does not list stay as they were.
     enabled_events: [...boxes.filter((box) => box.checked).map((box) => box.value), ...(careData.alarms?.alert_channels.enabled_events || []).filter((name) => !shown.includes(name))]
   };
@@ -1274,7 +1277,7 @@ element("alarmChatsFind").addEventListener("click", async ({ currentTarget: butt
 element("alarmChats").addEventListener("change", ({ target }) => { telegramChats[target.dataset.chat].on = target.checked; });
 element("alarmBotForget").addEventListener("click", () => {
   telegramForgotten = true;
-  telegramChats = [];
+  [telegramChats, nextChats] = [[], []];
   element("alarmBot").value = "";
   setText("#alarmBotSays", t("저장하면 봇 토큰을 지웁니다."));
   drawTelegram();
@@ -1950,8 +1953,8 @@ function resetCare() {
   element("pauseForm").hidden = true;
   setText("#troubleSays", "");
   ["pauseRows", "alarmTroubles"].forEach((id) => put(id, ""));
-  [alarmPeople, telegramChats] = [[], []];
-  put("aliveState", "");
+  [alarmPeople, telegramChats, nextChats] = [[], [], []];
+  ["aliveState", "nextState", "nextChats", "nextTestResult"].forEach((id) => put(id, ""));
   ["warrantyNews", "warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions", "clusterSentRows", "privateState", "backupVerdict", "backupRows", "backupSay"].forEach((id) => {
     written.delete(element(id)); // Otherwise the next person gets nothing when the same stands there again.
     element(id).innerHTML = "";

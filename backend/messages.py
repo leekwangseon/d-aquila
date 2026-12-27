@@ -40,7 +40,7 @@ SETTINGS = {
 TELEGRAM = "https://api.telegram.org"
 TOKEN = re.compile(r"\d{3,20}:[A-Za-z0-9_-]{20,80}")
 # How a message looks where it can have a colour: when something breaks, when it works again, and when there is something to do one of these days.
-TONES = {"alert.started": "bad", "alert.ended": "good", "alert.warranty": "warn", "alert.reminder": "bad"}
+TONES = {"alert.started": "bad", "alert.ended": "good", "alert.warranty": "warn", "alert.reminder": "bad", "alert.again": "bad", "alert.next": "bad"}
 MARKS = {"bad": "🔴 ", "good": "🟢 ", "warn": "🟡 "}
 NO_ADDRESS = "주소가 올바르지 않습니다. 'https://'부터 끝까지 다시 복사하세요."
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
