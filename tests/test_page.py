@@ -224,6 +224,86 @@ class LateAnswers(unittest.TestCase):
         self.assertRegex(ask, r"(?s)const turn = \+\+pastTurn;.* await .*if \(turn !== pastTurn\) return;.*pastJobs = answer;")
 
 
+class LongLists(unittest.TestCase):
+    """Three thousand jobs or five hundred servers held a slow PC for a second, every fifteen seconds."""
+
+    def script(self, name: str) -> str:
+        return (ROOT / name).read_text(encoding="utf-8")
+
+    def test_the_tables_of_jobs_are_short_and_say_how_many_more_there_are(self):
+        jobs = self.script("jobs.js")
+        self.assertEqual(len(re.findall(r"^ +putJobs\(table, rows, \(job\) => \[", jobs, re.M)), 3)
+        self.assertNotIn("table.innerHTML", jobs)
+        body = re.search(r"^function putJobs\(.*?\{\n(.*?)^\}", jobs, re.M | re.S).group(1)
+        self.assertIn("rows.slice(0, JOB_ROWS)", body)
+        self.assertIn("t`작업 ${rows.length}개 중 ${JOB_ROWS}개만 표시합니다.", body)
+        self.assertIn("pastJobs.total > pastJobs.jobs.length ? t`", jobs)  # The server keeps the rest for itself.
+        self.assertEqual(len(re.findall(r"\bolder\b", jobs)), 3)
+
+    def test_the_table_of_all_servers_is_short_until_somebody_asks_for_the_rest(self):
+        parts = self.script("parts.js")
+        self.assertIn("(all ? rows : rows.slice(0, PART_ROWS)).map(", parts)
+        self.assertIn('data-part-fold="servers">${more}</button>', parts)
+
+    def test_cards_that_nobody_sees_are_not_drawn_but_can_be_found(self):
+        self.assertIn('list.classList.toggle("many", ', self.script("app.js"))
+        self.assertRegex(self.script("styles.css"), r"\.many \.node-card \{\s*content-visibility: auto;")
+
+
+class Keyboard(unittest.TestCase):
+    """Whoever moves through the page with the keyboard keeps the place."""
+
+    def setUp(self):
+        page = (ROOT / "index.html").read_text(encoding="utf-8")
+        self.scripts = {name: (ROOT / name).read_text(encoding="utf-8") for name in re.findall(r'<script (?:type="module" )?src="\./([\w-]+\.js)', page)}
+        self.scripts["index.html"] = page
+        self.all = "\n".join(self.scripts.values())
+
+    def test_lists_that_come_again_every_few_seconds_write_only_what_is_new(self):
+        for name in ("rackDetail", "rackDiskList", "storageServers", "healthSignals", "powerSources", "powerEventList", "jobDialogState", "jobDialogFacts", "jobDialogActions", "jobDialogTasks"):
+            self.assertIn(f'put("{name}", ', self.all, name)
+        for name in ("rackDetail", "rackDiskList", "storageServers", "healthSignals", "powerSources", "powerEventList", "jobUserFilter", "myApprovals"):
+            self.assertNotRegex(self.all, rf'"#?{name}"\)\.(?:innerHTML|replaceChildren)', name)  # put() would not know of it.
+
+    def test_the_keyboard_goes_to_what_took_the_place_of_the_old(self):
+        page = self.scripts["app.js"]
+        watch = page.partition("new MutationObserver(")[2].partition(".observe(document.body, { childList: true, subtree: true })")[0]
+        self.assertIn("if (nobodyIsAnywhere()) returnKeyboard(place);", watch)
+        self.assertRegex(page, r'addEventListener\("close", .*\n.*returnKeyboard\(cameFrom\.get\(target\)\)')
+
+    def test_escape_closes_every_form_that_opens_in_the_page(self):
+        for name, form, close in (("pauses.js", 'element("pauseForm")', "closeForm("), ("clusters.js", 'element("clusterAddForm")', "openClusterAdd(false)"), ("names.js", "nameBox", "closeName()")):
+            script = self.scripts[name]
+            self.assertRegex(script, re.escape(form) + r'\.addEventListener\("keydown", \(event\) => \{\s*if \(event\.key === "Escape"\) ' + re.escape(close), name)
+            self.assertIn(f"rememberOpener({form})", script)
+            self.assertIn(f"closeForm({form})", script)
+
+    def test_every_head_of_a_table_says_what_it_is_the_head_of(self):
+        for name, text in self.scripts.items():
+            self.assertEqual([head for head in re.findall(r"<th(?=[ >])[^>]*>", text) if ' scope="' not in head], [], name)
+
+    def test_the_keyboard_never_goes_to_a_button_that_does_something_to_another_thing(self):
+        """Somebody else decided the request on which it was. The next Enter must not approve the one below, which nobody read."""
+        page, buttons = self.scripts["app.js"], re.findall(r"<(?:button|a)\b(?:\$\{[^}]*\}|[^>$])*>", self.all)
+        harmless = re.search(r"^const ONLY_OPENS = '(.*)';", page, re.M)[1].split(", ")
+        back = re.search(r"^function returnKeyboard\(.*?^\}", page, re.M | re.S)[0]
+        self.assertIn("near && opens ? all[Math.min(index, all.length - 1)] : null", back)
+        self.assertIn("same.length === 1 && alone && (near || opens) ? same[0]", back)  # Two buttons "delete" say the same, and then one of them is gone.
+        self.assertRegex(back, r"else if \(near\) standAt\(host\);")
+        acts = [button for button in buttons if re.search(r"data-(?:approval|submit-approval|template|remove|take|forget|array|let-go|gear-out|cluster-do|job-action)\b", button)]
+        self.assertGreater(len(acts), 9)
+        for button in acts:
+            for one in harmless:
+                name = re.search(r"[\w-]+", one)[0]
+                self.assertNotRegex(button, rf"[\s\"]{name}[\s\"=>]", button)
+
+    def test_the_gpus_of_the_jobs_are_counted_as_in_the_overview(self):
+        """A job on 7 of 14 slices (MIG) says 7 GPUs, and the overview 1 of 2 cards."""
+        tile = re.search(r'\{ key: "gpu", label: t\("쓰는 GPU"\).*', self.all)[0]
+        self.assertIn("value: now.nodesKnown ? now.gpuAlloc : null", tile)
+        self.assertNotIn('sumOf(running, "gpus")', self.all)
+
+
 class CodesOfTheReport(unittest.TestCase):
     """The server sends codes and report.js has the words. A code without words would leave a gap on paper."""
 

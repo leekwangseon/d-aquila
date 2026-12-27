@@ -275,7 +275,7 @@ function drawGearPorts(device) {
     [t("바뀐 시각"), (port) => (port.cut || port.since ? formatWhen((port.cut || port.since) * 1000) : "")]
   ].map(([name, say]) => [name, rows.map((port) => say(port) || "")]).filter(([, texts]) => texts.some(Boolean));
   put("gearPortRows", `
-    <table class="gear-ports"><thead><tr><th>${t("포트")}</th>${columns.map(([name]) => `<th>${name}</th>`).join("")}</tr></thead>
+    <table class="gear-ports"><thead><tr><th scope="col">${t("포트")}</th>${columns.map(([name]) => `<th scope="col">${name}</th>`).join("")}</tr></thead>
     <tbody>${rows.map((port, index) => `<tr class="${["bad", "warn"].includes(port.level) ? port.level : ""}"><td><i class="gear-port ${portTone(port)}"></i>${escapeHtml(port.name)}${port.management ? `<small> ${t("관리용")}</small>` : ""}</td>${columns.map(([name, texts]) => `<td data-name="${name}">${texts[index]}</td>`).join("")}</tr>`).join("") || `<tr><td class="table-empty" colspan="${columns.length + 1}">${t("해당하는 포트가 없습니다.")}</td></tr>`}</tbody></table>`);
 }
 

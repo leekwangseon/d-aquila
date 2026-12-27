@@ -99,6 +99,7 @@ const pauseUntil = () => element("pauseForm").querySelector('input[name="pause-u
 function openPause(server = "") {
   const names = new Map([...allServers().map(({ name }) => name), ...typedGear().map(({ name }) => `gear:${name}`), ...(careData.problems?.problems || []).map((row) => row.server), server].filter(Boolean).map((name) => [oneName(name), name]));
   const list = [...names.values()].sort((a, b) => shownName(a).localeCompare(shownName(b), LOCALE, { numeric: true }));
+  rememberOpener(element("pauseForm"));
   element("pauseForm").reset();
   element("pauseServer").innerHTML = `<option value="">${t("모든 서버와 장비")}</option>${list.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(shownName(name))}</option>`).join("")}`;
   element("pauseServer").value = names.get(oneName(server)) || "";
@@ -113,7 +114,8 @@ function openPause(server = "") {
 }
 
 element("pauseAll").addEventListener("click", () => openPause());
-element("pauseCancel").addEventListener("click", () => { element("pauseForm").hidden = true; });
+element("pauseCancel").addEventListener("click", () => closeForm(element("pauseForm")));
+element("pauseForm").addEventListener("keydown", (event) => { if (event.key === "Escape") closeForm(element("pauseForm")); });
 element("pauseForm").addEventListener("change", () => { element("pauseDayField").hidden = pauseUntil() !== "day"; });
 element("pauseForm").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -126,7 +128,7 @@ element("pauseForm").addEventListener("submit", async (event) => {
   const button = event.target.querySelector('[type="submit"]');
   const done = await careFor("pause", { server: element("pauseServer").value, until: until / 1000, why: element("pauseWhy").value.trim() }, button);
   button.disabled = false;
-  element("pauseForm").hidden = done;
-  if (!done) setText("#pauseSays", element("troubleSays").textContent);
+  if (done) closeForm(element("pauseForm"));
+  else setText("#pauseSays", element("troubleSays").textContent);
   setText("#troubleSays", "");
 });

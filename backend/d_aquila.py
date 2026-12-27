@@ -2735,6 +2735,8 @@ def add_sizes(rows: list[dict[str, Any]], others: list[dict[str, Any]]) -> None:
 
     for row in rows:
         row["gpu_total"] = gpus(row)
+        if "gpu_slices" in row:
+            row["gpu_alloc"] = slurm_jobs.cards_given(row)
     for row in others:
         before = kept.get(row["name"]) or {"kind": "", "about": {}}
         about, fact = before["about"], next((facts[name] for name in keys_of(row) if name in facts), {})
@@ -2821,7 +2823,7 @@ NODE_QUERIES = {
     "cpu": ("%", sums.busy("{rate}")),
     "memory": ("%", "100 * (1 - avg_over_time(node_memory_MemAvailable_bytes[{window}]) / node_memory_MemTotal_bytes)"),
     "network": ("B/s", " + ".join(sums.traffic(way, "{rate}") for way in ("receive", "transmit"))),
-    "gpu": ("%", "avg by ({server}) (avg_over_time({usage}[{window}]))"),
+    "gpu": ("%", "avg by ({server}) (max by ({card}) (avg_over_time({usage}[{window}])))"),
     "gpu_temp": ("°C", "max by ({server}) (max_over_time({heat}[{window}]))"),
     "gpu_power": ("W", "sum by ({server}) (max by ({card}) (avg_over_time({watts}[{window}])))"),
     "power": ("W", " or ".join(f"max by (instance) (avg_over_time({meter}))" for meter in ("ipmi_dcmi_power_consumption_watts[{window}]", f"({power.METERS} < {power.TOO_MUCH})[{{window}}:]"))),
@@ -3713,7 +3715,7 @@ if not IS_WINDOWS and not MODE.monitor:
 def lines_of_servers(metric: str, first: int, step: int, count: int) -> tuple[dict[str, list[float | None]], str]:
     """One number of every server at these times, and what went wrong. It comes from Prometheus, and for this server also from D-aquila itself."""
     unit, query = NODE_QUERIES[metric]
-    query = CARDS.ask(query).replace("{window}", f"{max(step, 60)}s").replace("{rate}", f"{max(step, 120)}s")
+    query = CARDS.ask_apart(query).replace("{window}", f"{max(step, 60)}s").replace("{rate}", f"{max(step, 120)}s")
     span = {"start": str(first), "end": str(first + (count - 1) * step), "step": str(step)}
     names, found, error = {}, [], ""
     try:
@@ -3727,17 +3729,18 @@ def lines_of_servers(metric: str, first: int, step: int, count: int) -> tuple[di
     lines: dict[str, list[float | None]] = {}
     metered: set[str] = set()  # The servers with a meter of their own.
     digits = 2 if unit == "%" else 1
-    for row in found:
-        labels = row.get("metric", {})
-        host = host_of_instance(labels)
-        metered |= {name_in(names, labels)} - {""} if metric == "power" else set()
+
+    def called(labels: dict[str, Any]) -> str:
         # An exporter in a container may report the name of the container, so the node's own name comes first.
-        name = server_of(labels, names) if metric == "power" else name_in(names, labels) or gpu_makers.server_in(labels) or host
-        if not re.fullmatch(r"[\d.]+|\[.*\]", name):
-            name = NAMING.in_lists(NAMING.cut(name))
+        name = server_of(labels, names) if metric == "power" else name_in(names, labels) or gpu_makers.server_in(labels) or host_of_instance(labels)
+        return name if re.fullmatch(r"[\d.]+|\[.*\]", name) else NAMING.in_lists(NAMING.cut(name))
+
+    if metric == "power":
+        metered = {name_in(names, row.get("metric", {})) for row in found} - {""}
+    for name, values in gpu_makers.of_each_server(found, called):
         cells = lines.setdefault(name, [None] * count)
-        for when, text in row.get("values", []):
-            place, value = round((float(when) - first) / step), float(text)
+        for when, value in values:
+            place = round((when - first) / step)
             if 0 <= place < count and math.isfinite(value):
                 cells[place] = round(percent(value) if unit == "%" else value, digits)
     for name, cells in own_lines(metric, HISTORY.at(first, step, count, of_servers=metric == "power")).items():
@@ -4366,8 +4369,7 @@ def slurm_node_rows(exporter_usage: dict[str, dict[str, float]] | None = None) -
                 "memory_usage_percent": usage.get("memory_usage_percent"),
                 "mem_total_mb": int(item.get("RealMemory", "0") or 0),
                 "mem_free_mb": int(item.get("FreeMem", "0") or 0) if item.get("FreeMem", "0").isdigit() else 0,
-                "gpu_total": slurm_jobs.gres_gpus(item.get("Gres", "")) or slurm_jobs.tres_gpus(item.get("CfgTRES", "")),
-                "gpu_alloc": slurm_jobs.gpus_in_use(item),
+                **slurm_jobs.cards_of_node(item),
                 "reason": item.get("Reason", ""),
                 "boot_time": slurm_jobs.parse_when(item.get("BootTime", "")) or "",
                 "slurmd_start_time": slurm_jobs.parse_when(item.get("SlurmdStartTime", "")) or "",
@@ -5794,6 +5796,7 @@ def hardware_servers() -> list[dict[str, Any]]:
                 "measured_size": {key: fact.get(key) or 0 for key in ("cores", "memory_mb")},
                 "gpu_total": total,
                 "gpu_alloc": row.get("gpu_alloc") or 0,
+                "gpu_slices": row.get("gpu_slices"),
                 "gpu_model": gpu_model,
                 "gpus": [{key: card.get(key) for key in ("index", "usage", "temp", "watts")} for card in cards],
                 "disks": fact.get("disks"),
@@ -6897,8 +6900,8 @@ PAST_QUERIES = {
     "cpu_max": f"max_over_time(({CPU_NOW})[1h:5m])",
     "memory": "100 * (1 - avg_over_time(node_memory_MemAvailable_bytes[1h]) / node_memory_MemTotal_bytes)",
     "memory_max": "100 * (1 - min_over_time(node_memory_MemAvailable_bytes[1h]) / node_memory_MemTotal_bytes)",
-    "gpu": "avg by ({server}) (avg_over_time({usage}[1h]))",
-    "gpu_max": "max_over_time(avg by ({server}) ({usage})[1h:1m])",
+    "gpu": "avg by ({server}) (max by ({card}) (avg_over_time({usage}[1h])))",
+    "gpu_max": "max_over_time(avg by ({server}) (max by ({card}) ({usage}))[1h:1m])",
     "gpu_heat": "max by ({server}) (max_over_time({heat}[1h]))",
     "cpu_heat": 'max by (instance) (max_over_time(node_hwmon_temp_celsius[1h]) * on (instance, chip) group_left () max by (instance, chip) (last_over_time(node_hwmon_chip_names{chip_name=~"coretemp|k10temp|zenpower"}[1h])))',
     "air": 'max by (instance) (max_over_time(ipmi_temperature_celsius{name=~"(?i).*(inlet|ambient|intake).*"}[1h]))',
@@ -6930,7 +6933,7 @@ def ledger_servers() -> list[dict[str, Any]]:
     for server in hardware_servers():
         if server["kind"] == hardware.BOX:
             continue
-        state, cards, size = server["state"], server["gpus"], server.get("measured_size") or {}
+        state, cards, size, cut = server["state"], server["gpus"], server.get("measured_size") or {}, server.get("gpu_slices")
         # Slurm can have the server to sign in in its list. No job runs there, so its state in Slurm says nothing.
         kind = "watched" if server["kind"] == "slurm" and is_login(server["name"]) else server["kind"]
         temperatures, usage = ([card[key] for card in cards if card[key] is not None] for key in ("temp", "usage"))
@@ -6946,6 +6949,7 @@ def ledger_servers() -> list[dict[str, Any]]:
             "cpu": server["cpu_usage_percent"], "memory": server["memory_usage_percent"], "gpu": sum(usage) / len(usage) if usage else None,
             "gpu_given": min(100.0, 100 * server["gpu_alloc"] / server["gpu_total"]) if slurm in {"usable", "drained"} and server["gpu_total"] else None,
             "watts": server["watts"] if server["watts_from"] == "server" else None, "gpu_heat": max(temperatures, default=None),
+            "slices": cut and cut["all"] + cut["whole"],  # What Slurm counts, where cards are cut.
             **next((more[key] for key in server.get("known_as") or [server["name"]] if key in more), {}),
             "about": {**{key: server[key] for key in ("vendor", "model", "serial", "gpu_model", "versions")}, "cores": server["cpu_total"] or size.get("cores"), "memory_mb": server["mem_total_mb"] or size.get("memory_mb"), "gpus": server["gpu_total"]},
         })
@@ -7002,16 +7006,16 @@ def past_of_prometheus(day: date) -> dict[str, ledger.Cells]:
 
     def cells_of(query: str, known_only: bool = False, metered: set[str] | None = None) -> dict[str, list[float | None]]:
         lines: dict[str, list[float | None]] = {}
-        for row in prometheus("/api/v1/query_range", {"query": query, **span}).get("result", []):
-            labels = row.get("metric", {})
-            if known_only and not name_in(names, labels):
-                continue  # The board management answers also while its server is off.
-            if metered is not None and name_in(names, labels):
-                metered.add(name_in(names, labels))
-            line = lines.setdefault(renamed(server_of(labels, names)), [None] * 24)
-            for moment, text in row.get("values", []):
+        rows = prometheus("/api/v1/query_range", {"query": query, **span}).get("result", [])
+        if known_only:
+            rows = [row for row in rows if name_in(names, row.get("metric", {}))]  # The board management answers also while its server is off.
+        if metered is not None:
+            metered.update({name_in(names, row.get("metric", {})) for row in rows} - {""})
+        for name, values in gpu_makers.of_each_server(rows, lambda labels: renamed(server_of(labels, names))):
+            line = lines.setdefault(name, [None] * 24)
+            for moment, value in values:
                 # By the clock, because a day with a change of the clock has 23 or 25 hours.
-                place, value = datetime.fromtimestamp(float(moment) - 1800, LEDGER.zone).hour, float(text)
+                place = datetime.fromtimestamp(moment - 1800, LEDGER.zone).hour
                 if math.isfinite(value):
                     line[place] = value if line[place] is None else max(line[place], value)
         return lines
@@ -7031,7 +7035,7 @@ def past_of_prometheus(day: date) -> dict[str, ledger.Cells]:
         }
     for key, query in PAST_QUERIES.items():
         try:
-            lines = cells_of(CARDS.ask(query), metered=own_meters if key == "watts" else None)
+            lines = cells_of(CARDS.ask_apart(query), metered=own_meters if key == "watts" else None)
         except HTTPException:
             continue  # Too much to ask at once on a large cluster. The others are still worth it.
         for name, line in lines.items():
@@ -7651,7 +7655,7 @@ def measured_summary() -> dict[str, Any]:
                   "drained": conditions.count("warn"), "down": conditions.count("down")} if rows else None,
         "servers": {"all": len(everything), "up": sum(row.get("on") is True for row in everything), "unknown": sum(row.get("on") is None for row in everything)},
         "cpu": {"percent": share("cpu"), "all": total("cpu_total", measured), "used": sum(row["cpu_alloc"] for row in rows) if rows else None},
-        "gpu": {"percent": now.get("gpu"), "all": cards, "used": sum(row["gpu_alloc"] for row in rows) if rows and cards else None},
+        "gpu": {"percent": now.get("gpu"), "all": cards, "used": round(sum(row["gpu_alloc"] for row in rows)) if rows and cards else None},
         "memory": {"percent": share("memory"), "total_bytes": (total("mem_total_mb", measured) or 0) * 1024**2 or None},
         "hottest": {"server": heat[0], "celsius": round(heat[1], 1)} if heat else None,
         "jobs": {"running": now.get("jobs_running"), "waiting": now.get("jobs_pending")},
@@ -8064,7 +8068,7 @@ def disconnect_center(request: ClusterRequest, username: str = Cookie(default=No
     return cluster_settings()
 
 
-PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "hardware3d.js", "incident.js", "index.html", "inspection.js", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "pauses.js", "racks.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css", "troubles.js"}
+PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "hardware3d.js", "incident.js", "index.html", "inspection.js", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "pauses.js", "racks.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css", "troubles.js", "wall.js"}
 
 
 def mark_of_page(folder: Path) -> str:

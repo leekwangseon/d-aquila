@@ -469,6 +469,7 @@ function drawTroubles() {
   put("alerts", (lines || eventRows([{ level: "ok", title: t("확인할 것 없음"), detail: troubleSum.detail }]))
     + (rows.length > TROUBLES_SHOWN ? `<button class="more-events" id="troublesMore" type="button" aria-expanded="${troublesOpen}">${more}</button>` : "")
     + (troubleSaid ? `<p class="form-error" role="alert">${escapeHtml(troubleSaid)}</p>` : ""));
+  drawWall();
 }
 
 // Somebody looks after it, or not any more. Everybody sees the name, and nobody is reminded of it again.

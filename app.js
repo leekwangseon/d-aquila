@@ -78,6 +78,79 @@ function uncoverWindows(samePerson) {
   });
 }
 
+// Lists are written again while somebody is in them with the keyboard, and what was pressed can be gone. Without this the next Tab would begin at the
+// top of the page. The same button has the keyboard then, or what stands in its place.
+let keyboardAt = null; // { item, around: the ids of the parts it is in, the nearest first, index: among its like, alone: no other one there says the same }
+const cameFrom = new WeakMap(); // window -> where the keyboard was before it opened
+// What shows something and changes nothing.
+const ONLY_OPENS = 'a[href]:not([download]), summary, .job-link, .log-head, [data-server], [data-part-server], [data-gear], [data-incident], [data-task-id], [data-file-action="open"]';
+
+const aboutWhat = (item) => JSON.stringify({ ...item.dataset });
+const isLike = (item) => (other) => Object.keys(other.dataset).join() === Object.keys(item.dataset).join() && (Object.keys(item.dataset).length > 0 || other.className === item.className);
+
+function likeIn(host, item) {
+  return [...host.querySelectorAll(item.localName)].filter(isLike(item));
+}
+
+function placeOf(item) {
+  const around = [];
+  for (let part = item.parentElement; part; part = part.parentElement) if (part.id) around.push(part.id);
+  const all = around.length ? likeIn(element(around[0]), item) : [];
+  return { item, around, index: all.indexOf(item), alone: all.filter((other) => aboutWhat(other) === aboutWhat(item)).length === 1 };
+}
+
+// The list itself has the keyboard then: Tab goes on from there, and Enter does nothing.
+function standAt(list) {
+  if (!list.hasAttribute("tabindex")) list.tabIndex = -1;
+  list.focus({ preventScroll: true });
+}
+
+function returnKeyboard({ item, around, index, alone }) {
+  if (item.isConnected) return item.focus({ preventScroll: true });
+  const host = around.map(element).find(Boolean);
+  const near = host?.id === around[0];
+  const all = host ? likeIn(host, item) : [];
+  const same = all.filter((other) => aboutWhat(other) === aboutWhat(item));
+  // Of a line that was taken away the one behind it, but only where Enter opens something. "Approve" and "delete" would be about another thing there, which
+  // nobody chose.
+  const opens = item.matches(ONLY_OPENS);
+  const found = (item.id && element(item.id)) || (same.length === 1 && alone && (near || opens) ? same[0] : near && opens ? all[Math.min(index, all.length - 1)] : null);
+  if (found) found.focus({ preventScroll: true });
+  else if (near) standAt(host);
+}
+
+const nobodyIsAnywhere = () => !document.activeElement || document.activeElement === document.body;
+
+document.addEventListener("focusin", ({ target }) => {
+  const dialog = target.closest("dialog");
+  if (dialog && keyboardAt && !dialog.contains(keyboardAt.item)) cameFrom.set(dialog, keyboardAt);
+  keyboardAt = placeOf(target);
+});
+document.addEventListener("focusout", ({ target }) => queueMicrotask(() => {
+  if (keyboardAt?.item === target && target.isConnected && document.activeElement !== target) keyboardAt = null; // Somebody left it.
+}));
+new MutationObserver(() => {
+  if (!keyboardAt || document.activeElement === keyboardAt.item) return;
+  const place = keyboardAt;
+  keyboardAt = null;
+  if (nobodyIsAnywhere()) returnKeyboard(place);
+}).observe(document.body, { childList: true, subtree: true });
+// The browser goes back to the button that opened a window, but not when its list was written again meanwhile.
+document.addEventListener("close", ({ target }) => {
+  if (cameFrom.has(target) && nobodyIsAnywhere()) returnKeyboard(cameFrom.get(target));
+}, true);
+
+// A form that opens inside the page and is no window: the browser would leave the keyboard nowhere when it closes.
+const openedFrom = new WeakMap();
+const rememberOpener = (form) => { if (!form.contains(document.activeElement)) openedFrom.set(form, placeOf(document.activeElement)); };
+
+function closeForm(form) {
+  if (form.hidden) return;
+  const back = form.contains(document.activeElement) || nobodyIsAnywhere();
+  form.hidden = true;
+  if (back && openedFrom.has(form)) returnKeyboard(openedFrom.get(form));
+}
+
 function showLogin(message = "", comesBack = false) {
   clearTimeout(returnTimer);
   returnTimer = null;
@@ -163,6 +236,7 @@ function showApp(auth) {
   if (isNewUser) {
     openView(startView());
     followIncidentLink(); // Somebody sent the address of a report about a trouble.
+    openWallFromAddress();
   } else if (inLogs()) openLogs(); // They were taken off the page when the session ended.
   uncoverWindows(!isNewUser);
 }
@@ -424,6 +498,7 @@ function renderNodeCards(nodes) {
   if (kept.length === pieces.length) kept.forEach((item, index) => { if (pieces[index] !== list.drawn[index]) item.outerHTML = pieces[index]; });
   else list.innerHTML = cards;
   [list.order, list.drawn] = [order.join("\n"), pieces];
+  list.classList.toggle("many", nodes.length > 60);
 }
 
 // How busy the servers on the cards are now.
@@ -667,6 +742,7 @@ const BIG_LISTS = {
 
 function switchView(view) {
   if (view !== "logs") leaveLogs();
+  if (view !== "overview") closeWall();
   document.querySelectorAll(".view").forEach((panel) => {
     panel.classList.toggle("active", panel.dataset.viewPanel === view);
   });

@@ -267,6 +267,7 @@ function drawPartChoices(servers) {
   }).join(""));
 }
 
+const PART_ROWS = 100; // More of them hold a slow PC too long. What is broken stands on top.
 const PART_ORDER = ["bad", "warn", "note", "ok", "unknown", "empty"];
 
 function drawPartRows(servers) {
@@ -274,18 +275,24 @@ function drawPartRows(servers) {
   const shown = servers.filter((server) => (!partChoice.box || partBox(server) === partChoice.box) && fitsPartWords(server, partChoice.words));
   // What is broken stands on top. All others keep the order of their names.
   const place = (server) => Math.min(PART_ORDER.indexOf(serverLevel(server)), 2);
-  const rows = [...shown].sort((a, b) => place(a) - place(b)).map((server) => `
-    <tr class="${serverLevel(server)}">
-      <td class="part-who"><button id="partRow-${escapeHtml(server.name)}" type="button" data-part-server="${escapeHtml(server.name)}">${partMark(serverLevel(server))}<span><strong>${escapeHtml(server.label)}</strong><small>${escapeHtml(modelText(server) || (server.reach === "virtual" ? t("가상 서버") : ""))}</small></span></button></td>
-      ${kinds.map((kind) => partCell(server, kind)).join("")}
-      <td class="part-number" data-name="${t("전력")}">${escapeHtml(server.power === "off" ? t("꺼져 있음") : Charts.format(numberOf(server.watts), "W"))}</td>
-      <td class="part-number" data-name="${t("최고 온도")}" title="${escapeHtml(server.hottest?.name || "")}">${server.hottest ? `${Math.round(server.hottest.celsius)}°C` : "–"}</td>
-    </tr>`);
+  const rows = [...shown].sort((a, b) => place(a) - place(b));
+  const cells = (server) => [
+    `<td class="part-who"><button id="partRow-${escapeHtml(server.name)}" type="button" data-part-server="${escapeHtml(server.name)}">${partMark(serverLevel(server))}<span><strong>${escapeHtml(server.label)}</strong><small>${escapeHtml(modelText(server) || (server.reach === "virtual" ? t("가상 서버") : ""))}</small></span></button></td>`,
+    ...kinds.map((kind) => partCell(server, kind)),
+    `<td class="part-number" data-name="${t("전력")}">${escapeHtml(server.power === "off" ? t("꺼져 있음") : Charts.format(numberOf(server.watts), "W"))}</td>`,
+    `<td class="part-number" data-name="${t("최고 온도")}" title="${escapeHtml(server.hottest?.name || "")}">${server.hottest ? `${Math.round(server.hottest.celsius)}°C` : "–"}</td>`
+  ];
+  const all = partOpened.has("servers");
+  const more = all ? t("접기") : t`${rows.length}대 중 ${PART_ROWS}대만 보입니다. 모두 보기`;
+  const wide = kinds.length + 3;
   put("partRows", `
     <table class="part-table">
-      <thead><tr><th>${t("서버")}</th>${kinds.map((kind) => `<th class="part-kind">${partIcon(kind)}<span>${partKindName(kind)}</span></th>`).join("")}<th class="part-number">${t("전력")}</th><th class="part-number">${t("최고 온도")}</th></tr></thead>
-      <tbody>${rows.join("") || `<tr><td class="table-empty" colspan="${kinds.length + 3}">${t("고른 조건에 맞는 서버가 없습니다.")}</td></tr>`}</tbody>
+      <thead><tr><th scope="col">${t("서버")}</th>${kinds.map((kind) => `<th scope="col" class="part-kind">${partIcon(kind)}<span>${partKindName(kind)}</span></th>`).join("")}<th scope="col" class="part-number">${t("전력")}</th><th scope="col" class="part-number">${t("최고 온도")}</th></tr></thead>
+      <tbody></tbody>
     </table>`);
+  putRows(element("partRows").querySelector("tbody"), (all ? rows : rows.slice(0, PART_ROWS)).map((server) => [server.name, cells(server), serverLevel(server)]),
+    !rows.length ? `<tr><td class="table-empty" colspan="${wide}">${t("고른 조건에 맞는 서버가 없습니다.")}</td></tr>`
+      : rows.length > PART_ROWS ? `<tr><td class="table-empty" colspan="${wide}"><button class="log-link" id="partRowsFold" type="button" data-part-fold="servers">${more}</button></td></tr>` : "");
 }
 
 // How the parts of one kind are, in words.
@@ -421,7 +428,7 @@ function partList(server, kind) {
       ${columns.map(([name, texts]) => `<td data-name="${name}">${texts[index]}</td>`).join("")}
     </tr>`).join("");
   return `<section class="part-list">${title}
-    <div class="table-wrap"><table><thead><tr><th>${t("이름")}</th>${columns.map(([name]) => `<th>${name}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th scope="col">${t("이름")}</th>${columns.map(([name]) => `<th scope="col">${name}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>
     ${empty.length ? `<p class="part-quiet">${escapeHtml(t`빈 슬롯 ${empty.length}개: ${empty.map((part) => fromServer(part.name)).slice(0, 24).join(", ")}`)}</p>` : ""}</section>`;
 }
 
@@ -526,13 +533,13 @@ function storeFound() {
   if (!servers.length && !parts.length) return `<div class="empty-state"><strong>${t("찾지 못했습니다")}</strong><span>${t("서버 이름, 서비스 태그, 부품의 모델이나 일련번호의 일부를 적어 보세요.")}</span></div>`;
   return (servers.length ? storeServers(servers) : "") + (parts.length ? `
     <section class="panel"><div class="panel-header"><div><h2>${t`부품 ${parts.length}개`}</h2></div></div>
-      <div class="table-wrap"><table><thead><tr>${[t("서버"), t("부품"), t("모델"), t("제조사"), t("일련번호"), t("펌웨어")].map((name) => `<th>${name}</th>`).join("")}</tr></thead><tbody>${table}</tbody></table></div>
+      <div class="table-wrap"><table><thead><tr>${[t("서버"), t("부품"), t("모델"), t("제조사"), t("일련번호"), t("펌웨어")].map((name) => `<th scope="col">${name}</th>`).join("")}</tr></thead><tbody>${table}</tbody></table></div>
       ${parts.length > 200 ? `<p class="part-quiet">${t("200개까지만 보입니다. 더 자세히 적어 보세요.")}</p>` : ""}</section>` : "");
 }
 
 const storeServers = (servers) => `
   <section class="panel"><div class="panel-header"><div><h2>${t`서버 ${servers.length}대`}</h2><p>${t("제조사에 문의할 때 필요한 번호입니다.")}</p></div></div>
-    <div class="table-wrap"><table><thead><tr><th>${t("서버")}</th><th>${t("모델")}</th><th>${t("서비스 태그 / 일련번호")}</th><th>BIOS</th><th>${t("관리 보드(BMC)")}</th></tr></thead>
+    <div class="table-wrap"><table><thead><tr><th scope="col">${t("서버")}</th><th scope="col">${t("모델")}</th><th scope="col">${t("서비스 태그 / 일련번호")}</th><th scope="col">BIOS</th><th scope="col">${t("관리 보드(BMC)")}</th></tr></thead>
     <tbody>${servers.map((server) => `<tr><td>${whoButton(server, `storeRow-${server.name}`)}</td><td>${escapeHtml(modelText(server) || "–")}</td><td><code>${escapeHtml(server.tag || "–")}</code></td><td>${escapeHtml(server.bios || "–")}</td><td>${escapeHtml([server.board, server.bmc].filter(Boolean).join(" · ") || "–")}</td></tr>`).join("")}</tbody></table></div></section>`;
 
 // The versions of one server by the names of what has them. The same card twice, or a port with its address in the name, is one thing.

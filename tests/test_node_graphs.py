@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi import HTTPException  # noqa: E402
 
-from backend import d_aquila  # noqa: E402
+from backend import d_aquila, gpu_makers  # noqa: E402
 
 
 END = 1_800_000_000
@@ -30,6 +30,26 @@ class NodeGraphTests(unittest.TestCase):
             patch = mock.patch.object(d_aquila, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+
+    def test_a_server_with_cards_of_two_makers(self):
+        """Each maker has an exporter with a port of its own. The line of the server is about all of its cards, as the number of right now is."""
+        cards = gpu_makers.Cards()
+        cards.look({"metric": {"__name__": gpu_makers.EXPORTERS[key].usage[0][0]}} for key in ("dcgm", "nvidia_smi", "amd"))
+        names = [series({"instance": f"{name}:9100", "nodename": name}, (END, 1)) for name in ("gpu01", "gpu02")]
+
+        def of(key, instance, how, *points):
+            return series({"instance": instance, "asked_": f"{key} {how}"}, *points)
+
+        apart = {
+            "gpu": [of("amd", "gpu01:5000", "avg", (END - 15, 80), (END, 10)), of("dcgm", "gpu01:9400", "avg", (END, 90)), of("nvidia_smi", "gpu01:9835", "avg", (END - 15, 40), (END, 88)), of("dcgm", "gpu02:9400", "avg", (END, 7)),
+                    of("amd", "gpu01:5000", "count", (END - 15, 1), (END, 1)), of("dcgm", "gpu01:9400", "count", (END, 3)), of("nvidia_smi", "gpu01:9835", "count", (END - 15, 3), (END, 3))],
+            "gpu_temp": [of("dcgm", "gpu01:9400", "max", (END, 81)), of("amd", "gpu01:5000", "max", (END, 60))],
+            "gpu_power": [of("nvidia_smi", "gpu01:9835", "sum", (END, 880)), of("amd", "gpu01:5000", "sum", (END, 200)), of("dcgm", "gpu01:9400", "sum", (END, 900))],
+        }
+        with mock.patch.object(d_aquila, "CARDS", cards):
+            nodes = self.ask("gpu", apart["gpu"], names)["nodes"]
+            self.assertEqual((nodes["gpu01"][-2:], nodes["gpu02"][-1]), ([50, 70], 7))
+            self.assertEqual([self.ask(metric, apart[metric], names)["nodes"]["gpu01"][-1] for metric in ("gpu_temp", "gpu_power")], [81, 1100])
 
     def ask(self, metric, rows, names=()):
         def answer(path, params):

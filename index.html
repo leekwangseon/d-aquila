@@ -171,8 +171,19 @@
               </div>
               <button class="ghost-action" type="button" id="sceneNames" aria-pressed="false" hidden>이름 바꾸기</button>
               <button class="ghost-action" type="button" id="scenePause">움직임 멈춤</button>
+              <button class="ghost-action" type="button" id="wallButton" title="벽에 걸린 TV에서 멀리서도 보이게 화면 가득 보여 줍니다.">크게 보기</button>
             </div>
             <div class="hero-key" id="heroKey"></div>
+            <div class="wall-clock" id="wallClock"><strong id="wallTime"></strong><span id="wallDay"></span></div>
+            <p class="wall-late" id="wallLate" role="status"></p>
+            <div class="wall-board" id="wallBoard">
+              <div class="wall-now">
+                <h3 id="wallState" role="status"></h3>
+                <p id="wallText"></p>
+                <ul id="wallRows"></ul>
+              </div>
+              <div class="wall-numbers" id="wallNumbers"></div>
+            </div>
             <form class="rack-name" id="serverNameForm" hidden>
               <label for="serverNameInput">화면에 표시할 이름</label>
               <input id="serverNameInput" name="label" maxlength="40" autocomplete="off" spellcheck="false" />
@@ -302,7 +313,7 @@
             <div class="cluster-cards" id="clusterCards"></div>
             <div class="panel cluster-table" id="clusterTable" hidden>
               <table>
-                <thead><tr><th data-hint="one">클러스터</th><th>노드</th><th>CPU</th><th>GPU</th><th>메모리</th><th>저장소</th><th>작업</th><th>전력</th><th>마지막 소식</th><th></th></tr></thead>
+                <thead><tr><th scope="col" data-hint="one">클러스터</th><th scope="col">노드</th><th scope="col">CPU</th><th scope="col">GPU</th><th scope="col">메모리</th><th scope="col">저장소</th><th scope="col">작업</th><th scope="col">전력</th><th scope="col">마지막 소식</th><th scope="col"></th></tr></thead>
                 <tbody id="clusterRows"></tbody>
               </table>
             </div>
@@ -746,7 +757,7 @@
               <div class="table-wrap">
                 <table>
                   <thead>
-                    <tr><th data-hint="one">작업</th><th>상태</th><th>파티션</th><th>자원</th><th>경과 / 제한</th><th data-hint="time">제출</th></tr>
+                    <tr><th scope="col" data-hint="one">작업</th><th scope="col">상태</th><th scope="col">파티션</th><th scope="col">자원</th><th scope="col">경과 / 제한</th><th scope="col" data-hint="time">제출</th></tr>
                   </thead>
                   <tbody id="myJobTable"></tbody>
                 </table>
@@ -771,7 +782,7 @@
               <div class="table-wrap">
                 <table>
                   <thead>
-                    <tr><th data-hint="one">작업</th><th>결과</th><th>파티션</th><th>자원</th><th>실행 시간</th><th>종료</th></tr>
+                    <tr><th scope="col" data-hint="one">작업</th><th scope="col">결과</th><th scope="col">파티션</th><th scope="col">자원</th><th scope="col">실행 시간</th><th scope="col">종료</th></tr>
                   </thead>
                   <tbody id="pastJobTable"></tbody>
                 </table>
@@ -834,13 +845,13 @@
               <table>
                 <thead>
                   <tr>
-                    <th data-hint="one">작업</th>
-                    <th>사용자</th>
-                    <th>상태</th>
-                    <th>파티션</th>
-                    <th>자원</th>
-                    <th>경과 / 제한</th>
-                    <th data-hint="time">제출</th>
+                    <th scope="col" data-hint="one">작업</th>
+                    <th scope="col">사용자</th>
+                    <th scope="col">상태</th>
+                    <th scope="col">파티션</th>
+                    <th scope="col">자원</th>
+                    <th scope="col">경과 / 제한</th>
+                    <th scope="col" data-hint="time">제출</th>
                   </tr>
                 </thead>
                 <tbody id="jobTable"></tbody>
@@ -880,7 +891,7 @@
             <div class="table-wrap">
               <table>
                 <thead>
-                  <tr><th>이름</th><th>크기</th><th>수정한 시각</th><th></th></tr>
+                  <tr><th scope="col">이름</th><th scope="col">크기</th><th scope="col">수정한 시각</th><th scope="col"></th></tr>
                 </thead>
                 <tbody id="filesTable"></tbody>
               </table>
@@ -1915,6 +1926,7 @@ date</textarea>
     <script src="./clusters.js?v=20261227-hidden"></script>
     <script src="./answers.js?v=20261227-hidden"></script>
     <script src="./troubles.js?v=20261227-hidden"></script>
+    <script src="./wall.js?v=20261227-hidden"></script>
     <script src="./directives.js?v=20261227-hidden"></script>
     <script src="./jobs.js?v=20261227-hidden"></script>
     <script src="./files.js?v=20261227-hidden"></script>

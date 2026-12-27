@@ -49,6 +49,7 @@ let nameWas = {}; // the name that was there when somebody began to type, by ser
 
 // place: where it was pressed on the live picture. Without it the form takes its place in the text around it.
 function askServerName(name, place, stage = document.querySelector("#clusterHero"), own = name) {
+  rememberOpener(nameBox);
   if (place) stage.append(nameBox);
   else stage.prepend(nameBox);
   nameBox.dataset.server = name;
@@ -67,7 +68,7 @@ function askServerName(name, place, stage = document.querySelector("#clusterHero
 }
 
 function closeName() {
-  nameBox.hidden = true;
+  closeForm(nameBox);
   delete nameBox.dataset.server;
 }
 

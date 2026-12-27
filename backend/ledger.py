@@ -404,6 +404,8 @@ class Ledger:
             new["versions"] = {**(old.get("versions") or {}), **(new.get("versions") or {})}
             if new != old:
                 for what in SIZES if kind == known["kind"] else ():  # Slurm and the server itself measure the same memory differently.
+                    if what == "gpus" and old.get(what) == row.get("slices"):
+                        continue  # Older versions took every slice of a card for a card. Nobody changed anything on the server.
                     # What the kernel leaves of the memory is a little more or less in every version of it.
                     if old.get(what) and (abs(new[what] - old[what]) > old[what] / 50 if what == "memory_mb" else new[what] != old[what]):
                         db.execute("INSERT INTO changes VALUES (?, ?, ?, ?, ?)", (now, name, what, str(old[what]), str(new[what])))

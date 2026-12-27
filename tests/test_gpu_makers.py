@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from backend import d_aquila, gpu_makers
-from backend.slurm_jobs import gres_gpus
+from backend.slurm_jobs import cards_of_node, gres_gpus
 
 
 def there(*names):
@@ -43,6 +44,41 @@ class QuestionTests(unittest.TestCase):
         self.assertRegex(cards.ask("count({every usage} > 0)"), r"^count\(\(\(label_replace\([^()]*\([^()]*\) \(DCGM.*\)\) or \(label_replace\([^()]*\([^()]*\) \(gpu_gfx.*\)\)\) > 0\)$")
         self.assertNotIn("on (server_)", cards.ask("{every usage}"))  # A server can have cards of both.
         self.assertRegex(there("nvidia_smi", "dcgm").ask("{every usage}"), r"^\(\(label_replace\(.*\) or on \(server_\) label_replace\(.*\)\)\)$")  # The same cards twice.
+
+    def test_every_row_says_whose_cards_it_is_about(self):
+        usage, watts = "avg by ({server}) (avg_over_time({usage}[1h]))", "sum by ({server}) (max by ({card}) ({watts}))"
+        self.assertEqual(there("dcgm").ask_apart(usage), there("dcgm").ask(usage))  # Nothing to put together.
+        self.assertEqual(there("dcgm").ask_apart("up"), "up")
+        self.assertEqual(there("dcgm", "drm").ask_apart(watts), there("dcgm").ask(watts))  # Only one of them knows it.
+        self.assertEqual(there("nvidia_smi", "intel").ask_apart(usage), " or ".join((
+            'label_replace(100 * avg by (instance) (avg_over_time(nvidia_smi_utilization_gpu_ratio[1h])), "asked_", "nvidia_smi avg", "instance", ".*")',
+            'label_replace(count by (instance) (avg_over_time(nvidia_smi_utilization_gpu_ratio[1h])), "asked_", "nvidia_smi count", "instance", ".*")',
+            'label_replace(100 * avg by (instance, node) (avg_over_time(xpum_engine_ratio[1h])), "asked_", "intel avg", "instance", ".*")',
+            'label_replace(count by (instance, node) (avg_over_time(xpum_engine_ratio[1h])), "asked_", "intel count", "instance", ".*")',
+        )))
+        self.assertEqual(there("dcgm", "intel").ask_apart(watts).count('"asked_", "intel sum"'), 1)
+
+    def test_a_card_with_several_tiles_is_one_card(self):
+        """The exporter has one row for each tile of a card. The graph has to say what the number of right now says, see sums.of_cards()."""
+        rows = [("nvidia_smi_utilization_gpu_ratio", {"instance": "gpu01:9835", "uuid": f"GPU-{number}"}, 1.0) for number in range(3)]
+        rows += [("xpum_engine_ratio", {"instance": "gpu01:29999", "node": "gpu01", "uuid": "a", "dev_file": "card0", "sub_dev": tile}, 0.0) for tile in "01"]
+        rows += [("xpum_engine_ratio", {"instance": "gpu02:29999", "node": "gpu02", "uuid": uuid, "dev_file": "card0", "sub_dev": tile}, value) for uuid, tile, value in (("b", "0", 0.0), ("b", "1", 0.0), ("c", "0", 0.6))]
+
+        def answer(question):
+            """What Prometheus says to "100 * how by (labels) (how by (labels) (metric))"."""
+            found = [(labels, value) for name, labels, value in rows if name in question]
+            for how, by in reversed(re.findall(r"\b(max|avg|count) by \(([^)]*)\) \(", question)):
+                groups = {}
+                for labels, value in found:
+                    groups.setdefault(tuple((label, labels[label]) for label in by.split(", ") if label in labels), []).append(value)
+                found = [(dict(group), {"max": max, "count": len, "avg": lambda values: sum(values) / len(values)}[how](values)) for group, values in groups.items()]
+            return [{"metric": {**labels, "asked_": re.search(r'"asked_", "([^"]*)"', question)[1]}, "values": [[0, str(value * (100 if "100 * " in question else 1))]]} for labels, value in found]
+
+        for question in (d_aquila.NODE_QUERIES["gpu"][1], d_aquila.PAST_QUERIES["gpu"], d_aquila.PAST_QUERIES["gpu_max"]):
+            asked = there("nvidia_smi", "intel").ask_apart(question).split(" or ")
+            self.assertEqual(len(asked), 4)
+            found = dict(gpu_makers.of_each_server([row for one in asked for row in answer(one)], lambda labels: labels["instance"].partition(":")[0]))
+            self.assertEqual(found, {"gpu01": [(0, 75)], "gpu02": [(0, 30)]}, question)
 
     def test_a_maker_that_was_there_once_stays_in_the_graphs(self):
         cards = there("dcgm")
@@ -161,6 +197,25 @@ class SlurmTests(unittest.TestCase):
     def test_all_kinds_of_cards_of_a_node_count(self):
         for text, count in (("gpu:4", 4), ("gpu:a100:8(S:0-1)", 8), ("gpu:a100:4(S:0),gpu:a30:2(S:1)", 6), ("gpu:mi300x:8(S:0-1),shard:32", 8), ("(null)", 0), ("", 0), ("shard:gpu:3", 0), ("gpu:4090:8", 8), ("gpu:(null):2(IDX:0-1)", 2)):
             self.assertEqual(gres_gpus(text), count, text)
+
+    def test_cards_that_are_cut_into_slices(self):
+        """Slurm counts every slice (MIG) as a GPU. The screens and the reports count cards."""
+        def node(gres, used):
+            return cards_of_node({"Gres": gres, "GresUsed": used})
+
+        self.assertEqual(node("gpu:h100:8(S:0-1)", "gpu:h100:3(IDX:0-2)"), {"gpu_total": 8, "gpu_alloc": 3})
+        for gres, used, cards, given in (
+            ("gpu:h100_1g.10gb:14(S:0-1)", "gpu:h100_1g.10gb:7(IDX:0-6)", 2, 1), ("gpu:1g.10gb:14", "gpu:1g.10gb:5(IDX:0-4)", 2, 0.71), ("gpu:a100_3g.20gb:16", "gpu:a100_3g.20gb:4", 8, 2),
+            ("gpu:4g.20gb:1,gpu:3g.20gb:1", "gpu:4g.20gb:1,gpu:3g.20gb:0", 1, 0.5), ("gpu:a100:2(S:0),gpu:a100_1g.5gb:14(S:1)", "gpu:a100:1(IDX:0),gpu:a100_1g.5gb:7(IDX:2-8)", 4, 2),
+        ):
+            row = node(gres, used)
+            self.assertEqual((row["gpu_total"], row["gpu_alloc"]), (cards, given), gres)
+        # Four slices with double the memory fill a card, which their name does not say. The exporter sees both cards.
+        row = {"name": "gpu01", **node("gpu:1g.20gb:8", "gpu:1g.20gb:2")}
+        with mock.patch.object(d_aquila, "CARDS_SEEN", {"gpu01": 2}):
+            for _ in range(2):  # The same rows go through here more than once.
+                d_aquila.add_sizes([row], [])
+                self.assertEqual((row["gpu_total"], row["gpu_alloc"]), (2, 0.5))
 
 
 if __name__ == "__main__":

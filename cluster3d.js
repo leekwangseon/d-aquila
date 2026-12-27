@@ -27,6 +27,7 @@ let places = [];
 let levels = [];
 let names = [];
 let rooms = []; // the width that every name takes on the screen
+let line = 15; // and its height
 let streams = [];
 let rings = [];
 let load = 0;
@@ -462,7 +463,7 @@ function name() {
     const hidden = away > middle && Math.hypot(x - ((heart.x + 1) / 2) * clientWidth, y - ((1 - heart.y) / 2) * clientHeight) < wide;
     const half = Math.max(rooms[index] / 2 - 5, 17); // Two names may share the empty space around them.
     const under = covered.some((box) => x + half > box.left && x - half < box.right && y < box.bottom);
-    const free = !hidden && !under && shown.every((other) => Math.abs(other.x - x) > other.half + half || Math.abs(other.y - y) > 15);
+    const free = !hidden && !under && shown.every((other) => Math.abs(other.x - x) > other.half + half || Math.abs(other.y - y) > line);
     if (free) shown.push({ x, y, half });
     label.style.opacity = free ? 0.92 : 0;
     label.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
@@ -470,12 +471,18 @@ function name() {
   });
 }
 
+const OVER = [".hero-title", ".hero-actions", ".wall-clock"].map((part) => document.querySelector(`#clusterHero ${part}`));
+
 function cover() {
   const box = host.getBoundingClientRect();
-  covered = [".hero-title", ".hero-actions"].map((part) => {
-    const { left, right, bottom } = document.querySelector(`#clusterHero ${part}`).getBoundingClientRect();
-    return { left: left - box.left, right: right - box.left, bottom: bottom - box.top + 20 }; // A name stands above its point.
-  });
+  covered = OVER.map((part) => part.getBoundingClientRect()).filter(({ width }) => width).map(({ left, right, bottom }) => (
+    { left: left - box.left, right: right - box.left, bottom: bottom - box.top + 5 + line })); // A name stands above its point.
+}
+
+function measureNames() {
+  const labels = [...document.querySelector("#clusterSceneNames").children];
+  rooms = labels.map((label) => label.offsetWidth);
+  if (labels.length) line = (Number.parseFloat(getComputedStyle(labels[0]).fontSize) / 11) * 15; // They are larger on a wall.
 }
 
 function render() {
@@ -498,7 +505,7 @@ function resize() {
   camera.updateProjectionMatrix();
   shared.screen.value.set(width, height);
   shared.pixels.value = height / Math.tan((camera.fov * Math.PI) / 360) / 2;
-  glow.final.uniforms.edge.value.set(width, height, 4 * ratio, ratio);
+  glow.final.uniforms.edge.value.set(width, document.body.classList.contains("wall") ? 0 : height, 4 * ratio, ratio); // On a wall there is no frame.
   if (!running()) render();
 }
 
@@ -636,8 +643,8 @@ function start() {
   });
   new ResizeObserver(resize).observe(host);
   onOtherScreen(resize);
-  const heading = new ResizeObserver(cover);
-  [host, ...document.querySelectorAll("#clusterHero .hero-title, #clusterHero .hero-actions")].forEach((part) => heading.observe(part));
+  const heading = new ResizeObserver(() => { measureNames(); cover(); });
+  [host, ...OVER].forEach((part) => heading.observe(part));
   new IntersectionObserver((entries) => {
     visible = entries[entries.length - 1].isIntersecting;
     wake();
@@ -665,7 +672,7 @@ function update(next) {
   rings = next.rings || [];
   load = Math.min(Math.max(next.load || 0, 0), 1);
   if (!same) rebuild();
-  if (letter(items.map((item) => item.short || item.name)) || !same) rooms = [...document.querySelector("#clusterSceneNames").children].map((label) => label.offsetWidth);
+  if (letter(items.map((item) => item.short || item.name)) || !same) measureNames();
   paint();
   parts.swarm.geometry.setDrawRange(0, Math.min(next.waiting || 0, MOST_WAITING));
   if (picked >= items.length) picked = -1;

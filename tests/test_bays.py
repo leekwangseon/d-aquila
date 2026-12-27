@@ -102,7 +102,7 @@ class Sight(unittest.TestCase):
 PAGE = """
 class Element {
   className = ""; textContent = ""; children = []; dataset = {}; known = {}; heard = {}; style = { setProperty() {} };
-  classList = Object.assign(new Set(), { remove(name) { this.delete(name); } });
+  classList = Object.assign(new Set(), { remove(name) { this.delete(name); }, toggle(name, on) { if (on) this.add(name); else this.delete(name); } });
   append(...more) { this.children.push(...more); }
   replaceChildren(...more) { this.children = more; }
   contains(other) { return this === other || this.children.some((child) => child.contains(other)); }
@@ -114,6 +114,7 @@ class Element {
 }
 const window = { innerWidth: 1000, innerHeight: 1000 };
 const document = {
+  elementFromPoint: () => null,
   body: new Element(), createElement: () => new Element(), addEventListener() {},
   querySelector(what) { const [tip] = this.body.children; return tip && (tip.classList.has("shown") || !what.includes("shown")) ? tip.children[0] : null; }
 };

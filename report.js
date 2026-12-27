@@ -165,7 +165,7 @@ function reportTable(columns, rows, { most = REPORT_ROWS } = {}) {
   const row = (item, index) => `<tr${index >= most ? ' class="beyond"' : ""}>${columns.map(([, cell, kind = ""]) => field(cell(item, index) ?? "–", kind)).join("")}</tr>`;
   return `
     <div class="report-table${rows.length <= 8 ? " short" : ""}"><div class="table-wrap"><table>
-      <thead><tr>${columns.map(([title, , kind = ""]) => `<th class="${kind}">${title}</th>`).join("")}</tr></thead>
+      <thead><tr>${columns.map(([title, , kind = ""]) => `<th scope="col" class="${kind}">${title}</th>`).join("")}</tr></thead>
       <tbody>${rows.map(row).join("")}</tbody></table></div>
       ${more > 0 ? `<p class="report-more"><span>${t`${more}개가 더 있습니다. 모두 Excel 파일에 있습니다.`}</span><button class="ghost-action" type="button" data-report-more>${t`나머지 ${more}개 보기`}</button></p>` : ""}
     </div>`;
@@ -534,7 +534,7 @@ function reportJobs({ jobs }) {
     ${reportPart(t("파티션별"), jobs.partitions.length > 1 ? group(t("파티션"), jobs.partitions) : "")}
     ${reportPair(reportSpread(t("시작하기까지 기다린 시간"), jobs.waits, until), reportSpread(t("작업에 걸린 시간"), jobs.lengths, until))}
     ${reportPair(reportSpread(t("쓴 CPU 코어"), jobs.cores, size((number) => t`${number}개`)), cards ? reportSpread(t("쓴 GPU"), jobs.cards, (most, before) => (most === 0 ? t("GPU 없이") : size((number) => t`${number}장`)(most, before))) : reportSpread(t("쓴 노드"), jobs.nodes, size((number) => t`${number}대`)))}
-    <p class="report-note">${t("노드 시간은 노드 한 대, CPU 시간은 코어 하나, GPU 시간은 GPU 한 장이 한 시간 일한 것을 1로 셉니다.")}</p>`;
+    <p class="report-note">${t("노드 시간은 노드 한 대, CPU 시간은 코어 하나, GPU 시간은 GPU 한 장(MIG로 나눈 GPU는 조각 하나)이 한 시간 일한 것을 1로 셉니다.")}</p>`;
 }
 
 function reportStorage({ storage }) {

@@ -52,6 +52,7 @@ $addData = @(
   "scene-kit.js;.",
   "space3d.js;.",
   "troubles.js;.",
+  "wall.js;.",
   "assets;assets",
   "vendor;vendor",
   "backend;backend",

@@ -319,21 +319,16 @@ function drawRackPanel(servers, racks) {
 
   const picker = document.querySelector("#rackServerPick");
   if (document.activeElement !== picker) {
-    const option = (server) => new Option(server.label === plainName(server) ? server.label : `${server.label} (${plainName(server)})`, server.name);
-    picker.replaceChildren(new Option(t("서버를 고르세요"), ""), ...racks.map((rack) => {
-      const group = document.createElement("optgroup");
-      group.label = rackTitle(rack);
-      group.append(...servers.filter((server) => server.rack === rack.id).map(option));
-      return group;
-    }).filter((group) => group.children.length));
+    const option = (server) => `<option value="${escapeHtml(server.name)}">${escapeHtml(server.label === plainName(server) ? server.label : `${server.label} (${plainName(server)})`)}</option>`;
+    put(picker, `<option value="">${t("서버를 고르세요")}</option>${racks.map((rack) => {
+      const own = servers.filter((server) => server.rack === rack.id).map(option).join("");
+      return own && `<optgroup label="${escapeHtml(rackTitle(rack))}">${own}</optgroup>`;
+    }).join("")}`);
   }
   picker.value = rackPicked || "";
 
   const server = servers.find((item) => item.name === rackPicked);
-  const detail = document.querySelector("#rackDetail");
-  const held = detail.contains(document.activeElement); // The numbers in it are new every few seconds. Whoever has come to the button with the keyboard stays there.
-  detail.innerHTML = server ? rackDetail(server) : `<p>${t("그림에서 서버를 누르거나 목록에서 고르면 사양과 상태가 나옵니다.")}</p>`;
-  if (held) detail.querySelector("[data-rename]")?.focus({ preventScroll: true });
+  put("rackDetail", server ? rackDetail(server) : `<p>${t("그림에서 서버를 누르거나 목록에서 고르면 사양과 상태가 나옵니다.")}</p>`);
   drawFronts(server);
   document.querySelector("#rackServerForm").hidden = !rackDraft || !server;
   document.querySelector("#rackForm").hidden = !rackDraft;
@@ -364,18 +359,12 @@ function drawDiskList(servers) {
   setText("#rackBrokenCount", broken ? t`${broken}개` : bays.some(({ bay }) => !["empty", "unknown"].includes(bay.state)) ? t("없음") : t("확인 안 됨"));
   document.querySelector("#rackBrokenCount").classList.toggle("bad", broken > 0);
   document.querySelector("#rackDisks").hidden = !wrong.length;
-  const list = document.querySelector("#rackDiskList");
   const rows = wrong.slice(0, 8).map(({ server, box, bay }) => {
     const where = server.name === rackPicked && box.id === rackBay?.box && bay.slot === rackBay.slot;
     return `<button type="button" class="${bay.state}" aria-pressed="${where}" data-server="${escapeHtml(server.name)}" data-box="${escapeHtml(box.id)}" data-slot="${bay.slot}">
       <i></i><strong>${escapeHtml(server.label)} · ${escapeHtml(bayName(bay))}</strong><small>${escapeHtml([BAY_STATES[bay.state][0], fromServer(bay.why), diskSize(bay.size)].filter(Boolean).join(" · "))}</small></button>`;
   }).join("") + (wrong.length > 8 ? `<p>${t`외 ${wrong.length - 8}건`}</p>` : "");
-  // The same rows again would take the focus away from the one that was just pressed.
-  if (list.dataset.rows === rows) return;
-  const pressed = list.contains(document.activeElement) ? [...list.children].indexOf(document.activeElement) : -1;
-  list.dataset.rows = rows;
-  list.innerHTML = rows;
-  if (pressed >= 0) list.children[pressed]?.focus({ preventScroll: true });
+  put("rackDiskList", rows);
 }
 
 document.querySelector("#rackDiskList").addEventListener("click", (event) => {
@@ -416,7 +405,7 @@ function drawFronts(server) {
         drawRacks();
       }
     });
-    about.innerHTML = shown ? aboutDisk(shown) + leaveEmpty(box, shown) : `<p>${t("디스크를 누르면 자세히 나옵니다.")}</p>`;
+    put(about, shown ? aboutDisk(shown) + leaveEmpty(box, shown) : `<p>${t("디스크를 누르면 자세히 나옵니다.")}</p>`);
   });
 }
 
@@ -439,6 +428,7 @@ document.querySelector("#rackFronts").addEventListener("click", async ({ target 
     alert(t`비워 두지 못했습니다: ${error.message}`);
   }
   await loadRacks();
+  target.disabled = false; // The same words are not written again, and so this can still be the same button.
 });
 
 function aboutDisk(bay) {

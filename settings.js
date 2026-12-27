@@ -44,9 +44,9 @@ function careRing(part, whole) {
 
 const written = new WeakMap();
 
-// Writes only what is different, so that nothing closes or loses the keyboard while somebody looks at it.
-function put(id, html) {
-  const box = element(id);
+// Writes only what is different, so that nothing closes or loses the keyboard while somebody looks at it. place: the element or its id
+function put(place, html) {
+  const box = typeof place === "string" ? element(place) : place;
   if (written.get(box) === html) return;
   const focused = box.contains(document.activeElement) ? document.activeElement.id : "";
   const open = [...box.querySelectorAll("details")].map((item) => item.open);
@@ -54,6 +54,45 @@ function put(id, html) {
   box.innerHTML = html;
   box.querySelectorAll("details").forEach((item, index) => { item.open = !!open[index]; });
   if (focused) element(focused)?.focus({ preventScroll: true });
+}
+
+// The rows of a long table: [key, cells, class]. A row stays as long as that is there which it is about, and only cells that say something else are
+// written. All of them again held a slow PC for a second. end: a last line about the rest.
+const tableRows = new WeakMap(); // row -> { key, cells }
+
+function putRows(table, rows, end = "") {
+  const there = new Map();
+  [...table.rows].forEach((line) => {
+    const { key } = tableRows.get(line) || {};
+    if (key === undefined || there.has(key)) line.remove();
+    else there.set(key, line);
+  });
+  const lines = rows.map(([key, cells]) => {
+    const line = there.get(key);
+    if (!line || tableRows.get(line).cells.length !== cells.length) return null;
+    there.delete(key);
+    return line;
+  });
+  there.forEach((line) => line.remove());
+  const fresh = document.createElement("tbody");
+  fresh.innerHTML = rows.filter((_, index) => !lines[index]).map(([, cells]) => `<tr>${cells.join("")}</tr>`).join("");
+  let next = fresh.firstElementChild;
+  lines.forEach((line, index) => {
+    if (line) return;
+    lines[index] = next;
+    next = next.nextElementSibling;
+  });
+  next = table.firstElementChild;
+  rows.forEach(([key, cells, tone = ""], index) => {
+    const line = lines[index];
+    const before = tableRows.get(line)?.cells;
+    if (before) cells.forEach((html, place) => { if (html !== before[place]) line.cells[place].outerHTML = html; });
+    tableRows.set(line, { key, cells });
+    if (line.className !== tone) line.className = tone;
+    if (line === next) next = next.nextElementSibling;
+    else table.insertBefore(line, next);
+  });
+  table.insertAdjacentHTML("beforeend", end);
 }
 
 // --- forms: what stands in them, and what the server has --------------------------------------
@@ -1338,8 +1377,8 @@ function drawAbilities() {
   const roles = [["admin", ROLES.admin], ["operator", ROLES.operator], ["viewer", ROLES.viewer], ...(careData.access.access_model.admins_only ? [] : [["user", t("그 밖의 계정")]])];
   const rows = Object.entries(ABILITIES).filter(([key]) => key in abilities);
   element("roleTable").innerHTML = `
-    <thead><tr><th>${t("할 수 있는 일")}</th>${roles.map(([, name]) => `<th>${name}</th>`).join("")}</tr></thead>
-    <tbody>${rows.map(([key, name]) => `<tr><th>${escapeHtml(name)}</th>${roles.map(([role, title]) => `<td><input type="checkbox" data-ability="${key}" data-role="${role}" aria-label="${escapeHtml(`${title}: ${name}`)}" ${role === "admin" || abilities[key].includes(role) ? "checked" : ""} ${role === "admin" ? "disabled" : ""} /></td>`).join("")}</tr>`).join("")}</tbody>`;
+    <thead><tr><th scope="col">${t("할 수 있는 일")}</th>${roles.map(([, name]) => `<th scope="col">${name}</th>`).join("")}</tr></thead>
+    <tbody>${rows.map(([key, name]) => `<tr><th scope="row">${escapeHtml(name)}</th>${roles.map(([role, title]) => `<td><input type="checkbox" data-ability="${key}" data-role="${role}" aria-label="${escapeHtml(`${title}: ${name}`)}" ${role === "admin" || abilities[key].includes(role) ? "checked" : ""} ${role === "admin" ? "disabled" : ""} /></td>`).join("")}</tr>`).join("")}</tbody>`;
   drawRoleCards();
 }
 

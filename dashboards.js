@@ -401,7 +401,8 @@ let onlyNew = false;
 // A computer that has just enough time for the live picture gets the rest of the overview every five seconds.
 let briefly = false;
 
-const sumOf = (rows, name) => rows.reduce((sum, row) => sum + (Number(row[name]) || 0), 0);
+// Rounded, because of cards that are cut into slices a node can have given away 0.71.
+const sumOf = (rows, name) => Math.round(rows.reduce((sum, row) => sum + (Number(row[name]) || 0), 0) * 100) / 100;
 const share = (part, whole) => (whole > 0 ? (part / whole) * 100 : Number.NaN);
 // What the percentage counts: all that is not free for programs. "used" of the system leaves some of it out.
 const memoryInUse = (memory) => (memory ? memory.total_bytes - memory.available_bytes : undefined);
@@ -539,7 +540,8 @@ function sortedNodes(nodes) {
 // Goes there, and marks it for a moment: it may have been on the screen all the time.
 function pointAt(item, block = "center") {
   if (!item) return;
-  item.scrollIntoView({ block, behavior: Charts.motion.paused ? "auto" : "smooth" });
+  // In a long list nobody knows yet how tall the cards on the way are.
+  item.scrollIntoView({ block, behavior: Charts.motion.paused || item.closest(".many") ? "auto" : "smooth" });
   item.classList.remove("found");
   requestAnimationFrame(() => item.classList.add("found"));
 }
@@ -747,7 +749,8 @@ function* drawOverview() {
   const upNodes = now.states.busy + now.states.idle;
   const line = (name) => (Number.isFinite(now[name]) ? track(name) : []);
   const wire = latestSummary?.network; // Of all servers.
-  Charts.stats(document.querySelector("#overviewStats"), [
+  // On the wall only the picture and these numbers are seen.
+  Charts.stats(document.querySelector(wall.open ? "#wallNumbers" : "#overviewStats"), [
     { key: "cpu", label: t("CPU 사용률"), value: now.cpu, unit: "%", color: TONE.cpu, points: line("cpu"), old, note: slurm ? t`${now.cpuAlloc.toLocaleString(LOCALE)} / ${now.cpuTotal.toLocaleString(LOCALE)} 코어 할당` : now.cores ? t`${now.cores.toLocaleString(LOCALE)} 코어` : Number.isFinite(now.cpu) ? "" : whyNoNumber("summary") },
     storage ? { key: "storage", label: t("저장소 사용률"), value: measured(storage.usage_percent), text: whyUnknown(storage), unit: "%", color: TONE.storage, points: storageData?.series[`storage:${storage.name}`] || [], note: [calledOf(storage), spaceLeft(storage)].filter(Boolean).join(", ") }
       : { key: "gpu", label: t("GPU 사용률"), value: now.gpu, text: now.gpuTotal || gpuUnknown ? "–" : t("없음"), unit: "%", color: TONE.gpu, points: track("gpu"), old, note: !now.gpuTotal ? (gpuUnknown ? whyNoNumber("targets") : t("GPU가 감지되지 않음")) : slurm ? t`${now.gpuAlloc} / ${now.gpuTotal}장 할당` : t`${now.gpuTotal}장` },
@@ -764,6 +767,7 @@ function* drawOverview() {
       ...(noLoadHere(latestSystem) ? [] : [{ key: "load", label: t("시스템 부하"), value: measured(latestSystem?.cpu?.load1), unit: "load", color: TONE.plain, points: serverTrack("load1"), note: latestSystem?.cpu ? t`${latestSystem.cpu.logical_count || "-"} 코어` : whyLate("system") }])
     ])
   ], onlyNew);
+  if (wall.open) return;
   yield;
   drawLines("#usageChart", { unit: "%", min: 0, max: 100, label: t("사용률 추이") }, [
     { key: "cpu", name: trackName("cpu", "CPU"), color: TONE.cpu }, ...(withoutGpus() ? [] : [{ key: "gpu", name: trackName("gpu", "GPU"), color: TONE.gpu }]), { key: "memory", name: trackName("memory", t("메모리")), color: TONE.memory }
@@ -817,10 +821,10 @@ function drawStorage() {
     const full = measured(item.usage_percent);
     return { name: calledOf(item), note: spaceLeft(item), value: full || 0, text: Number.isFinite(full) ? Charts.format(full, "%") : whyUnknown(item), color: fullTone(full), more: Number.isFinite(full) ? whenFull(item.days_left) : "" };
   }), t("연결된 저장소가 없습니다."));
-  document.querySelector("#storageServers").innerHTML = (latestStorage.last_answer ? `<p class="care-hint">${escapeHtml(storageUnseen())}</p>` : "") + servers.map((server) => {
+  put("storageServers", (latestStorage.last_answer ? `<p class="care-hint">${escapeHtml(storageUnseen())}</p>` : "") + servers.map((server) => {
     const [condition, state] = STORAGE_STATES[server.state] || STORAGE_STATES.unknown;
     return `<button type="button" data-server="${escapeHtml(server.name)}" title="${escapeHtml([server.name, server.address].filter(Boolean).join(" · "))}" style="--tone:${SERVER_STATES[condition][1]}"><i></i><span>${escapeHtml(shownName(server.name))}<small>${escapeHtml(server.roles.join(" · "))}</small></span><strong>${escapeHtml(state)}</strong></button>`;
-  }).join("");
+  }).join(""));
 }
 
 document.querySelector("#storageServers").addEventListener("click", ({ target }) => {
@@ -904,7 +908,7 @@ function drawHealth(now) {
     ...(latestGear.count ? [[t`스위치·전원 장치 ${latestGear.count}대`, !latestGear.bad && !latestGear.unknown, latestGear.bad ? t`문제 ${latestGear.bad}대` : t("확인 안 됨"), latestGear.bad ? "bad" : "", latestGear.warn ? t("고장 없음") : t("정상")]] : []),
     ...(latestParts.count ? [[t`서버 부품 ${latestParts.count}개`, !partsThat("bad") && !latestParts.unseen, partsThat("bad") ? t`${partsThat("bad")}개 고장` : t("확인 안 됨"), partsThat("bad") ? "bad" : "", partsThat("warn") ? t("고장 없음") : t("정상")]] : [])
   ];
-  document.querySelector("#healthSignals").innerHTML = signals.map(([name, on, instead, tone = "", fine = t("연결됨")]) => `<div class="${on ? "on" : tone}"><i></i><span>${name}</span><strong>${on ? fine : instead || t("연결 안 됨")}</strong></div>`).join("");
+  put("healthSignals", signals.map(([name, on, instead, tone = "", fine = t("연결됨")]) => `<div class="${on ? "on" : tone}"><i></i><span>${name}</span><strong>${on ? fine : instead || t("연결 안 됨")}</strong></div>`).join(""));
 }
 
 // Everything on this screen is about one server, and there may be many others.
@@ -1223,8 +1227,8 @@ function* drawPower() {
   const source = (name, found, none = t("없음")) => `<div class="${found.up ? "on" : ""}"><i></i><span>${name}</span><strong>${found.total ? `${found.up} / ${found.total}` : none}</strong></div>`;
   // One way to ask the management ports is enough.
   const ports = ipmi.total ? source("ipmi_exporter", ipmi) : "";
-  document.querySelector("#powerSources").innerHTML = (gpus ? source(t("GPU 측정 프로그램"), dcgm, programs) : "") + ports + (boards.count || (!ports && !onWindows()) ? source(t("관리 보드 (BMC)"), { total: boards.count || 0, up: boards.answered || 0 }, isUnknown("ipmi") ? t("확인 안 됨") : t("없음")) : "")
-    + source(t("이 서버의 센서"), { total: sensors.length, up: sensors.length }, latestSystem ? t("없음") : t("확인 안 됨"));
+  put("powerSources", (gpus ? source(t("GPU 측정 프로그램"), dcgm, programs) : "") + ports + (boards.count || (!ports && !onWindows()) ? source(t("관리 보드 (BMC)"), { total: boards.count || 0, up: boards.answered || 0 }, isUnknown("ipmi") ? t("확인 안 됨") : t("없음")) : "")
+    + source(t("이 서버의 센서"), { total: sensors.length, up: sensors.length }, latestSystem ? t("없음") : t("확인 안 됨")));
   Charts.bars(document.querySelector("#sensorList"), sensors.slice().sort((a, b) => b.current_celsius - a.current_celsius).slice(0, 10).map((sensor) => ({
     name: sensor.label || sensor.chip || "-", note: sensor.chip === sensor.label ? "" : sensor.chip, value: sensor.current_celsius, text: `${Math.round(sensor.current_celsius)}°C`,
     color: HEAT_LEVELS.reduce((tone, [from, color]) => (sensor.current_celsius >= from ? color : tone), TONE.idle)
@@ -1241,7 +1245,7 @@ function* drawPower() {
   if (!events.length && level === "unknown" && !wholePower) events.push({ level: "info", title: t("온도와 전력을 알 수 없습니다"), detail: why || t("측정값이 들어오지 않습니다.") });
   if (!events.length) events.push({ level: "ok", title: t("확인할 것 없음"), detail: t("온도와 전력이 안정적입니다.") });
   const order = { bad: 0, warn: 1, info: 2, ok: 3 };
-  document.querySelector("#powerEventList").innerHTML = eventRows(events.sort((a, b) => order[a.level] - order[b.level]));
+  put("powerEventList", eventRows(events.sort((a, b) => order[a.level] - order[b.level])));
   // Only ipmi_exporter tells single sensors, and not on every server. Without them this part would be empty.
   document.querySelector("#ipmiPanel").hidden = !inlets.length && !meters.length;
 }
@@ -1273,7 +1277,8 @@ function* drawJobQueue() {
     { key: "running", label: t("실행 중"), value: known(now.running), unit: "count", color: TONE.running, points: series.jobs_running || [], old, why: latestJobError, note: note(old ? "" : t("지금")) },
     { key: "pending", label: t("대기 중"), value: known(now.pending), unit: "count", color: TONE.pending, points: series.jobs_pending || [], old, why: latestJobError, note: note(old ? "" : t("지금")) },
     { key: "cpu", label: t("쓰는 CPU"), value: known(sumOf(running, "cpus")), unit: "count", color: TONE.cpu, points: series.cpu_alloc || [], old, why: latestJobError, note: note(t("실행 중인 작업의 코어")) },
-    { key: "gpu", label: t("쓰는 GPU"), value: known(sumOf(running, "gpus")), unit: "count", color: TONE.gpu, points: series.gpu_alloc || [], old, why: latestJobError, note: note(t("실행 중인 작업의 GPU")) }
+    // Jobs count slices of cards (MIG) as Slurm does. Here it is the number of the overview, which counts cards, and half of a card can be in use.
+    { key: "gpu", label: t("쓰는 GPU"), value: now.nodesKnown ? now.gpuAlloc : null, unit: "load", color: TONE.gpu, points: series.gpu_alloc || [], old: oldValue("nodes", "slurm"), why: whyLate("slurm", "nodes"), note: now.nodesKnown ? t("실행 중인 작업의 GPU") : brief(whyLate("slurm", "nodes")) }
   ]);
   yield;
   const kinds = [["running", t("실행 중")], ["pending", t("대기 중")], ["failed", t("실패")], ["completed", t("완료")]].map(([type, name]) => ({ name, value: known(countJobs(jobs.filter((job) => jobStatusType(job.status) === type))) ?? Number.NaN, color: TONE[type] }));

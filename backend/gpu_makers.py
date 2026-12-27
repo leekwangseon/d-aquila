@@ -7,8 +7,9 @@ Nothing here asks anybody; d_aquila.py does that.
 
 from __future__ import annotations
 
+import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -73,6 +74,12 @@ NUMBER_LABELS = {"gpu": "NVIDIA", "gpu_id": "AMD", "card": "AMD", "dev_file": "I
 NOTHING = "(vector(0) > 1)"  # A question that never has an answer, for what nobody measures.
 GAP = re.compile(r"\{(usage|heat|watts|used|whole)\}")
 ALL = re.compile(r"\{every (usage|heat|watts|used|whole)\}")
+HOW = re.compile(r"\b(avg|max|sum) by \(\{server\}\)")  # What a question makes out of the cards of a server.
+ASKED = "asked_"  # The label that says of a row which exporter it is from, and what was made out of its cards.
+
+
+def labelled(question: str, text: str) -> str:
+    return f'label_replace({question}, "{ASKED}", "{text}", "instance", ".*")'
 
 
 def labels_of_server(exporter: Exporter) -> str:
@@ -85,6 +92,10 @@ def labels_of_card(exporter: Exporter) -> str:
 
 def times(number: float, question: str) -> str:
     return question if number == 1 else f"{number:.12g} * {question}"
+
+
+def maker_of(exporter: Exporter) -> str:
+    return NUMBER_LABELS[exporter.card.rpartition(", ")[2]]
 
 
 class Cards:
@@ -105,27 +116,41 @@ class Cards:
         """One row for each card of the cluster. Where two exporters for the same maker speak of the same server, the first one counts."""
         # A card can have several rows, one for each of its tiles or slices. Each has a part of the memory, but all have the watts of the whole card.
         whole_card = "sum" if what in {"used", "whole"} else "max"
-        several = [(exporter.card, [times(number, f"{whole_card} by ({labels_of_card(exporter)}) ({name})") for name, number in getattr(exporter, what)]) for exporter in self.exporters()]
-        several = [(card, names) for card, names in several if names]
+        several = [(maker_of(exporter), [times(number, f"{whole_card} by ({labels_of_card(exporter)}) ({name})") for name, number in getattr(exporter, what)]) for exporter in self.exporters()]
+        several = [(maker, names) for maker, names in several if names]
         if len(several) == 1:
             return several[0][1][0] if len(several[0][1]) == 1 else f"({' or '.join(several[0][1])})"
         by_maker: dict[str, list[str]] = {}
-        for card, names in several:
-            by_maker.setdefault(NUMBER_LABELS[card.rpartition(", ")[2]], []).extend(f'label_replace({name}, "server_", "$1", "instance", "(.+?)(:[0-9]+)?")' for name in names)
+        for maker, names in several:
+            by_maker.setdefault(maker, []).extend(f'label_replace({name}, "server_", "$1", "instance", "(.+?)(:[0-9]+)?")' for name in names)
         together = [f"({' or on (server_) '.join(names)})" for names in by_maker.values()]
         return f"({' or '.join(together)})" if together else NOTHING
 
     def ask(self, question: str) -> str:
         """Fill the gaps: {usage}, {heat}, {watts}, {used}, {whole} ask one exporter after the other, by the labels in {server} and {card}, and "{every usage}" all together."""
         question = ALL.sub(lambda match: self.every(match[1]), question)
-        what = GAP.search(question)
-        if not what:
+        if not GAP.search(question):
             return question
+        return " or ".join(query for exporter in self.exporters() for query in self.of_one(exporter, question)) or NOTHING
+
+    @staticmethod
+    def of_one(exporter: Exporter, question: str, unit: bool = True) -> list[str]:
+        what = GAP.search(question)
+        question = question.replace("{server}", labels_of_server(exporter)).replace("{card}", labels_of_card(exporter))
+        return [times(number if unit else 1, question.replace(what[0], name)) for name, number in getattr(exporter, what[1])]
+
+    def ask_apart(self, question: str) -> str:
+        """Like ask(), for one number of each server over all its cards. A server can have cards of two makers, and then every row says whose it is, for of_each_server()."""
+        what, how = GAP.search(question), HOW.search(question)
+        if not what or sum(bool(getattr(exporter, what[1])) for exporter in self.exporters()) < 2:
+            return self.ask(question)
         asked = []
         for exporter in self.exporters():
-            for name, number in getattr(exporter, what[1]):
-                asked.append(times(number, question.replace("{server}", labels_of_server(exporter)).replace("{card}", labels_of_card(exporter)).replace(what[0], name)))
-        return " or ".join(asked) or NOTHING
+            key = next(key for key, one in EXPORTERS.items() if one is exporter)
+            asked += [labelled(query, f"{key} {how[1]}") for query in self.of_one(exporter, question)]
+            if how[1] == "avg":  # The mean of two makers needs to know of how many cards each of them is.
+                asked += [labelled(query, f"{key} count") for query in self.of_one(exporter, question.replace("avg by", "count by"), unit=False)]
+        return " or ".join(asked)
 
     def states(self) -> str:
         """Which cards are there, and what their exporters say of broken ones."""
@@ -139,6 +164,36 @@ class Cards:
         """Questions for the version of the driver, each with the label that has it."""
         found = [(f"group by (instance, {exporter.server}, {exporter.driver}) ({exporter.heat[0][0]})", exporter.driver) for exporter in self.exporters() if exporter.driver]
         return found + ([(f"group by (instance, driver_version) ({NAMES})", "driver_version")] if "nvidia_smi" in self.there else [])
+
+
+def of_each_server(rows: Iterable[Mapping[str, Any]], called: Callable[[Mapping[str, Any]], str]) -> Iterator[tuple[str, list[tuple[float, float]]]]:
+    """Name of the server and its line, from the answer to Cards.ask_apart(). Where two exporters for the same maker speak of the same server, the first one counts. The cards of two makers are put together."""
+    apart: dict[tuple[str, str], dict[str, dict[str, dict[float, float]]]] = {}  # (server, how) -> maker -> exporter -> line
+    for row in rows:
+        labels, line = row.get("metric", {}), [(float(when), float(text)) for when, text in row.get("values", [])]
+        key, _, how = str(labels.get(ASKED) or "").partition(" ")
+        if key in EXPORTERS:
+            apart.setdefault((called(labels), how), {}).setdefault(maker_of(EXPORTERS[key]), {}).setdefault(key, {}).update(line)
+        else:
+            yield called(labels), line
+    for (name, how), makers in apart.items():
+        if how == "count":
+            continue
+        found: dict[float, list[tuple[float, float]]] = {}
+        for maker, exporters in makers.items():
+            line: dict[float, tuple[float, float]] = {}
+            for key in sorted(exporters, key=list(EXPORTERS).index):
+                cards = apart.get((name, "count"), {}).get(maker, {}).get(key, {})
+                for when, value in exporters[key].items():
+                    if math.isfinite(value):
+                        line.setdefault(when, (value, cards.get(when, 1)))
+            for when, value in line.items():
+                found.setdefault(when, []).append(value)
+        whole = {
+            "avg": lambda values: sum(value * cards for value, cards in values) / sum(cards for _, cards in values),
+            "sum": lambda values: sum(value for value, _ in values), "max": lambda values: max(value for value, _ in values),
+        }[how]
+        yield name, [(when, whole(values)) for when, values in sorted(found.items())]
 
 
 def server_in(labels: Mapping[str, Any]) -> str:

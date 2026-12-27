@@ -232,6 +232,16 @@ class Slurm(Book):
         self.look_once(T0 + 180, row(about={"memory_mb": 250000}), row("n2"))
         self.assertEqual([(change["what"], change["after"]) for change in self.book.changes(T0, T0 + 999)], [("memory_mb", "250000")])
 
+    def test_a_change_that_only_the_counting_made(self):
+        """Older versions had the number of slices (MIG) as that of the cards."""
+        for moment in (T0 - 60, T0):
+            self.look_once(moment, row(about={"gpus": 14}), row("n2", about={"gpus": 8}))
+        for moment in (T0 + 60, T0 + 120):
+            self.look_once(moment, row(about={"gpus": 2}, slices=14), row("n2", about={"gpus": 8}))
+        self.assertEqual((self.book.servers()["n1"]["about"]["gpus"], self.book.changes(0, T0 + 999)), (2, []))
+        self.look_once(T0 + 180, row(about={"gpus": 1}, slices=7), row("n2", about={"gpus": 7}))
+        self.assertEqual([(change["server"], change["before"], change["after"]) for change in self.book.changes(0, T0 + 999)], [("n1", "2", "1"), ("n2", "8", "7")])
+
 
 class Names(Book):
     def test_they_stay_and_follow_a_server(self):

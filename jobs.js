@@ -125,6 +125,15 @@ function matchesSearch(job, query) {
   return !text || [job.id, job.name, job.user, job.partition, job.account, job.nodelist].join(" ").toLowerCase().includes(text);
 }
 
+const JOB_ROWS = 300; // More of them hold a slow PC too long.
+
+// Several tables list jobs. cells: what this one says of a job
+function putJobs(table, rows, cells, more = "") {
+  const all = [rows.length > JOB_ROWS ? t`작업 ${rows.length}개 중 ${JOB_ROWS}개만 표시합니다. 검색이나 필터로 좁혀 보세요.` : "", more].filter(Boolean).join(" ");
+  const shown = rows.slice(0, JOB_ROWS).map((job) => [job.id, cells(job)]);
+  putRows(table, shown, all && `<tr><td class="table-empty" colspan="${shown[0][1].length}">${all}</td></tr>`);
+}
+
 function jobNameCell(job) {
   return `<td><button class="job-link" type="button" data-job-id="${escapeHtml(job.id)}" title="${escapeHtml(job.name || "")}"><strong>${escapeHtml(job.name || t("(이름 없음)"))}</strong><small>${escapeHtml(job.id)}</small></button></td>`;
 }
@@ -160,22 +169,20 @@ function renderMyJobs(query) {
   const rows = mine.filter((job) => matchesSearch(job, query));
   const table = document.querySelector("#myJobTable");
   if (latestJobError) {
-    table.innerHTML = emptyRow(6, t("작업 목록을 불러오지 못했습니다"), latestJobError);
+    putRows(table, [], emptyRow(6, t("작업 목록을 불러오지 못했습니다"), latestJobError));
   } else if (!rows.length) {
-    table.innerHTML = mine.length
+    putRows(table, [], mine.length
       ? emptyRow(6, t("검색 결과 없음"), t("검색어에 맞는 작업이 없습니다."))
-      : emptyRow(6, t("진행 중인 작업 없음"), t("위의 '작업 제출'을 누르면 새 작업을 보낼 수 있습니다."));
+      : emptyRow(6, t("진행 중인 작업 없음"), t("위의 '작업 제출'을 누르면 새 작업을 보낼 수 있습니다.")));
   } else {
-    table.innerHTML = rows.map((job) => `
-      <tr>
-        ${jobNameCell(job)}
-        <td>${jobStateLabel(job.status)}<small class="cell-note">${escapeHtml(jobWhereabouts(job))}</small></td>
-        <td>${escapeHtml(job.partition)}</td>
-        <td>${escapeHtml(jobSize(job))}</td>
-        <td>${job.status === "pending" ? "-" : escapeHtml(job.elapsed)} / ${escapeHtml(job.limit)}</td>
-        <td>${escapeHtml(formatWhen(job.submit_time))}</td>
-      </tr>
-    `).join("");
+    putJobs(table, rows, (job) => [
+      jobNameCell(job),
+      `<td>${jobStateLabel(job.status)}<small class="cell-note">${escapeHtml(jobWhereabouts(job))}</small></td>`,
+      `<td>${escapeHtml(job.partition)}</td>`,
+      `<td>${escapeHtml(jobSize(job))}</td>`,
+      `<td>${job.status === "pending" ? "-" : escapeHtml(job.elapsed)} / ${escapeHtml(job.limit)}</td>`,
+      `<td>${escapeHtml(formatWhen(job.submit_time))}</td>`
+    ]);
   }
 }
 
@@ -190,26 +197,22 @@ function renderQueue(query) {
   if (exact > 0) rows.unshift(...rows.splice(exact, 1));
   const table = document.querySelector("#jobTable");
   if (latestJobError) {
-    table.innerHTML = emptyRow(7, t("작업 목록을 불러오지 못했습니다"), latestJobError);
+    putRows(table, [], emptyRow(7, t("작업 목록을 불러오지 못했습니다"), latestJobError));
     return;
   }
   if (!rows.length) {
-    table.innerHTML = emptyRow(7, t("표시할 작업 없음"), jobs.length ? t("조건에 맞는 작업이 없습니다.") : t("지금은 큐가 비어 있습니다."));
+    putRows(table, [], emptyRow(7, t("표시할 작업 없음"), jobs.length ? t("조건에 맞는 작업이 없습니다.") : t("지금은 큐가 비어 있습니다.")));
     return;
   }
-  const shown = rows.slice(0, 300);
-  table.innerHTML = shown.map((job) => `
-    <tr>
-      ${jobNameCell(job)}
-      <td>${escapeHtml(job.user)}</td>
-      <td>${jobStateLabel(job.status)}<small class="cell-note">${escapeHtml(jobWhereabouts(job))}</small></td>
-      <td>${escapeHtml(job.partition)}</td>
-      <td>${escapeHtml(jobSize(job))}</td>
-      <td>${job.status === "pending" ? "-" : escapeHtml(job.elapsed)} / ${escapeHtml(job.limit)}</td>
-      <td>${escapeHtml(formatWhen(job.submit_time))}</td>
-    </tr>
-  `).join("") + (rows.length > shown.length
-    ? `<tr><td class="table-empty" colspan="7">${t`작업 ${rows.length}개 중 300개만 표시합니다. 검색이나 필터로 좁혀 보세요.`}</td></tr>` : "");
+  putJobs(table, rows, (job) => [
+    jobNameCell(job),
+    `<td>${escapeHtml(job.user)}</td>`,
+    `<td>${jobStateLabel(job.status)}<small class="cell-note">${escapeHtml(jobWhereabouts(job))}</small></td>`,
+    `<td>${escapeHtml(job.partition)}</td>`,
+    `<td>${escapeHtml(jobSize(job))}</td>`,
+    `<td>${job.status === "pending" ? "-" : escapeHtml(job.elapsed)} / ${escapeHtml(job.limit)}</td>`,
+    `<td>${escapeHtml(formatWhen(job.submit_time))}</td>`
+  ]);
 }
 
 function renderJobFilters() {
@@ -217,7 +220,7 @@ function renderJobFilters() {
   if (!filter) return;
   const current = filter.value || "all";
   const users = Array.from(new Set(jobs.map((job) => job.user).filter(Boolean))).sort();
-  filter.innerHTML = `<option value="all">${t("모든 사용자")}</option>${users.map((user) => `<option value="${escapeHtml(user)}">${escapeHtml(user)}</option>`).join("")}`;
+  put(filter, `<option value="all">${t("모든 사용자")}</option>${users.map((user) => `<option value="${escapeHtml(user)}">${escapeHtml(user)}</option>`).join("")}`);
   filter.value = users.includes(current) ? current : "all";
 }
 
@@ -242,24 +245,24 @@ function renderPastJobs(query) {
   const active = new Set(jobs.map((job) => job.id));
   const all = pastJobs.jobs.filter((job) => !active.has(job.id) && !(ACTIVE_STATES.includes(job.status) && active.has(job.base_id)));
   const rows = all.filter((job) => matchesSearch(job, query));
+  // Whoever finds nothing has to know as well that not all are here.
+  const older = pastJobs.total > pastJobs.jobs.length ? t`이 기간에 끝난 작업 ${pastJobs.total}개 가운데 마지막 ${pastJobs.jobs.length}개까지만 찾을 수 있습니다.` : "";
   note.textContent = pastJobs.source === "d-aquila"
     ? t("이 클러스터의 Slurm 작업 기록(sacct)을 읽을 수 없어, D-aquila에서 제출한 작업만 표시합니다.")
     : t("끝난 작업의 출력과 스크립트를 다시 볼 수 있습니다.");
   if (pastJobs.error) {
-    table.innerHTML = emptyRow(6, t("지난 작업을 불러오지 못했습니다"), pastJobs.error);
+    putRows(table, [], emptyRow(6, t("지난 작업을 불러오지 못했습니다"), pastJobs.error));
   } else if (!rows.length) {
-    table.innerHTML = emptyRow(6, pastJobs.loading ? t("불러오는 중") : t("지난 작업 없음"), pastJobs.loading ? t("잠시만 기다리세요.") : all.length ? t("검색어에 맞는 작업이 없습니다.") : t("이 기간에 끝난 작업이 없습니다."));
+    putRows(table, [], emptyRow(6, pastJobs.loading ? t("불러오는 중") : t("지난 작업 없음"), pastJobs.loading ? t("잠시만 기다리세요.") : all.length ? [t("검색어에 맞는 작업이 없습니다."), older].filter(Boolean).join(" ") : t("이 기간에 끝난 작업이 없습니다.")));
   } else {
-    table.innerHTML = rows.map((job) => `
-      <tr>
-        ${jobNameCell(job)}
-        <td>${jobStateLabel(ACTIVE_STATES.includes(job.status) ? "unknown" : job.status)}</td>
-        <td>${escapeHtml(job.partition)}</td>
-        <td>${escapeHtml(jobSize(job))}</td>
-        <td>${escapeHtml(job.elapsed || "-")}</td>
-        <td>${escapeHtml(formatWhen(job.end_time || job.submit_time))}</td>
-      </tr>
-    `).join("");
+    putJobs(table, rows, (job) => [
+      jobNameCell(job),
+      `<td>${jobStateLabel(ACTIVE_STATES.includes(job.status) ? "unknown" : job.status)}</td>`,
+      `<td>${escapeHtml(job.partition)}</td>`,
+      `<td>${escapeHtml(jobSize(job))}</td>`,
+      `<td>${escapeHtml(job.elapsed || "-")}</td>`,
+      `<td>${escapeHtml(formatWhen(job.end_time || job.submit_time))}</td>`
+    ], older);
   }
 }
 
@@ -269,7 +272,7 @@ function renderMyApprovals() {
   const labels = { pending: t("승인을 기다립니다"), approved: t("승인됨"), rejected: t("반려됨") };
   const rows = latestApprovals.filter((item) => item.requester === currentUser.username && labels[item.status]).slice(0, 5);
   target.hidden = !rows.length;
-  target.innerHTML = rows.map((item) => `
+  put(target, rows.map((item) => `
     <div class="ops-row ${escapeHtml(item.status)}">
       <div>
         <strong>${escapeHtml(item.parameters?.name || ownName(item.template_name))}</strong>
@@ -277,8 +280,10 @@ function renderMyApprovals() {
       </div>
       ${item.status === "approved" ? `<button class="primary-action" type="button" data-submit-approval="${escapeHtml(item.id)}">${t("제출")}</button>` : ""}
     </div>
-  `).join("");
+  `).join(""));
 }
+
+const JOB_DIALOG_PARTS = ["jobDialogState", "jobDialogFacts", "jobDialogActions", "jobDialogTasks"];
 
 // Nothing of one person stays for the next one who signs in on the same page: not their jobs, their script, their folder or their mail address.
 function resetJobs() {
@@ -289,7 +294,8 @@ function resetJobs() {
   typedFields.clear();
   forgetScript();
   document.querySelector("#advancedFields").open = false;
-  ["#myJobTable", "#jobTable", "#pastJobTable", "#myApprovals", "#jobDialogState", "#jobDialogFacts", "#jobDialogActions", "#jobDialogTasks", "#pickerList", "#accountChoices", "#qosChoices"]
+  ["myApprovals", ...JOB_DIALOG_PARTS].forEach((id) => put(id, ""));
+  ["#myJobTable", "#jobTable", "#pastJobTable", "#pickerList", "#accountChoices", "#qosChoices"]
     .forEach((selector) => { document.querySelector(selector).innerHTML = ""; });
   ["#jobDialogTitle", "#jobDialogId", "#jobDialogError", "#jobOutput", "#jobOutputPath", "#pickerPath", "#submitError", "#submitNotice"].forEach((selector) => setText(selector, ""));
 }
@@ -324,10 +330,7 @@ async function showJob(jobId) {
   const dialog = document.querySelector("#jobDialog");
   setText("#jobDialogTitle", jobId);
   setText("#jobDialogId", t("불러오는 중"));
-  document.querySelector("#jobDialogState").innerHTML = "";
-  document.querySelector("#jobDialogFacts").innerHTML = "";
-  document.querySelector("#jobDialogActions").innerHTML = "";
-  document.querySelector("#jobDialogTasks").innerHTML = "";
+  JOB_DIALOG_PARTS.forEach((id) => put(id, ""));
   setText("#jobDialogError", "");
   if (!dialog.open) dialog.showModal();
   if (onlyWatches()) {
@@ -374,7 +377,7 @@ function renderJobDetail({ job, actions }) {
   setText("#jobDialogTitle", job.name || job.id);
   setText("#jobDialogId", t`작업 ${job.id}${job.mine ? "" : ` · ${job.user}`}`);
   const reason = job.status === "pending" ? pendingReason(job.reason) : job.status === "failed" && job.exit_code ? exitText(job.exit_code) : "";
-  document.querySelector("#jobDialogState").innerHTML = `${jobStateLabel(job.status)}<span>${escapeHtml(reason)}</span>`;
+  put("jobDialogState", `${jobStateLabel(job.status)}<span>${escapeHtml(reason)}</span>`);
 
   const facts = [
     [t("파티션"), job.partition],
@@ -389,19 +392,17 @@ function renderJobDetail({ job, actions }) {
     [t("선행 작업"), job.dependency],
     [t("작업 폴더"), job.workdir]
   ].filter(([, value]) => value);
-  document.querySelector("#jobDialogFacts").innerHTML = facts
-    .map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join("");
+  put("jobDialogFacts", facts.map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join(""));
 
   const buttons = actions.map((action) => `<button class="${action === "cancel" ? "danger-action" : "ghost-action"}" type="button" data-job-action="${action}">${ACTION_LABELS[action]}</button>`);
   if (job.mine && can("jobs.submit")) {
     buttons.push(`<button class="ghost-action" type="button" data-job-resubmit>${t("같은 설정으로 새로 제출")}</button>`);
     if (job.workdir && opensFiles()) buttons.push(`<button class="ghost-action" type="button" data-job-folder>${t("작업 폴더 열기")}</button>`);
   }
-  document.querySelector("#jobDialogActions").innerHTML = buttons.join("");
-
-  document.querySelector("#jobDialogTasks").innerHTML = job.tasks
+  put("jobDialogActions", buttons.join(""));
+  put("jobDialogTasks", job.tasks
     ? `<strong>${t("작업 배열")}</strong><div>${job.tasks.map((task) => `<button class="task-chip ${escapeHtml(task.status)}" type="button" data-task-id="${escapeHtml(task.id)}" title="${escapeHtml(JOB_STATES[task.status] || task.status)}">${escapeHtml(task.id.split("_").slice(1).join("_") || task.id)}</button>`).join("")}</div>`
-    : "";
+    : "");
 }
 
 // Ask whether JupyterLab answers yet. The button appears once it does.
@@ -522,6 +523,7 @@ async function runJobAction(action) {
     await Promise.all([refreshJobDetail(), refreshData()]);
   } catch (error) {
     setText("#jobDialogError", error.message);
+  } finally {
     buttons.forEach((button) => { button.disabled = false; });
   }
 }
@@ -847,9 +849,9 @@ document.querySelector('[data-view-panel="jobs"]').addEventListener("click", asy
       await refreshData();
       showJob(result.approval.job_id);
     } catch (error) {
-      approval.disabled = false;
       approval.closest(".ops-row").querySelector("small").textContent = error.message;
     }
+    approval.disabled = false;
   }
 });
 

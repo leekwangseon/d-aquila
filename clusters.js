@@ -560,9 +560,10 @@ function showClusterCode({ id, code, settings }) {
 }
 
 function openClusterAdd(open) {
-  element("clusterAddForm").hidden = !open;
+  if (open) rememberOpener(element("clusterAddForm"));
   element("clusterAdd").hidden = open;
-  if (!open) return;
+  if (!open) return closeForm(element("clusterAddForm"));
+  element("clusterAddForm").hidden = false;
   sayIn("clusterAddSay")("");
   element("clusterNewName").value = "";
   element("clusterNewAddress").value = newsAddress();
@@ -572,6 +573,7 @@ function openClusterAdd(open) {
 
 element("clusterAdd").addEventListener("click", () => openClusterAdd(true));
 element("clusterAddCancel").addEventListener("click", () => openClusterAdd(false));
+element("clusterAddForm").addEventListener("keydown", (event) => { if (event.key === "Escape") openClusterAdd(false); });
 
 element("clusterAddForm").addEventListener("submit", async (event) => {
   event.preventDefault();

@@ -487,6 +487,34 @@ def gres_gpus(gres: str) -> int:
     return total
 
 
+SLICE = re.compile(r"(?<!\d)([1-7])g\.\d+gb", re.I)  # The name of a slice says how many of the seven parts of its card it has.
+
+
+def gpu_slices(gres: str) -> tuple[int, int]:
+    """How many of these GPUs are only slices of a card (MIG), such as gpu:a100_3g.20gb:4, and on how many cards they fit at least. Slurm counts every slice as a GPU."""
+    found = [(int(size[1]), gres_gpus(item)) for item in re.sub(r"\([^)]*\)", "", gres or "").split(",") if (size := SLICE.search(item))]
+    return sum(count for _, count in found), max([math.ceil(sum(size * count for size, count in found) / 7), *(math.ceil(count / (7 // size)) for size, count in found)])
+
+
+def cards_of_node(node: dict[str, str]) -> dict[str, Any]:
+    """gpu_total: how many cards a node has. gpu_alloc: how many of them belong to jobs. gpu_slices: only where cards are cut, what cards_given() needs."""
+    gres = node.get("Gres", "")
+    total, used = gres_gpus(gres) or tres_gpus(node.get("CfgTRES", "")), gpus_in_use(node)
+    slices, least = gpu_slices(gres)
+    if not slices:
+        return {"gpu_total": total, "gpu_alloc": used}
+    whole = total - slices
+    cut = min(gpu_slices(node.get("GresUsed", ""))[0], used) if whole else used
+    row = {"gpu_total": whole + least, "gpu_slices": {"all": slices, "used": cut, "whole": whole, "whole_used": used - cut}}
+    return {**row, "gpu_alloc": cards_given(row)}
+
+
+def cards_given(row: dict[str, Any]) -> float:
+    """Of 2 cards in 14 slices, of which jobs have 7, one card is in use."""
+    slices = row["gpu_slices"]
+    return round(slices["whole_used"] + slices["used"] * (row["gpu_total"] - slices["whole"]) / slices["all"], 2)
+
+
 def gpu_types(gres: str) -> list[str]:
     return re.findall(r"gpu:([\w.\-]+)[:=]\d+", gres or "")
 

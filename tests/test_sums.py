@@ -39,6 +39,7 @@ class Machine:
     address: str = ""  # What its exporters are asked with.
     jobs: tuple[str, ...] = ("node",)
     seconds: int = 86400  # since it was switched on
+    gres: str = ""  # What Slurm says of its cards, where that is not simply their number.
 
     @property
     def short(self) -> str:
@@ -178,7 +179,7 @@ class Cluster(unittest.TestCase):
             raise HTTPException(status_code=503, detail="no Slurm")
         if args[:3] == ["scontrol", "show", "node"]:
             return "\n".join(
-                f"NodeName={machine.node} CPUAlloc=0 CPUTot={machine.cores} CPULoad=0.10 Gres={f'gpu:a100:{len(machine.cards)}' if machine.cards else '(null)'} NodeAddr={machine.address or machine.short} NodeHostName={machine.short} Version=23.11.4 "
+                f"NodeName={machine.node} CPUAlloc=0 CPUTot={machine.cores} CPULoad=0.10 Gres={machine.gres or (f'gpu:a100:{len(machine.cards)}' if machine.cards else '(null)')} NodeAddr={machine.address or machine.short} NodeHostName={machine.short} Version=23.11.4 "
                 f"RealMemory={machine.gb * 1024} AllocMem=0 State={machine.state} Partitions=all BootTime=2026-12-20T09:00:00 CfgTRES=cpu={machine.cores} AllocTRES="
                 for machine in self.machines if machine.node
             )
@@ -363,6 +364,15 @@ class PlaceTests(Cluster):
             self.assertIsNone(d_aquila.summary()["cluster_cpu_usage_percent"])
             self.assertIsNone(d_aquila.summary()["cluster_memory_usage_percent"])
             self.assertEqual(d_aquila.node_exporter_usage_by_name(), {})
+
+    def test_an_older_version_counted_the_slices_of_a_card(self):
+        """2 cards in 14 slices (MIG) were 14 cards for it. Nobody took 12 out."""
+        old = {"name": "gpu01", "kind": "slurm", "on": True, "slurm": "usable", "about": {"cores": 64, "gpus": 14}}
+        for ago in (120, 60):
+            self.book.add([old], time.time() - 600 - ago)
+        self.show(HEAD, Machine("gpu01", 64, 50.0, 256, 40.0, node="gpu01", gres="gpu:h100_1g.10gb:14(S:0-1)"))
+        self.assertEqual(self.book.servers()["gpu01"]["about"]["gpus"], 2)
+        self.assertEqual([change for change in self.book.changes(0, self.now + 60) if change["what"] == "gpus"], [])
 
     def test_slurm_is_silent_and_a_node_is_off(self):
         off = Machine("gpu01", 64, 20.0, 512, 30.0, CARDS, node="gpu01", state="DOWN*", on=False)
