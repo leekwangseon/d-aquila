@@ -259,6 +259,39 @@ class NodeGraphTests(unittest.TestCase):
         self.assertIn("/api/history/troubles", d_aquila.OPS_PATHS)
         self.assertIn("/api/history/troubles", d_aquila.WATCHING["GET"])
 
+    def test_only_one_server(self):
+        """The page of one server asks only its own exporter, and finds its cards under the name of their exporter."""
+        names = [series({"instance": "10.0.0.5:9100", "nodename": "gpu01.example.org"}, (END, 1)), series({"instance": "10.0.0.5:9101", "nodename": "gpu02"}, (END, 1))]
+        for name in ("gpu01", "gpu02"):
+            self.remember(name, END - 5 * 86400, 5 * 24, cpu=60.0 if name == "gpu01" else 5.0)
+        one = {"name": "gpu01", "known_as": ["gpu01", "gpu01.example.org"]}
+
+        def ask(metric, how, rows=()):
+            asked = []
+
+            def answer(path, params):
+                asked.append(params["query"])
+                return {"result": names if params["query"] == "node_uname_info" else list(rows)}
+
+            with mock.patch.object(d_aquila, "prometheus", side_effect=answer), mock.patch.object(d_aquila.metrics_history.time, "time", return_value=END), mock.patch.object(d_aquila, "server_asked_for", return_value=one), mock.patch.object(d_aquila, "every_server", return_value={"nodes": []}):
+                return d_aquila.node_history(metric, how, server="gpu01")["nodes"], asked
+
+        nodes, asked = ask("cpu", "1h", [series({"instance": "10.0.0.5:9100"}, (END, 40)), series({"instance": "10.0.0.5:9101"}, (END, 7))])
+        self.assertEqual({name: cells[-1] for name, cells in nodes.items()}, {"gpu01": 40})
+        self.assertIn('node_cpu_seconds_total{instance=~"10\\\\.0\\\\.0\\\\.5:9100",', asked[1])
+        self.assertNotIn("9101", asked[1])
+        nodes, asked = ask("gpu", "1h", [series({"instance": "10.0.0.6:9400", "Hostname": "gpu01"}, (END, 50)), series({"instance": "10.0.0.7:9400", "Hostname": "gpu02"}, (END, 60))])
+        self.assertEqual(({name: cells[-1] for name, cells in nodes.items()}, "instance=~" in asked[1]), ({"gpu01": 50}, False))
+        self.assertEqual(ask("cpu", "1h")[0], {})
+        nodes, asked = ask("cpu", "7d")
+        self.assertEqual(([*nodes], {cell for cell in nodes["gpu01"] if cell is not None}, None in nodes["gpu01"], asked), (["gpu01"], {60.0}, True, []))
+
+    def test_every_question_can_be_about_one_server(self):
+        self.assertEqual(d_aquila.only_from("1 - node_a / node_b{x=\"1\"} + node_c[5m]", ["a.b:9100"]), '1 - node_a{instance=~"a\\\\.b:9100"} / node_b{instance=~"a\\\\.b:9100",x="1"} + node_c{instance=~"a\\\\.b:9100"}[5m]')
+        for metric in ("cpu", "memory", "network"):
+            query = d_aquila.NODE_QUERIES[metric][1]
+            self.assertEqual(d_aquila.only_from(query, ["n:1"]).count("instance=~"), len(d_aquila.re.findall(r"\bnode_\w+", query)), metric)
+
     def test_share_of_nothing_is_nothing(self):
         self.assertNotEqual(d_aquila.percent(float("nan")), d_aquila.percent(float("nan")))
 

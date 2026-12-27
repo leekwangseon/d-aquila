@@ -43,7 +43,7 @@ FREE = 1 << 30  # So much of the disk stays free. The watching goes before the c
 # Not in a copy: the copies, what the installer makes anew, the sign that D-aquila was here a moment ago, and the keys of the
 # encryption. Whoever had those could pretend to be this server.
 NOT_FOLDERS = {FOLDER, "exporters", "tls"}
-NOT_FILES = {"last-seen", "new-address"}
+NOT_FILES = {"last-seen", "new-address", "copy-away.json"}
 NOT_ENDS = (".tmp", ".new", ".part", ".broken", "-wal", "-shm", "-journal")
 LEFT_OUT = "left-out.json"  # Beside the copies: what each of them lacks. The end of a copy says it as well, but nobody reads through all of them for a page.
 RESTORE = ".restore"

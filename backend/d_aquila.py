@@ -45,7 +45,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from backend import accounts, alerts, care, certificates, clusters, devices, disk_words, disks, file_transfer, filling, forms, gear, gear_days, gpu_makers, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, own_files, parts, patience, planned, power, reach, report, report_mail, request_origin, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, tasks, upkeep, version, watched
+from backend import accounts, alerts, care, certificates, clusters, copy_away, devices, disk_words, disks, exchanged, file_transfer, filling, forms, gear, gear_days, gpu_makers, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, kept, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, one_server, own_files, parts, patience, planned, power, reach, report, report_mail, request_origin, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, support, tasks, upkeep, version, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 from backend.own_files import keep_private, write_whole
@@ -121,8 +121,11 @@ OPS_PATHS = {
     "/api/report",
     "/api/report.xlsx",
     "/api/report/settings",
+    "/api/servers/{name}",
+    "/api/servers/{name}/past",
     "/api/services",
     "/api/services/history",
+    "/api/support",
     "/api/targets",
     "/api/tls",
 }
@@ -143,6 +146,7 @@ async def lifespan(_app: FastAPI):
     MONTHLY.start()
     INCIDENTS.start()
     BACKUPS.start()
+    support.HEARD.listen()
     SERVICES.start()
     if BROUGHT_BACK is not None:
         audit("backup.restore", None, {"made": BROUGHT_BACK.get("made"), "before": BROUGHT_BACK.get("before")})
@@ -741,6 +745,7 @@ def load_runtime_config() -> dict[str, Any]:
             "site": {},
             "storage_arrays": [],
             "unwatched": [],
+            "server_notes": {},
             "gear": [],
             "services": [],
             "tasks": [],
@@ -776,6 +781,7 @@ def complete_settings(data: dict[str, Any]) -> dict[str, Any]:
         "site": data.get("site") or {},
         "storage_arrays": data.get("storage_arrays") or [],
         "unwatched": data.get("unwatched") or [],
+        "server_notes": dict(data.get("server_notes") or {}),
         "gear": data.get("gear") or [],
         "services": data.get("services") or [],
         "tasks": data.get("tasks") or [],
@@ -1282,6 +1288,9 @@ def prometheus(path: str, params: dict[str, str] | None = None) -> Any:
     if payload.get("status") != "success":
         raise HTTPException(status_code=502, detail=f"Prometheus가 오류로 답했습니다. ({payload})")
     return payload["data"]
+
+
+KEPT = kept.Kept(lambda *asked: prometheus(*asked))
 
 
 def prom_value(query: str, default: float = 0.0) -> float:
@@ -2625,6 +2634,7 @@ def discovery() -> dict[str, Any]:
             "url": prometheus_base_url(),
             "ready": prometheus_ready,
             "problem": prometheus_problem,
+            "kept": KEPT.of(prometheus_base_url()) if prometheus_ready else {},
             "targets_by_job": prometheus_targets,
         },
         "submit_enabled": not MODE.monitor and bool((RUNTIME_CONFIG.get("job_policy") or {}).get("enabled", ENABLE_SUBMIT)),
@@ -3893,6 +3903,7 @@ def look_at_own_files() -> alerts.Findings:
     found = own_files.judge_own(HISTORY.trouble or LEDGER.trouble or AUDIT.trouble, RUNTIME_CONFIG.get("restored") or {}, MONTHLY.worst(), time.time(), message_writer().when, BACKUPS.trouble, BACKUPS.damaged)
     certificates.TLS.look()
     found.add(certificates.TLS.judge(time.time()))
+    found.add(copy_away.judge(copy_away.read(GENERATED_DIR), time.time(), message_writer().when, time.monotonic() - STARTED))
     return found
 
 
@@ -3916,7 +3927,7 @@ def job_exit_code(job_id: str) -> str:
 
 
 def message_writer() -> alerts.Writer:
-    return alerts.Writer(configured_site_location()["name"] or socket.gethostname(), None if IS_WINDOWS else alerts.server_zone(accounts.host_root()))
+    return alerts.Writer(configured_site_location()["name"] or socket.gethostname(), None if IS_WINDOWS else alerts.server_zone(accounts.host_root()), note_in_alarms)
 
 
 # By the names in sight.py.
@@ -3975,18 +3986,28 @@ if not IS_WINDOWS and not MODE.monitor:
     WATCHER.job_queue, WATCHER.job_history, WATCHER.job_exit = all_jobs, finished_tasks, job_exit_code
 
 
-def lines_of_servers(metric: str, first: int, step: int, count: int) -> tuple[dict[str, list[float | None]], str]:
-    """One number of every server at these times, and what went wrong. It comes from Prometheus, and for this server also from D-aquila itself."""
+def only_from(query: str, instances: Iterable[str]) -> str:
+    """The same question to the node_exporter of one server. For hundreds of servers Prometheus adds up every processor of all of them."""
+    chosen = f'instance=~{json.dumps("|".join(re.escape(instance) for instance in sorted(instances)))}'
+    return re.sub(r"\bnode_\w+(\{)?", lambda found: f"{found[0]}{chosen}," if found[1] else f"{found[0]}{{{chosen}}}", query)
+
+
+def lines_of_servers(metric: str, first: int, step: int, count: int, only: Collection[str] = ()) -> tuple[dict[str, list[float | None]], str]:
+    """One number of every server at these times, and what went wrong. It comes from Prometheus, and for this server also from D-aquila itself.
+
+    only: the names of one server. The lines of the others may be missing then.
+    """
     unit, query = NODE_QUERIES[metric]
     query = CARDS.ask_apart(query).replace("{window}", f"{max(step, 60)}s").replace("{rate}", f"{max(step, 120)}s")
     span = {"start": str(first), "end": str(first + (count - 1) * step), "step": str(step)}
     names, found, error = {}, [], ""
     try:
-        found = prometheus("/api/v1/query_range", {"query": query, **span}).get("result", [])
         # Asked for the whole period, so that a node that is off now still has its name.
         rows = prometheus("/api/v1/query_range", {"query": "node_uname_info", **span}).get("result", [])
         rows.sort(key=lambda row: float(row["values"][-1][0]) if row.get("values") else 0.0)  # The last name of an address counts.
         names = by_address({(instance := str(row["metric"].get("instance") or "")): NAMING.called(instance, str(row["metric"]["nodename"])) for row in rows if row.get("metric", {}).get("nodename")})
+        its = {str(row["metric"].get("instance") or "") for row in rows if only and NAMING.in_lists(NAMING.cut(name_in(names, row["metric"]))) in only}
+        found = prometheus("/api/v1/query_range", {"query": only_from(query, its) if its else query, **span}).get("result", [])
     except HTTPException as exc:
         error = str(exc.detail)
     lines: dict[str, list[float | None]] = {}
@@ -4022,19 +4043,39 @@ def known_metric(metric: str) -> str:
 
 
 @app.get("/api/history/nodes")
-def node_history(metric: str = "cpu", range: str = "6h", start: Moment = None, end: Moment = None) -> dict[str, Any]:
-    """Return one number of every server over time."""
+def node_history(metric: str = "cpu", range: str = "6h", start: Moment = None, end: Moment = None, server: str = "") -> dict[str, Any]:
+    """Return one number of every server over time, or only of one."""
     unit = NODE_QUERIES[known_metric(metric)][0]
     begin, until = metrics_history.period(range, start, end)
+    if server:
+        return {"metric": metric, "unit": unit, **line_of_server(server_asked_for(server), metric, begin, until)}
     if until - begin > LONG_AGO:
         return {"metric": metric, "unit": unit, **long_lines(metric, begin, until)}
-    step = max(math.ceil((until - begin) / 160 / 15) * 15, 15)
-    first = int(begin) // step * step + step
-    count = max(int(until) - first, 0) // step + 1
+    first, step, count = steps_between(begin, until)
     lines, error = lines_of_servers(metric, first, step, count)
     # Somebody chose a time. It can be older than what Prometheus keeps, which is 15 days unless somebody told it otherwise.
     hourly = add_older(metric, lines, first, step, count) if start is not None else None
     return {"metric": metric, "unit": unit, "start": first, "step": step, "count": count, "nodes": lines, **cut_short(metric, lines), **({"hourly": hourly} if hourly else {}), **error_of_prometheus(error), **(unread_ledger() if start is not None and metric in IN_LEDGER else {})}
+
+
+def line_of_server(server: dict[str, Any], metric: str, begin: float, until: float) -> dict[str, Any]:
+    """The same graph for the page of one server. Its line stands under its name in the lists, wherever it comes from."""
+    names = [server["name"], *server["known_as"]]
+    if until - begin > LONG_AGO:
+        found = long_lines(metric, begin, until, names)
+    else:
+        first, step, count = steps_between(begin, until)
+        lines, error = lines_of_servers(metric, first, step, count, names)
+        found = {"start": first, "step": step, "count": count, "nodes": lines, **error_of_prometheus(error)}
+    line = next((found["nodes"][name] for name in names if name in found["nodes"]), None)
+    return {**found, "nodes": {server["name"]: line} if line else {}}
+
+
+def steps_between(begin: float, until: float) -> tuple[int, int, int]:
+    """The first moment, the step and the number of steps of a graph that Prometheus draws."""
+    step = max(math.ceil((until - begin) / 160 / 15) * 15, 15)
+    first = int(begin) // step * step + step
+    return first, step, max(int(until) - first, 0) // step + 1
 
 
 # Up to two days the picture of all servers comes from Prometheus. A longer one is made of the hours in the ledger: Prometheus forgets after 15 days, and to
@@ -4046,12 +4087,12 @@ IN_LEDGER = {"cpu": "cpu", "memory": "memory", "gpu": "gpu", "gpu_temp": "gpu_he
 LEDGER_TURN = threading.Lock()
 
 
-def ledger_lines(metric: str, start: float, step: int, count: int) -> dict[str, list[float | None]]:
+def ledger_lines(metric: str, start: float, step: int, count: int, only: Iterable[str] | None = None) -> dict[str, list[float | None]]:
     """Three months of 500 servers take two seconds. When many ask at once they wait for each other, and not everything else for them."""
     if not LEDGER_TURN.acquire(timeout=15):
         raise HTTPException(status_code=503, detail="다른 사람이 연 지난 기록을 읽는 중입니다. 잠시 뒤 다시 시도하세요.")
     try:
-        lines = LEDGER.lines(IN_LEDGER[metric], start, step, count)
+        lines = LEDGER.lines(IN_LEDGER[metric], start, step, count, only)
     finally:
         LEDGER_TURN.release()
     return {name: [None if cell is None else cell * 1024 for cell in cells] for name, cells in lines.items()} if metric == "network" else lines
@@ -4063,16 +4104,16 @@ def start_of_step(when: float, step: int) -> int:
     return (int(when) + shift) // step * step - shift
 
 
-def long_lines(metric: str, begin: float, until: float) -> dict[str, Any]:
-    """Whole hours, and a step that ends at midnight of the server. Here a value speaks of the time after it, as in the numbers of the cluster."""
+def long_lines(metric: str, begin: float, until: float, only: Collection[str] = ()) -> dict[str, Any]:
+    """Whole hours, and a step that ends at midnight of the server. Here a value speaks of the time after it, as in the numbers of the cluster. only: see lines_of_servers()."""
     hour = metrics_history.HOUR
     step = next((size for size in (1, 2, 3, 4, 6, 8, 12) if until - begin <= size * hour * MOST_STEPS), 24) * hour
     first = start_of_step(begin, step)
     count = math.ceil((until - first) / step)
     if metric not in IN_LEDGER:
-        lines, error = lines_of_servers(metric, first + step, step, count)  # In Prometheus a value speaks of the time before it.
+        lines, error = lines_of_servers(metric, first + step, step, count, only)  # In Prometheus a value speaks of the time before it.
         return {"start": first, "step": step, "count": count, "nodes": lines, **error_of_prometheus(error)}
-    lines = ledger_lines(metric, first, step, count)
+    lines = ledger_lines(metric, first, step, count, only or None)
     add_own_today(metric, lines, first, step, count)
     return {"start": first, "step": step, "count": count, "nodes": lines, **unread_ledger()}
 
@@ -6281,7 +6322,7 @@ def forget_shared_racks() -> None:
 
 
 def rename_servers(names: dict[str, str]) -> None:
-    """A server that is known by another name from now on, instead of its address for example, keeps its place and its dates."""
+    """A server that is known by another name from now on, instead of its address for example, keeps its place, its dates and what was written about it."""
     def renamed(rows: list[Any], key: str) -> list[Any]:
         there = {row[key] for row in rows if row.get(key)} - names.keys()
         return [{**row, key: names[row[key]]} if row.get(key) in names else row for row in rows if names.get(row.get(key)) not in there]
@@ -6294,9 +6335,11 @@ def rename_servers(names: dict[str, str]) -> None:
         dated = {**upkeep_now, "warranty_inventory": renamed(warranty, "node")}
         plans = planned.checked(RUNTIME_CONFIG.get("planned_work"))
         work = planned.renamed(plans, names)
-        changed = (moved["devices"], moved["labels"], dated["warranty_inventory"], work) != (devices, labels, warranty, plans)
+        notes = RUNTIME_CONFIG.get("server_notes") or {}
+        written = {names.get(name, name): note for name, note in sorted(notes.items(), key=lambda item: item[0] not in names)}
+        changed = (moved["devices"], moved["labels"], dated["warranty_inventory"], work, written) != (devices, labels, warranty, plans, notes)
         if changed:
-            RUNTIME_CONFIG.update(facility_layout=moved, admin_lifecycle=dated, planned_work=work)
+            RUNTIME_CONFIG.update(facility_layout=moved, admin_lifecycle=dated, planned_work=work, server_notes=written)
             save_runtime_config()
     if changed:
         # Without the lock: whoever asks for the racks holds it while the servers are looked up, and that leads here.
@@ -7630,7 +7673,7 @@ BACKUPS = keeping.Nightly(lambda: GENERATED_DIR, OWN_VERSION, SERVER_ZONE)
 
 
 def shown_backups() -> dict[str, Any]:
-    return {"copies": keeping.copies(GENERATED_DIR), "trouble": BACKUPS.trouble, "folder": str(GENERATED_DIR) if IS_WINDOWS else "/opt/d-aquila/generated/backups", "keeps": keeping.MOST["night"]}
+    return {"copies": keeping.copies(GENERATED_DIR), "trouble": BACKUPS.trouble, "folder": str(GENERATED_DIR) if IS_WINDOWS else "/opt/d-aquila/generated/backups", "keeps": keeping.MOST["night"], "away": copy_away.shown(GENERATED_DIR, time.time())}
 
 
 @app.get("/api/backups")
@@ -7727,6 +7770,7 @@ def ledger_servers() -> list[dict[str, Any]]:
             "gpu_given": min(100.0, 100 * server["gpu_alloc"] / server["gpu_total"]) if slurm in {"usable", "drained"} and server["gpu_total"] else None,
             "watts": server["watts"] if server["watts_from"] == "server" else None, "gpu_heat": max(temperatures, default=None),
             "slices": cut and cut["all"] + cut["whole"],  # What Slurm counts, where cards are cut.
+            "uptime": server.get("uptime_seconds") if server.get("on") else None,
             **next((more[key] for key in server.get("known_as") or [server["name"]] if key in more), {}),
             "about": {**{key: server[key] for key in ("vendor", "model", "serial", "gpu_model", "versions")}, "cores": server["cpu_total"] or size.get("cores"), "memory_mb": server["mem_total_mb"] or size.get("memory_mb"), "gpus": server["gpu_total"]},
         })
@@ -7881,10 +7925,12 @@ KEEPER = ledger.Keeper(LEDGER, ledger.Sources(
     stories=lambda: WATCHER.problems.stories(), beside={
         "work": lambda now: planned.note(LEDGER, WATCHER.pauses.now(WATCHER.time()), WATCHER.time()),
         "gear": lambda now: GEAR_DAYS.look(gear_view(), now, away_on_purpose()) if typed_gear() else None,
+        "parts": lambda now: EXCHANGED.look(parts_view(0) or [], now),
         "services": lambda now: SERVICE_DAYS.look(SERVICES.rows(now), TASKS.rows(now), TASKS.counted(), now) if typed_services() or typed_tasks() else None,
     },
 ))
 GEAR_DAYS = gear_days.Days(LEDGER)
+EXCHANGED = exchanged.Parts(LEDGER)
 SERVICE_DAYS = service_days.Days(LEDGER)
 
 
@@ -8195,7 +8241,90 @@ def save_incident(name: str, request: IncidentRequest, username: str = Cookie(de
     return {"clash": done["clash"], "report": with_cover(done["report"], user)}
 
 
-STARTED = time.monotonic()
+# ---------------------------------------------------------------------------
+# Everything about one server on one page. See one_server.py.
+# ---------------------------------------------------------------------------
+
+
+def whole_servers() -> dict[str, dict[str, Any]]:
+    servers = upkeep_servers()
+    add_places(servers)
+    return {server["name"]: server for server in servers}
+
+
+# Every open page of a server asks again after 15 seconds. They share one answer, like those that look at the racks.
+WHOLE_SERVERS = InTime(lambda: whole_servers(), {}, good_for=5)
+MOST_IN_A_NOTE = 2000
+
+
+def server_asked_for(name: str) -> dict[str, Any]:
+    servers = WHOLE_SERVERS.take(10)
+    if not servers:
+        raise HTTPException(status_code=503, detail="서버 목록을 아직 읽지 못했습니다. 잠시 뒤에 다시 시도하세요.")
+    found = servers.get(name)
+    if not found or found["kind"] == hardware.BOX:
+        raise HTTPException(status_code=404, detail="지금은 이 서버를 찾을 수 없습니다. 잠시 뒤에 다시 시도하세요.")
+    return found
+
+
+def note_in_alarms(server: str) -> str:
+    """The first line of what stands on the page of this server. The alarms may call it otherwise than the lists do, but nobody may get the note of another server whose name begins like this one."""
+    notes = RUNTIME_CONFIG.get("server_notes") or {}
+    if server not in notes and notes:
+        there = {name for name, about in LEDGER.servers().items() if about["last"] > time.time() - 86400}
+        called = {name for name in there.union(notes) if care.one_name(name) == care.one_name(server)}
+        server = called.pop() if len(called) == 1 else ""
+    return one_server.first_line(one_server.note_in(notes, server))
+
+
+@app.get("/api/servers/{name}")
+def get_server(name: str, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """How this server is now, and what it is made of."""
+    user, server = session_user(username), server_asked_for(name)
+    size, dates = server.get("measured_size") or {}, upkeep.warranties([server], upkeep_settings()["warranty_inventory"], server_day())["servers"]
+    kept = ("name", "label", "kind", "vendor", "model", "virtual", "serial", "versions", "gpu_total", "gpu_model", "gpus", "disks", "disks_hidden", "watts", "watts_from", "partitions", "boot_time", "inside")
+    return {
+        **{key: server.get(key) for key in kept}, "cores": server["cpu_total"] or size.get("cores") or None, "memory_mb": server["mem_total_mb"] or size.get("memory_mb") or None, "place": server.get("place") or "",
+        "warranty": {key: dates[0][key] for key in ("tag", "until", "days")} if dates and dates[0]["until"] else None, "note": one_server.note_in(RUNTIME_CONFIG.get("server_notes"), name), "may": has_permission(user, "alerts.care"),
+    }
+
+
+@app.get("/api/servers/{name}/past")
+def get_past_of_server(name: str, most: Annotated[int, Query(ge=1, le=20000)] = one_server.MOST_EVENTS) -> dict[str, Any]:
+    """What happened to this server, the newest first."""
+    server, now = server_asked_for(name), time.time()
+    keys, others = {care.one_name(key) for key in {name, *server["known_as"]}}, WHOLE_SERVERS.last.keys() - {name}
+    is_it = lambda called: called == name or bool(called) and called not in others and care.one_name(called) in keys
+    boxes = {box["id"] for box in disks_view() or [] if box["host"] and is_it(box["host"])}
+    started = now - server["uptime_seconds"] if server["on"] and server["uptime_seconds"] is not None else None
+    found = one_server.events(LEDGER, is_it, boxes, now, started, (server["inside"] or {}).get("start"))
+    since = min((about["first"] for known, about in LEDGER.servers().items() if is_it(known)), default=None)
+    return {"events": found[:most], "more": max(0, len(found) - most), "since": since, **unread_ledger()}
+
+
+class ServerNoteRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    text: str = Field(default="", max_length=MOST_IN_A_NOTE)
+    before: dict[str, Any] | None = None
+
+
+@app.post("/api/servers/note")
+def set_server_note(request: ServerNoteRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """What the people know about this server. An empty note takes the old one away."""
+    user = carer(username)
+    name = server_asked_for(request.name)["name"]
+    shown = lambda: {"note": one_server.note_in(RUNTIME_CONFIG.get("server_notes"), name)}
+    with changing_settings("server_notes"):
+        old = (shown()["note"] or {}).get("text", "")
+        request = after_others(request, {"text": old}, shown)
+        text = incident.clean_text(request.text, MOST_IN_A_NOTE)
+        if text == old:
+            return shown()
+        notes = {key: note for key, note in (RUNTIME_CONFIG.get("server_notes") or {}).items() if key != name}
+        RUNTIME_CONFIG["server_notes"] = {**notes, name: {"text": text, "by": user or "D-aquila", "time": time.time()}} if text else notes
+        save_runtime_config()
+    audit("servers.note", user, {"server": name, "text": text[:200]})
+    return shown()
 
 
 SUMMED_BY = 3  # By this hour the jobs of yesterday are counted, see ledger.SETTLED.
@@ -8358,6 +8487,7 @@ def inspection_facts() -> inspection.Facts:
     facts.ways = asked("alarms", alarms_in_use)
     facts.ways_last = {name: last for name, last in WATCHER.status()["last"].items() if name in (facts.ways or [])}
     facts.copies, facts.copy_trouble = asked("copies", lambda: keeping.copies(GENERATED_DIR)), BACKUPS.trouble
+    facts.copied_away = (copy_away.read(GENERATED_DIR) or {}).get("last") or 0
     return facts
 
 
@@ -8391,6 +8521,96 @@ def inspect(days: int, fresh: bool = False) -> dict[str, Any]:
 def get_inspection(days: Literal["1", "7", "30"] = "1", fresh: bool = False, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     settings = report_settings()
     return {**inspect(int(days), fresh), "day": ledger.day_of(time.time(), LEDGER.zone).isoformat(), "place": message_writer().place, "zone": time_zone_name(), "by": session_user(username), "version": version.shown(OWN_VERSION), "cover": {key: settings[key] for key in ("customer", "company", "person", "phone")}}
+
+
+# ---------------------------------------------------------------------------
+# What somebody who helps would ask for first, as a text to read and to save. See support.py.
+# ---------------------------------------------------------------------------
+
+
+SUPPORT, SUPPORT_LOCK = support.Asked(), threading.Lock()
+
+
+def support_self() -> list[support.Line]:
+    memory, system, way = psutil.virtual_memory(), read_os_release(), certificates.TLS.view()
+    return [
+        ("버전", version.shown(OWN_VERSION) or "모름"), ("설치 방식", "Windows Edition" if IS_WINDOWS else "관제 전용" if MODE.monitor else "전체 설치"), ("켜진 뒤 지난 시간", human_duration(time.monotonic() - STARTED)),
+        ("서버", socket.gethostname()), ("운영체제", " ".join(filter(None, [system.get("pretty_name"), platform.release(), platform.machine()]))),
+        ("CPU와 메모리", f"{os.cpu_count()} CPU, {memory.total / 1024 ** 3:.0f} GB, {memory.available / 1024 ** 3:.1f} GB free"),
+        ("HTTPS", [support.used(way["on"]), *([way["trouble"]] if way["trouble"] else [])]), ("로그인 확인 방법", AUTH_MODE), ("시간대", time_zone_name() or "모름"),
+    ]
+
+
+def support_links() -> list[support.Line]:
+    if IS_WINDOWS:
+        return []
+    found = discovery()["prometheus"]
+    rows: list[support.Line] = [("Prometheus", [found["url"], "|", "정상" if found["ready"] else found["problem"]])]
+    if found["ready"]:
+        with suppress(HTTPException):
+            rows.append(("Prometheus 버전", str(prometheus("/api/v1/status/buildinfo").get("version") or "모름")))
+        size = lambda name: f"{found['kept'][name] / 1024 ** 3:.1f} GB" if name in found["kept"] else "-"  # noqa: E731
+        rows.append(("Prometheus가 보관하는 값", f"{found['kept'].get('days', '-')} d, {size('bytes')} (max {found['kept'].get('limit_days', '-')} d, {size('limit_bytes')})"))
+        asked = targets()["targets"]
+        rows += [(job, f"{sum(row['health'] == 'up' for row in asked if row['job'] == job)} / {number}") for job, number in sorted(Counter(row["job"] for row in asked).items())]
+        silent = [row for row in asked if row["health"] != "up"]
+        rows += [("", ["-", str(row["instance"]), str(row.get("lastError") or "")[:160]]) for row in silent[:20]]
+    if slurm_here():
+        try:
+            rows.append(("Slurm", f"{slurm_jobs.run_slurm(['sinfo', '--version'], timeout=10).strip()[:80]} ({slurm_jobs.active_client()})"))
+        except HTTPException as exc:
+            rows.append(("Slurm", str(exc.detail)))
+    boards = boards_view()
+    return [*rows, ("서버 관리 보드 (BMC)", f"{boards['count']} ({boards['state']})")]
+
+
+def support_files() -> list[support.Line]:
+    disk = psutil.disk_usage(str(GENERATED_DIR))
+    when, copies, away = message_writer().when, keeping.copies(GENERATED_DIR), copy_away.shown(GENERATED_DIR, time.time())
+    trouble = HISTORY.trouble or LEDGER.trouble or AUDIT.trouble
+    return [
+        ("남은 공간", f"{disk.free / 1024 ** 3:.1f} GB / {disk.total / 1024 ** 3:.0f} GB"), ("기록", own_files.in_words(trouble) if trouble else "정상"),
+        ("마지막 사본", [when(copies[0]["time"]) if copies else "없음", *([BACKUPS.trouble] if BACKUPS.trouble else [])]),
+        ("다른 곳에 둔 사본", [when(away["last"]) if away["last"] else "없음", *([away["trouble"]] if away["trouble"] else [])] if away else "사용 안 함"),
+        *((path.name, f"{path.stat().st_size / 1024 ** 2:.1f} MB") for path in sorted(GENERATED_DIR.iterdir()) if path.is_file() and not path.name.startswith(".")),
+    ]
+
+
+def support_looks() -> list[support.Line]:
+    return [(sight.PLACES[name][0], f"{int(age)}초 전" if math.isfinite(age) else "아직 없음") for name, age in last_seen().items() if name in sight.PLACES]
+
+
+def support_text(reader: str) -> str:
+    questions: dict[str, Callable[[], list[support.Line]]] = {
+        "D-aquila": support_self, "점검 결과": lambda: support.inspected(inspect(1)), "연결": support_links, "마지막으로 확인한 때": support_looks, "자료": support_files,
+        "설정": lambda: [("장애 알림을 보내는 길", ", ".join(alarms_in_use()) or "없음"), *support.settings({key: value for key, value in RUNTIME_CONFIG.items() if not (MODE.monitor and key in {"job_policy", "job_templates"})})],
+        "D-aquila가 켜진 뒤의 경고와 오류": lambda: support.HEARD.lines(lambda moment: inspection.moment(moment, SERVER_ZONE)) or [("", "없음")],
+    }
+    answers = SUPPORT(questions)
+    # The inspection asks Slurm as well, and that takes long just when Slurm is the trouble. What is wrong is known without it.
+    if isinstance(answers.get("점검 결과"), (Exception, type(None))):
+        answers["지금 이어지는 장애"] = [("", ["-", row["title"], *(["|", row["detail"]] if row["detail"] else [])]) for row in WATCHER.problems.now(time.time())]
+    parts = [(title, [("", type(answer).__name__)] if isinstance(answer, Exception) else answer) for title in [*questions, "지금 이어지는 장애"] if (answer := answers.get(title))]
+    typed = [row for name in ("storage_arrays", "gear", "services", "tasks", "clusters", "centers") for row in RUNTIME_CONFIG.get(name) or []]
+    known = {socket.gethostname(), *(str(row.get("name") or "") for row in typed), *(str(row.get("address") or "") for row in [*typed_arrays(), *typed_gear()])}
+    known |= {name for server in LOOKED["nodes"] for name in names_of(server)} | {name for plan in planned.checked(RUNTIME_CONFIG.get("planned_work")) for name in plan["servers"]}
+    clean = support.cleaner(support.typed(RUNTIME_CONFIG, complete_settings({})) | set(MODE.admin_users), known)
+    return support.text([("만든 때", [("", inspection.moment(time.time(), SERVER_ZONE))]), *parts], [title for title in questions if title not in answers], clean, lambda one: language.say(one, reader))
+
+
+@app.get("/api/support")
+def make_support_file(request: Request, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, str]:
+    """The page shows it, and saves what it shows. Nothing is sent anywhere."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    if not SUPPORT_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="지금 다른 사람이 만들고 있습니다. 잠시 뒤 다시 누르세요.")
+    try:
+        said = support_text(language.of_reader(request.cookies))
+    finally:
+        SUPPORT_LOCK.release()
+    audit("support.make", user, {})
+    return {"text": said, "name": f"d-aquila-support-{server_day().isoformat()}.txt"}
 
 
 # ---------------------------------------------------------------------------
@@ -8878,7 +9098,7 @@ def disconnect_center(request: ClusterRequest, username: str = Cookie(default=No
     return cluster_settings()
 
 
-PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "pauses.js", "plans.js", "racks.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "troubles.js", "troubles_page.js", "wall.js"}
+PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "keep.js", "lang.js", "logs.js", "names.js", "parts.js", "pauses.js", "plans.js", "racks.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "server.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "troubles.js", "troubles_page.js", "wall.js"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -8924,9 +9144,9 @@ WATCHING = {
         "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/accounts", "/api/accounts/check", "/api/admin",
         "/api/alert-channels", "/api/audit", "/api/backups", "/api/backups/{name}", "/api/clusters", "/api/clusters/curves", "/api/clusters/settings", "/api/clusters/summary", "/api/discovery",
         "/api/gear", "/api/gear/{name:path}", "/api/hardware", "/api/history", "/api/history/nodes", "/api/history/troubles", "/api/incidents", "/api/incidents/{name}", "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs",
-        "/api/nodes", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/problems", "/api/report", "/api/report.xlsx", "/api/report/settings",
+        "/api/nodes", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/servers/{name}", "/api/servers/{name}/past", "/api/problems", "/api/report", "/api/report.xlsx", "/api/report/settings",
         "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/services", "/api/services/history",
-        "/api/summary", "/api/system", "/api/targets", "/api/tls", "/api/tls/authority",
+        "/api/summary", "/api/support", "/api/system", "/api/targets", "/api/tls", "/api/tls/authority",
     },
     "HEAD": {"/api/beat/{key}", "/api/beat/{key}/{code}"},
     # These change D-aquila's own settings, and nothing else.
@@ -8934,7 +9154,7 @@ WATCHING = {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
         "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/alert-channels/test-next", "/api/backups/make", "/api/clusters/add", "/api/clusters/change", "/api/clusters/code",
         "/api/clusters/connect", "/api/clusters/disconnect", "/api/clusters/news", "/api/clusters/page", "/api/clusters/remove", "/api/gear", "/api/gear/accept", "/api/gear/remove", "/api/gear/search", "/api/hardware/layout",
-        "/api/incidents/{name}", "/api/ondemand", "/api/problems/ignore", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/problems/watch", "/api/programs/forget", "/api/prometheus/address", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/site",
+        "/api/incidents/{name}", "/api/ondemand", "/api/problems/ignore", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/problems/watch", "/api/programs/forget", "/api/prometheus/address", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/servers/note", "/api/site",
         "/api/plans", "/api/plans/end", "/api/plans/remove", "/api/plans/skip",
         "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/services", "/api/services/remove", "/api/services/try", "/api/tasks", "/api/tasks/key", "/api/tasks/remove",
         "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/empty", "/api/storage/forget",

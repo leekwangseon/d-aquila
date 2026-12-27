@@ -14,6 +14,8 @@ FORMER_IMAGE=""
 OFFLINE=""
 VERSION_LINE='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9a-f]{7,40}( [0-9]{9,11})?( changed)?$'
 DISK_TIMER="/etc/systemd/system/d-aquila-disks.timer"
+COPY_UNIT="/etc/systemd/system/d-aquila-copy"  # .timer and .service
+A_SIZE='^[1-9][0-9]{0,6}[MGT]i?B$'
 
 # sudo looks in fewer places. Slurm built from source is usually in one of these.
 export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
@@ -21,7 +23,7 @@ export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
 # Written to the settings only when this run sets them. The program has its own defaults.
 OPTIONAL_SETTINGS="D_AQUILA_LOGIN_MAX_FAILURES D_AQUILA_LOGIN_BLOCK_MINUTES D_AQUILA_ADMIN_USERS D_AQUILA_ADMIN_GROUPS D_AQUILA_ONDEMAND_URL
   D_AQUILA_ENABLE_JUPYTER D_AQUILA_JUPYTER_SETUP D_AQUILA_JUPYTER_PORTS D_AQUILA_WATCH_DISKS D_AQUILA_HOST_SLURM_FALLBACK
-  D_AQUILA_NODE_EXPORTER_PORT D_AQUILA_DCGM_EXPORTER_PORT"
+  D_AQUILA_NODE_EXPORTER_PORT D_AQUILA_DCGM_EXPORTER_PORT D_AQUILA_PROMETHEUS_DAYS D_AQUILA_PROMETHEUS_MOST D_AQUILA_COPY_DIR"
 
 # What the previous install wrote down for a setting.
 previous() {
@@ -787,6 +789,179 @@ detect_prometheus() {
   log "Bundled Prometheus will be started at $PROMETHEUS_URL"
 }
 
+# "2w1d" in days, rounded up. Prometheus reads and writes times like that.
+in_days() {
+  local rest="$1" hours=0 number
+  while [[ "$rest" =~ ^([0-9]{1,9})(ms|y|w|d|h|m|s)(.*)$ ]]; do
+    number="$((10#${BASH_REMATCH[1]}))"
+    rest="${BASH_REMATCH[3]}"
+    case "${BASH_REMATCH[2]}" in
+      y) hours=$((hours + number * 8760)) ;;
+      w) hours=$((hours + number * 168)) ;;
+      d) hours=$((hours + number * 24)) ;;
+      h) hours=$((hours + number)) ;;
+    esac
+  done
+  [ -z "$rest" ] && [ "$hours" -gt 0 ] && echo $(((hours + 23) / 24))
+}
+
+# "300 0": how many days and how much the options of a Prometheus let it keep, 0 without a limit in size. It fails where that cannot be read.
+limits_in() {
+  local how="$1" days="" most=""
+  if [[ "$how" =~ --storage\.tsdb\.retention(\.time)?[=\ ]([^\ ]+) ]]; then
+    days="$(in_days "${BASH_REMATCH[2]}")" || return 1
+    [ "$days" -le 9999 ] || days=9999  # The settings take four digits. Somebody writes 100y and means for ever.
+  fi
+  if [[ "$how" =~ --storage\.tsdb\.retention\.size[=\ ]([^\ ]+) ]]; then
+    most="${BASH_REMATCH[1]}"
+    [[ ! "$most" =~ ^0[A-Za-z]*$ ]] || most=""
+  fi
+  # With a size only, Prometheus drops nothing for its age. A size that is written in another way is no reason to cut anything.
+  [ -n "$days" ] || { [ -n "$most" ] && days=9999 || days=15; }
+  [[ "$most" =~ $A_SIZE ]] || most=0
+  echo "$days $most"
+}
+
+# In MB. No limit is more than every other one.
+size_in_mb() {
+  local number="${1%%[!0-9]*}"
+  case "$1" in
+    ""|0) echo 99999999999999 ;;
+    *T*) echo $((number * 1048576)) ;;
+    *G*) echo $((number * 1024)) ;;
+    *) echo "$number" ;;
+  esac
+}
+
+# The limits that somebody gave the bundled Prometheus by hand, in docker-compose.yml or beside it.
+# It fails where it runs with what it has from D-aquila.
+limits_by_hand() {
+  local how found
+  how="$(docker inspect -f '{{join .Args " "}}' d-aquila-prometheus 2>/dev/null)" && found="$(limits_in "$how")" || return 1
+  [ "$found" != "15 0" ] || [[ "$how" =~ --storage\.tsdb\.retention\.size[=\ ]0*[.1-9] ]] || return 1
+  echo "$found"
+}
+
+# "12288 460800 9": what the measurements of the bundled Prometheus take, what is free beside them (both in MB), and how many days
+# they go back. It fails where one of them cannot be known.
+measure_prometheus() {
+  local folder volumes free try first="" used=""
+  folder="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/prometheus"}}{{.Source}}{{end}}{{end}}' d-aquila-prometheus 2>/dev/null || true)"
+  if [ -z "$folder" ]; then
+    volumes="$(docker volume ls -q --filter name=d-aquila-prometheus-data 2>/dev/null)" || return 1
+    case "$volumes" in
+      "")  # None yet. They will be where Docker keeps everything.
+        folder="$(docker info -f '{{.DockerRootDir}}' 2>/dev/null)" || return 1
+        used=0
+        ;;
+      *$'\n'*) return 1 ;;
+      *) folder="$(docker volume inspect -f '{{.Mountpoint}}' "$volumes" 2>/dev/null)" || return 1 ;;
+    esac
+  fi
+  [ -n "$folder" ] && [ -d "$folder" ] || return 1
+  free="$(timeout 20 df -Pk "$folder" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { printf "%d", $4 / 1024 }')" || return 1
+  [[ "$free" =~ ^[0-9]+$ ]] || return 1
+  if [ -z "$used" ]; then
+    for try in 1 2 3; do  # Prometheus goes on writing, and a file that vanishes meanwhile makes the sum wrong.
+      ! used="$(timeout 120 du -sk "$folder" 2>/dev/null)" || break
+      used=""
+    done
+    used="${used%%[!0-9]*}"
+    [ -n "$used" ] || return 1
+    used=$((used / 1024))
+    first="$(grep -hoE '"minTime": *[0-9]{13}' "$folder"/*/meta.json 2>/dev/null | grep -oE '[0-9]+$' | sort -n | sed -n 1p || true)"
+    if [ -z "$first" ]; then  # In the first two hours there is no block. Later there is one, or it cannot be read.
+      [ "$used" -lt 10240 ] && ! ls -d "$folder"/*/chunks >/dev/null 2>&1 || return 1
+    fi
+  fi
+  first="$((${first:-0} > 0 ? ($(date +%s) - ${first:-0} / 1000) / 86400 : 0))"
+  echo "$used $free $((first > 0 ? first : 0))"
+}
+
+# "15 40": how many days, and how many GB at most. used and free in MB, oldest in days, and the days where somebody has chosen them.
+# A limit that is too small would cut what is there, so it stays well above that, whatever the disk is like.
+fitting_limits() {
+  local used="$1" free="$2" oldest="$3" days="${4:-}" room most full least
+  if [ -z "$days" ]; then
+    days=15  # As Prometheus does it by itself. It drops whole blocks, so a little more than that is usual.
+    [ "$oldest" -le 17 ] || days=$((oldest * 6 / 5 + 1))
+    [ "$days" -le 9999 ] || days=9999
+  fi
+  room=$(((used + free) / 1024))
+  most=$((room / 5))
+  most=$((most < 5 ? 5 : most > 100 ? 100 : most))
+  most=$((most > room / 2 ? room / 2 : most))
+  # What they will take when all the days are there.
+  full=$((oldest > 0 && oldest < days ? used * days / oldest : used))
+  full=$((full * 3 / 2 / 1024))
+  full=$((full > room * 4 / 5 ? room * 4 / 5 : full))
+  least=$((used * 3 / 2 / 1024 + 1))
+  most=$((most < full ? full : most))
+  echo "$days $((most < least ? least : most))"
+}
+
+in_words() {
+  [ "$1" -lt 1024 ] && echo "$1MB" || echo "$(($1 / 1024))GB"
+}
+
+# Without a limit Prometheus fills the disk one day. It is chosen once, kept in .env, and never below what is there already.
+limit_prometheus() {
+  local days most used free oldest found known="" more="" size size_ko now="" now_ko=""
+  [ "$BUNDLED_PROMETHEUS" = "true" ] || return 0
+  days="${D_AQUILA_PROMETHEUS_DAYS:-$(previous D_AQUILA_PROMETHEUS_DAYS)}"
+  most="${D_AQUILA_PROMETHEUS_MOST:-$(previous D_AQUILA_PROMETHEUS_MOST)}"
+  [ -n "${D_AQUILA_PROMETHEUS_DAYS:-}${D_AQUILA_PROMETHEUS_MOST:-}" ] || [ -z "$days" ] || [ -z "$most" ] || known="yes"
+  if found="$(limits_by_hand)"; then
+    # Also after .env has its lines: the update writes docker-compose.yml anew, and what was gathered with the changed one would go.
+    if [ -z "${D_AQUILA_PROMETHEUS_DAYS:-}" ] && [ "${found% *}" -gt "${days:-0}" ]; then
+      more="${days:+yes}" days="${found% *}"
+    fi
+    if [ -z "${D_AQUILA_PROMETHEUS_MOST:-}" ] && { [ -z "$most" ] || [ "$(size_in_mb "${found#* }")" -gt "$(size_in_mb "$most")" ]; }; then
+      more="$more${most:+yes}" most="${found#* }"
+    fi
+  fi
+  [ -z "$known" ] || [ -n "$more" ] || return 0
+  if found="$(measure_prometheus)"; then
+    read -r used free oldest <<< "$found"
+    now=" Now they take $(in_words "$used") and go back $oldest days, and $(in_words "$free") are free beside them."
+    now_ko=" 지금은 ${oldest}일치가 $(in_words "$used")를 쓰고 있고, 남은 공간은 $(in_words "$free")입니다."
+    found="$(fitting_limits "$used" "$free" "$oldest" "$days")"
+    days="${days:-${found% *}}" most="${most:-${found#* }GB}"
+  elif [ -z "$most" ]; then
+    log "The room that the measurements of Prometheus take could not be measured, so nothing limits it."
+    log "Prometheus의 측정값이 차지하는 공간을 잴 수 없어서 크기 한도를 두지 않았습니다."
+    [ -n "$days" ] || return 0
+  fi
+  D_AQUILA_PROMETHEUS_DAYS="${days:-15}"
+  D_AQUILA_PROMETHEUS_MOST="$most"
+  [ -z "$more" ] || { now=" It runs with more than .env said, and that stays.$now"; now_ko=" .env에 적힌 것보다 많이 보관하고 있어서 그대로 두었습니다.$now_ko"; }
+  size="at most $most" size_ko="최대 ${most}까지"
+  [ "${most:-0}" != 0 ] || size="without a limit for the room they take" size_ko="크기 한도 없이"
+  note "Prometheus keeps its measurements for $D_AQUILA_PROMETHEUS_DAYS days, $size.$now What goes beyond that is dropped, the oldest first. To change it:" \
+    "Prometheus는 측정값을 ${D_AQUILA_PROMETHEUS_DAYS}일 동안, $size_ko 보관합니다.$now_ko 넘으면 오래된 것부터 지웁니다. 바꾸려면:" \
+    "sudo D_AQUILA_PROMETHEUS_DAYS=60 D_AQUILA_PROMETHEUS_MOST=100GB bash scripts/install.sh"
+}
+
+# Started by the version from before, the Prometheus may not keep any more what it has gathered by the limits of now. Where that version
+# knows them, it gets those of now. It fails where the Prometheus has to be left as it is.
+limits_stay() {
+  local how now before try change
+  how="$(docker inspect -f '{{join .Args " "}}' d-aquila-prometheus 2>/dev/null)" && now="$(limits_in "$how")" || return 0
+  for try in 1 2; do
+    # What Docker Compose would start, as one line of options like that of a container.
+    before="$(limits_in "$(COMPOSE_PROFILES=bundled-prometheus run_compose config 2>/dev/null | sed 's/^ *- *//' | tr -d "\"'" | tr '\n' ' ')")" || before="15 0"
+    change=""
+    [ "${now% *}" -le "${before% *}" ] || change="s/^\(D_AQUILA_PROMETHEUS_DAYS=\).*/\1'${now% *}'/;"
+    [ "$(size_in_mb "${now#* }")" -le "$(size_in_mb "${before#* }")" ] || change="${change}s/^\(D_AQUILA_PROMETHEUS_MOST=\).*/\1'${now#* }'/"
+    [ -n "$change" ] || return 0
+    [ "$try" = 1 ] || return 1
+    sed -i "$change" "$INSTALL_DIR/.env" || return 1
+    OLD_ENV="$(tr -d '\r' < "$INSTALL_DIR/.env")"
+    log "Prometheus goes on with the limits that it has now, so none of its measurements are dropped."
+    log "Prometheus의 보관 한도는 지금 것을 그대로 씁니다. 그래서 지워지는 측정값이 없습니다."
+  done
+}
+
 check_settings() {
   local name
   for name in $OPTIONAL_SETTINGS; do
@@ -802,6 +977,11 @@ check_settings() {
     ""|true|false) ;;
     *) die "D_AQUILA_OPEN_FIREWALL must be true or false." ;;
   esac
+  # Also when somebody wrote it into .env by hand: Prometheus would not start with it.
+  name="${D_AQUILA_PROMETHEUS_DAYS:-$(previous D_AQUILA_PROMETHEUS_DAYS)}"
+  [[ "$name" =~ ^([1-9][0-9]{0,3})?$ ]] || die "D_AQUILA_PROMETHEUS_DAYS must be a number of days such as 60, not $name."
+  name="${D_AQUILA_PROMETHEUS_MOST:-$(previous D_AQUILA_PROMETHEUS_MOST)}"
+  [[ "$name" =~ $A_SIZE|^0?$ ]] || die "D_AQUILA_PROMETHEUS_MOST must be a size such as 100GB, or 0 for no limit, not $name."
   if [ ! -f "$REPO_ROOT/docker-compose.yml" ] || [ ! -f "$REPO_ROOT/docker-compose.monitor.yml" ] || [ ! -f "$REPO_ROOT/Dockerfile" ]; then
     die "Could not find d-aquila project root. Run this script from a complete git clone."
   fi
@@ -961,7 +1141,7 @@ start_before() {
   [ -n "$(previous D_AQUILA_BIND)" ] || [ "$(previous D_AQUILA_MODE)" = "monitor" ] || BIND="0.0.0.0"
   # What this run was asked for is not in that .env. Docker Compose would give it to the one from before all the same.
   for name in "${!D_AQUILA_@}"; do unset "$name"; done
-  if [ "$(docker inspect -f '{{.State.Running}}' d-aquila-prometheus 2>/dev/null || true)" = "true" ]; then
+  if [ "$(docker inspect -f '{{.State.Running}}' d-aquila-prometheus 2>/dev/null || true)" = "true" ] && limits_stay; then
     COMPOSE_PROFILES=bundled-prometheus run_compose up -d --no-build || return 1
   else
     run_compose up -d --no-build d-aquila || return 1
@@ -1025,6 +1205,10 @@ go_back() {
     log "HTTPS는 마지막 업데이트 때 켠 것이라 다시 꺼졌습니다. http://...:8000 으로 여세요. 이 주소에서는 비밀번호가 암호화되지 않은 채 오갑니다."
   else
     again=""
+  fi
+  if [ -e "$COPY_UNIT.timer" ] && [ -z "$(previous D_AQUILA_COPY_DIR)" ]; then
+    log "The nightly copies still go to the other place as well, but this version does not tell when that fails. To stop it: sudo systemctl disable --now d-aquila-copy.timer"
+    log "매일 밤의 사본은 계속 다른 곳에도 둡니다. 다만 이 버전은 실패해도 알려 주지 않습니다. 멈추려면: sudo systemctl disable --now d-aquila-copy.timer"
   fi
   log "To update again / 다시 업데이트하려면: sudo ${again}bash scripts/install.sh"
 }
@@ -1236,6 +1420,110 @@ watch_own_disks() {
       "이제부터 타이머(d-aquila-disks.timer)가 이 서버의 디스크와 서비스 상태를 1분마다 읽습니다. 고장 난 디스크와 멈춘 서비스를 알려 주는 데 쓰고, 읽기만 합니다. 쓰지 않으려면:" \
       "sudo D_AQUILA_WATCH_DISKS=false bash scripts/install.sh"
   fi
+}
+
+# scripts/copy-away.py of a folder, with the Python of this server. Rocky 8 keeps it in a place of its own.
+copy_away() {
+  local program="$1/scripts/copy-away.py" python
+  shift
+  python="$(command -v python3 || ls /usr/libexec/platform-python 2>/dev/null)" || { echo "no python"; return 1; }
+  LC_ALL=C.UTF-8 "$python" -I "$program" "$@" 2>/dev/null
+}
+
+# Why no copy can go to a folder, in English and in Korean.
+why_not_there() {
+  local code="${1#no }" folder="$2"
+  case "${code%% *}" in
+    missing) WHY="There is no folder $folder. Connect (mount) the storage and make the folder first." WHY_KO="$folder 폴더가 없습니다. 저장소를 먼저 연결(마운트)하고 폴더를 만드세요." ;;
+    away) WHY="The storage that belongs at $folder is not connected (mounted)." WHY_KO="$folder 에 있어야 할 저장소가 연결(마운트)되어 있지 않습니다." ;;
+    silent) WHY="The storage at $folder does not answer." WHY_KO="$folder 의 저장소가 답하지 않습니다." ;;
+    refused) WHY="root of this server may not write into $folder. NFS servers often take that right away (root_squash)." WHY_KO="이 서버의 root가 $folder 에 쓸 수 없습니다. NFS 서버가 root의 권한을 막은 경우(root_squash)가 많습니다." ;;
+    full) WHY="There is no room left at $folder." WHY_KO="$folder 에 남은 자리가 없습니다." ;;
+    inside) WHY="$folder belongs to D-aquila itself, and an update would delete the copies. Name a folder on other storage." WHY_KO="$folder 는 D-aquila의 폴더라서 업데이트할 때 사본이 지워집니다. 다른 저장소의 폴더를 적으세요." ;;
+    python) WHY="This server has no Python 3, which brings the copies there." WHY_KO="사본을 옮기는 데 쓰는 Python 3이 이 서버에 없습니다." ;;
+    *) WHY="Nothing can be written to $folder. ${code#* }" WHY_KO="$folder 에 쓸 수 없습니다. ${code#* }" ;;
+  esac
+}
+
+# Somebody names another place for the copies. Whether it can be used is known before anything is changed.
+check_copy_place() {
+  local folder="${D_AQUILA_COPY_DIR:-}" said WHY WHY_KO
+  [ -n "$folder" ] && [ "$folder" != off ] || return 0
+  [[ "$folder" == /* ]] || die "D_AQUILA_COPY_DIR must be a folder such as /mnt/backup/d-aquila, or off."
+  [ -d /run/systemd/system ] || die "D_AQUILA_COPY_DIR needs systemd, and this server does not use it."
+  if ! said="$(copy_away "$REPO_ROOT" look "$INSTALL_DIR/generated" "$folder")"; then
+    why_not_there "$said" "$folder"
+    die "$WHY Nothing was changed. / $WHY_KO 바뀐 것은 없습니다."
+  fi
+}
+
+# The nightly copy of D-aquila in another place as well. A timer of this server brings it there, because the container may write nowhere.
+copy_elsewhere() {
+  local asked="${D_AQUILA_COPY_DIR:-}" way=keep folder python said WHY WHY_KO
+  folder="${asked:-$(previous D_AQUILA_COPY_DIR)}"
+  # An older version does not know the setting. Somebody may have gone back to one meanwhile.
+  [ -n "$folder" ] || [ ! -e "$COPY_UNIT.timer" ] || folder="$(copy_away "$INSTALL_DIR" where "$INSTALL_DIR/generated" || true)"
+  if [ "${folder:-off}" = off ]; then
+    [ -e "$COPY_UNIT.timer" ] || return 0
+    systemctl disable --now d-aquila-copy.timer >/dev/null 2>&1 || true
+    systemctl stop d-aquila-copy.service >/dev/null 2>&1 || true
+    rm -f "$COPY_UNIT.timer" "$COPY_UNIT.service" "$INSTALL_DIR/generated/copy-away.json" "$INSTALL_DIR/generated/.copy-away.lock"
+    systemctl daemon-reload || true
+    note "the copies of D-aquila stay on this server only from now on. Those that lie elsewhere already are left there." \
+      "이제부터 D-aquila의 사본은 이 서버에만 둡니다. 다른 곳에 이미 있는 사본은 지우지 않았습니다."
+    return 0
+  fi
+  [ -d /run/systemd/system ] || return 0
+  # On an update the place is not touched. It may be away right now, and it was good before.
+  [ -z "$asked" ] || way=set
+  # One that still waits for the place of before would hold the new one up.
+  [ -z "$asked" ] || [ ! -e "$COPY_UNIT.service" ] || systemctl stop d-aquila-copy.service >/dev/null 2>&1 || true
+  if ! said="$(copy_away "$INSTALL_DIR" "$way" "$INSTALL_DIR/generated" "$folder")"; then
+    why_not_there "$said" "$folder"
+    note "the copies of D-aquila cannot be brought to $folder. $WHY When that is mended, run:" "D-aquila의 사본을 $folder 에 두지 못합니다. $WHY_KO 고친 뒤 실행하세요." \
+      "sudo D_AQUILA_COPY_DIR=$(printf '%q' "$folder") bash scripts/install.sh"
+    return 0
+  fi
+  python="$(command -v python3 || echo /usr/libexec/platform-python)"
+  cat > "$COPY_UNIT.service" <<EOF
+[Unit]
+Description=D-aquila: bring the nightly copy to another place
+
+[Service]
+Type=oneshot
+Environment=LC_ALL=C.UTF-8
+ExecStart=$python -I $INSTALL_DIR/scripts/copy-away.py copy $INSTALL_DIR/generated
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=12h
+TimeoutStopSec=20
+EOF
+  # The copy is made after three, or an hour later when that did not work. This one looks every hour, and mostly there is nothing to do.
+  cat > "$COPY_UNIT.timer" <<EOF
+[Unit]
+Description=D-aquila: every hour, whether there is a new copy for the other place
+
+[Timer]
+OnCalendar=*:40
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload || true
+  if ! systemctl enable --now d-aquila-copy.timer >/dev/null 2>&1; then
+    note "the timer that brings the copies to $folder could not be started. To see why:" "사본을 $folder 에 옮기는 타이머를 켜지 못했습니다. 이유를 보려면:" "systemctl status d-aquila-copy.timer"
+    return 0
+  fi
+  [ -n "$asked" ] || return 0
+  systemctl start --no-block d-aquila-copy.service >/dev/null 2>&1 || true
+  note "a timer (d-aquila-copy.timer) brings the nightly copy of D-aquila to $folder as well from now on, and keeps the last 14 there. The copies hold passwords, so do not let many people open that folder. To stop it:" \
+    "이제부터 타이머(d-aquila-copy.timer)가 매일 밤 만드는 사본을 $folder 에도 두고, 마지막 14개를 남깁니다. 사본에는 비밀번호가 들어 있으니 여러 사람이 여는 폴더에는 두지 마세요. 그만두려면:" \
+    "sudo D_AQUILA_COPY_DIR=off bash scripts/install.sh"
+  [ "$said" != unknown-disk ] || note "it could not be found out whether $folder is on another disk than D-aquila. If it is the same one, both are gone when it breaks. A folder on the storage of another server is safe." \
+    "$folder 폴더가 D-aquila와 다른 디스크에 있는지 확인하지 못했습니다. 같은 디스크라면 고장 날 때 함께 사라집니다. 다른 서버의 저장소에 있는 폴더가 안전합니다."
+  [ "$said" != same-disk ] || note "$folder is on the same disk as D-aquila. When that disk breaks, both are gone. A folder on the storage of another server is better." \
+    "$folder 는 D-aquila와 같은 디스크에 있습니다. 그 디스크가 고장 나면 함께 사라집니다. 다른 서버의 저장소에 있는 폴더가 낫습니다."
 }
 
 # Docker Compose for the installed D-aquila.
@@ -1601,6 +1889,8 @@ say_how_to_open() {
 }
 
 main() {
+  # It changes nothing, and is wanted just when an installation is stuck.
+  [ "${1:-}" != "--support" ] || exec bash "$SCRIPT_DIR/support.sh"
   need_root
   # Two at once would take the files from under each other.
   if command -v flock >/dev/null 2>&1 && exec 9> /run/d-aquila-install.lock; then
@@ -1616,10 +1906,11 @@ main() {
       OFFLINE="yes"
       shift
       ;;
-    -*) die "Unknown: $1. There are --back, --restore FILE, --pack FILE and --offline." ;;
+    -*) die "Unknown: $1. There are --back, --restore FILE, --pack FILE, --offline and --support." ;;
   esac
   # Everything is asked before anything is changed.
   check_settings
+  check_copy_place
   choose_mode
   choose_access
   choose_encryption
@@ -1628,6 +1919,7 @@ main() {
   choose_exporter_mode "${1:-}"
   install_docker
   preflight
+  limit_prometheus
   keep_running
   load_images
   install_files
@@ -1638,6 +1930,7 @@ main() {
   start_app
   check_answers
   update_worked
+  copy_elsewhere
   check_prometheus
   check_encryption
   check_user_permission

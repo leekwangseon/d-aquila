@@ -822,6 +822,18 @@ class Changes(Case):
         self.assertEqual(([row["action"] for row in found["rows"]], found["logins"]), (["upkeep.warranty"], 1))
         self.assertEqual(([row["server"] for row in found["new"]], [row["server"] for row in found["gone"]]), (["new"], ["gone"]))
 
+    def test_a_part_that_was_exchanged(self):
+        self.days("gpu07")
+        self.book.write(lambda db: db.executemany("INSERT INTO swaps VALUES (?, 'gpu07', ?, ?, ?, ?, ?, ?)", [
+            (T0 + HOUR, "power", "PSU 2", "PWR-2400", "NEW1", "OLD1", "PWR-2000"), (T0 + 2 * HOUR, "memory", "A1", "", "NEW2", "", ""), (T0 - HOUR, "memory", "A1", "", "EARLY", "", ""),
+        ]))
+        made = self.make()
+        self.assertEqual([row["serial"] for row in made["changes"]["parts"]], ["NEW1", "NEW2"])
+        for reader, title, words in (("ko", "서버의 변화", ["전원 장치 교체: PSU 2", "메모리 교체: A1"]), ("en", "Changes of the servers", ["Power supply replaced: PSU 2", "Memory replaced: A1"])):
+            cells = Excel.read(self, report.excel(made, reader, SEOUL))[title]
+            rows = [[cells.get(f"{column}{row}") for column in "CDE"] for row in range(2, 9) if str(cells.get(f"E{row}", "")).find("NEW") >= 0]
+            self.assertEqual(rows, [[words[0], "PWR-2000 (OLD1)", "PWR-2400 (NEW1)"], [words[1], None, "NEW2"]])
+
 
 class Excel(Case):
     def read(self, content):

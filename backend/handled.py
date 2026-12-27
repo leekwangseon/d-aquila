@@ -29,7 +29,9 @@ def with_story(book: ledger.Ledger, rows: list[Row]) -> list[Row]:
     if not rows:
         return rows
     key_of = lambda row: (row["kind"], row["place"], row["since"])  # noqa: E731
-    stories = {tuple(key): json.loads(data) for *key, data in book.read("SELECT kind, place, since, data FROM stories WHERE since >= ? AND since <= ?", (min(row["since"] for row in rows), max(row["since"] for row in rows)))}
+    asked = {key_of(row) for row in rows}  # The page about one server asks for a few of three years.
+    between = min(row["since"] for row in rows), max(row["since"] for row in rows)
+    stories = {tuple(key): json.loads(data) for *key, data in book.read("SELECT kind, place, since, data FROM stories WHERE since >= ? AND since <= ?", between) if tuple(key) in asked}
     written: dict[tuple[str, str, float], dict[str, str]] = {}
     # A trouble can stand in the report about another one. The report that somebody changed last counts.
     for data in sorted((json.loads(data) for (data,) in book.read("SELECT data FROM incidents")), key=lambda data: data["last"]["time"]):

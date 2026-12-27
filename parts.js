@@ -171,8 +171,8 @@ function partTroubles() {
 
 // --- one sentence on top, for all servers and for a single one -------------------------------------
 
-function partVerdict({ level, title, detail, after = "" }) {
-  return `<div class="part-verdict" data-tone="${PART_LEVELS[partLevel(level)][1]}">${partMark(level)}<div><h2>${escapeHtml(title)}</h2>${detail ? `<p>${escapeHtml(detail)}</p>` : ""}${partTrouble ? `<small>${escapeHtml(t`새로 불러오지 못했습니다: ${partTrouble}`)}</small>` : ""}</div>${after}</div>`;
+function partVerdict({ level, title, detail, after = "", trouble = partTrouble }) {
+  return `<div class="part-verdict" data-tone="${PART_LEVELS[partLevel(level)][1]}">${partMark(level)}<div><h2>${escapeHtml(title)}</h2>${detail ? `<p>${escapeHtml(detail)}</p>` : ""}${trouble ? `<small>${escapeHtml(t`새로 불러오지 못했습니다: ${trouble}`)}</small>` : ""}</div>${after}</div>`;
 }
 
 const partWaiting = () => partVerdict(partTrouble
@@ -358,6 +358,7 @@ function drawPartHead(server) {
   const first = [...server.troubles.filter((part) => !part.quiet).slice(0, 3).map((part) => [partCalled(part), fromServer(part.why)].filter(Boolean).join(": ")), server.kinds.disk?.bad || server.kinds.disk?.warn ? `${partKindName("disk")} ${diskPlaces(server.kinds.disk)}` : ""].filter(Boolean).join(" · ");
   const address = /^https?:\/\//.test(server.bmc_url) ? server.bmc_url : "";
   const buttons = [
+    canOpen("nodes") ? `<button class="ghost-action" id="partToServer" type="button" data-part-whole="${escapeHtml(server.name)}">${SERVER_WAY}</button>` : "",
     can("racks.view") ? `<button class="ghost-action" id="partToRack" type="button" data-part-rack="${escapeHtml(server.name)}">${t("랙에서 보기")}</button>` : "",
     address ? `<a class="ghost-action" id="partToBoard" href="${escapeHtml(address)}" target="_blank" rel="noopener noreferrer" title="${t("서버를 켜고 끄거나 화면을 보는 일은 관리 보드의 페이지에서 합니다.")}">${t`${escapeHtml(server.board || "BMC")} 열기`}</a>` : ""
   ].join("");
@@ -587,12 +588,13 @@ document.querySelector('[data-view-panel="hardware"]').addEventListener("click",
   const row = !button && target.closest(".part-table tbody tr")?.querySelector("[data-part-server]");
   if (row && getSelection().isCollapsed) openPartServer(row.dataset.partServer);
   if (!button) return;
-  const { hardTab: tab, partServer: server, partKind: kind, partBox: box, partTile: tile, partRack: rack, partFold: fold, partEntry: entry, partDays: days, partLevel: level } = button.dataset;
+  const { hardTab: tab, partServer: server, partKind: kind, partBox: box, partTile: tile, partRack: rack, partWhole: whole, partFold: fold, partEntry: entry, partDays: days, partLevel: level } = button.dataset;
   if (tab) chooseHardTab(tab);
   if (server) openPartServer(server, kind || null);
   if (box !== undefined) partChoice.box = box;
   if (tile !== undefined) partKind = tile;
   if (rack) showInRacks(rack);
+  if (whole) showNode(whole);
   if (fold && !partOpened.delete(fold)) partOpened.add(fold);
   if (entry && !partOpened.delete(entry)) partOpened.add(entry);
   if (days) Object.assign(partLogChoice, { days: Number(days), most: 60 });

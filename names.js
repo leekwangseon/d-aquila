@@ -117,4 +117,5 @@ document.querySelector("#sceneNames").addEventListener("click", () => {
 });
 document.querySelector("#rackDetail").addEventListener("click", ({ target }) => {
   if (target.closest("[data-rename]")) askServerName(rackPicked, null, document.querySelector("#rackRename"), plainNameOf(rackPicked));
+  if (target.closest("[data-whole-server]")) showNode(rackPicked);
 });

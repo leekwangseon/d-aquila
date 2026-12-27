@@ -270,6 +270,11 @@ const LOG_PROBLEMS = [
     means: t("D-aquila는 설정과 기록의 사본을 매일 밤 만드는데, 어젯밤에는 만들지 못했습니다. 사본은 서버가 고장 났을 때 그대로 되살리는 데 쓰입니다. 화면과 알림은 전과 같이 동작합니다."),
     advice: t("이유는 관리/설정의 '백업'에 나와 있습니다. 대개는 D-aquila가 설치된 서버의 저장 공간이 모자란 것이니, 공간을 비우면 한 시간 안에 자동으로 만듭니다.")
   }],
+  [/^D-aquila 자료의 사본을 다른 곳에 두지 못함$/, {
+    icon: "disk",
+    means: t("매일 밤 만드는 사본을 다른 저장소에도 한 부 두는데, 이틀 밤을 이어서 옮기지 못했습니다. 지금 이 서버의 디스크가 고장 나면 최근의 사본도 함께 사라집니다. 화면과 알림은 전과 같이 동작합니다."),
+    advice: t("이유는 관리/설정의 '백업'에도 나와 있습니다. 고치면 한 시간 안에 자동으로 옮깁니다. 급하면 같은 화면에서 사본을 내려받아 두세요.")
+  }],
   [/^D-aquila의 기록 파일이 손상됨$/, {
     icon: "disk",
     means: t("그래프와 리포트의 기록을 모아 두는 파일을 읽을 수 없습니다. 디스크가 고장 나기 시작했거나 서버의 전기가 갑자기 나갔을 때 생깁니다. 지금 화면과 알림은 계속되지만, 지난 그래프나 리포트에 빈 곳이 있을 수 있습니다."),
@@ -1322,6 +1327,7 @@ document.querySelector('[data-view-panel="logs"]').addEventListener("click", ({ 
   if (show) showInLog(show);
   if (fold) turnInLog(fold, button);
   if (button.dataset.logReport) openIncident(button.dataset.logReport);
+  if (button.dataset.logServer) showNode(button.dataset.logServer);
   if (button.dataset.logThen) {
     const event = logData?.events.find((item) => item.id === button.dataset.logThen);
     if (event) showMoment(event.kind === "problem" ? event.first : event.last, `${serverName(event.host)}: ${logSay(event, "title")}`, logMetric(event));
@@ -1558,7 +1564,8 @@ function drawLogMore(more, event) {
   writeLog(words, [["ask", t("무슨 뜻인가요"), "means"], ["tool", t("어떻게 하나요"), "advice"]].map(([icon, title, part]) => `<section><h4>${logIcon(icon)}${title}</h4><p>${escapeHtml(logSay(event, part))}</p></section>`).join(""));
   writeLog(facts, logFacts(event).map(([name, value]) => `<div><dt>${escapeHtml(name)}</dt><dd>${escapeHtml(value)}</dd></div>`).join(""));
   writeLog(then, (hasGraphsOf(event.kind === "problem" ? event.first : event.last) ? `<button class="ghost-action" type="button" data-log-then="${escapeHtml(event.id)}">${logIcon("graph")}${t("그때의 그래프 보기")}</button>` : "")
-    + (event.report && can("ops.view") ? `<button class="ghost-action" type="button" data-log-report="${escapeHtml(event.report)}">${logIcon("list")}${t("이 장애의 보고서")}</button>` : ""));
+    + (event.report && can("ops.view") ? `<button class="ghost-action" type="button" data-log-report="${escapeHtml(event.report)}">${logIcon("list")}${t("이 장애의 보고서")}</button>` : "")
+    + (canOpen("nodes") && serverCalled(event.host) ? `<button class="ghost-action" type="button" data-log-server="${escapeHtml(serverCalled(event.host).name)}">${logIcon("list")}${SERVER_WAY}</button>` : ""));
   raw.hidden = !event.lines.length;
   writeLog(summary, t`로그 원문 ${event.lines.length}줄`);
   writeLog(note, event.count > event.lines.length ? t`모두 ${count}번 가운데 가장 최근 것입니다.` : "");
@@ -1623,7 +1630,7 @@ const AUDIT_NAMES = {
   "approval.request": t("승인 요청"), "approval.decision": t("승인 또는 반려"), "approval.submit": t("승인된 작업 제출"), "approval.auto_submit": t("승인된 작업 제출"),
   "policy.update": t("작업 규칙 바꾸기"), "template.save": t("작업 템플릿 저장"), "template.delete": t("작업 템플릿 지우기"),
   "prometheus.update": t("지켜볼 서버 바꾸기"), "prometheus.follow": t("지켜볼 서버가 자동으로 바뀜"), "storage.forget": t("저장소 지우기"), "disks.empty": t("디스크 슬롯 비워 두기"), "programs.forget": t("쓰지 않는 프로그램 빼기"), "storage.array.add": t("저장소 장비 더하기"), "storage.array.remove": t("저장소 장비 빼기"), "prometheus.address": t("Prometheus 주소 바꾸기"), "prometheus.test": t("Prometheus 연결 시험"), "prometheus.apply": t("Prometheus에 설정 반영"),
-  "ondemand.update": t("Open OnDemand 주소 바꾸기"), "site.update": t("클러스터 이름과 위치 바꾸기"), "facility.update": t("서버실 배치 바꾸기"), "racks.arrange": t("랙 배치와 서버 이름 바꾸기"), "servers.name": t("서버 이름 바꾸기"),
+  "ondemand.update": t("Open OnDemand 주소 바꾸기"), "site.update": t("클러스터 이름과 위치 바꾸기"), "facility.update": t("서버실 배치 바꾸기"), "racks.arrange": t("랙 배치와 서버 이름 바꾸기"), "servers.name": t("서버 이름 바꾸기"), "servers.note": t("서버의 메모 쓰기"),
   "clusters.add": t("클러스터 추가"), "clusters.code": t("클러스터의 새 코드 만들기"), "clusters.change": t("클러스터의 이름과 알림 바꾸기"), "clusters.remove": t("클러스터 지우기"),
   "clusters.connect": t("중앙에 연결"), "clusters.page": t("중앙에 알리는 화면 주소 바꾸기"), "clusters.disconnect": t("중앙과 연결 끊기"),
   "gear.add": t("스위치·전원 장비 더하기"), "gear.change": t("스위치·전원 장비 바꾸기"), "gear.remove": t("스위치·전원 장비 빼기"), "gear.search": t("스위치·전원 장비 찾기"), "gear.accept": t("장비의 문제를 일부러 한 일로 표시"),
@@ -1636,7 +1643,7 @@ const AUDIT_NAMES = {
   "alerts.ignore": t("서비스나 폴더를 지켜보지 않기"), "alerts.watch": t("서비스나 폴더를 다시 지켜보기"),
   "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기"),
   "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.incident": t("장애 보고서 쓰기"), "report.test": t("리포트를 시험으로 보내기"),
-  "backup.make": t("사본 만들기"), "backup.download": t("사본 내려받기"), "backup.restore": t("사본으로 되살리기")
+  "backup.make": t("사본 만들기"), "backup.download": t("사본 내려받기"), "backup.restore": t("사본으로 되살리기"), "support.make": t("문의용 파일 만들기")
 };
 const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage|backup)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters|gear)/, "server"], [/^(services|tasks)/, "network"], [/^access/, "key"], [/^alerts/, "alarm"]];
 

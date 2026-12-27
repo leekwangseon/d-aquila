@@ -1011,7 +1011,7 @@
               <div class="panel-header">
                 <div>
                   <h2 data-now>노드 지도</h2>
-                  <p>한 칸이 서버 한 대입니다. 누르면 아래에서 찾아 줍니다.</p>
+                  <p>한 칸이 서버 한 대입니다. 누르면 그 서버를 보여 줍니다.</p>
                 </div>
                 <div class="segmented" data-node-map role="group" aria-label="노드 지도에 표시할 값">
                   <button type="button" data-mode="state" aria-pressed="true">상태</button>
@@ -1046,6 +1046,65 @@
               </div>
               <div id="nodeCardList"></div>
             </article>
+          </div>
+        </section>
+
+        <section class="view" data-view-panel="server">
+          <div class="part-page" id="serverPage">
+            <div class="server-print print-only"><h1>서버 이력서</h1><p id="serverPrinted"></p></div>
+            <div class="part-title">
+              <button class="ghost-action screen-only" type="button" id="serverBack">← 모든 서버</button>
+              <h2 id="serverName"></h2>
+              <span id="serverModel"></span>
+            </div>
+            <section class="panel part-top" id="serverTop" aria-live="polite"></section>
+            <div class="event-list server-troubles" id="serverTroubles"></div>
+            <div id="serverTroubleSaid"></div>
+            <div id="serverNow"></div>
+            <dl class="panel part-facts" id="serverAbout"></dl>
+            <section class="panel" id="serverNote" hidden>
+              <div class="panel-header">
+                <div>
+                  <h2>메모</h2>
+                  <p class="screen-only">첫 줄은 이 서버의 장애를 알리는 메시지에도 함께 나갑니다.</p>
+                </div>
+              </div>
+              <div id="serverNoteShown"></div>
+              <form id="serverNoteForm" class="screen-only" hidden>
+                <textarea id="serverNoteText" rows="4" maxlength="2000" aria-label="이 서버의 메모"></textarea>
+                <div class="clashes" id="serverNoteClash"></div>
+                <div class="part-ways">
+                  <button class="primary-action" type="submit" id="serverNoteSave">저장</button>
+                  <button class="ghost-action" type="button" id="serverNoteCancel">취소</button>
+                </div>
+                <p id="serverNoteSays" role="status"></p>
+              </form>
+            </section>
+            <section class="panel" id="serverGraphs">
+              <div class="panel-header">
+                <div>
+                  <h2>지난 기록</h2>
+                  <p id="serverGraphNote"></p>
+                </div>
+                <div class="segmented screen-only" id="serverSpans" role="group" aria-label="그래프의 기간"></div>
+              </div>
+              <div class="gear-graphs">
+                <div hidden><h3>사용률</h3><div id="serverGraph-use" class="chart"></div></div>
+                <div hidden><h3>온도</h3><div id="serverGraph-heat" class="chart"></div></div>
+                <div hidden><h3>전력</h3><div id="serverGraph-power" class="chart"></div></div>
+                <div hidden><h3>네트워크</h3><div id="serverGraph-network" class="chart"></div></div>
+              </div>
+            </section>
+            <section class="panel" id="serverPast">
+              <div class="panel-header">
+                <div>
+                  <h2>이 서버에 있었던 일</h2>
+                  <p id="serverPastNote"></p>
+                </div>
+              </div>
+              <ol class="server-events" id="serverEvents"></ol>
+              <button class="more-events screen-only" type="button" id="serverMore" hidden></button>
+            </section>
           </div>
         </section>
 
@@ -1286,6 +1345,7 @@
                 <span><strong>백업</strong><small></small></span>
               </button>
               <p class="care-version" id="careVersion" hidden></p>
+              <button class="care-support" id="supportOpen" type="button" data-permission="admin.manage">문의용 파일 만들기</button>
             </nav>
 
             <div class="care-pages">
@@ -1823,9 +1883,10 @@
                   </div>
                 </div>
                 <div id="backupVerdict"></div>
+                <section class="care-card" id="backupAway"></section>
                 <section class="care-card">
                   <h3>내 PC에 사본 두기</h3>
-                  <p class="care-hint">매일 밤 만드는 사본은 이 서버의 디스크에 있습니다. 디스크가 고장 나면 함께 없어지므로, 가끔 내려받아 다른 곳에도 두세요.</p>
+                  <p class="care-hint">지금 상태로 사본을 하나 만들어 내려받습니다.</p>
                   <p class="care-hint warn">이 파일에는 알림에 쓰는 메일 계정과 저장소 장비의 비밀번호가 들어 있습니다. 비밀번호처럼 다루세요.</p>
                   <button class="primary-action" type="button" id="backupNow">사본 내려받기</button>
                   <p class="care-hint" id="backupSay" role="status"></p>
@@ -2079,6 +2140,20 @@ date</textarea>
       </form>
     </dialog>
 
+    <dialog class="submit-dialog support-dialog" id="supportDialog" aria-labelledby="supportDialogTitle">
+      <div class="dialog-header">
+        <h2 id="supportDialogTitle">문의용 파일</h2>
+        <button class="icon-button" type="button" data-close-dialog aria-label="닫기">×</button>
+      </div>
+      <p class="care-hint">D-aquila에 문제가 있어 도움을 청할 때 함께 보내는 파일입니다. 아래가 저장할 내용 전부이니 먼저 읽어 보세요.</p>
+      <p class="care-hint warn">서버의 이름과 주소가 들어 있습니다. 비밀번호, 계정 이름, 메일 주소, 서버의 로그는 넣지 않습니다.</p>
+      <pre class="support-text" id="supportText" tabindex="0" aria-live="polite"></pre>
+      <div class="dialog-actions">
+        <button class="ghost-action" type="button" data-close-dialog>닫기</button>
+        <button class="primary-action" id="supportSave" type="button" disabled>파일로 저장</button>
+      </div>
+    </dialog>
+
     <dialog class="submit-dialog report-dialog" id="reportDialog" aria-labelledby="reportDialogTitle">
       <form class="submit-form" id="reportForm">
         <div class="dialog-header">
@@ -2121,6 +2196,7 @@ date</textarea>
     <script src="./racks.js?v=20261227-hidden"></script>
     <script src="./clash.js?v=20261227-hidden"></script>
     <script src="./settings.js?v=20261227-hidden"></script>
+    <script src="./keep.js?v=20261227-hidden"></script>
     <script src="./pauses.js?v=20261227-hidden"></script>
     <script src="./plans.js?v=20261227-hidden"></script>
     <script src="./hears.js?v=20261227-hidden"></script>
@@ -2128,6 +2204,7 @@ date</textarea>
     <script src="./logs.js?v=20261227-hidden"></script>
     <script src="./parts.js?v=20261227-hidden"></script>
     <script src="./gear.js?v=20261227-hidden"></script>
+    <script src="./server.js?v=20261227-hidden"></script>
     <script src="./report_kinds.js?v=20261227-hidden"></script>
     <script src="./report.js?v=20261227-hidden"></script>
     <script src="./inspection.js?v=20261227-hidden"></script>

@@ -190,7 +190,7 @@ class OnTheOverview(unittest.TestCase):
         """The place of a row in the list is not the place on the screen. With it in the names the keyboard lost its button when a row moved."""
         real = part(TROUBLES, "troubleLine").replace("function troubleLine(", "troubleLine = function (")
         text = run_page(self, f"""
-          const TROUBLES_SHOWN = 5, pausedUntil = () => "", whenTrouble = () => "", can = () => true, sumTroubles = () => ({{ detail: "" }}), drawTroubleSign = () => {{}}, drawIncidentCare = () => {{}}, drawPlans = () => {{}}, drawWall = () => {{}}; let troublesOpen = false, troubleRowsNow, troubleBusy = "";
+          const TROUBLES_SHOWN = 5, pausedUntil = () => "", whenTrouble = () => "", can = () => true, sumTroubles = () => ({{ detail: "" }}), drawTroubleSign = () => {{}}, drawIncidentCare = () => {{}}, drawPlans = () => {{}}, drawWall = () => {{}}, drawServerPage = () => {{}}; let troublesOpen = false, troubleRowsNow, troubleBusy = "";
           {real}; {part(TROUBLES, "drawTroubles")}
           currentView = "overview"; rows = [1, 2, 3].map((n) => ({{ id: `node.down:node0${{n}}`, server: `node0${{n}}`, level: "bad", title: "꺼짐", detail: "", keys: ["k"], way: ["보기", () => {{}}] }}));
           drawTroubles(); const there = shown.alerts; currentView = "troubles"; drawTroubles(); tell([there, shown.troublesNow]);

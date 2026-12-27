@@ -2900,6 +2900,19 @@ input[type="checkbox"].switch:disabled {
   font-size: 12px;
 }
 
+.care-support {
+  padding: 2px 14px 8px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  text-align: left;
+}
+
+.care-support:hover {
+  text-decoration: underline;
+}
+
 .care-item:hover {
   background: var(--panel-2);
 }
@@ -3130,6 +3143,10 @@ input[type="checkbox"].switch:disabled {
 
 .care-rows:not(:empty) {
   margin-top: 10px;
+}
+
+.advanced-fields + .care-row {
+  margin-top: 16px;
 }
 
 .care-row {
@@ -6075,6 +6092,28 @@ button.log-head:hover {
 
 .report-dialog {
   width: min(720px, calc(100vw - 28px));
+}
+
+.support-dialog {
+  padding: 22px;
+}
+
+.support-dialog .care-hint {
+  margin-top: 8px;
+}
+
+.support-text {
+  overflow: auto;
+  height: 52vh;
+  margin: 14px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+  background: var(--panel-2);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .report-dialog h3 {
@@ -11134,8 +11173,9 @@ button.file-name:hover strong {
     padding: 8px 10px;
   }
 
-  .part-facts {
+  .panel.part-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 14px;
     padding: 14px 16px;
   }
 
@@ -11202,6 +11242,214 @@ button.file-name:hover strong {
     border: 0;
   }
 
+}
+
+/* --- everything about one server (server.js) --- */
+
+.node-card:has([data-server]) {
+  cursor: pointer;
+}
+
+.node-card:has([data-server]):hover {
+  border-color: var(--accent);
+}
+
+.node-card header strong button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.server-troubles:empty,
+#serverTroubleSaid:empty {
+  display: none;
+}
+
+.part-page .print-only {
+  display: none;
+}
+
+.server-note {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+#serverNoteShown small {
+  display: block;
+  color: var(--muted);
+}
+
+#serverNoteWrite,
+#serverNoteForm .part-ways {
+  margin-top: 10px;
+}
+
+#serverNoteText {
+  padding: 10px 12px;
+  font-family: inherit;
+}
+
+#serverNoteSays {
+  color: var(--soft);
+}
+
+#serverNoteSays:empty {
+  display: none;
+}
+
+.server-events {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.server-events li {
+  --tone: var(--quiet);
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr) auto;
+  gap: 2px 14px;
+  align-items: baseline;
+  padding: 9px 4px 9px 12px;
+  border-top: 1px solid var(--line);
+  border-left: 3px solid var(--tone);
+}
+
+.server-events li[data-tone="bad"] { --tone: var(--bad-fill); }
+.server-events li[data-tone="warn"] { --tone: var(--warn-fill); }
+.server-events li[data-tone="ok"] { --tone: var(--good-fill); }
+.server-events li[data-tone="todo"] { --tone: var(--info-fill); }
+
+.server-events li.none {
+  display: block;
+  border-left: 0;
+  color: var(--muted);
+}
+
+.server-events time {
+  color: var(--soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.server-events :is(strong, small) {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.server-events strong {
+  font-weight: 500;
+}
+
+.server-events small {
+  color: var(--muted);
+}
+
+@media (max-width: 720px) {
+  .server-events li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .server-events li:not(.none) time {
+    grid-column: 1 / -1;
+  }
+}
+
+@media print {
+  body:has([data-view-panel="server"].active) {
+    background: #ffffff;
+
+    :is(.masthead, .menu, .topbar, .update-notice, .chart-tip, .find-note, .event-report, .screen-only) {
+      display: none !important;
+    }
+
+    .main {
+      padding: 0;
+    }
+  }
+
+  html:has([data-view-panel="server"].active) {
+    scrollbar-gutter: auto;
+  }
+
+  .part-page .print-only {
+    display: block;
+  }
+
+  .server-print h1 {
+    font-size: 20pt;
+  }
+
+  #serverPage {
+    display: block;
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
+  #serverPage > * {
+    margin-bottom: 5mm;
+  }
+
+  #serverPage .panel {
+    box-shadow: none;
+  }
+
+  /* Nobody presses anything on paper, and it has more room than a phone of the same width. */
+  #serverTroubles :is(em, .ghost-action, .event-links) {
+    display: none;
+  }
+
+  #serverPage .stat-row {
+    grid-template-columns: repeat(auto-fit, minmax(30mm, 1fr));
+    gap: 3mm;
+  }
+
+  #serverPage .stat {
+    min-height: 0;
+  }
+
+  #serverPage .part-facts {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 3mm 5mm;
+  }
+
+  .server-events li {
+    grid-template-columns: 30mm minmax(0, 1fr);
+  }
+
+  .server-events li:not(.none) time {
+    grid-column: auto;
+  }
+
+  #serverPage .gear-graphs {
+    display: block;
+  }
+
+  #serverPage .gear-graphs > div:not(:first-child) {
+    margin-top: 5mm;
+  }
+
+  #serverPage .panel-header {
+    break-inside: avoid;
+    break-after: avoid;
+  }
+
+  /* A frame would begin at the end of one page and stay empty there. */
+  #serverPage :is(#serverGraphs, #serverPast) {
+    border: 0;
+  }
+
+  :is(#serverPage .gear-graphs > div, .server-events li, #serverPage :is(.stat-row, .part-facts), #serverTroubles .event) {
+    break-inside: avoid;
+  }
+
+  /* The picture was drawn as wide as the screen. */
+  #serverPage .chart-stage canvas {
+    width: 100% !important;
+    height: 100% !important;
+  }
 }
 
 /* The button on the overview, or a system that asks for less movement (see charts.js). */

@@ -948,7 +948,7 @@ class ProblemBook:
 
     @staticmethod
     def _row(key: str, item: dict[str, Any], ended: float | None = None) -> dict[str, Any]:
-        return {"kind": item["kind"], "place": key.split(":", 1)[1], "server": item.get("server") or "", "title": item["title"], "detail": item["detail"], "since": item["since"], "ended": ended, **({"was": item["was"]} if "was" in item else {})}
+        return {"kind": item["kind"], "place": key.split(":", 1)[1], "server": item.get("server") or "", "title": item["title"], "detail": item["detail"], "since": item["since"], "ended": ended, **({"was": item["was"]} if "was" in item else {}), **({"servers": [*item["servers"]]} if item.get("servers") else {})}
 
     def history(self, at_once: bool = False) -> list[dict[str, Any]]:
         """Every problem of the last days, those that go on as well. What goes on has not ended.
@@ -1350,6 +1350,7 @@ class ProblemBook:
             {
                 "key": key, "report": care.report_id(item["kind"], key.split(":", 1)[1], item["since"]), "kind": item["kind"], "urgent": is_urgent(key), "sure": bool(item["opened"]), "server": item.get("server") or "",
                 "title": item["title"], "detail": item["detail"], "since": item["since"], "taken": item.get("taken"), "paused": quiet(item),
+                **({"servers": [*item["servers"]]} if item.get("servers") else {}),  # The same trouble on several servers.
             }
             for key, item in sorted(without_milder(rows), key=lambda row: row[1]["since"])
         ]
@@ -1369,9 +1370,11 @@ def _several(items: list[dict[str, Any]]) -> str:
 class Writer:
     """Puts the messages into words, in the language of whoever gets them."""
 
-    def __init__(self, place: str, zone: ZoneInfo | None = None) -> None:
+    def __init__(self, place: str, zone: ZoneInfo | None = None, note_of: Callable[[str], str] = lambda _server: "") -> None:
+        """note_of: the first line of what the people wrote about a server. "" when nobody wrote anything."""
         self.place = place
         self.zone = zone
+        self.note_of = note_of
         self.language = "ko"
 
     def say(self, text: str) -> str:
@@ -1387,7 +1390,7 @@ class Writer:
         lines = [say(f"'{plan}' 작업이 끝났지만 장애 {len(items)}건이 남아 있습니다." if plan else f"{self.place}에서 장애 {len(items)}건이 발생했습니다."), ""]
         shown = items[:MOST_ON_A_PHONE] if short else items
         for item in shown:
-            lines += [f"- {say(item['title'])}", f"  {say(item['detail'])}", f"  {say('시작')}: {self.when(item['since'])}", ""]
+            lines += [f"- {say(item['title'])}", f"  {say(item['detail'])}", *self._notes(item), f"  {say('시작')}: {self.when(item['since'])}", ""]
         lines += self._more(len(items) - len(shown))
         if others:
             lines += [say(f"전에 알려 드린 장애 {others}건도 아직 이어지고 있습니다."), ""]
@@ -1456,10 +1459,15 @@ class Writer:
         lines = [say(first), ""]
         shown = items[:MOST_ON_A_PHONE] if short else items
         for item in shown:
-            lines += [f"- {say(item['title'])}", f"  {say(item['detail'])}", "  " + say(f"{self.when(item['since'])}부터 {span_text(now - item['since'])}째"), ""]
+            lines += [f"- {say(item['title'])}", f"  {say(item['detail'])}", *self._notes(item), "  " + say(f"{self.when(item['since'])}부터 {span_text(now - item['since'])}째"), ""]
         lines += self._more(len(items) - len(shown))
         lines += [say(last), *([] if short else [self.footer()])]
         return f"{say(title)}: {say(_several(items))}", "\n".join(lines)
+
+    def _notes(self, item: dict[str, Any]) -> list[str]:
+        """What the people know about this server, such as who looks after it. Of a trouble that several servers have, each with its name."""
+        one, notes = item.get("server") or "", [(server, self.note_of(server)) for server in ([item["server"]] if item.get("server") else item.get("servers") or [])]
+        return [f"  {self.say('메모')}{'' if one else f' ({server})'}: {note[:200]}" for server, note in notes if note][:3]
 
     def _more(self, number: int) -> list[str]:
         return [self.say(f"그 밖에 {number}건이 더 있습니다."), ""] if number else []

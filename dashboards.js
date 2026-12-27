@@ -238,14 +238,14 @@ const around = (time) => ({ time, begin: Math.round(time - MOMENT_SPAN), end: Ma
 
 function showMoment(time, title, metric) {
   if (!hasGraphsOf(time)) return;
-  lookBack({ ...around(time), title, from: currentView, top: window.scrollY });
+  lookBack({ ...around(time), title, from: currentView, server: nodeShown, top: window.scrollY });
   if (NODE_METRICS[metric]) nodeMetric = metric;
   openView("graphs");
 }
 
 // Another time on the same screen. The way back to the log or report stays.
 function moveMoment(then) {
-  lookBack({ from: moment?.from, top: moment?.top, ...then });
+  lookBack({ from: moment?.from, server: moment?.server, top: moment?.top, ...then });
   openDashboard(currentView);
 }
 
@@ -301,9 +301,10 @@ function backToNow() {
 
 document.querySelector("#momentNow").addEventListener("click", backToNow);
 document.querySelector("#momentBack").addEventListener("click", () => {
-  const { from, top } = moment;
+  const { from, server, top } = moment;
   leaveMoment();
-  openView(from);
+  if (from === "server") showNode(server);
+  else openView(from);
   requestAnimationFrame(() => window.scrollTo({ top, behavior: "instant" }));
 });
 
@@ -740,14 +741,20 @@ function pointAt(item, block = "center") {
   requestAnimationFrame(() => item.classList.add("found"));
 }
 
+// Whoever looks after the servers gets the page of this one (server.js), everybody else its card in the list.
 function showNode(name) {
+  if (can("ops.view")) {
+    openView("server");
+    nodeShown = name;
+    return openServerPage(name);
+  }
   const server = allServers().find((item) => item.name === name);
   if (server && !fitsServer(server)) clearFind();
   nodeFilter = "all";
   openView("nodes");
   nodeShown = name;
   drawDashboard();
-  pointAt(document.querySelector(`#nodeCardList [data-node="${CSS.escape(name)}"]`));
+  return pointAt(document.querySelector(`#nodeCardList [data-node="${CSS.escape(name)}"]`));
 }
 
 function drawNodeMap(selector, nodes, mode, options) {

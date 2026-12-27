@@ -36,6 +36,7 @@ const viewTitles = {
   jobs: t("작업"),
   files: t("파일"),
   nodes: t("클러스터 노드"),
+  server: t("서버"),
   power: t("전력/온도"),
   logs: t("로그 관제"),
   report: t("리포트"),
@@ -229,6 +230,7 @@ function showApp(auth) {
   if (isNewUser) resetFind();
   if (isNewUser) resetRacks();
   if (isNewUser) resetParts();
+  if (isNewUser) resetServerPage();
   if (isNewUser) resetCare();
   if (isNewUser) resetTroubles();
   if (isNewUser) resetPlans();
@@ -473,7 +475,7 @@ function renderNodeCards(nodes) {
         ${piece(type, `<h3>${titles[type]} <span>${group[0].kind || group[0].unsure ? t`${group.length}대` : t`${group.length}대 · CPU ${sumOf(group, "cpu_alloc")}/${sumOf(group, "cpu_total")}${gpus ? ` · GPU ${sumOf(group, "gpu_alloc")}/${gpus}` : ""}`}</span></h3>`)}
         <div class="node-cards">
           ${group.map((node) => piece(node.name, `<article class="node-card ${conditionOf(node)}" data-node="${escapeHtml(node.name)}">
-                <header><strong title="${escapeHtml(node.name)}">${escapeHtml(shownName(node.name))}${shownName(node.name) === node.name ? "" : `<small>${escapeHtml(node.name)}</small>`}</strong><b title="${node.kind ? "" : escapeHtml(t`Slurm이 알려 준 상태: ${node.state || "-"}`)}">${escapeHtml(stateText(node))}</b></header>
+                <header><strong title="${escapeHtml(node.name)}">${can("ops.view") ? `<button type="button" data-server="${escapeHtml(node.name)}">${escapeHtml(shownName(node.name))}</button>` : escapeHtml(shownName(node.name))}${shownName(node.name) === node.name ? "" : `<small>${escapeHtml(node.name)}</small>`}</strong><b title="${node.kind ? "" : escapeHtml(t`Slurm이 알려 준 상태: ${node.state || "-"}`)}">${escapeHtml(stateText(node))}</b></header>
                 ${uptimeText(node) ? `<small class="node-up ${node.on === false && conditionOf(node) === "down" ? "off" : node.on ? "on" : ""}" data-up></small>` : ""}
                 ${node.kind || node.unsure ? "" : bar(t("CPU 할당"), `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, nodeUsagePercent(node.cpu_alloc, node.cpu_total), TONE.cpu)}
                 ${usage(t("CPU 사용률"), node, "cpu_usage_percent", TONE.receive)}
@@ -509,6 +511,12 @@ function renderNodeUse(nodes) {
     bar.querySelector("i").style.setProperty("--part", `${Math.min(Math.max(value, 0), 100).toFixed(1)}%`);
   }));
 }
+
+// The whole card leads to the page of its server, and its name does for the keyboard.
+document.querySelector("#nodeCardList").addEventListener("click", ({ target }) => {
+  const card = target.closest("[data-node]");
+  if (card && can("ops.view") && getSelection().isCollapsed) showNode(card.dataset.node);
+});
 
 function nodeUsagePercent(alloc, total) {
   const value = Number(total) ? (Number(alloc || 0) / Number(total)) * 100 : 0;
@@ -718,6 +726,7 @@ async function refreshData() {
   await drawInPieces();
   if (inRacks() && !inParts()) loadRacks();
   if (inParts()) loadParts();
+  loadServerPage();
   if (currentView === "settings") loadCare();
   if (inLogs()) loadLogs();
   if (inClusters()) loadClusters();
@@ -767,7 +776,7 @@ function switchView(view) {
 
 function openView(view) {
   document.querySelectorAll(".nav-item").forEach((item) => {
-    const chosen = item.dataset.view === view;
+    const chosen = item.dataset.view === (view === "server" ? "nodes" : view);
     item.classList.toggle("active", chosen);
     if (!chosen) return;
     // On a phone the menu is one row that scrolls sideways: bring the chosen item to its middle.
@@ -800,14 +809,14 @@ menuWatch.observe(document.body, { attributeFilter: ["class"] });
 
 // Every screen has an address behind the "#", so that back, forward, loading the page again and a link that somebody sent lead to it:
 //   #overview, #troubles, #nodes, ...   the screens of the menu, by their names in viewTitles
-//   #server/NAME                        one server, which for now is its card among the nodes
+//   #server/NAME                        one server (server.js). For whoever may not look after servers it is its card among the nodes
 //   #hardware/TAB                       a tab of HARD_TABS. #hardware/parts/NAME is one server there, #hardware/gear/NAME one device
 //   #report/KIND                        a kind of REPORT_KINDS. #report/incident/ID is the report about one trouble
 //   #settings/PAGE                      one page of the settings. On a phone #settings is the list of them, elsewhere the first one
 //   #wall                               the live picture on the whole screen (wall.js)
 // Nothing behind the "#" is the first screen. What stands there is only compared with names that the page knows, and never written into it.
 
-let nodeShown = ""; // the server among the nodes to which somebody was led
+let nodeShown = ""; // the server whose page is open, or to whose card somebody was led
 let historyAt = 0; // Which entry of the browser is on the screen. Every entry keeps its number, so that a step back can be undone.
 let addressTurn = 0; // Goes up when somebody goes on, so that nobody is led away later by an address that still waits for names.
 let addressDue = null; // the new entry that is about to be written: { instead, top }
@@ -816,6 +825,7 @@ let addressQuiet = false; // The screens are opened by an address, which stands 
 function addressNow() {
   const more = {
     nodes: () => nodeShown && ["server", nodeShown],
+    server: () => ["server", nodeShown],
     hardware: () => ["hardware", hardTab, (hardTab === "parts" && partServer?.name) || (hardTab === "gear" && gearOne?.name)],
     report: () => ["report", reportKind !== "whole" && reportKind, reportKind === "incident" && incidentName],
     // Where the list stands beside the page there is no button back to it.

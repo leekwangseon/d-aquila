@@ -16,7 +16,7 @@ import threading
 import time
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, tzinfo
 from functools import lru_cache
@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
 
-from backend import alerts, gear, gear_days, handled, inside, inventory, language, ledger, service_days, services, signs, upkeep
+from backend import alerts, exchanged, gear, gear_days, handled, inside, inventory, language, ledger, service_days, services, signs, upkeep
 from backend import planned as planned_work
 from backend.hardware import BOX, has_disk, natural
 
@@ -416,12 +416,12 @@ ODD_END = re.compile("( weak| severe|의)$")
 REASON = re.compile(r"사유: (.*)$")
 
 
-def troubles(book: ledger.Ledger, begin: float, end: float, now: float) -> dict[str, Any]:
-    """What D-aquila saw itself, and from the time when it did not watch what Slurm wrote down about its nodes."""
+def troubles(book: ledger.Ledger, begin: float, end: float, now: float, servers: Collection[str] | None = None, seen_here: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """What D-aquila saw itself, and from the time when it did not watch what Slurm wrote down about its nodes. servers: only of these. seen_here: what book.troubles() gives, where somebody has it already."""
     end = min(end, now)
     rows, works = [], planned_work.noted(book, begin, end)
     planned = [{"servers": work["servers"], "since": work["since"], "ended": work["until"] if work["until"] <= now else None, "reason": work["name"] or work["why"], "by": work["by"], "from": "plan" if work["name"] else "pause"} for work in works]
-    for row in without_twins(handled.with_story(book, book.troubles(begin, end))):
+    for row in without_twins(handled.with_story(book, book.troubles(begin, end, servers) if seen_here is None else seen_here)):
         reason = REASON.search(row["detail"])
         rows.append({**row, "server": server_named(row["server"]), "reason": reason[1] if reason else "", "from": "watch"})
     seen = {}
@@ -429,7 +429,7 @@ def troubles(book: ledger.Ledger, begin: float, end: float, now: float) -> dict[
         if row["kind"] in {"node.down", "node.drain", "server.down"}:  # The last one tells of a node while Slurm itself does not answer.
             seen.setdefault(row["server"], []).append(row)
     ends: dict[int, float] = {}
-    for event in together(book.slurm(begin, end)):
+    for event in together(book.slurm(begin, end, servers)):
         until = event["ended"] or now
         if event["condition"] == "planned":
             planned.append({"servers": [event["server"]], **{key: event[key] for key in ("since", "ended", "reason")}, "by": "", "from": "slurm"})
@@ -974,7 +974,7 @@ def changes(book: ledger.Ledger, path: Path, begin: float, end: float, now: floa
     new = [{"server": name, "time": about["first"]} for name, about in servers.items() if max(begin, known[source(about)] + 2 * 86400) <= about["first"] < end]
     gone = [{"server": name, "time": about["last"]} for name, about in servers.items() if begin <= about["last"] < end and now - about["last"] > 86400]
     order = lambda rows: sorted(rows, key=lambda row: (row["time"], natural(row["server"])))
-    return {**audit_rows(path, begin, end), "new": order(new), "gone": order(gone), "versions": book.changes(begin, end)}
+    return {**audit_rows(path, begin, end), "new": order(new), "gone": order(gone), "versions": book.changes(begin, end), "parts": exchanged.between(book, begin, end)}
 
 
 # ---------------------------------------------------------------------------
@@ -1375,6 +1375,7 @@ STATUS_WORDS = {"ok": "됨", "denied": "거절됨"}
 LEVEL_WORDS = {"bad": "고장", "warn": "주의", "info": "알림"}
 DEVICE_WORDS = {"bad": "문제 있음", "warn": "주의", "ok": "정상", "note": "정상", "unknown": "알 수 없음"}
 SERVICE_WORDS = {"ok": "정상", "bad": "문제 있음", "late": "늦음", "failed": "실패", "new": "알 수 없음"}
+EXCHANGED_WORDS = {"power": "전원 장치", "memory": "메모리", "processor": "CPU", "card": "확장 카드", "network": "네트워크 카드", "fan": "팬", "battery": "배터리"}
 CHANGED_WORDS = {"cores": "CPU 코어 수", "memory_mb": "메모리 (MB)", "gpus": "GPU 수", "kernel": "커널", "os": "운영체제", "nvidia_driver": "GPU 드라이버", "slurm": "Slurm", "bios": "BIOS", "bmc": "BMC"}
 WEEKDAYS = ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일")
 GLANCE_WORDS = (
@@ -1439,6 +1440,11 @@ def glance_kind(name: str) -> str:
         return "number"
     return "percent" if dict(GLANCE_WORDS)[name].endswith("(%)") else "whole"
 PAGE_LOG = Path(__file__).resolve().parents[1] / "logs.js"
+
+
+def numbered(model: str, serial: str) -> str:
+    """A part, so that nobody takes it for another one."""
+    return f"{model} ({serial})" if model and serial else model or serial
 
 
 @lru_cache(maxsize=1)
@@ -1574,7 +1580,8 @@ def sheets_of(report: dict[str, Any], reader: str, which: str = "whole") -> list
     changed = report["changes"]
     sheet("서버의 변화", [("시각", "time"), ("서버", "text"), ("무엇이", "text"), ("바뀌기 전", "text"), ("바뀐 뒤", "text")], sorted(
         [[row["time"], row["server"], "새 서버", "", ""] for row in changed["new"]] + [[row["time"], row["server"], "사라진 서버", "", ""] for row in changed["gone"]]
-        + [[row["time"], row["server"], CHANGED_WORDS.get(row["what"], row["what"]), row["before"], row["after"]] for row in changed["versions"]], key=lambda row: row[0]))
+        + [[row["time"], row["server"], CHANGED_WORDS.get(row["what"], row["what"]), row["before"], row["after"]] for row in changed["versions"]]
+        + [[row["time"], row["server"], f"{EXCHANGED_WORDS.get(row['kind'], '부품')} 교체: {row['name']}", numbered(row["before_model"], row["before"]), numbered(row["model"], row["serial"])] for row in changed.get("parts", ())], key=lambda row: row[0]))
     sheet("D-aquila 설정 변경", [("시각", "time"), ("사용자", "text"), ("바꾼 것", "text"), ("결과", "text")], [
         [row["time"], {"system": "D-aquila", "(unknown)": "모르는 이름"}.get(row["user"], row["user"]), language.of_page(names_of_actions().get(row["action"], row["action"]), reader), STATUS_WORDS.get(row["status"], "실패")] for row in changed["rows"]
     ])

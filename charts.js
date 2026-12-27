@@ -283,7 +283,7 @@ const Charts = (() => {
         setHover(this.timeAt(this.pointer.x), this);
       });
       this.top.addEventListener("pointerdown", (event) => {
-        if (!this.data || !onZoom || event.button || event.pointerType === "touch") return;
+        if (!this.data || !onZoom || this.options.still || event.button || event.pointerType === "touch") return;
         this.drag = place(event).x;
         this.top.setPointerCapture(event.pointerId);
       });
@@ -300,7 +300,7 @@ const Charts = (() => {
           onZoom(begin, end);
         } else setHover(hover, this);
       });
-      this.top.addEventListener("dblclick", () => onZoom?.(null, null));
+      this.top.addEventListener("dblclick", () => { if (!this.options.still) onZoom?.(null, null); });
       this.top.addEventListener("pointerleave", () => {
         this.pointer = null;
         hideTip();
@@ -375,7 +375,8 @@ const Charts = (() => {
 
   const everyValue = ({ upper, peaks = [] }) => [...upper, ...peaks];
 
-  // Lines over time. options: series [{key, name, color, below}], unit, stacked, min, max, limits [{value, name, color}]
+  // Lines over time. options: series [{key, name, color, below}], unit, stacked, min, max, limits [{value, name, color}],
+  // bands [{from, to, title, urgent}], the times in which something was wrong, still (nobody can choose a part of the time)
   class LineChart extends TimedChart {
     constructor(host, options) {
       super(host, options);
@@ -481,6 +482,11 @@ const Charts = (() => {
         // Without values the scale would only be made up.
         if (!this.empty || this.ceiling() !== undefined) context.fillText(labels[index], this.left - 8, y);
       });
+      this.bandsHere().forEach((band) => {
+        const [from, to] = [band.from, band.to].map((time) => Math.min(Math.max(this.xOf(time), this.left), width - PLOT.right));
+        context.fillStyle = fade(band.urgent ? MARK : "#f0a30a", 0.16);
+        context.fillRect(from, PLOT.top, Math.max(to - from, 3), bottom - PLOT.top);
+      });
       this.drawTimes(context);
 
       context.save();
@@ -512,6 +518,11 @@ const Charts = (() => {
         context.fillText(text, this.left + 12, y);
       });
       if (hover !== null) this.drawHover(false);
+    }
+
+    bandsHere() {
+      const { start, end } = this.data;
+      return (this.options.bands || []).filter((band) => band.from <= end && band.to >= start);
     }
 
     // Where a line goes on without a gap.
@@ -610,7 +621,9 @@ const Charts = (() => {
       const both = (line) => (line.peaks && line.values[index] !== null ? t`${say(line, line.values[index])} (최고 ${say(line, line.peaks[index])})` : say(line, line.values[index]));
       const rows = this.shown().map((line) => ({ name: line.name, color: line.color, number: line.values[index], value: both(line) }));
       if (this.options.sorted) rows.sort((a, b) => (b.number ?? -1) - (a.number ?? -1));
-      showTip(this.pointer.clientX, this.pointer.clientY, cellTime(start + index * step, step), rows.slice(0, 14));
+      const time = start + index * step;
+      const wrong = this.bandsHere().filter((band) => band.from <= time + step && band.to >= time - step).slice(0, 4).map((band) => ({ name: band.title, color: MARK, value: "" }));
+      showTip(this.pointer.clientX, this.pointer.clientY, cellTime(time, step), [...rows.slice(0, 14), ...wrong]);
     }
 
     legendRow(key) {

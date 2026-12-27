@@ -22,7 +22,7 @@ import time
 import zlib
 from array import array
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, tzinfo
 from datetime import time as clock
@@ -73,6 +73,10 @@ SLURM_GONE = 7 * 86400
 UNSEEN = 900
 UNKNOWN = -(2**31)
 SCALE = 10
+# Seconds. When a server was started is worked out anew at every look, and is never quite the same.
+SAME_START = 600
+# A start that somebody saw is written down when it still looks the same after so long.
+SEEN_START = 120
 # Minutes. Somebody looks every minute, and the first and the last look of an hour can lie beside it.
 WHOLE_HOUR = 55
 
@@ -95,11 +99,31 @@ CREATE TABLE IF NOT EXISTS bays (box TEXT, slot INTEGER, serial TEXT, state TEXT
 CREATE TABLE IF NOT EXISTS disks (time REAL, box TEXT, name TEXT, slot INTEGER, what TEXT, model TEXT, serial TEXT, before TEXT, why TEXT);
 CREATE TABLE IF NOT EXISTS jobs (day TEXT PRIMARY KEY, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS changes (time REAL, server TEXT, what TEXT, before TEXT, after TEXT);
+CREATE TABLE IF NOT EXISTS parts (server TEXT, serial TEXT, kind TEXT, name TEXT, model TEXT, since REAL, gone REAL, PRIMARY KEY (server, serial));
+CREATE TABLE IF NOT EXISTS starts (server TEXT, time REAL, PRIMARY KEY (server, time)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS swaps (time REAL, server TEXT, kind TEXT, name TEXT, model TEXT, serial TEXT, before TEXT, before_model TEXT);
 CREATE TABLE IF NOT EXISTS filled (kind TEXT, day TEXT, found INTEGER, PRIMARY KEY (kind, day));
 CREATE TABLE IF NOT EXISTS notes (begin TEXT, until TEXT, text TEXT, user TEXT, time REAL, PRIMARY KEY (begin, until));
 CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS latest (kind TEXT, place TEXT, since REAL, latest REAL, PRIMARY KEY (kind, place, since));
+CREATE TABLE IF NOT EXISTS shared (kind TEXT, place TEXT, since REAL, server TEXT, PRIMARY KEY (kind, place, since, server)) WITHOUT ROWID;
 """
+
+
+@dataclass
+class Start:
+    """The last start of one server. Its time is reckoned from how long the server runs by its own clock, so it moves when the clock of D-aquila does."""
+
+    known: float | None  # None: nothing stands in the file.
+    written: float | None = None  # What was written down since D-aquila runs,
+    sure: float = 0  # and until when it follows the clock that is put right. The clock is wrong mostly in the first hour, see alerts.CLOCK_IS_RIGHT_AFTER.
+    moved: bool = False  # The clock is not the one of the file. Which of the two is right shows when it goes back.
+    compared: bool = False
+    uptime: float = 0  # At the last look,
+    at: float = 0  # and when that was, by a clock that nobody puts right. "sure" and "since" are by the same one.
+    again: bool = False  # It runs for less long than it should.
+    waits: float | None = None  # Another start than the known one, and since when it looks like that.
+    since: float = 0
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +161,11 @@ def one_of(data: bytes, name: str) -> array:
     if sys.byteorder == "big":
         found.byteswap()
     return found
+
+
+def one_of_them(column: str, wanted: Collection[str] | None) -> tuple[str, tuple[str, ...]]:
+    """More of a question for the ledger, and the values for it: only the rows with one of these in the column. None: all of them."""
+    return ("", ()) if wanted is None else (f" AND {column} IN ({', '.join('?' * len(wanted))})", tuple(wanted))
 
 
 def usable_number(value: Any) -> float | None:
@@ -263,6 +292,8 @@ class Ledger:
         self._slurm_at: float | None = None  # When Slurm named a node for the last time.
         self._names: dict[str, str] | None = None
         self._apart: set[str] = set()  # Places in the storage that are none of the disks of today under another name.
+        self._starts: dict[str, Start] = {}
+        self.steady: Callable[[], float] = time.monotonic
         self._written = 0.0
         self._warned = -math.inf
 
@@ -315,7 +346,7 @@ class Ledger:
         return db
 
     def _read_names(self, db: sqlite3.Connection) -> None:
-        self._ids, self._known = {}, {}
+        self._ids, self._known, self._starts = {}, {}, {}
         for number, name, kind, first, last, about in db.execute("SELECT id, name, kind, first, last, about FROM servers"):
             self._ids[name] = number
             self._known[name] = {"kind": kind, "first": first, "last": last, "about": json.loads(about or "{}")}
@@ -452,6 +483,51 @@ class Ledger:
                 known["kind"] = kind
                 db.execute("UPDATE servers SET kind = ? WHERE id = ?", (kind, number))
             known["last"] = now
+            if row.get("uptime") is not None:
+                self._note_start(db, name, row["uptime"], now)
+
+    def _note_start(self, db: sqlite3.Connection, name: str, uptime: float, now: float) -> None:
+        """Write down when this server was started. A clock of D-aquila that is wrong, or put right, makes no start: then the server runs for as long as before."""
+        at, started = self.steady(), now - uptime
+        one = self._starts.get(name)
+        if one is None:
+            one = self._starts[name] = Start(db.execute("SELECT MAX(time) FROM starts WHERE server = ?", (name,)).fetchone()[0])
+        elif uptime < one.uptime + at - one.at - SAME_START:
+            one.again = True
+        one.uptime, one.at = uptime, at
+        if one.known is None or abs(started - one.known) > SAME_START:
+            there = db.execute("SELECT time FROM starts WHERE server = ? AND time BETWEEN ? AND ? ORDER BY time DESC LIMIT 1", (name, started - SAME_START, started + SAME_START)).fetchone()
+            if not there:
+                self._note_another_start(db, name, one, started)
+                return
+            if one.written not in {None, there[0]} and not one.again:  # The clock is right again, and this is the start from before.
+                db.execute("DELETE FROM starts WHERE server = ? AND time = ?", (name, one.written))
+                one.written = None
+            one.known, one.moved = there[0], False
+        one.compared, one.again, one.waits = True, False, None
+
+    @staticmethod
+    def _note_another_start(db: sqlite3.Connection, name: str, one: Start, started: float) -> None:
+        """It counts only when it stays the same for a while."""
+        if one.waits is None or abs(started - one.waits) > SAME_START:
+            one.waits, one.since = started, one.at
+        if one.at - one.since < (SEEN_START if one.again else SAME_START):
+            return
+        # At the first look it may have been started while D-aquila was off. One before the known start only tells that the clock is behind.
+        if one.again or one.known is None or not one.compared and started > one.known:
+            db.execute("INSERT OR IGNORE INTO starts VALUES (?, ?)", (name, started))
+            one.written, one.sure = started, math.inf if one.moved else one.at + 3600
+        elif one.written is not None and one.at < one.sure:
+            db.execute("UPDATE starts SET time = ? WHERE server = ? AND time = ?", (started, name, one.written))
+            one.written, one.sure, one.moved = started, one.at + 3600, False
+        else:
+            one.moved = True
+        one.known, one.compared, one.again, one.waits = started, True, False, None
+
+    def starts(self, begin: float, end: float, servers: Collection[str] | None = None) -> list[tuple[str, float]]:
+        """When which server was started. The first one that is written down can be from before D-aquila."""
+        which, names = one_of_them("server", servers)
+        return self.read(f"SELECT server, time FROM starts WHERE time >= ? AND time < ?{which} ORDER BY time", (begin, end, *names))
 
     def flush(self) -> None:
         """Write down the hours that are only in memory."""
@@ -504,19 +580,22 @@ class Ledger:
                 yield date.fromisoformat(day), name, unpacked(data)
             begin = until + timedelta(days=1)
 
-    def lines(self, name: str, start: float, step: int, count: int) -> dict[str, list[float | None]]:
+    def lines(self, name: str, start: float, step: int, count: int, only: Iterable[str] | None = None) -> dict[str, list[float | None]]:
         """One number of every server at even distances, for a graph: the mean of the hours in each step, or the highest one of what is in HIGHEST.
 
         A step that is shorter than an hour has the number of its hour. Then only hours count in which the server was on all the time: nobody knows any
         more in which minutes of the others it was off, and the graph would show a number there.
+        only: the names of the servers that somebody wants to see. The others are not even read.
         """
         self.flush()
+        wanted = None if only is None else sorted(only)
         whole, highest = step < 3600, name in HIGHEST
         sums: dict[str, tuple[list[int], list[int]]] = {}  # What the hours of each step make together, and how many they are.
         day, last = day_of(start, self.zone), day_of(start + step * count - 1, self.zone)
         while day <= last:
             until = min(day + timedelta(days=30), last)
-            rows = self.read("SELECT day, name, data FROM hours JOIN servers ON id = server WHERE day >= ? AND day <= ?", (day.isoformat(), until.isoformat()))
+            which = "" if wanted is None else f" AND name IN ({', '.join('?' * len(wanted))})"
+            rows = self.read(f"SELECT day, name, data FROM hours JOIN servers ON id = server WHERE day >= ? AND day <= ?{which}", (day.isoformat(), until.isoformat(), *(wanted or ())))
             days = [day + timedelta(days=more) for more in range((until - day).days + 1)]
             places = {one.isoformat(): [(hour, place) for hour, span in enumerate(hours_of(one, self.zone)) for place in steps_of(*span, start, step, count)] for one in days}
             for one, server, data in rows:
@@ -552,7 +631,7 @@ class Ledger:
             ends = {tuple(key): ended for *key, ended in db.execute("SELECT kind, place, since, ended FROM troubles NATURAL JOIN latest")}
             for row in rows:
                 if "was" in row:  # The clock was behind when it was written down.
-                    for table in ("troubles", "stories", "latest"):
+                    for table in ("troubles", "stories", "latest", "shared"):
                         db.execute(f"DELETE FROM {table} WHERE kind = ? AND place = ? AND since = ?", (row["kind"], row["place"], row["was"]))
             for row in rows:
                 key, ended = (row["kind"], row["place"], row["since"]), row["ended"]
@@ -567,6 +646,7 @@ class Ledger:
                     " WHERE ended IS NOT excluded.ended OR title != excluded.title OR detail != excluded.detail OR (excluded.ended IS NULL AND excluded.seen - seen > 600)",
                     (*key, ended, max(now, row["since"]), server_in_trouble(row), str(row["title"])[:200], str(row["detail"])[:500]),  # Right after a start the clock can be years behind, see alerts.CLOCK_IS_RIGHT_AFTER.
                 )
+                db.executemany("INSERT OR IGNORE INTO shared VALUES (?, ?, ?, ?)", [(*key, server) for server in row.get("servers", ())])
             there = {(row["kind"], row["place"], row["since"]) for row in rows}
             # The clock was ahead when these were written down. Now they stand there with their right time as well, and the ones that are over lasted just as long.
             lasted: dict[tuple[str, str], list[float | None]] = {}
@@ -582,10 +662,18 @@ class Ledger:
 
         self.write(work)
 
-    def troubles(self, begin: float, end: float) -> list[dict[str, Any]]:
-        """latest: nobody saw it end. It was still there at "ended", and over at "latest"."""
+    def troubles(self, begin: float, end: float, servers: Collection[str] | None = None) -> list[dict[str, Any]]:
+        """latest: nobody saw it end. It was still there at "ended", and over at "latest". servers: only what these had, alone or together with others."""
         names = ("kind", "place", "since", "ended", "server", "title", "detail", "latest")
-        return [dict(zip(names, row)) for row in self.read(f"SELECT {', '.join(names)} FROM troubles NATURAL LEFT JOIN latest WHERE since < ? AND (ended IS NULL OR ended > ?) ORDER BY since", (end, begin))]
+        which, wanted = one_of_them("server", servers)
+        if servers is not None:
+            which, wanted = f" AND (1{which} OR (kind, place, since) IN (SELECT kind, place, since FROM shared WHERE 1{which}))", wanted * 2
+        return [dict(zip(names, row)) for row in self.read(f"SELECT {', '.join(names)} FROM troubles NATURAL LEFT JOIN latest WHERE since < ? AND (ended IS NULL OR ended > ?){which} ORDER BY since", (end, begin, *wanted))]
+
+    def names_of(self, is_it: Callable[[str], bool]) -> list[str]:
+        """Every name under which something about one server stands here."""
+        tables = " UNION ".join(f"SELECT server FROM {table}" for table in ("troubles", "shared", "slurm", "changes", "starts", "swaps"))
+        return [name for (name,) in self.read(tables) if name and is_it(name)]
 
     def keep_stories(self, rows: Iterable[dict[str, Any]]) -> None:
         """What alerts.ProblemBook.stories() gives: what people did about each problem. Beside the problems, because an older version of D-aquila knows their columns."""
@@ -598,9 +686,10 @@ class Ledger:
         rows = list(rows)
         self.write(lambda db: db.executemany("INSERT OR REPLACE INTO slurm VALUES (?, ?, ?, ?, ?)", rows))
 
-    def slurm(self, begin: float, end: float) -> list[dict[str, Any]]:
+    def slurm(self, begin: float, end: float, servers: Collection[str] | None = None) -> list[dict[str, Any]]:
         names = ("server", "since", "ended", "state", "reason")
-        return [dict(zip(names, row)) for row in self.read("SELECT server, since, ended, state, reason FROM slurm WHERE since < ? AND (ended IS NULL OR ended > ?) ORDER BY server, since", (end, begin))]
+        which, wanted = one_of_them("server", servers)
+        return [dict(zip(names, row)) for row in self.read(f"SELECT server, since, ended, state, reason FROM slurm WHERE since < ? AND (ended IS NULL OR ended > ?){which} ORDER BY server, since", (end, begin, *wanted))]
 
     # --- storage and disks ---
 
@@ -693,9 +782,10 @@ class Ledger:
             # An empty bay keeps the number of its last disk, so that the next one is seen as a new one.
             db.execute("INSERT OR REPLACE INTO bays VALUES (?, ?, ?, ?, ?)", (box["id"], bay["slot"], serial or was, state, str(bay.get("model") or model)))
 
-    def disks(self, begin: float, end: float) -> list[dict[str, Any]]:
+    def disks(self, begin: float, end: float, boxes: Collection[str] | None = None) -> list[dict[str, Any]]:
         names = ("time", "box", "name", "slot", "what", "model", "serial", "before", "why")
-        return [dict(zip(names, row)) for row in self.read("SELECT time, box, name, slot, what, model, serial, before, why FROM disks WHERE time >= ? AND time < ? ORDER BY time", (begin, end))]
+        which, wanted = one_of_them("box", boxes)
+        return [dict(zip(names, row)) for row in self.read(f"SELECT time, box, name, slot, what, model, serial, before, why FROM disks WHERE time >= ? AND time < ?{which} ORDER BY time", (begin, end, *wanted))]
 
     # --- jobs, changes, notes ---
 
@@ -706,9 +796,10 @@ class Ledger:
         rows = self.read("SELECT day, data FROM jobs WHERE day >= ? AND day <= ? ORDER BY day", (begin.isoformat(), end.isoformat()))
         return {date.fromisoformat(day): json.loads(zlib.decompress(data)) for day, data in rows}
 
-    def changes(self, begin: float, end: float) -> list[dict[str, Any]]:
+    def changes(self, begin: float, end: float, servers: Collection[str] | None = None) -> list[dict[str, Any]]:
         names = ("time", "server", "what", "before", "after")
-        return [dict(zip(names, row)) for row in self.read("SELECT time, server, what, before, after FROM changes WHERE time >= ? AND time < ? ORDER BY time", (begin, end))]
+        which, wanted = one_of_them("server", servers)
+        return [dict(zip(names, row)) for row in self.read(f"SELECT time, server, what, before, after FROM changes WHERE time >= ? AND time < ?{which} ORDER BY time", (begin, end, *wanted))]
 
     def note(self, begin: date, end: date) -> dict[str, Any] | None:
         rows = self.read("SELECT text, user, time FROM notes WHERE begin = ? AND until = ?", (begin.isoformat(), end.isoformat()))
@@ -754,7 +845,8 @@ class Ledger:
                 db.execute(f"DELETE FROM {table} WHERE ended < ?", (moment,))
             db.execute("DELETE FROM latest WHERE latest < ?", (moment,))
             db.execute("DELETE FROM works WHERE until < ?", (moment,))
-            for table in ("disks", "changes"):
+            db.execute("DELETE FROM shared WHERE (kind, place, since) NOT IN (SELECT kind, place, since FROM troubles)")
+            for table in ("disks", "changes", "swaps", "starts"):
                 db.execute(f"DELETE FROM {table} WHERE time < ?", (moment,))
             db.execute("DELETE FROM stories WHERE since < ?", (moment - 366 * 86400,))
             # The reports that somebody wrote stay for good, and so does what D-aquila knew about their troubles.

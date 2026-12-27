@@ -733,10 +733,13 @@ function reportSameEnd(rows) {
   return [...same.values()];
 }
 
+const reportNumbered = (model, serial) => (model && serial ? `${model} (${serial})` : model || serial);
+
 function reportChanges({ changes, glance }) {
   const servers = [
     ...changes.new.map((row) => ({ ...row, what: t("새 서버") })), ...changes.gone.map((row) => ({ ...row, what: t("사라진 서버") })),
-    ...changes.versions.map((row) => ({ ...row, what: REPORT_CHANGED[row.what] || row.what }))
+    ...changes.versions.map((row) => ({ ...row, what: REPORT_CHANGED[row.what] || row.what })),
+    ...(changes.parts || []).map((row) => ({ time: row.time, server: row.server, what: t`${REPORT_PARTS[row.kind] || REPORT_PARTS.other} 교체: ${row.name}`, before: reportNumbered(row.before_model, row.before), after: reportNumbered(row.model, row.serial) }))
   ];
   // One update of many servers is one line.
   const same = new Map();

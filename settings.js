@@ -741,7 +741,8 @@ function drawLinks() {
   drawDiskLink();
   drawGearLink();
   // The one of D-aquila itself is not taken away, it has to be mended.
-  put("prometheusLink", careRow(prometheusLink()) + (careData.watched?.read === false ? letGo("prometheus", "Prometheus") : "") + targetTiles());
+  put("prometheusLink", careRow(prometheusLink()) + (careData.watched?.read === false ? letGo("prometheus", "Prometheus") : "") + targetTiles()
+    + keptRow(careData.links.prometheus.kept, installed.collects && careData.watched?.read === true && can("admin.manage")));
   put("loginLink", careRow(loginLink()));
   put("ondemandLink", careRow({ title: "Open OnDemand", ...(installed.ondemand_url
     ? { tone: "ok", detail: t("위쪽의 '작업 제출' 버튼이 이 주소를 엽니다.") }
@@ -1872,7 +1873,7 @@ function careStates() {
   if (careData.services?.services) states.services = servicesCareState(careData.services);
   if (backups?.copies) {
     const [newest] = backups.copies;
-    states.backup = backups.trouble ? ["warn", t("만들지 못함")] : missingIn(newest) ? ["warn", t("빠진 기록 있음")] : newest ? ["ok", backupTime(newest)] : ["off", t("아직 없음")];
+    states.backup = backups.trouble ? ["warn", t("만들지 못함")] : missingIn(newest) ? ["warn", t("빠진 기록 있음")] : backups.away?.late ? ["warn", t("이 서버에만 있음")] : newest ? ["ok", backupTime(newest)] : ["off", t("아직 없음")];
   }
   if (policy?.policy) {
     const waiting = latestApprovals.filter((item) => item.status === "pending").length;
@@ -1886,7 +1887,7 @@ const CARE_ANSWERS = { checks: "admin", versions: "admin", warranty: "admin", pl
 
 const CARE_PAGES = {
   checks: drawChecks, versions: drawVersions, warranty: () => { drawWarrantyNews(); fillForm(careForms.warrantyForm); }, links: drawLinks, alarms: drawAlarms,
-  people: drawPeoplePage, private: drawPrivate, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings, backup: drawBackups, services: () => drawServicesPage()
+  people: drawPeoplePage, private: drawPrivate, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings, backup: () => { drawBackups(); drawAway(); }, services: () => drawServicesPage()
 };
 
 function drawCare() {
@@ -1943,6 +1944,7 @@ function resetCare() {
     showChange(entry);
   });
   resetServices();
+  resetSupport();
   [watched, openedTemplate] = [{}, null];
   [careAsked, careLate].forEach((names) => Object.keys(names).forEach((name) => { delete names[name]; }));
   put("careOld", "");
@@ -1955,7 +1957,7 @@ function resetCare() {
   ["pauseRows", "alarmTroubles"].forEach((id) => put(id, ""));
   [alarmPeople, telegramChats, nextChats] = [[], [], []];
   ["aliveState", "nextState", "nextChats", "nextTestResult"].forEach((id) => put(id, ""));
-  ["warrantyNews", "warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions", "clusterSentRows", "privateState", "backupVerdict", "backupRows", "backupSay"].forEach((id) => {
+  ["warrantyNews", "warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions", "clusterSentRows", "privateState", "backupVerdict", "backupAway", "backupRows", "backupSay"].forEach((id) => {
     written.delete(element(id)); // Otherwise the next person gets nothing when the same stands there again.
     element(id).innerHTML = "";
   });

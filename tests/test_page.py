@@ -483,6 +483,7 @@ class CodesOfTheReport(unittest.TestCase):
         actions = set(re.findall(r'\baudit\(\s*"([\w.]+)"', source)) | set(re.findall(r'save_upkeep\(user, "([\w.]+)"', source))
         self.assertGreater(len(actions), 20)
         self.assertEqual(actions - set(report.names_of_actions()), set())
+        self.assertIs(report.names_of_actions(), report.names_of_actions())  # The change log asks for every line, and the file is large.
 
 class Troubles(unittest.TestCase):
     """troubles.js knows what to do about each kind of problem, and puts the words of Slurm into plain ones."""

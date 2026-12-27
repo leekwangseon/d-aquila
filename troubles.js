@@ -81,7 +81,8 @@ const canOpen = (view) => !!document.querySelector(`.nav-item[data-view="${view}
 function serverCalled(name) {
   const wanted = shortName(name).toLowerCase();
   const isIt = (server) => [server.name, server.hostname, server.addr, server.address].some((other) => other && shortName(other).toLowerCase() === wanted);
-  return wanted ? allServers().find(isIt) : undefined;
+  // Two servers may differ only after the first dot.
+  return wanted ? allServers().find((server) => server.name === name) || allServers().find(isIt) : undefined;
 }
 
 const toView = (view, text, after = () => {}) => (canOpen(view) ? [text, () => { openView(view); after(); }] : null);
@@ -90,9 +91,12 @@ const toSettings = (page) => toView("settings", t("설정에서 보기"), () => 
 const toStorage = () => toView("resources", t("저장 공간 보기"), () => pointAt(element("filesystemList").closest(".panel")))
   || (element("storagePanel").hidden ? null : [t("저장 공간 보기"), () => pointAt(element("storagePanel"), "start")]);
 
+const SERVER_WAY = t("서버 보기");
+
+// Its own page has all about it, see server.js.
 function toServer(name) {
   const server = serverCalled(name);
-  return toView("nodes", t("노드에서 보기"), () => { if (server) showNode(server.name); });
+  return canOpen("nodes") ? [server ? SERVER_WAY : t("노드에서 보기"), () => (server ? showNode(server.name) : openView("nodes"))] : null;
 }
 
 function toDisk(place) {
@@ -176,7 +180,7 @@ function readTrouble(row) {
   const since = Number(row?.since);
   const by = plainText(row?.taken?.by);
   return {
-    key, report: plainText(row?.report), kind: key.slice(0, cut), place: key.slice(cut + 1), server: plainText(row?.server), title: plainText(row?.title) || key, detail: plainText(row?.detail),
+    key, report: plainText(row?.report), kind: key.slice(0, cut), place: key.slice(cut + 1), server: plainText(row?.server), servers: Array.isArray(row?.servers) ? row.servers.map(plainText) : [], title: plainText(row?.title) || key, detail: plainText(row?.detail),
     since: Number.isFinite(since) && since > 0 ? since : null, bad: row?.urgent === true, sure: row?.sure !== false, paused: row?.paused === true, takenBy: by, thing: plainText(row?.thing)
   };
 }
@@ -229,7 +233,7 @@ function toldTroubles() {
     return {
       id, kind: first.kind, level: first.bad ? "bad" : "warn", title: others.length ? t`${title} 외 ${others.length}건` : title,
       short: title, detail: inSentences([troubleDetail(first.detail), fillsUp(first), together].filter(Boolean)),
-      next, raw: `${first.title}\n${first.detail}`, since: first.since, sure: first.sure, paused: all.every(({ paused }) => paused), server: first.server,
+      next, raw: `${first.title}\n${first.detail}`, since: first.since, sure: first.sure, paused: all.every(({ paused }) => paused), server: first.server, servers: all.flatMap(({ servers = [] }) => servers),
       hurry: all.some(({ key, kind, bad }) => bad && kind === "ups.power" && /:output:| severe$/.test(key)), names: all.map(({ title: name }) => name),
       takenBy: all.every(({ takenBy }) => takenBy) ? first.takenBy : "", keys: all.map(({ key }) => key), things: all.filter(({ thing }) => thing), report: first.sure ? first.report : "", way: troubleWay(first)
     };
@@ -517,6 +521,7 @@ function drawTroubles() {
   drawTroublesPage();
   drawPlans();
   drawIncidentCare();
+  drawServerPage();
   drawWall();
 }
 

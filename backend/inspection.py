@@ -96,6 +96,7 @@ class Facts:
     ways_last: dict[str, Row] = field(default_factory=dict)
     copies: list[Row] | None = None  # The newest first.
     copy_trouble: str = ""
+    copied_away: float = 0  # When the last one was brought to another place. 0: never, or nobody has set that up.
     warranty: list[Row] | None = None  # label, until, days
     undated: int = 0
 
@@ -553,7 +554,7 @@ class Sheet:
         if newest and facts.now - newest["time"] > OLD_COPY and not wrong:
             wrong = [found_here(f"마지막 사본을 만든 지 {int((facts.now - newest['time']) // 86400)}일 지남", since=newest["time"])]
         if newest or wrong:
-            self.judged("copies", "기록이 남고 있고 사본도 있습니다.", "D-aquila에 확인할 것이 있습니다.", wrong, [f"마지막 사본: {moment(newest['time'], facts.zone)}" if newest else ""])
+            self.judged("copies", "기록이 남고 있고 사본도 있습니다.", "D-aquila에 확인할 것이 있습니다.", wrong, [f"마지막 사본: {moment(newest['time'], facts.zone)}" if newest else "", f"다른 곳에 둔 마지막 사본: {moment(facts.copied_away, facts.zone)}" if facts.copied_away else ""])
         else:
             self.unseen("copies", "아직 사본이 없습니다.", "사본은 날마다 새벽 3시가 지나면 만듭니다. 내일 다시 확인하세요.")
 
