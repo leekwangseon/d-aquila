@@ -1610,6 +1610,8 @@ class LookTests(unittest.TestCase):
             found = d_aquila.look_at_spaces()
             self.assertIs(d_aquila.look_at_spaces().bad == [], True)  # Not asked again within a minute.
             self.cards = d_aquila.SPACES["servers"]
+            with mock.patch.object(d_aquila, "every_disk", lambda **_: []):
+                self.places = {(row["name"], row["place"], row["percent"]) for row in d_aquila.places_with_disks("n1")}  # What the inspection sees. One thing must have one name in both.
             return found
 
     def test_the_disks_of_all_servers(self):
@@ -1626,9 +1628,15 @@ class LookTests(unittest.TestCase):
         rows = sum([told("n1", "/dev/sda1", "xfs", "/", 95), told("n2", "/dev/sda1", "xfs", "/", 95), *home], [])
         self.assertEqual([item.key for item in self.spaces(rows, own=["/"]).bad], ["disk.full:n2:/", "disk.full:share nas01:/home"])
         self.assertEqual([one["folder"] for one in self.cards["n1"]], ["/", "/home"])
+        self.assertEqual(self.places, {("n2 /", "n2:/", 95.0), ("/home", "share nas01:/home", 95.0)})
         # look_at_disks tells of the homes, or the file server does it itself.
         self.assertEqual([item.key for item in self.spaces(rows, own=["/", "/home"], mounts="nas01:/home /home nfs4 rw 0 0\n").bad], ["disk.full:n2:/"])
+        self.assertEqual(self.places, {("n2 /", "n2:/", 95.0)})
         self.assertEqual([item.key for item in self.spaces(rows + told("nas01", "/dev/sdb1", "xfs", "/home", 94), own=["/"]).bad], ["disk.full:n2:/", "disk.full:nas01:/home"])
+        self.assertEqual(self.places, {("n2 /", "n2:/", 95.0), ("nas01 /home", "nas01:/home", 94.0)})
+        self.spaces(told("n1", "nas01:/home", "nfs4", "/home", 60) + told("n2", "nas02:/export", "nfs4", "/home", 97))  # Two file servers at the same folder.
+        self.assertEqual({(place, percent) for _, place, percent in self.places}, {("share nas01:/home", 60.0), ("share nas02:/export", 97.0)})
+        self.assertEqual(len({name for name, _, _ in self.places}), 2, "nobody could tell them apart")
         lost = told("n1", "nas01:/home", "nfs4", "/home") + told("n2", "nas01:/home", "nfs4", "/home")
         self.assertEqual([item.title for item in self.spaces(lost).bad], ["nas01:/home 저장소 응답 없음"])
         self.assertEqual(self.spaces(lost, reached={"nas01": False}).bad, [])  # The server that is off is the problem.

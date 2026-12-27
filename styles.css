@@ -2368,6 +2368,10 @@ button.chart-legend-row:hover,
   background: var(--panel-2);
 }
 
+.event.inside {
+  margin-left: 22px;
+}
+
 .event:has(> .ghost-action) {
   grid-template-columns: 9px minmax(0, 1fr) auto;
 }
@@ -2913,6 +2917,10 @@ input[type="checkbox"].switch:disabled {
   text-decoration: underline;
 }
 
+#newsRows {
+  padding: 16px;
+}
+
 .care-item:hover {
   background: var(--panel-2);
 }
@@ -3219,6 +3227,10 @@ input[type="checkbox"].switch:disabled {
 .form-grid + .care-hint,
 #watchedForm > .care-hint {
   margin-top: 6px;
+}
+
+.care-field + .add-row {
+  margin-top: 7px;
 }
 
 #watchedNote > .care-row,
@@ -5661,6 +5673,12 @@ button.log-head:hover {
   padding: 2px 0;
 }
 
+.check-paper .report-list small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 /* How it was, in one sentence that can be read first. */
 .report-words {
   margin: 0;
@@ -5706,6 +5724,10 @@ button.log-head:hover {
 .report-verdict p span {
   color: var(--ink);
   font-weight: 600;
+}
+
+.report-verdict p + p {
+  margin-top: 6px;
 }
 
 .report-tiles {
@@ -6272,12 +6294,99 @@ button.log-head:hover {
   border-left-color: var(--bad-fill);
 }
 
+.check-table li.ok {
+  border-left-color: var(--good-fill);
+}
+
+.check-table li.unknown {
+  border-left-color: var(--line-strong);
+}
+
+.check-says > ul:first-child {
+  margin-top: 0;
+}
+
 .report-sign.unknown i {
   border-style: dashed;
 }
 
+.paper-text {
+  white-space: pre-wrap;
+}
+
+.paper-logo {
+  float: right;
+  max-width: 180px;
+  max-height: 64px;
+}
+
+.paper-trouble {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border-left: 3px solid var(--bad-fill);
+  background: #ffffff;
+}
+
+.paper-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px 18px;
+  margin: 18px 0;
+  padding: 12px 14px;
+  background: var(--chosen);
+}
+
+.paper-form label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.paper-form input {
+  max-width: 100%;
+}
+
+.paper-waits {
+  margin: 18px 0;
+  padding: 12px 14px;
+  border-left: 3px solid var(--warn-fill);
+  background: var(--bg);
+}
+
+.paper-waits ul {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+
+/* A place to write by hand. */
+.report-table td.blank {
+  min-width: 84px;
+  border-left: 1px solid var(--line);
+}
+
+/* The papers that were kept, below the one that is open. */
+.report-kept {
+  min-width: 0;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  background: #ffffff;
+}
+
+.report-kept h2 {
+  margin-bottom: 10px;
+  font-size: 15px;
+}
+
+.check-sign b:not(.print-only) {
+  min-height: 1.4em;
+}
+
 .check-remark textarea {
   width: 100%;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.6;
 }
 
 .check-sign {
@@ -6421,7 +6530,7 @@ button.log-head:hover {
   body:has([data-view-panel="report"].active) {
     background: #ffffff;
 
-    :is(.masthead, .menu, .topbar, .report-kinds, .report-bar, .report-side, .update-notice, .find-note, .chart-tip, .report-more button, .report-opinion-form, .screen-only) {
+    :is(.masthead, .menu, .topbar, .report-kinds, .report-bar, .report-side, .paper-trouble, .update-notice, .find-note, .chart-tip, .report-more button, .report-opinion-form, .screen-only) {
       display: none !important;
     }
 

@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from backend import alerts, d_aquila, inspection, language, ledger
+from backend import alerts, d_aquila, devices, inspection, language, ledger, papers, spaces
 from backend.inspection import Facts
 
 
@@ -222,6 +222,200 @@ class SheetTests(unittest.TestCase):
         self.assertEqual((len(row["wrong"]), row["count"], inspection.make(many)["result"]["warn"]), (inspection.MOST_WRONG, 300, 300))
 
 
+def book(**more):
+    return inspection.make(facts(**more))["book"]
+
+
+def kept(last=None, **more):
+    """The part of a paper that the next inspection needs."""
+    return {"number": last["number"] + 1 if last else 1, "time": NOW, **inspection.since_last(last, book(**more))[1]}
+
+
+def since(last, ends=(), **more):
+    """The titles of what became of the things of that paper."""
+    told = inspection.since_last(last, book(**more), ends)[0]
+    return {name: [row["title"] for row in told[name]["rows"]] for name in ("new", "solved", "still", "unsure") if told[name]["count"]}
+
+
+class SinceTheLastPaperTests(unittest.TestCase):
+    def test_what_is_still_wrong_is_as_before(self):
+        """The words of a row tell how full a disk is, how many days are left and how many others have the same. Its name must not."""
+        full = lambda percent: [{"name": "/data", "percent": percent, "silent": False}]  # noqa: E731
+        parts = lambda *bad: [{"name": "n1", "label": "n1", "count": 10, "old": False, "bad": [("fan", name) for name in bad], "warn": []}]  # noqa: E731
+        ends = lambda days: [{"label": name, "until": "2027-02-01", "days": days} for name in ("n1", "n2")]  # noqa: E731
+        cases = {
+            "a full disk": ({"spaces": full(91.0)}, {"spaces": full(97.0)}),
+            "a full disk, and then the alarm of it": ({"spaces": full(91.0)}, {"spaces": full(97.0), "problems": [problem("disk.full:/data severe")]}),
+            "a part": ({"parts": parts("Fan 1")}, {"parts": parts("Fan 1"), "problems": [problem("part.failed:n1:fan:Fan 1", server="n1")]}),
+            "a disk that gets worse": ({"disks": [disk("warn")]}, {"disks": [disk("failed")], "problems": [problem("disk.failed:b:1")]}),
+            "a warranty": ({"warranty": ends(20)}, {"warranty": ends(-3)}),
+            "a server that is off": ({"servers": [server("n1"), server("n2", on=False)]}, {"servers": [server("n1"), server("n2", on=False)], "problems": [problem("node.down:n2", server="n2")]}),
+            "a server that is off, by another name": ({"problems": [problem("server.down:192.0.2.2", server="n2.cluster")]}, {"problems": [problem("node.down:n2", server="n2")]}),
+            "a node": ({"nodes": [{"name": "n2", "condition": "down", "planned": False}]}, {"problems": [problem("node.drain:n2", server="n2")]}),
+            "a service": ({"services": [{"id": "ab12", "name": "Wiki", "state": "bad"}]}, {"services": [{"id": "ab12", "name": "Wiki", "state": "bad"}], "problems": [problem("service.down:ab12 weak")]}),
+            "a switch": ({"gear": [{"server": "gear:sw1", "label": "sw1", "kind": "switch", "reach": "ok", "wrong": [("팬 2 고장", "bad", "gear.failed:sw1:fan:2")]}]}, {"gear": [], "problems": [problem("gear.failed:sw1:fan:2", server="gear:sw1")]}),
+            "nobody hears of it": ({"ways": []}, {"ways": []}),
+            "an old copy": ({"copies": [{"time": NOW - 5 * 86400}]}, {"copies": [{"time": NOW - 9 * 86400}], "problems": [problem("aquila.trouble:copy")]}),
+        }
+        for name, (then, now) in cases.items():
+            for first, second in ((then, now), (now, then)):
+                with self.subTest(name):
+                    told = since(kept(**first), **second)
+                    self.assertEqual({key: len(titles) for key, titles in told.items()}, {"still": 1}, told)
+
+    def test_what_is_new_and_what_is_solved(self):
+        last = kept(disks=[disk("failed"), disk(place="b:2")])
+        self.assertEqual(since(last, disks=[disk(), disk("failed", place="b:2")]), {"new": ["b 2 디스크 고장"], "solved": ["b 1 디스크 고장"]})
+        self.assertEqual(since(last, disks=[disk("empty"), disk(place="b:2")]), {"solved": ["b 1 디스크 고장"]})
+        self.assertEqual(since(kept()), {})
+
+    def test_what_cannot_be_seen_is_never_solved(self):
+        broken = problem("part.failed:n2:fan:Fan 1", "n2 부품 고장: Fan 1", server="n2")
+        full = [{"name": "n2 /", "place": "n2:/", "percent": 95.0, "silent": False}]
+        mute = [{"name": name, "label": name, "count": count, "old": not count, "bad": [], "warn": []} for name, count in (("n1", 10), ("n2", 0))]
+        cases = {
+            "its board is silent": ({"problems": [broken]}, {"parts": mute}),
+            "nobody read the parts": ({"problems": [broken]}, {"parts": None}),
+            "the disk is not measured": ({"spaces": full}, {"spaces": [{"name": "/", "percent": 4.0, "silent": False}], "spaces_of": {"n1"}}),
+            "the disk is silent": ({"disks": [disk("failed")]}, {"disks": [disk(looked=NOW - 86400)]}),
+            "the disk has no state": ({"disks": [disk("failed")]}, {"disks": [disk("unknown")]}),
+            "the node is in maintenance": ({"nodes": [{"name": "n2", "condition": "down", "planned": False}]}, {"nodes": [{"name": "n2", "condition": "down", "planned": True}]}),
+            "Slurm is away": ({"problems": [problem("node.drain:n2", server="n2")]}, {"slurm": "away", "nodes": []}),
+            "a cable": ({"problems": [problem("link.down:n2:ib0", server="n2")]}, {"measured": {"n1"}}),
+            "a cable that damages things": ({"problems": [problem("link.down:n2:eno1 errors weak", server="n2")]}, {"measured": {"n1", "n2"}}),
+            "a stopped service": ({"problems": [problem("service.failed:n2:cron.service", server="n2")]}, {"inside": {"n1": FINE}}),
+            "the watching stands still": ({"disks": [disk("failed")]}, {"looked": 9999.0}),
+            "a switch": ({"problems": [problem("gear.failed:sw1:fan:2", server="gear:sw1")]}, {"gear": [{"server": "gear:sw1", "label": "sw1", "kind": "switch", "reach": "silent", "wrong": []}]}),
+        }
+        for name, (then, now) in cases.items():
+            with self.subTest(name):
+                last = kept(**then)
+                self.assertEqual(list(since(last, **now)), ["unsure"])
+                # The next paper still knows of it, and the one after that.
+                self.assertEqual(list(since(kept(last, **now), **then)), ["still"])
+
+    def test_an_alarm_that_ended_without_anything_being_mended(self):
+        """A cable that is missing for a week and a memory that stays smaller are accepted, and somebody takes a service off the list. The alarm is over then, and the thing is as it was."""
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        alarms, record = alerts.ProblemBook(Path(folder.name) / "book.json"), ledger.Ledger(Path(folder.name) / "ledger.sqlite3", SEOUL)
+        self.addCleanup(record.close)
+        links, up, down = devices.remembered(()), devices.Port(True, 25e9, False), devices.Port(False, 0, False)
+        look = lambda now, port: alarms.update(devices.judge_links({"n1": {"mlx5_0/1": port, "mlx5_1/1": port}}, ["n1"], {True: True, False: True}, links, now), now)  # noqa: E731
+        look(NOW, up)
+        for minute in range(1, 10):
+            look(NOW + 60 * minute, down)
+        last = {**kept(problems=alarms.now(NOW + 600)), "time": NOW + 600}
+        self.assertEqual(len(last["things"]), 2)
+        over = NOW + 60 + devices.ACCEPT_AFTER
+        links["link"]["n1:mlx5_1/1"], links["link-less"]["n1:mlx5_1/1"] = (0.0,), (over,)  # The other one was plugged in again.
+        alarms.update(devices.judge_links({"n1": {"mlx5_0/1": down, "mlx5_1/1": up}}, ["n1"], {True: True, False: True}, links, over), over)
+        self.assertEqual((alarms.now(over), sorted(row["how"] for row in alarms.history(at_once=True) if "how" in row)), ([], ["gone"]))
+        alarms.update(alerts.Findings(), over + alerts.END_AFTER_UNSTEADY)
+        record.keep_troubles(alarms.history(), over + alerts.END_AFTER_UNSTEADY)
+        ends = record.ends(last["time"])
+        self.assertEqual(sorted((place, how) for _, place, _, _, how in ends), [("n1:mlx5_0/1", "gone"), ("n1:mlx5_1/1", "")])
+        told, more = inspection.since_last(last, book(measured={"n1", "n2"}), ends)
+        self.assertEqual([[row["title"] for row in told[name]["rows"]] for name in ("solved", "unsure")], [["n1 InfiniBand 연결 끊김 (mlx5_1)"], ["n1 InfiniBand 연결 끊김 (mlx5_0)"]])
+        self.assertTrue(told["unsure"]["rows"][0]["dropped"])
+        self.assertEqual(more["things"], [])  # It is told once. Nobody will ever see it again.
+
+    def test_what_only_the_alarm_knew(self):
+        full = [{"name": "/home", "place": f"{spaces.SHARE}nas01:/home", "percent": 95.0, "silent": False}]
+        cases = {
+            "a smaller memory": problem("part.failed:n1:memory size weak", server="n1"), "a service that nobody watches any more": problem("service.failed:n1:cron.service", server="n1"),
+            "disks that fell together": problem("disk.failed:b:together"), "a pool": problem("disk.failed:n1:tank pool", server="n1"), "a share": problem(f"storage.down:{spaces.SHARE}nas01:/home"),
+            "a full share": problem(f"disk.full:{spaces.SHARE}nas01:/home"), "a folder that is read-only": problem("storage.down:n2:/data readonly", server="n2"),
+            "a folder with too many files": problem("disk.full:n2:/data files weak", server="n2"), "one disk of many": problem("disk.full:/scratch OST"), "an exporter": problem("target.down:n1:9100", server="n1"),
+        }
+        # A server with disks that nobody can look at is there on most clusters, and a storage with servers of its own on many.
+        dark, lustre = {"servers": [server("n1", own=True), server("n2"), server("n3")], "counted": 2}, {"storage": [{"name": "oss1", "state": "ok"}]}
+        for name, given in cases.items():
+            for around in (dark, {**dark, **lustre}):
+                with self.subTest(name, lustre="storage" in around):
+                    last, end = kept(problems=[given], **around), (given["kind"], given["key"].partition(":")[2], given["server"], NOW + 60)
+                    self.assertEqual(list(since(last, **around, problems=[given])), ["still"])
+                    self.assertEqual(list(since(last, [(*end, "")], **around)), ["solved"])
+                    for how in ("gone", "unknown"):
+                        told, more = inspection.since_last(last, book(**around), [(*end, how)])
+                        self.assertEqual((told["solved"]["count"], told["unsure"]["count"], more["things"]), (0, 1, []))
+                    # It came back after that, and then it was mended.
+                    self.assertEqual(list(since(last, [(*end[:3], NOW + 90, ""), (*end, "gone")], **around)), ["solved"])
+        shared = {"spaces": full}
+        self.assertEqual(list(since(kept(**shared, problems=[cases["a full share"]]), **shared)), ["still"])
+        self.assertEqual(len(kept(**shared, problems=[cases["a full share"]])["things"]), 1)
+
+    def test_what_has_no_name_does_not_go_on_for_ever(self):
+        """Without a word about its end, for example after the ledger was lost. While the watching stands still nobody can say that the alarm is over."""
+        last, dark = kept(problems=[problem("disk.failed:n1:tank pool", server="n1")]), {"servers": [server("n1", own=True), server("n3")]}
+        self.assertEqual(list(since(last, **dark)), ["unsure"])
+        self.assertEqual(kept(last, **dark)["things"], [])
+        still = kept(last, **dark, looked=9999.0)
+        self.assertEqual(len(still["things"]), 1)
+        # Its end is known only to the paper that was made while the watching stood still.
+        ends = [("disk.failed", "n1:tank pool", "n1", NOW, "")]
+        later = {**still, **inspection.since_last(last, book(**dark, looked=9999.0), ends)[1]}
+        self.assertEqual(list(since(later, **dark)), ["solved"])
+
+    def test_two_parts_with_the_same_name(self):
+        """The alarm of a hot processor and that of a broken one are two, although both are called CPU 1."""
+        bad = [{"name": "n1", "label": "n1", "count": 10, "old": False, "bad": [("cpu", "CPU 1")], "warn": [("heat", "CPU 1")]}]
+        alarms = [problem("part.failed:n1:cpu:CPU 1", server="n1"), problem("part.failed:n1:heat:CPU 1 weak", server="n1")]
+        self.assertEqual({key: len(rows) for key, rows in since(kept(parts=bad), parts=bad, problems=alarms).items()}, {"still": 2})
+
+    def test_storage_units_that_nobody_has_heard(self):
+        says = lambda **more: [" ".join(row["says"]) for row in rows(facts(**more)) if row["id"] == "disks" and row["state"] == "unknown"]  # noqa: E731
+        self.assertEqual(says(arrays={"me5-1": "refused", "me5-2": "silent", "me5-3": "silent", "me5-4": ""}), [
+            "저장소 장비 1대의 디스크를 처음 읽는 중입니다: me5-4", "저장소 장비 2대의 디스크를 읽지 못했습니다: me5-2, me5-3", "저장소 장비 1대가 로그인을 거절해 디스크를 읽지 못했습니다: me5-1"])
+        self.assertEqual((says(asking=True), len(says(arrays_locked=True))), ([inspection.ASKING], 1))
+        # D-aquila was started again, and the unit has not answered since. Its disks are on no list, and not forgotten either.
+        last = kept(disks=[disk("failed", place="me5-1/0:3")])
+        for now in ({"arrays": {"me5-1": "silent"}}, {"boards": {"me5-1": ""}}, {"asking": True}):
+            self.assertEqual((list(since(last, **now)), len(kept(last, **now)["things"])), (["unsure"], 1), now)
+        self.assertEqual(kept(last)["things"], [])
+
+    def test_how_often_it_was_there(self):
+        wrong = {"disks": [disk("failed")]}
+        third = kept(kept(kept(**wrong), **wrong), **wrong)
+        told = inspection.since_last(third, book(**wrong))[0]
+        self.assertEqual((told["number"], told["still"]["rows"][0]["times"], told["still"]["rows"][0]["worse"]), (3, 4, False))
+        self.assertTrue(inspection.since_last(kept(disks=[disk("warn")]), book(**wrong))[0]["still"]["rows"][0]["worse"])
+
+    def test_one_alarm_for_many_servers(self):
+        """While many have the same at once, one alarm speaks of all of them."""
+        alone = problem("service.failed:n1:cron.service", server="n1")
+        many = problem("service.failed:*1:cron.service", servers=["n1", "n2", "n3"])
+        self.assertIn("still", since(kept(problems=[alone]), problems=[many]))
+        self.assertNotIn("solved", since(kept(problems=[alone]), problems=[many]))
+        # The others were mended, and this one was not. It is no new trouble.
+        self.assertNotIn("new", since(kept(problems=[many]), problems=[alone]))
+
+    def test_what_nobody_watches_any_more_is_forgotten(self):
+        last = kept(disks=[disk("failed"), disk(place="b:2")])
+        gone = {"disks": [disk(place="b:2")]}
+        self.assertEqual(list(since(last, **gone)), ["unsure"])
+        self.assertEqual(since(kept(last, **gone), **gone), {})
+        # But only while the list of the disks can be read.
+        self.assertEqual(list(since(kept(last, disks=None), **gone)), ["unsure"])
+
+    def test_a_server_that_started_again_is_not_solved(self):
+        self.assertEqual(since(kept(problems=[problem("server.restarted:n1", server="n1")])), {})
+
+    def test_more_than_a_line_can_hold(self):
+        many = [disk("failed", place=f"b:{number}") for number in range(40)]
+        told = inspection.since_last(kept(disks=many), book(disks=many[1:]))[0]
+        self.assertEqual((told["still"]["count"], len(told["still"]["rows"]), told["unsure"]["count"]), (39, inspection.MOST_CHANGES, 1))
+
+    def test_what_was_not_seen_the_last_time_may_be_old(self):
+        told = inspection.since_last(kept(disks=None), book(disks=[disk("failed")]))[0]
+        self.assertTrue(told["new"]["rows"][0]["unseen"])
+        self.assertFalse(inspection.since_last(kept(), book(disks=[disk("failed")]))[0]["new"]["rows"][0]["unseen"])
+
+    def test_it_can_be_written_down(self):
+        last = kept(problems=[problem("part.failed:n2:fan:Fan 1", server="n2")])
+        self.assertEqual(json.loads(json.dumps(last)), last)
+
+
 class PastTests(unittest.TestCase):
     def test_what_broke_and_what_was_mended(self):
         begin = NOW - 86400
@@ -230,7 +424,7 @@ class PastTests(unittest.TestCase):
         ]
         disks = [{"name": "box", "slot": 3, "what": "replaced", "time": begin + 5}, {"name": "box", "slot": 4, "what": "failed", "time": begin + 5}]
         past = inspection.past(troubles, disks, begin, NOW, 0, begin)
-        self.assertEqual(past["says"], ["새로 생긴 장애 2건, 해결된 장애 2건, 아직 이어지는 장애 1건입니다."])
+        self.assertEqual(past["says"], ["새로 생긴 장애 2건, 끝난 장애 2건, 아직 이어지는 장애 1건입니다."])
         self.assertEqual(([row["title"] for row in past["rows"]], [row["title"] for row in past["disks"]], past["whole"]), (["b", "c", "a"], ["box 3: 디스크를 바꿈"], True))
 
     def test_the_hour_that_is_just_over_is_written_down_a_little_later(self):
@@ -254,7 +448,7 @@ class PastTests(unittest.TestCase):
             ("day", date(2026, 12, 31), eight(SEOUL, 2027, 1, 1), SEOUL, eight(SEOUL, 2026, 12, 29), eight(SEOUL, 2026, 12, 29)),
             ("day", date(2026, 12, 31), eight(SEOUL, 2027, 1, 1), SEOUL, eight(SEOUL, 2026, 12, 31), eight(SEOUL, 2026, 12, 31) + 60),
         ):
-            here = {"SERVER_ZONE": zone, "INSPECTED": {}, "HISTORY": mock.Mock(hours=lambda begin, end: []), "LEDGER": mock.Mock(disks=lambda begin, end: [], fact=dict(zip(["report_until:check"], went)).get), "inspection_facts": lambda: facts(now=now)}  # noqa: B023
+            here = {"SERVER_ZONE": zone, "INSPECTED": {}, "HISTORY": mock.Mock(hours=lambda begin, end: []), "LEDGER": mock.Mock(disks=lambda begin, end: [], read=lambda *_: [], fact=dict(zip(["report_until:check"], went)).get), "inspection_facts": lambda: facts(now=now)}  # noqa: B023
             with (
                 mock.patch.multiple(d_aquila, **here), mock.patch.object(d_aquila.time, "time", lambda: now), mock.patch.object(d_aquila.report, "troubles", return_value={"rows": []}) as troubles,  # noqa: B023
                 mock.patch.object(d_aquila.messages, "mail_ready", return_value=True), mock.patch.object(d_aquila.messages, "send_mail"),
@@ -277,6 +471,16 @@ class MailTests(unittest.TestCase):
         self.assertIn("서버 2대가 모두", text)
         subject, text = inspection.short_form(inspection.make(facts(copies=[])), "Demo", "ko", SEOUL)
         self.assertEqual(subject, "[정상] Demo 점검 보고서 2027-01-15 (확인 못 함 1)")
+
+    def test_what_changed_since_the_last_paper(self):
+        given = {"disks": [disk("failed", place=f"b:{number}") for number in range(6)]}
+        made = inspection.make(facts(**given))
+        since = inspection.since_last(kept(problems=[problem("room.hot:room", "서버실이 너무 더움 (31°C)")]), made.pop("book"))[0]
+        for reader, words in (("ko", ["새로 생긴 문제 6건, 해결된 문제 1건, 그대로인 문제 0건, 지금 확인하지 못한 문제 0건입니다.", "- [해결] 서버실이 너무 더움 (31°C)", "- [새로 생김] 이 밖에 +2"]), ("en", [])):
+            lines = inspection.short_form({**made, "since": since}, "Demo", reader, SEOUL)[1].splitlines()
+            self.assertEqual([word for word in words if word not in lines], [])
+            if reader == "en":
+                self.assertEqual([line for line in lines if language.KOREAN.search(line)], [])
 
     def test_what_was_never_set_up_is_short(self):
         """The same nine things every morning. What was lost says what to do."""
@@ -304,11 +508,15 @@ class AddressTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         book = ledger.Ledger(Path(folder.name) / "ledger.sqlite3", SEOUL)
         self.addCleanup(book.close)
+        self.past = []
         roles = {"root": "admin", "op": "operator", "alice": "user"}
-        for name, value in {"LEDGER": book, "INSPECTED": {}, "session_user": lambda cookie: cookie, "user_role": lambda user: roles.get(user, "user")}.items():
+        for name, value in {"LEDGER": book, "INSPECTED": {}, "DRAFTS": papers.Drafts(), "audit": lambda *_: None, "session_user": lambda cookie: cookie, "user_role": lambda user: roles.get(user, "user")}.items():
             patch = mock.patch.object(d_aquila, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+        patch = mock.patch.object(d_aquila.WATCHER.problems, "history", lambda at_once=False: self.past)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.client = TestClient(d_aquila.app)
 
     def ask(self, user="op", query="days=1"):
@@ -319,6 +527,61 @@ class AddressTests(unittest.TestCase):
             self.assertEqual([self.ask(user).status_code for user in ("root", "op", "alice")], [200, 200, 403])
             self.assertEqual(self.ask(query="days=5").status_code, 422)
             self.assertEqual(self.ask().json()["result"]["state"], "ok")
+
+    def keep(self, made, user="op", **typed):
+        return self.client.post("/api/papers/check", json={"id": made["id"], "typed": typed}, headers={"Cookie": f"{d_aquila.SESSION_COOKIE}={user}"})
+
+    def paper(self, path, user="op"):
+        return self.client.get(f"/api/papers/{path}", headers={"Cookie": f"{d_aquila.SESSION_COOKIE}={user}"})
+
+    def test_papers_are_kept(self):
+        wrong = {"disks": [disk("failed")]}
+        with mock.patch.object(d_aquila, "inspection_facts", lambda: facts(now=time.time(), **wrong)):
+            first = self.ask(query="days=last").json()
+            self.assertEqual((first["days"], first["since"], "book" in first, "things" in first), (1, None, False, False))  # There is no last one yet.
+            self.assertEqual([self.keep(first, user).status_code for user in ("alice", "nobody")], [403, 403])
+            self.assertEqual(self.keep(first, by="Kim", remark=" All seen. ").json(), {"number": 1})
+            self.assertEqual(self.keep(first, by="Kim", remark="All seen.").json(), {"number": 1})  # Pressed twice.
+            self.assertEqual(self.keep(first, by="Lee").status_code, 409)
+            wrong["disks"] = [disk()]
+            second = self.ask(query="days=last").json()
+            self.assertEqual((second["days"], second["since"]["number"], second["since"]["solved"]["count"]), ("last", 1, 1))
+            self.assertAlmostEqual(second["past"]["begin"], first["time"], delta=0.01)
+            self.assertEqual(self.keep(second).json(), {"number": 2})
+        rows = self.paper("check").json()["rows"]
+        self.assertEqual([(row["number"], row["by"], row["person"], row["state"]) for row in rows], [(2, "op", "", "ok"), (1, "op", "Kim", "bad")])
+        paper = self.paper("check/1").json()
+        self.assertEqual((paper["typed"]["remark"], paper["groups"], paper["result"], "things" in paper), ("All seen.", first["groups"], first["result"], False))
+        self.assertEqual([self.paper(path, user).status_code for path, user in (("check/3", "op"), ("check/0", "op"), ("other", "op"), ("check/1", "alice"), ("check", "alice"))], [404, 422, 422, 403, 403])
+
+    def test_an_alarm_that_ended_a_minute_ago(self):
+        """It is over on the screens, and not in the ledger yet."""
+        now, wrong = time.time(), {"problems": [problem("link.down:n1:ib0", "n1 ib0", server="n1")], "measured": {"n1"}}
+        with mock.patch.object(d_aquila, "inspection_facts", lambda: facts(now=time.time(), **wrong)):
+            self.assertEqual(self.keep(self.ask().json()).json(), {"number": 1})
+            wrong["problems"] = []
+            self.past = [{"kind": "link.down", "place": "n1:ib0", "server": "n1", "since": now - 9999, "ended": now + 1, "how": "gone"}, {"kind": "link.down", "place": "n1:ib1", "server": "n1", "since": now, "ended": None}]
+            told = self.ask().json()["since"]
+        self.assertEqual((told["solved"]["count"], [(row["title"], row["dropped"]) for row in told["unsure"]["rows"]]), (0, [("n1 ib0", True)]))
+
+    def test_only_who_may_keep_it_gets_a_draft(self):
+        """Everybody who looks at it would push out the draft that somebody is filling in."""
+        roles = {"root": "admin", "op": "operator", "guest": "viewer"}
+        with mock.patch.object(d_aquila, "inspection_facts", lambda: facts(now=time.time())), mock.patch.object(d_aquila, "has_permission", lambda user, what: roles.get(user) in {"admin", "operator"} or what == "ops.view" and user == "guest"), \
+                mock.patch.object(d_aquila, "require_permission", lambda *_: None):
+            made = self.ask().json()
+            for _ in range(3 * max(papers.Drafts.MOST.values())):
+                d_aquila.INSPECTED.clear()
+                self.assertEqual(d_aquila.inspect(1)["id"], "")  # Such as for a mail.
+            self.assertEqual(self.keep(made).json(), {"number": 1})
+
+    def test_what_cannot_be_kept(self):
+        with mock.patch.object(d_aquila, "inspection_facts", lambda: facts(now=time.time())):
+            made = self.ask().json()
+            self.assertEqual(self.keep({"id": "made up"}).status_code, 400)
+            with mock.patch.object(d_aquila.LEDGER, "write", return_value=None):
+                self.assertEqual(self.keep(made).status_code, 503)
+            self.assertEqual(self.keep(made).status_code, 200)
 
     def test_on_a_server_where_nothing_answers(self):
         """The real gathering, with every question going wrong."""

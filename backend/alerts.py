@@ -948,7 +948,7 @@ class ProblemBook:
 
     @staticmethod
     def _row(key: str, item: dict[str, Any], ended: float | None = None) -> dict[str, Any]:
-        return {"kind": item["kind"], "place": key.split(":", 1)[1], "server": item.get("server") or "", "title": item["title"], "detail": item["detail"], "since": item["since"], "ended": ended, **({"was": item["was"]} if "was" in item else {}), **({"servers": [*item["servers"]]} if item.get("servers") else {})}
+        return {"kind": item["kind"], "place": key.split(":", 1)[1], "server": item.get("server") or "", "title": item["title"], "detail": item["detail"], "since": item["since"], "ended": ended, **({"was": item["was"]} if "was" in item else {}), **({"servers": [*item["servers"]]} if item.get("servers") else {}), **({"how": item["how"]} if ended is not None and item.get("how") else {})}
 
     def history(self, at_once: bool = False) -> list[dict[str, Any]]:
         """Every problem of the last days, those that go on as well. What goes on has not ended.

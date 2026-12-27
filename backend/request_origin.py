@@ -238,7 +238,9 @@ class OnlyEncrypted:
             return
         # A page that was open before still asks here, with its cookie. The mark of another page makes it load itself again (checkPage in app.js), and that leads there.
         stayed = scope["path"].startswith("/api/") and any(name == b"cookie" and b"d_aquila_session=" in value for name, value in scope["headers"])
-        if scope["method"] in {"GET", "HEAD"} and not stayed:
+        # A program that is led on (see readers.py) would send its key here every minute, readable for everybody on the way, and all would seem well.
+        program = scope["path"].rstrip("/") == "/metrics" or any(name == b"authorization" and value.lower().startswith(b"bearer ") for name, value in scope["headers"])
+        if scope["method"] in {"GET", "HEAD"} and not stayed and not program:
             answer: Any = RedirectResponse(self.address(scope) + self.page(scope), status_code=307, headers={"Cache-Control": "no-store"})
         else:
             text = f"접속이 암호화되는 주소로 여세요: {self.address(scope)}"

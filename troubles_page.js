@@ -44,10 +44,11 @@ function troublesNow() {
   const rows = presentTroubles().filter((row) => isAboutTheLook(row) || isSought({ kind: row.kind, server: row.server, urgent: row.level === "bad" }, () => [
     row.title, row.detail, row.raw, row.server, shownName(row.server || ""), REPORT_TROUBLES[row.kind], row.takenBy, ...(row.names || [])
   ]));
-  const shown = troublesAll ? rows : rows.slice(0, TROUBLES_AT_ONCE);
+  const lines = unfolded(foldTroubles(rows));
+  const shown = troublesAll ? lines : lines.slice(0, TROUBLES_AT_ONCE);
   const none = incidentIsSearched() ? { tone: "off", title: t("찾는 장애가 없습니다"), detail: t("지금 있는 장애 가운데에는 없습니다.") } : { tone: "ok", title: t("지금은 장애가 없습니다"), detail: troubleSum?.detail || "" };
-  return `<h2>${t("지금 있는 장애")} <span>${rows.filter(isOpen).length}</span></h2>${shown.map((row) => troubleLine(row, "page ")).join("") || careRow(none)}
-    ${rows.length > shown.length ? `<button class="more-events" type="button" id="troublesAll">${t`나머지 ${rows.length - shown.length}건 보기`}</button>` : ""}
+  return `<h2>${t("지금 있는 장애")} <span>${rows.filter(isOpen).length}</span></h2>${troubleLines(shown, "page ") || careRow(none)}
+    ${lines.length > shown.length ? `<button class="more-events" type="button" id="troublesAll">${t`나머지 ${howMany(lines.slice(TROUBLES_AT_ONCE))}건 보기`}</button>` : ""}
     ${troubleSaid ? `<p class="form-error" role="alert">${escapeHtml(troubleSaid)}</p>` : ""}`;
 }
 

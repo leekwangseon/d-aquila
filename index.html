@@ -220,6 +220,16 @@
           </section>
           <div data-now><div id="overviewStats"></div></div>
           <div class="dash">
+            <article class="panel wide-12" id="newsPanel" hidden>
+              <div class="panel-header">
+                <div>
+                  <h2>이번 업데이트로 바뀐 점</h2>
+                  <p>관리자에게 한 번만 보여 드립니다. 나중에는 관리/설정의 메뉴 아래에서 다시 볼 수 있습니다.</p>
+                </div>
+                <button class="primary-action" type="button" id="newsDone">확인했습니다</button>
+              </div>
+              <div class="care-rows" id="newsRows"></div>
+            </article>
             <article class="panel wide-8">
               <div class="panel-header">
                 <div>
@@ -1345,6 +1355,8 @@
                 <span><strong>백업</strong><small></small></span>
               </button>
               <p class="care-version" id="careVersion" hidden></p>
+              <p class="care-version" id="newsOld" hidden></p>
+              <button class="care-support" type="button" id="newsAgain" hidden>바뀐 점 보기</button>
               <button class="care-support" id="supportOpen" type="button" data-permission="admin.manage">문의용 파일 만들기</button>
             </nav>
 
@@ -1488,6 +1500,21 @@
                     <fieldset data-manage="prometheus.manage">
                       <div id="watchedLists"></div>
                     </fieldset>
+                  </form>
+                </section>
+                <section class="care-card" id="readersCard" data-permission="admin.manage">
+                  <h3>다른 프로그램에서 읽기</h3>
+                  <p class="care-hint">Prometheus, Grafana, Zabbix 같은 프로그램이 서버와 작업의 수, 사용률, 지금 있는 장애를 여기서 읽어 갈 수 있습니다. 프로그램마다 키를 하나씩 만드세요. 키를 만들기 전에는 아무도 읽을 수 없습니다.</p>
+                  <div class="care-rows" id="readerRows"></div>
+                  <div id="readerMade"></div>
+                  <div id="readerPlace"></div>
+                  <form id="readerForm" novalidate>
+                    <label class="care-field" for="readerName">프로그램 이름</label>
+                    <div class="add-row">
+                      <input id="readerName" maxlength="40" autocomplete="off" spellcheck="false" placeholder="예: zabbix" />
+                      <button class="primary-action" type="submit" id="readerSubmit">키 만들기</button>
+                    </div>
+                    <p class="care-hint" id="readerSays" role="status"></p>
                   </form>
                 </section>
                 <details class="advanced-fields">
@@ -2195,24 +2222,30 @@ date</textarea>
     <script src="./bays.js?v=20261227-hidden"></script>
     <script src="./racks.js?v=20261227-hidden"></script>
     <script src="./clash.js?v=20261227-hidden"></script>
+    <script src="./ranges.js?v=20261227-hidden"></script>
     <script src="./settings.js?v=20261227-hidden"></script>
     <script src="./keep.js?v=20261227-hidden"></script>
     <script src="./pauses.js?v=20261227-hidden"></script>
     <script src="./plans.js?v=20261227-hidden"></script>
     <script src="./hears.js?v=20261227-hidden"></script>
+    <script src="./news.js?v=20261227-hidden"></script>
     <script src="./services.js?v=20261227-hidden"></script>
+    <script src="./readers.js?v=20261227-hidden"></script>
     <script src="./logs.js?v=20261227-hidden"></script>
     <script src="./parts.js?v=20261227-hidden"></script>
     <script src="./gear.js?v=20261227-hidden"></script>
     <script src="./server.js?v=20261227-hidden"></script>
     <script src="./report_kinds.js?v=20261227-hidden"></script>
     <script src="./report.js?v=20261227-hidden"></script>
+    <script src="./papers.js?v=20261227-hidden"></script>
     <script src="./inspection.js?v=20261227-hidden"></script>
+    <script src="./handover.js?v=20261227-hidden"></script>
     <script src="./incident.js?v=20261227-hidden"></script>
     <script src="./report_more.js?v=20261227-hidden"></script>
     <script src="./clusters.js?v=20261227-hidden"></script>
     <script src="./answers.js?v=20261227-hidden"></script>
     <script src="./troubles.js?v=20261227-hidden"></script>
+    <script src="./together.js?v=20261227-hidden"></script>
     <script src="./troubles_page.js?v=20261227-hidden"></script>
     <script src="./tab.js?v=20261227-hidden"></script>
     <script src="./wall.js?v=20261227-hidden"></script>

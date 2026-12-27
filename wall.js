@@ -63,11 +63,11 @@ function wallRow(row) {
 function drawWall() {
   if (!wall.open || !troubleSum) return;
   if (serverAnswers) wall.came = Date.now();
-  const rows = [...troubleRowsNow.values()].filter(isOpen);
+  const rows = foldTroubles([...troubleRowsNow.values()].filter(isOpen));
   element("wallBoard").dataset.level = troubleSum.level;
   setText("#wallState", troubleSum.title);
   setText("#wallText", rows.length ? "" : troubleSum.detail);
-  put("wallRows", rows.slice(0, WALL_ROWS).map(wallRow).join("") + (rows.length > WALL_ROWS ? `<li class="more">${t`외 ${rows.length - WALL_ROWS}건`}</li>` : ""));
+  put("wallRows", rows.slice(0, WALL_ROWS).map(wallRow).join("") + (rows.length > WALL_ROWS ? `<li class="more">${t`외 ${howMany(rows.slice(WALL_ROWS))}건`}</li>` : ""));
 }
 
 function drawWallClock() {

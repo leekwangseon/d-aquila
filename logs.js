@@ -1636,13 +1636,14 @@ const AUDIT_NAMES = {
   "gear.add": t("스위치·전원 장비 더하기"), "gear.change": t("스위치·전원 장비 바꾸기"), "gear.remove": t("스위치·전원 장비 빼기"), "gear.search": t("스위치·전원 장비 찾기"), "gear.accept": t("장비의 문제를 일부러 한 일로 표시"),
   "services.add": t("지켜볼 서비스 더하기"), "services.change": t("지켜보는 서비스 바꾸기"), "services.remove": t("지켜보는 서비스 빼기"),
   "tasks.add": t("정기 작업 더하기"), "tasks.change": t("정기 작업 바꾸기"), "tasks.key": t("정기 작업의 새 주소 만들기"), "tasks.remove": t("정기 작업 빼기"),
+  "readers.add": t("다른 프로그램이 읽을 키 만들기"), "readers.remove": t("다른 프로그램이 읽을 키 없애기"),
   "plans.add": t("점검 일정 잡기"), "plans.change": t("점검 일정 바꾸기"), "plans.remove": t("점검 일정 지우기"),
   "plans.skip": t("점검 한 번 건너뛰기"), "plans.unskip": t("점검 건너뛰지 않기"), "plans.end": t("점검 일찍 끝내기"),
   "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.test": t("시험 알림 보내기"),
   "alerts.take": t("장애 맡기"), "alerts.release": t("장애 맡기 취소"), "alerts.pause": t("알림 잠시 멈추기"), "alerts.resume": t("알림 멈춤 풀기"),
   "alerts.ignore": t("서비스나 폴더를 지켜보지 않기"), "alerts.watch": t("서비스나 폴더를 다시 지켜보기"),
   "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기"),
-  "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.incident": t("장애 보고서 쓰기"), "report.test": t("리포트를 시험으로 보내기"),
+  "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.incident": t("장애 보고서 쓰기"), "report.check": t("점검 보고서 보관하기"), "report.handover": t("인수인계서 보관하기"), "report.test": t("리포트를 시험으로 보내기"),
   "backup.make": t("사본 만들기"), "backup.download": t("사본 내려받기"), "backup.restore": t("사본으로 되살리기"), "support.make": t("문의용 파일 만들기")
 };
 const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage|backup)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters|gear)/, "server"], [/^(services|tasks)/, "network"], [/^access/, "key"], [/^alerts/, "alarm"]];

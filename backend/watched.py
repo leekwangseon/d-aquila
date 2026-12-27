@@ -13,6 +13,8 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any, NamedTuple
 
+from backend.hardware import expand_hosts
+
 
 class Watched(NamedTuple):
     """A list, and what has to be remembered to make it again after the installer wrote only the nodes of Slurm into it."""
@@ -25,6 +27,26 @@ class Watched(NamedTuple):
 def server_of(target: str) -> str:
     """The server of a target, the way names are compared."""
     return re.sub(r":\d+$", "", target).lower()
+
+
+MOST_TYPED = 2000  # Servers at once.
+ONE = re.compile(r"([A-Za-z0-9_.-]+|\[(?=[^\]]*[:.])[0-9A-Fa-f:.]+\])(:\d{1,5})?")
+RANGES = re.compile(r"[^\[\]]*(\[\d{1,9}(-\d{1,9})?(,\d{1,9}(-\d{1,9})?)*\][^\[\]]*)+")
+
+
+def typed(text: str) -> tuple[list[str], str, bool]:
+    """What somebody typed: every name of "gpu[01-20], nas1", the first word that is no server, and whether they are too many at once.
+
+    The page has the same rule in ranges.js.
+    """
+    found: dict[str, None] = {}
+    for word in filter(None, map(str.strip, re.findall(r"(?:[^\r\n,\[\]]|\[[^\[\]\r\n]*\]|[\[\]])+", text))):
+        names = [word] if ONE.fullmatch(word) else expand_hosts(word, MOST_TYPED) if RANGES.fullmatch(word) else []
+        if not names or not all(map(ONE.fullmatch, names)):
+            return [], word, False
+        if len(found) <= MOST_TYPED:
+            found |= dict.fromkeys(names)
+    return ([], "", True) if len(found) > MOST_TYPED else (list(found), "", False)
 
 
 def after_an_update(now: Iterable[str], by_hand: Iterable[str], left_out: Iterable[str]) -> list[str]:

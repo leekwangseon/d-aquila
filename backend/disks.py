@@ -663,6 +663,10 @@ class Sources:
         """How the last look at each of them ended. "" is one that nobody has looked at yet."""
         return {short(name): known.state for name, known in self._known.items()}
 
+    def unheard(self) -> dict[str, str]:
+        """How the last look ended at those that never said anything since this program was started, by their full names."""
+        return {name: known.state for name, known in self._known.items() if known.answer is None}
+
     def never_answered(self) -> set[str]:
         """Those that were not heard since this program was started."""
         return {name for name, known in self._known.items() if known.answer is None}

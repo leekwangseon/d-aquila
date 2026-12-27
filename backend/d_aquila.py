@@ -35,7 +35,7 @@ from typing import Annotated, Any, Literal
 
 import anyio.to_thread
 import psutil
-from fastapi import Cookie, FastAPI, HTTPException, Query, Request, Response, WebSocket
+from fastapi import Cookie, FastAPI, HTTPException, Path as PathNumber, Query, Request, Response, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -45,7 +45,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from backend import accounts, alerts, care, certificates, clusters, copy_away, devices, disk_words, disks, exchanged, file_transfer, filling, forms, gear, gear_days, gpu_makers, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, kept, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, one_server, own_files, parts, patience, planned, power, reach, report, report_mail, request_origin, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, support, tasks, upkeep, version, watched
+from backend import accounts, alerts, care, certificates, clusters, copy_away, devices, disk_words, disks, exchanged, file_transfer, filling, forms, gear, gear_days, gpu_makers, handover, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, kept, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, news, one_server, own_files, papers, parts, patience, planned, power, reach, readers, report, report_mail, request_origin, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, support, tasks, upkeep, version, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 from backend.own_files import keep_private, write_whole
@@ -106,6 +106,7 @@ OPS_PATHS = {
     "/api/clusters/summary",
     "/api/discovery",
     "/api/gear",
+    "/api/handover",
     "/api/history/nodes",
     "/api/history/troubles",
     "/api/incidents",
@@ -115,9 +116,15 @@ OPS_PATHS = {
     "/api/ipmi",
     "/api/live/nodes",
     "/api/logs",
+    "/api/news",
+    "/api/papers/{kind}",
+    "/api/papers/{kind}/{number}",
+    "/api/papers/handover/{number}/changes",
+    "/api/papers/handover/{number}/excel",
     "/api/parts",
     "/api/parts-log",
     "/api/prometheus/config",
+    "/api/readers",
     "/api/report",
     "/api/report.xlsx",
     "/api/report/settings",
@@ -139,6 +146,7 @@ async def lifespan(_app: FastAPI):
         keep_added_targets()
     if not IS_WINDOWS:
         host_mounts.start_watching(accounts.host_root())
+    NEWS.begin(fresh=not any(path.exists() for path in (CONFIG_PATH, own_files.copy_of(CONFIG_PATH), AUDIT_LOG_PATH)))
     metrics_history.start(HISTORY, collect_metrics)
     live.start(LIVE)
     WATCHER.start()
@@ -749,6 +757,7 @@ def load_runtime_config() -> dict[str, Any]:
             "gear": [],
             "services": [],
             "tasks": [],
+            "readers": [],
             "planned_work": [],
             "report": default_report(),
             "clusters": [],
@@ -785,6 +794,7 @@ def complete_settings(data: dict[str, Any]) -> dict[str, Any]:
         "gear": data.get("gear") or [],
         "services": data.get("services") or [],
         "tasks": data.get("tasks") or [],
+        "readers": data.get("readers") or [],
         "planned_work": data.get("planned_work") or [],
         "report": {**default_report(), **(data.get("report") or {})},
         "clusters": clusters.kept_rows(data.get("clusters")),
@@ -2444,11 +2454,15 @@ def parse_target_lines(items: list[str]) -> list[str]:
 
 
 def typed_targets(items: list[str], port: int) -> list[str]:
-    """What somebody wrote on the screen, the way Prometheus wants it: a server, and the port where it answers."""
-    targets = parse_target_lines(items)
-    wrong = next((target for target in targets if not re.fullmatch(r"([A-Za-z0-9_.-]+|\[[0-9A-Fa-f:.]+\])(:\d{1,5})?", target)), None)
-    if wrong:
-        raise HTTPException(status_code=400, detail=f"서버 이름이나 IP 주소만 적으세요: {wrong}")
+    """What somebody wrote on the screen, the way Prometheus wants it: a server, and the port where it answers. Also many at once, as gpu[01-20]."""
+    targets: list[str] = []
+    for item in items:  # Each by itself: a list that has grown over the years may be longer than what is added at once.
+        names, wrong, many = watched.typed(str(item))
+        if wrong:
+            raise HTTPException(status_code=400, detail=f"서버 이름이나 IP 주소만 적으세요: {wrong[:200]}")
+        if many:
+            raise HTTPException(status_code=400, detail=f"한 번에 {watched.MOST_TYPED}대까지 더할 수 있습니다. 나누어 더하세요.")
+        targets += names
     return sorted({target if re.search(r":\d+$", target) else f"{target}:{port}" for target in targets})
 
 
@@ -3456,7 +3470,8 @@ def gone_from_here(places: set[str]) -> set[str]:
 
 
 # How full the disks of all servers are, for the screens and until the next look. shares: who reached which shared storage since D-aquila was started.
-SPACES: dict[str, Any] = {"at": -math.inf, "servers": {}, "shares": set()}
+# called: what the alarms call a share, by server and folder. "" where it is measured under another name already.
+SPACES: dict[str, Any] = {"at": -math.inf, "servers": {}, "shares": set(), "called": {}}
 SPACES_SECONDS = 55  # Disks do not fill up in seconds, and on a large cluster this is the longest answer of Prometheus.
 MISSING = spaces.Missing()
 SHARE_NOTE = "share:"
@@ -3510,7 +3525,8 @@ def look_at_spaces() -> alerts.Findings:
     book.seen.update(SHARE_NOTE + share["share"] for share in shared if share["reach"])
     SPACES["shares"] |= {(one["server"], one["share"]) for one in found if one["shared"] and "percent" in one}
     shown = [disk for disk in spaces.own_disks(found) if not is_image(disk, f"{disk['server']}:{disk['folder']}")]
-    SPACES.update(at=time.monotonic(), servers=spaces.for_the_page(shown, found))
+    whole = {name: "" if share["told"] else spaces.SHARE + share["share"] for share in shared for name in share["names"]}
+    SPACES.update(at=time.monotonic(), servers=spaces.for_the_page(shown, found), called={(one["server"], one["folder"]): whole[one["share"]] for one in found if one["shared"] and one["share"] in whole})
     return result
 
 
@@ -5561,6 +5577,21 @@ def leave_empty(shelves: dict[str, Any]) -> None:
         STAY_EMPTY.pop(0)
 
 
+# Who had not said anything yet when the disks and the parts were read for the last time. A paper that somebody signs must not pass over them.
+# "asking": the first round was not over, so that nobody knows yet who is on the list.
+READ_WITHOUT: dict[str, dict[str, Any]] = {"disks": {"asking": True, "arrays": {}, "boards": {}}, "parts": {"asking": True}}
+
+
+def first_round(*askers: InTime) -> list[InTime]:
+    """Those that have not been through their whole list yet. To be asked before what they heard is taken."""
+    return [one for one in askers if one.age() == math.inf]
+
+
+def still_asking(begun: list[InTime]) -> bool:
+    """With an empty list the first round is over at once, and nobody was missed."""
+    return any(one.age() == math.inf or one.last["count"] for one in begun)
+
+
 def read_disks() -> list[disks.Box]:
     """Everything that anybody knows about the disks. Arrays and boards are asked in threads of their own, so a slow one does not hold up the others."""
     if not DISKS_KNOWN:
@@ -5570,6 +5601,7 @@ def read_disks() -> list[disks.Box]:
             pass
     ASKED_ARRAYS.take(0)
     ASKED_BOARDS.take(0)
+    begun, without = first_round(ASKED_ARRAYS, ASKED_BOARDS), {"arrays": ARRAYS.unheard(), "boards": BOARD_DISKS.unheard()}
     leave_empty(DISKS_KNOWN.setdefault("boxes", {}).get("disks") or {})
     boards, servers = BOARD_DISKS.boxes(), disks_of_servers(DISKS_KNOWN.setdefault("servers", {}))
     boxes = hardware.name_boxes(disks.together([*ARRAYS.boxes(), *boards, *servers], DISKS_KNOWN.setdefault("boxes", {}), SERVER_ZONE))
@@ -5588,7 +5620,14 @@ def read_disks() -> list[disks.Box]:
     if states != DISKS_SAVED["states"] or time.monotonic() - DISKS_SAVED["at"] > DISKS_SAVED_SECONDS:
         if not (boxes or DISKS_PATH.exists()) or keep_on_disk(DISKS_PATH, json.dumps(DISKS_KNOWN, ensure_ascii=False)):
             DISKS_SAVED.update(states=states, at=time.monotonic())
+    READ_WITHOUT["disks"] = {"asking": still_asking(begun), **without}
     return boxes
+
+
+def unheard_in(sources: disks.Sources, then: dict[str, str]) -> dict[str, str]:
+    """Whose disks are not on the list, and how the last look at each ended. "" is one of which more will be known in a moment. then: those that were missing when the list was made: who has answered since stands on the next one."""
+    now = sources.unheard()
+    return {name: now.get(name, "") for name in {**now, **then}}
 
 
 DISKS = InTime(read_disks, None, good_for=20)
@@ -5810,6 +5849,7 @@ def disks_explain(cells: dict[str, dict[str, Any]]) -> set[str]:
 def read_parts() -> list[dict[str, Any]]:
     """Everything that anybody knows about the parts of the servers. The boards are asked in threads of their own."""
     ASKED_PARTS.take(0)
+    begun = first_round(ASKED_PARTS)
     book, names, labels = parts.BOOK, hardware_names() or {}, rack_layout()[3]
     book.take(BOARD_PARTS.reports(), BOARD_PARTS.servers())
     sensors, asked, disk, now = sensor_reports(names), BOARD_PARTS.asked(), disk_cells(labels), time.time()
@@ -5838,6 +5878,7 @@ def read_parts() -> list[dict[str, Any]]:
         found[-1]["asked_as"] = next((key for key in keys if key in asked or key in entries), keys[0])  # What the log of its board calls it.
     book.servers = found
     book.save(keep_on_disk)
+    READ_WITHOUT["parts"] = {"asking": still_asking(begun)}
     return found
 
 
@@ -8355,13 +8396,17 @@ MONTHLY = report_mail.Mails(LEDGER, lambda: report_mail.wanted(report_settings()
 def places_with_disks(own: str) -> list[dict[str, Any]]:
     """How full every disk is that somebody measured just now, on all servers. What many servers share counts once."""
     found = [{"name": disk["mountpoint"], "percent": disk.get("usage_percent"), "silent": bool(disk.get("silent"))} for disk in every_disk(and_silent=True)]
-    known = {place["name"] for place in found}
+    names, places = {place["name"] for place in found}, set()
     for server, several in (SPACES["servers"] if time.monotonic() - SPACES["at"] < 10 * SPACES_SECONDS else {}).items():
         for disk in several:
-            name = disk["folder"] if disk["shared"] else f"{server} {disk['folder']}"
-            if name not in known and (disk["shared"] or server != own):
-                known.add(name)
-                found.append({"name": name, "percent": disk["percent"], "silent": False})
+            folder = disk["folder"]
+            place = SPACES.get("called", {}).get((server, folder), folder) if disk["shared"] else "" if server == own else f"{server}:{folder}"
+            if not place or place in places | names:
+                continue
+            name = f"{server} {folder}" if not disk["shared"] else folder if folder not in names else place.removeprefix(spaces.SHARE)  # Two file servers can be mounted at the same folder.
+            places.add(place)
+            names.add(name)
+            found.append({"name": name, "percent": disk["percent"], "silent": False, "place": place})
     return found
 
 
@@ -8379,7 +8424,8 @@ def gear_to_inspect() -> list[dict[str, Any]]:
     return [
         {
             "server": row["id"], "label": row["label"], "kind": row["kind"], "reach": row["reach"], "load": row.get("load"),
-            "wrong": [(gear.in_a_title(row["kind"], one), one["level"]) for one in row["parts"] if one["level"] in gear.TROUBLES] + [(gear.of_a_port(port), port["level"]) for port in row["ports"].values() if port["level"] in gear.TROUBLES],
+            "wrong": [(gear.in_a_title(row["kind"], one), one["level"], f"{gear.kind_of(row, one)}:{row['name']}:{one['kind']}:{one['name']}") for one in row["parts"] if one["level"] in gear.TROUBLES]
+            + [(gear.of_a_port(port), port["level"], f"{gear.LINK_KIND}:{row['name']}:port {port['name']}") for port in row["ports"].values() if port["level"] in gear.TROUBLES],
         }
         for row in gear_view()
     ]
@@ -8399,7 +8445,8 @@ def parts_to_inspect() -> list[dict[str, Any]] | None:
         if server["reach"] != "virtual" or its:
             rows.append({
                 "name": server["name"], "label": server["label"], "count": len(its), "old": server["old"] or server["reach"] not in {"ok", "virtual", "none"},
-                **{level: [one["name"] for one in its if one["level"] == level and not one.get("quiet")] for level in ("bad", "warn")},
+                # With its kind, because a processor and its temperature can have the same name.
+                **{level: [(kind, one["name"]) for kind, several in server["parts"].items() for one in several if one["level"] == level and not one.get("quiet")] for level in ("bad", "warn")},
             })
     return rows
 
@@ -8469,13 +8516,17 @@ def inspection_facts() -> inspection.Facts:
     facts.gpus = {server: int(count) for server, (count,) in memory["gpus"].items()}
     facts.links_known = len(memory["link"])
     if facts.prometheus == "ok" and time.monotonic() - DEVICES["at"] < inspection.OLD_LOOK:
-        facts.clocks = len(DEVICES["measured"])
+        facts.clocks, facts.measured = len(DEVICES["measured"]), set(DEVICES["measured"])
         facts.links = sum(place.rpartition(":")[0] in DEVICES["measured"] for place in memory["link"])
     if facts.prometheus == "ok" and time.monotonic() - SIGNS["at"] < signs.EVERY + inspection.OLD_LOOK:
         facts.counted, facts.damage = SIGNS["counted"], SIGNS["lines"]
     facts.spaces = asked("disk space", lambda: places_with_disks(own))
     facts.storage = asked("storage", lambda: [] if IS_WINDOWS else [{"name": server["name"], "state": server["state"]} for server in storage_view()["servers"]])
     facts.disks = asked("disks", bays_to_inspect)
+    if facts.disks is not None and not IS_WINDOWS:
+        without = READ_WITHOUT["disks"]
+        facts.asking, facts.arrays, facts.boards = without["asking"], unheard_in(ARRAYS, without["arrays"]), unheard_in(BOARD_DISKS, without["boards"])
+        facts.arrays_locked = ASKED_ARRAYS.last["state"] in {"open", "lost"}
     facts.hidden = asked("hidden disks", hidden_disks) or []
     facts.tells = set(DISKS_HIDDEN["servers"])
     facts.parts = asked("parts", parts_to_inspect)
@@ -8501,26 +8552,181 @@ def inspection_past(days: int, now: float, last: float = math.inf) -> dict[str, 
     return inspection.past(report.troubles(LEDGER, begin, now, now)["rows"], LEDGER.disks(begin, now), begin, now, gaps, since)
 
 
-INSPECTED: dict[int, dict[str, Any]] = {}
+INSPECTED: dict[int | str, dict[str, Any]] = {}  # "made": what the page shows. "draft": what is kept of it when somebody signs, and "id" the name of that, once it has one.
 INSPECTION_LOCK = threading.Lock()
 INSPECTION_SECONDS = 20  # Several people who open it at once get the same one.
 
 
-def inspect(days: int, fresh: bool = False) -> dict[str, Any]:
+def ends_of_problems(begin: float) -> list[inspection.End]:
+    """How the problems ended since then. The ledger is written once a minute, and only when an end is sure. What stands on the screens as over is over here, too."""
+    begin -= 900  # The ledger does not write down every minute when it saw one last.
+    now = [(row["kind"], row["place"], row["server"], row["ended"], row.get("how") or "") for row in WATCHER.problems.history(at_once=True) if row["ended"] is not None and row["ended"] >= begin]
+    return [*LEDGER.ends(begin), *now]
+
+
+def inspect(days: int | str, fresh: bool = False, keeps: bool = False) -> dict[str, Any]:
+    """days: how far it looks back. "last" is until the last paper that was kept, or one day where there is none. keeps: for somebody who may keep it. Nobody else needs a draft, and there is not room for many."""
     with INSPECTION_LOCK:
         known = INSPECTED.get(days)
-        if known and 0 <= time.time() - known["time"] < (2 if fresh else INSPECTION_SECONDS):
-            return known
-        made = inspection.make(inspection_facts())
-        made |= {"days": days, "past": inspection_past(days, made["time"])}
-        INSPECTED[days] = made
-        return made
+        if not known or not 0 <= time.time() - known["made"]["time"] < (2 if fresh else INSPECTION_SECONDS):
+            known = INSPECTED[days] = make_inspection(days)
+        if keeps and not known["id"]:
+            known["id"] = DRAFTS.add(papers.CHECK, known["draft"])
+        return {**known["made"], "id": known["id"] if keeps else ""}
+
+
+def make_inspection(days: int | str) -> dict[str, Any]:
+    made = inspection.make(inspection_facts())
+    now, last = made["time"], papers.Papers(LEDGER).last(papers.CHECK)
+    back = 1 if days == "last" and not last else days
+    past = inspection_past(0, now, max(last["time"], now - ledger.PAST_DAYS * 86400)) if back == "last" else inspection_past(back, now)
+    since, things = inspection.since_last(last, made.pop("book"), ends_of_problems(last["time"]) if last else ())
+    made |= {"days": back, "past": past, "since": since}
+    return {"made": made, "draft": {"paper": {**made, **things}, "after": last["number"] if last else 0}, "id": ""}
+
+
+def cover_of_a_paper(user: str | None) -> dict[str, Any]:
+    settings = report_settings()
+    return {"day": ledger.day_of(time.time(), LEDGER.zone).isoformat(), "place": message_writer().place, "zone": time_zone_name(), "by": user, "version": version.shown(OWN_VERSION), "cover": {key: settings[key] for key in ("customer", "company", "person", "phone")}}
 
 
 @app.get("/api/inspection")
-def get_inspection(days: Literal["1", "7", "30"] = "1", fresh: bool = False, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
-    settings = report_settings()
-    return {**inspect(int(days), fresh), "day": ledger.day_of(time.time(), LEDGER.zone).isoformat(), "place": message_writer().place, "zone": time_zone_name(), "by": session_user(username), "version": version.shown(OWN_VERSION), "cover": {key: settings[key] for key in ("customer", "company", "person", "phone")}}
+def get_inspection(days: Literal["last", "1", "7", "30"] = "1", fresh: bool = False, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    return {**inspect(days if days == "last" else int(days), fresh, has_permission(user, "alerts.care")), **cover_of_a_paper(user)}
+
+
+# ---------------------------------------------------------------------------
+# Papers that are kept: see papers.py
+# ---------------------------------------------------------------------------
+
+
+DRAFTS = papers.Drafts()
+PAPER_LOCK = threading.Lock()
+
+
+@app.get("/api/papers/{kind}")
+def get_papers(kind: papers.Kind) -> dict[str, Any]:
+    return {"rows": papers.Papers(LEDGER).rows(kind), "zone": time_zone_name()}
+
+
+@app.get("/api/papers/{kind}/{number}")
+def get_paper(kind: papers.Kind, number: int = PathNumber(ge=1, le=10**9)) -> dict[str, Any]:
+    paper = papers.Papers(LEDGER).get(kind, number)
+    if paper is None:
+        raise HTTPException(status_code=404, detail=papers.NOT_THERE)
+    return handover.shown(paper) if kind == papers.HANDOVER else {key: value for key, value in paper.items() if key not in {"things", "dark"}}
+
+
+@app.post("/api/papers/check")
+def keep_inspection(request: papers.CheckRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Keep an inspection as it was shown, with what somebody wrote below it."""
+    user, typed = carer(username), {name: text.strip() for name, text in request.typed.model_dump().items()}
+    with PAPER_LOCK:
+        book, draft = papers.Papers(LEDGER), DRAFTS.get(papers.CHECK, request.id)
+        if draft is None:
+            raise HTTPException(status_code=400, detail="만든 지 오래되었거나 D-aquila가 다시 켜져서, 이 점검은 더 보관할 수 없습니다. '다시 확인'을 누른 뒤에 보관하세요.")
+        if draft.get("kept") == (user, typed):
+            return {"number": draft["number"]}
+        last = max((row["number"] for row in book.rows(papers.CHECK)), default=0)
+        if last != draft["after"]:  # The comparison is with another paper than the last one.
+            raise HTTPException(status_code=409, detail=f"그사이에 점검 보고서 제{last}호가 보관되었습니다. '다시 확인'을 누른 뒤에 보관하세요.")
+        paper = {**draft["paper"], **cover_of_a_paper(user), "typed": typed}
+        since = paper["since"]
+        brief = {"checked": paper["time"], "state": paper["result"]["state"], "person": typed["by"], **({"changes": {name: since[name]["count"] for name in ("new", "solved", "still", "unsure")}} if since else {})}
+        number = book.keep(papers.CHECK, time.time(), user or "", brief, paper)
+        if number is None:
+            raise HTTPException(status_code=503, detail=papers.NOT_WRITTEN)
+        draft.update(kept=(user, typed), number=number)
+    with INSPECTION_LOCK:
+        INSPECTED.clear()  # The next one is compared with this paper.
+    audit("report.check", user, {"number": number})
+    return {"number": number}
+
+
+def look_for_a_handover() -> dict[str, Any]:
+    """Everything that the paper about a handover needs, as it is now. See handover.py."""
+    facts = inspection_facts()
+    made, view, servers = inspection.make(facts), upkeep_view(), upkeep_servers()
+    add_places(servers)
+    parts_now, labels = parts_view(), labels_by_one_name()
+    paper = handover.draft(
+        made, made.pop("book"), report.equipment(servers, view["warranty"]), {server["name"]: server.get("on") for server in servers}, gear_view(), parts_now, None if disks_view() is None else ledger_disks(),
+        looked=facts.looked is not None, asking=facts.asking or not IS_WINDOWS and READ_WITHOUT["parts"]["asking"], arrays=facts.arrays, boards={labels.get(one_name(name)) or name: state for name, state in facts.boards.items()}, different=upkeep.different(view["versions"]), open_login=any(check["id"] == "login-private" and check["state"] in {"warn", "todo"} for check in view["checks"]), one_name=one_name,
+    )
+    return {"paper": paper, "away": {one_name(name) for name in facts.noted}, "blind": "away" in {facts.prometheus, facts.slurm}}
+
+
+HANDED: dict[str, Any] = {}
+HANDOVER_LOCK = threading.Lock()
+
+
+def handed_over_now(fresh: bool = False, keeps: bool = False) -> dict[str, Any]:
+    """Several people who open it at once get the same one. keeps: for somebody who may keep it, see inspect()."""
+    with HANDOVER_LOCK:
+        if not HANDED or not 0 <= time.monotonic() - HANDED["at"] < (2 if fresh else INSPECTION_SECONDS):
+            found = look_for_a_handover()
+            HANDED.update(found, at=time.monotonic(), id="")
+        if keeps and not HANDED["id"]:
+            HANDED["id"] = DRAFTS.add(papers.HANDOVER, {"paper": HANDED["paper"]})
+        return {**HANDED, "id": HANDED["id"] if keeps else ""}
+
+
+def paper_of_a_handover(number: int) -> dict[str, Any]:
+    paper = papers.Papers(LEDGER).get(papers.HANDOVER, number)
+    if paper is None:
+        raise HTTPException(status_code=404, detail=papers.NOT_THERE)
+    return paper
+
+
+@app.get("/api/handover")
+def get_handover(fresh: bool = False, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The draft: what would stand in the paper if somebody kept it now."""
+    user = session_user(username)
+    now = handed_over_now(fresh, has_permission(user, "admin.manage"))
+    return {**handover.shown(now["paper"]), "id": now["id"], **cover_of_a_paper(user)}
+
+
+@app.post("/api/papers/handover")
+def keep_handover(request: handover.HandoverRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user, typed = session_user(username), request.typed.model_dump(mode="json")
+    require_permission(user, "ops.view")
+    require_permission(user, "admin.manage")
+    if typed["logo"] and not handover.is_a_picture(typed["logo"]):
+        raise HTTPException(status_code=400, detail="그림을 읽지 못했습니다. PNG나 JPEG 파일을 고르세요.")
+    with PAPER_LOCK:
+        draft = DRAFTS.get(papers.HANDOVER, request.id)
+        if draft is None:
+            raise HTTPException(status_code=400, detail="만든 지 오래되었거나 D-aquila가 다시 켜져서, 이 초안은 더 보관할 수 없습니다. '다시 확인'을 누른 뒤에 보관하세요.")
+        paper = draft["paper"]
+        if paper["waits"]:
+            raise HTTPException(status_code=409, detail="부품과 디스크를 아직 다 읽지 못해서 보관할 수 없습니다. 잠시 뒤 '다시 확인'을 누르세요.")
+        if "kept" in draft:
+            if draft["kept"] == (user, typed):
+                return {"number": draft["number"]}
+            raise HTTPException(status_code=409, detail=f"이 초안은 제{draft['number']}호로 이미 보관되었습니다. '다시 확인'을 누른 뒤에 보관하세요.")
+        paper = {**{key: value for key, value in paper.items() if key != "waits"}, **cover_of_a_paper(user), "typed": typed}
+        brief = {"day": typed["day"], "giver": typed["giver"], "taker": typed["taker"], **{key: paper["sums"][key] for key in ("servers", "parts", "disks")}}
+        number = papers.Papers(LEDGER).keep(papers.HANDOVER, time.time(), user or "", brief, paper)
+        if number is None:
+            raise HTTPException(status_code=503, detail=papers.NOT_WRITTEN)
+        draft.update(kept=(user, typed), number=number)
+    audit("report.handover", user, {"number": number})
+    return {"number": number}
+
+
+@app.get("/api/papers/handover/{number}/changes")
+def get_changes_since_handover(number: int = PathNumber(ge=1, le=10**9)) -> dict[str, Any]:
+    """What is different now from that paper."""
+    paper, now = paper_of_a_handover(number), handed_over_now()
+    found = handover.compare(paper, now["paper"], LEDGER.disks(paper["time"], time.time()), now["away"], now["blind"])
+    return {**found, "time": now["paper"]["time"], "waits": now["paper"]["waits"], "number": number, "since": paper["time"], "zone": time_zone_name()}
+
+
+@app.get("/api/papers/handover/{number}/excel")
+def get_file_of_handover(request: Request, number: int = PathNumber(ge=1, le=10**9)) -> Response:
+    content = handover.excel(paper_of_a_handover(number), language.of_reader(request.cookies), LEDGER.zone)
+    return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": f'attachment; filename="D-aquila-handover-{number}.xlsx"'})
 
 
 # ---------------------------------------------------------------------------
@@ -8702,12 +8908,15 @@ MEASURED = InTime(measured_summary, {}, good_for=15)
 SET_BY = re.compile(r"\s*\[[^\[\]@\s]+@[^\[\]\s]*\]")
 
 
+def measured_lately(wait: float) -> dict[str, Any]:
+    measured = MEASURED.take(wait)
+    return measured if time.monotonic() - measured.get("at", -math.inf) <= clusters.OLD else {}
+
+
 def cluster_summary(wait: float = 20) -> dict[str, Any]:
     """What this cluster tells others: names of servers and numbers. What it heard from other clusters is not passed on,
     or two that watch each other would never stop."""
-    measured = MEASURED.take(wait)
-    if time.monotonic() - measured.get("at", -math.inf) > clusters.OLD:
-        measured = {}
+    measured = measured_lately(wait)
     # There is only room for some. What is urgent has to be among them, and then what is new.
     going_on = sorted((row for row in own_troubles() if row["ended"] is None), key=lambda row: (not alerts.is_urgent(f"{row['kind']}:{row['place']}"), -row["since"]))
     sent, rest = going_on[:clusters.MOST_PROBLEMS], going_on[clusters.MOST_PROBLEMS:]
@@ -9098,7 +9307,7 @@ def disconnect_center(request: ClusterRequest, username: str = Cookie(default=No
     return cluster_settings()
 
 
-PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "keep.js", "lang.js", "logs.js", "names.js", "parts.js", "pauses.js", "plans.js", "racks.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "server.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "troubles.js", "troubles_page.js", "wall.js"}
+PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "handover.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "keep.js", "lang.js", "logs.js", "names.js", "news.js", "papers.js", "parts.js", "pauses.js", "plans.js", "racks.js", "ranges.js", "readers.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "server.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "together.js", "troubles.js", "troubles_page.js", "wall.js"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -9123,6 +9332,109 @@ def index_page() -> HTMLResponse:
     return HTMLResponse((ROOT / "index.html").read_text(encoding="utf-8").replace('data-page=""', f'data-page="{PAGE_MARK}"', 1))
 
 
+# ---------------------------------------------------------------------------
+# What came with the last update. See news.py.
+# ---------------------------------------------------------------------------
+
+
+# The Windows Edition has no page about the servers of a cluster.
+NEWS = news.News([row for row in news.written() if not (IS_WINDOWS and row["go"] == "care:links")], GENERATED_DIR / "news.json", lambda path, text: write_whole(path, text, private=True))
+
+
+def news_view() -> dict[str, Any]:
+    return {"entries": NEWS.rows(), "old": news.days_old(OWN_VERSION.day, server_day()) if OWN_VERSION else None}
+
+
+class NewsRequest(BaseModel):
+    read: list[str] = Field(max_length=100)
+
+
+@app.get("/api/news")
+def get_news(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    require_permission(session_user(username), "admin.manage")
+    return news_view()
+
+
+@app.post("/api/news")
+def read_news(request: NewsRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """An administrator has seen these. The others are not shown them any more either: what is to do is done once."""
+    require_permission(session_user(username), "admin.manage")
+    NEWS.read(request.read)
+    return news_view()
+
+
+# ---------------------------------------------------------------------------
+# What other programs read here. See readers.py.
+# ---------------------------------------------------------------------------
+
+
+def typed_readers() -> list[dict[str, Any]]:
+    return [row for row in RUNTIME_CONFIG.get("readers") or [] if isinstance(row, dict)]
+
+
+READERS = readers.Readers(typed_readers)
+
+
+def readers_view() -> dict[str, Any]:
+    return {
+        "readers": sorted(READERS.rows(), key=lambda row: hardware.natural(row["name"])),
+        "way": {"host": socket.gethostname(), "plain": certificates.PLAIN_PORT, "port": certificates.TLS.port if certificates.TLS.on else certificates.PLAIN_PORT, "encrypted": certificates.TLS.on, "local_only": MODE.local_only or IS_WINDOWS},
+    }
+
+
+class ReaderRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+
+
+@app.get("/api/readers")
+def get_readers(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    require_permission(session_user(username), "admin.manage")
+    return readers_view()
+
+
+@app.post("/api/readers")
+def add_reader(request: ReaderRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The key is told this once and never again."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    name, key = " ".join(request.name.split()), tasks.new_key()
+    row = {"id": secrets.token_hex(6), "name": name, "made": round(time.time()), "key": tasks.fingerprint(key)}
+    with changing_settings("readers"):
+        if len(typed_readers()) >= readers.MOST:
+            raise HTTPException(status_code=422, detail=f"키는 {readers.MOST}개까지 만들 수 있습니다. 쓰지 않는 것을 먼저 빼세요.")
+        RUNTIME_CONFIG["readers"] = [*one_more(typed_readers(), "", name, readers.MOST), row]
+        save_runtime_config()
+    audit("readers.add", user, {"name": name}, "ok")
+    return {**readers_view(), "made": {"id": row["id"], "name": name, "key": key}}
+
+
+@app.post("/api/readers/remove")
+def remove_reader(request: ListedRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    with changing_settings("readers"):
+        name, RUNTIME_CONFIG["readers"] = without(typed_readers(), request.id)
+        save_runtime_config()
+    READERS.forget(request.id)
+    audit("readers.remove", user, {"name": name}, "ok")
+    return readers_view()
+
+
+@app.get(readers.PATH, include_in_schema=False)
+def numbers_for_programs(request: Request) -> Response:
+    """Nobody signs in here. Whoever has a key may read numbers, and nothing else."""
+    status = READERS.let_in(request.headers.get("authorization", ""))
+    if status == 404:
+        raise HTTPException(status_code=404, detail="없는 주소입니다.")
+    if status == 429:
+        return Response("Too many questions. Wait a minute.\n", status_code=429, media_type="text/plain", headers={"Retry-After": "60"})
+    if status != 200:
+        return Response("This needs a key: Authorization: Bearer KEY\n", status_code=401, media_type="text/plain", headers={"WWW-Authenticate": "Bearer"})
+    now = WATCHER.time()
+    text = readers.write(own_cluster_name(), OWN_VERSION.line if OWN_VERSION else "", measured_lately(5), WATCHER.problems.now(now), WATCHER.looked, now)
+    return Response(text, headers={"Content-Type": readers.KIND})
+
+
 SENDER = StaticFiles(directory=ROOT, check_dir=False)  # It knows how to tell a browser that its copy is still the same.
 
 
@@ -9143,10 +9455,10 @@ WATCHING = {
     "GET": {
         "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/accounts", "/api/accounts/check", "/api/admin",
         "/api/alert-channels", "/api/audit", "/api/backups", "/api/backups/{name}", "/api/clusters", "/api/clusters/curves", "/api/clusters/settings", "/api/clusters/summary", "/api/discovery",
-        "/api/gear", "/api/gear/{name:path}", "/api/hardware", "/api/history", "/api/history/nodes", "/api/history/troubles", "/api/incidents", "/api/incidents/{name}", "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs",
-        "/api/nodes", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/servers/{name}", "/api/servers/{name}/past", "/api/problems", "/api/report", "/api/report.xlsx", "/api/report/settings",
-        "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/services", "/api/services/history",
-        "/api/summary", "/api/support", "/api/system", "/api/targets", "/api/tls", "/api/tls/authority",
+        "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/gear", "/api/gear/{name:path}", "/api/handover", "/api/hardware", "/api/history", "/api/history/nodes", "/api/history/troubles", "/api/incidents", "/api/incidents/{name}",
+        "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs", "/api/news", "/api/nodes", "/api/papers/handover/{number}/changes",
+        "/api/papers/handover/{number}/excel", "/api/papers/{kind}", "/api/papers/{kind}/{number}", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/problems", "/api/readers", "/api/report", "/api/report.xlsx",
+        "/api/report/settings", "/api/servers/{name}", "/api/servers/{name}/past", "/api/services", "/api/services/history", "/api/summary", "/api/support", "/api/system", "/api/targets", "/api/tls", "/api/tls/authority", readers.PATH,
     },
     "HEAD": {"/api/beat/{key}", "/api/beat/{key}/{code}"},
     # These change D-aquila's own settings, and nothing else.
@@ -9154,7 +9466,8 @@ WATCHING = {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
         "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/alert-channels/test-next", "/api/backups/make", "/api/clusters/add", "/api/clusters/change", "/api/clusters/code",
         "/api/clusters/connect", "/api/clusters/disconnect", "/api/clusters/news", "/api/clusters/page", "/api/clusters/remove", "/api/gear", "/api/gear/accept", "/api/gear/remove", "/api/gear/search", "/api/hardware/layout",
-        "/api/incidents/{name}", "/api/ondemand", "/api/problems/ignore", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/problems/watch", "/api/programs/forget", "/api/prometheus/address", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/servers/note", "/api/site",
+        "/api/incidents/{name}", "/api/news", "/api/ondemand", "/api/papers/check", "/api/papers/handover", "/api/problems/ignore", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/problems/watch",
+        "/api/programs/forget", "/api/prometheus/address", "/api/readers", "/api/readers/remove", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/servers/note", "/api/site",
         "/api/plans", "/api/plans/end", "/api/plans/remove", "/api/plans/skip",
         "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/services", "/api/services/remove", "/api/services/try", "/api/tasks", "/api/tasks/key", "/api/tasks/remove",
         "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/empty", "/api/storage/forget",

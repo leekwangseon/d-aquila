@@ -232,6 +232,7 @@ function showApp(auth) {
   if (isNewUser) resetParts();
   if (isNewUser) resetServerPage();
   if (isNewUser) resetCare();
+  if (isNewUser) resetNews();
   if (isNewUser) resetTroubles();
   if (isNewUser) resetPlans();
   if (isNewUser) resetLogs();

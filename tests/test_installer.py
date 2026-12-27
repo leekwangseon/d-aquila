@@ -6,8 +6,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -930,27 +932,32 @@ STEPS="$D_AQUILA_INSTALL_DIR/steps"; : > "$STEPS"; choose_mode > /dev/null; choo
         self.assertEqual(self.reach(OUTER="203.0.113.5", before=self.BEFORE)[1], "")
 
 
-# ssh passes on whatever it can read, unless it is told not to.
+# ssh passes on whatever it can read. The first question to a server is really asked, with the commands of NODE.
 SSH = r"""#!/bin/bash
-[ "$1" != -n ] || { exec </dev/null; shift; }
+here="$(dirname "$0")"
 cat >/dev/null
 for word in "$@"; do case "$word" in root@*) node="${word#root@}" ;; esac; done
 command="${*: -1}"
-echo "$node $command" >> "$(dirname "$0")/reached"
+echo "$node ${command//$'\n'/ }" >> "$here/reached"
+if [ -d "$here/busy" ]; then touch "$here/busy/$node"; ls "$here/busy" | wc -l >> "$here/at_once"; sleep 0.3; rm "$here/busy/$node"; fi
 case "$command" in
-  "hostname "*) [ "$node" != "$LOCKED" ] ;;
-  *findmnt*) [ "$node" = n2 ] ;;
-  "uname -m") echo "$MACHINE" ;;
-  "nvidia-smi -L"*) [ "$node" = own-gpu ] ;;
-  *"node_exporter --version"*) false ;;
+  *"uname -m"*)
+    [[ " $LOCKED " != *" $node "* ]] || { echo "Permission denied (publickey)." >&2; exit 255; }
+    [ "$node" != "$HANGS" ] || exec sleep 1000
+    NODE="$node" PATH="$here/node:$PATH" sh -c "$command" ;;
+  *"bash -s") [[ " $BROKEN " != *" $node "* ]] || { echo "no systemd here"; exit 3; } ;;
 esac
 """
+NODE = {
+    "uname": '[ "$1" = -m ] && echo "$MACHINE"', "findmnt": '[ "$NODE" = n2 ] && echo overlay || echo xfs', "nvidia-smi": '[ "$NODE" = own-gpu ] && echo "GPU 0: made up"',
+}
 # What answers on the nodes, and GitHub.
 CURL = r"""#!/bin/bash
 echo "$*" >> "$(dirname "$0")/asked"
 case "$*" in
   *github.com*) [ -z "$NO_INTERNET" ] || exit 28; while [ "$1" != -o ]; do shift; done; echo archive > "$2" ;;
-  *"//$CLOSED:"*) exit 7 ;;
+  *"//$CLOSED:"*) exit "${CLOSED_HOW:-7}" ;;
+  *"//$SLOW:"*) [ "$(grep -c "//$SLOW:" "$(dirname "$0")/asked")" -gt 9 ] || exit 7 ;;
 esac
 """
 SCONTROL = r"""#!/bin/bash
@@ -958,6 +965,46 @@ echo "NodeName=n1 Gres=(null) CfgTRES=cpu=4"
 echo "NodeName=n2 Gres=(null) CfgTRES=cpu=4"
 echo "NodeName=gpu1 Gres=gpu:h100:8 CfgTRES=cpu=4,gres/gpu=8"
 """
+
+
+class Package(Parts):
+    """What goes to a server without internet, and what becomes of it there."""
+
+    # Docker and GitHub are played. SUMS spoils what one of the files should be.
+    PLAYED = r"""
+REPO_ROOT="$INSTALL_DIR/repo"; mkdir -p "$REPO_ROOT/scripts" "$REPO_ROOT/generated" "$INSTALL_DIR/there"
+printf 'NODE_EXPORTER_VERSION="${D_AQUILA_NODE_EXPORTER_VERSION:-9.8.7}"\n' > "$REPO_ROOT/scripts/setup-exporters.sh"
+echo '    image: prom/prometheus:made-up' > "$REPO_ROOT/docker-compose.yml"
+docker() { case "$1" in save) echo images ;; esac; }
+curl() {
+  local from="" to=""
+  while [ $# -gt 0 ]; do case "$1" in https:*) from="$1" ;; -o) to="$2"; shift ;; esac; shift; done
+  case "$from" in
+    */v9.8.7/sha256sums.txt) (cd "$(dirname "$to")" && sha256sum *.tar.gz | sed "s/^./${SUMS:-&}/"; echo "0000  node_exporter-9.8.7.darwin-amd64.tar.gz") > "$to" ;;
+    */v9.8.7/*) echo "program ${from##*/}" > "$to" ;;
+    *) return 22 ;;
+  esac
+}
+cd "$INSTALL_DIR"
+"""
+
+    def test_the_program_that_measures_comes_along(self):
+        said = self.run_part(self.PLAYED + r"""
+pack "$INSTALL_DIR/package.tar" >/dev/null; tar -xf package.tar -C there; (cd there/d-aquila && ls exporters && ls | xargs)
+REPO_ROOT="$INSTALL_DIR/there/d-aquila"; INSTALL_DIR="$INSTALL_DIR/installed"; OFFLINE=yes; load_images; cat "$INSTALL_DIR"/generated/exporters/downloads/*
+""")
+        names = [f"node_exporter-9.8.7.linux-{arch}.tar.gz" for arch in ("amd64", "arm64")]
+        self.assertEqual(said.splitlines()[:3], [*names, "VERSION docker-compose.yml exporters images.tar.gz scripts"], said)
+        self.assertEqual(said.splitlines()[-2:], [f"program {name}" for name in names])
+
+    def test_a_damaged_one_is_not_packed(self):
+        said = self.run_part(self.PLAYED + 'pack "$INSTALL_DIR/package.tar"', fails=True, SUMS="x")
+        self.assertIn("arrived damaged", said)
+        self.assertNotIn("Ready", said)
+
+    def test_it_is_the_version_that_would_be_installed(self):
+        said = self.run_part(self.PLAYED.replace('printf \'NODE_EXPORTER_VERSION="${D_AQUILA_NODE_EXPORTER_VERSION:-9.8.7}"\\n\' >', f"cat {SCRIPTS / 'setup-exporters.sh'} >") + "curl() { echo \"$*\"; return 1; }; pack_exporters \"$INSTALL_DIR/x\" || true")
+        self.assertRegex(said, r"download/v\d+\.\d+\.\d+/node_exporter-\d")
 
 
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
@@ -969,6 +1016,9 @@ class Exporters(unittest.TestCase):
         self.reports = self.folder / "generated" / "exporters"
         self.install("scontrol", SCONTROL)
         self.install("ssh", SSH)
+        (self.folder / "node").mkdir()
+        for name, program in NODE.items():
+            self.install(f"node/{name}", f"#!/bin/bash\n{program}\n")
         self.install("curl", CURL)
         self.install("getent", '#!/bin/bash\n[ "$2" != "$NAMELESS" ]\n')
 
@@ -1086,8 +1136,10 @@ class Exporters(unittest.TestCase):
         said = self.run_mode("deploy", "oss1", "oss2", fails=True, LOCKED="oss1", CLOSED="oss2")
         self.assertEqual(self.results(), ["ssh oss1 FAILED", "node-exporter oss2 UNREACHABLE"])
         self.assertIn("ssh-copy-id root@oss1", said)
+        self.assertIn("[1/2] oss1 FAILED: Permission denied (publickey).", said)
         self.assertNotIn("/etc/hosts", said)
         self.assertIn("gets no answer from: oss2:9100.", said)
+        self.assertRegex(said, r"\[1/1\] oss2 UNREACHABLE\n")  # All went well on it. What it said last is no reason.
         said = self.run_mode("deploy", "oss1", fails=True, LOCKED="oss1", NAMELESS="oss1")
         self.assertIn("does not know the address of: oss1. Write it into /etc/hosts", said)
         self.assertNotIn("ssh-copy-id", said)
@@ -1095,17 +1147,127 @@ class Exporters(unittest.TestCase):
         self.run_mode("deploy", LOCKED="n1", CLOSED="n2")
         self.assertEqual(self.results(), ["node-exporter gpu1 OK", "ssh n1 FAILED", "node-exporter n2 UNREACHABLE", "dcgm-exporter gpu1 OK"])
 
+    def test_a_slow_server_gets_the_time_to_start_the_exporter(self):
+        self.run_mode("deploy", "oss1", SLOW="oss1")
+        self.assertEqual(self.results(), ["node-exporter oss1 OK"])
+        for how, tries in (("7", 12), ("28", 6)):  # Refused at once, or swallowed for three seconds each time.
+            (self.folder / "asked").unlink()
+            self.run_mode("deploy", "oss1", fails=True, CLOSED="oss1", CLOSED_HOW=how)
+            self.assertEqual(sum("//oss1:" in line for line in self.lines("asked")), tries, how)
+
     def test_only_names_are_accepted(self):
-        for words, reason in ((("deploy", "oss1;reboot"), "no name of a server"), (("deploy", "-oProxyCommand=x"), "no name of a server"), (("plan", "oss1"), "Only \"deploy\"")):
-            self.assertIn(reason, self.run_mode(*words, fails=True))
+        for words, reason in (
+            (("deploy", "oss1;reboot"), "no name of a server"), (("deploy", "-oProxyCommand=x"), "no name of a server"), (("plan", "oss1"), "Only \"deploy\""), (("deploy", "gpu[1-x]"), "no name of a server"),
+            (("deploy", "gpu[5-2]"), "no range of servers"), (("deploy", "gpu[1-5000]"), "too many servers"), (("deploy", "r[1-999]n[1-999]"), "too many servers"), (("deploy", "a,,b"), "no name of a server"), (("deploy", "--again"), "no list of the last time"),
+        ):
+            self.assertIn(reason, self.run_mode(*words, fails=True), words)
         self.assertFalse((self.folder / "reached").exists())
+
+    def test_many_servers_in_one_word(self):
+        said = self.run_mode("deploy", "gpu[08-10,12]", "nas1,r[1-2]n[1-2].lab")
+        self.assertEqual([line.split()[1] for line in self.results()], ["gpu08", "gpu09", "gpu10", "gpu12", "nas1", "r1n1.lab", "r1n2.lab", "r2n1.lab", "r2n2.lab"])
+        self.assertIn("node-exporter OK, 9: gpu[08-10,12] nas1 r1n[1-2].lab r2n[1-2].lab\n", said)
+
+    def test_a_server_that_hangs_holds_up_nobody(self):
+        """A login that waited for a storage that was away waited for ever, and all servers after it had no exporter."""
+        said = self.run_mode("deploy", "n1", "n2", "oss1", fails=True, HANGS="n1", D_AQUILA_EXPORTER_LOGIN_SECONDS="2")
+        self.assertEqual(self.results(), ["ssh n1 TIMEOUT", "node-exporter n2 OK", "node-exporter oss1 OK"])
+        self.assertIn("did not finish in time and were left alone: n1.", said)
+        self.assertNotIn("ssh-copy-id", said)
+
+    def test_a_name_server_that_is_away_holds_up_nobody(self):
+        """The addresses of all that did not answer were looked for one after the other, for minutes, before the first installation began."""
+        self.install("getent", "#!/bin/bash\nexec sleep 1000\n")
+        said = self.run_mode("deploy", "n[1-4]", "oss1", fails=True, LOCKED="n1 n2 n3 n4")
+        self.assertEqual(self.results(), [*(f"ssh n{number} NAMELESS" for number in range(1, 5)), "node-exporter oss1 OK"])
+        self.assertIn("does not know the address of: n[1-4].", said)
+
+    def quick_waits(self, more: str = "") -> str:
+        """The script waits a hundredth of a second where it would wait a second, and does something else before."""
+        (self.folder / "played.sh").write_text(f"""read() {{
+  if [[ "$*" == "-r -t 1 "* ]]; then {more or ":"}; shift 3; builtin read -r -t 0.01 "$@"; else builtin read "$@"; fi
+}}
+""", encoding="utf-8")
+        return str(self.folder / "played.sh")
+
+    def test_a_clock_that_is_put_right_loses_nobody(self):
+        """An hour more on the clock, as a new server gets it, and all that were still at work counted as failed."""
+        patience = {f"D_AQUILA_EXPORTER_{name}": "2500" for name in ("LOGIN_SECONDS", "SECONDS")}
+        said = self.run_mode("deploy", "n[1-3]", BASH_ENV=self.quick_waits("SECONDS=$((SECONDS + 3600))"), **patience)
+        self.assertEqual(self.results(), [f"node-exporter n{number} OK" for number in range(1, 4)], said)
+
+    def test_one_that_never_tells_is_given_up(self):
+        self.install("timeout", "#!/bin/bash\nkill -9 $PPID\n")
+        self.run_mode("deploy", "n[1-3]", fails=True, BASH_ENV=self.quick_waits(), D_AQUILA_EXPORTER_LOGIN_SECONDS="1")
+        self.assertEqual(self.results(), [f"ssh n{number} FAILED" for number in range(1, 4)])
+
+    def test_so_many_at_once_and_never_more(self):
+        (self.folder / "busy").mkdir()
+        self.run_mode("deploy", "n[1-12]", D_AQUILA_EXPORTER_AT_ONCE="4")
+        at_once = [int(line) for line in self.lines("at_once")]
+        self.assertLessEqual(max(at_once), 4)
+        self.assertGreater(max(at_once), 1)
+        self.assertEqual(self.results(), sorted(f"node-exporter n{number} OK" for number in range(1, 13)))
+
+    def test_once_more_only_where_it_did_not_work(self):
+        said = self.run_mode("deploy", "n[1-9]", "oss1", fails=True, LOCKED="n2 n3", BROKEN="n5", CLOSED="oss1")
+        self.assertIn("node-exporter FAILED, 1: n5\n", said)
+        self.assertIn("n5 FAILED: no systemd here", said)
+        self.assertIn("sudo bash scripts/setup-exporters.sh deploy --again", said)
+        self.assertIn("no systemd here", (self.reports / "deploy-logs" / "n5.log").read_text(encoding="utf-8"))
+        (self.folder / "reached").unlink()
+        self.run_mode("deploy", "--again", fails=True, LOCKED="n2")
+        self.assertEqual({line.split()[0] for line in self.lines("reached")}, {"n2", "n3", "n5", "oss1"})
+        self.assertEqual([line for line in self.results() if not line.endswith(" OK")], ["ssh n2 FAILED"])
+        self.run_mode("deploy", "--again")
+        self.assertIn("everything worked", self.run_mode("deploy", "--again"))
+
+    def test_trying_one_by_name_does_not_forget_the_others(self):
+        """It then said that all was well, and two servers had never been served."""
+        self.run_mode("deploy", "n[1-9]", "own-gpu", fails=True, LOCKED="n2 n3", CLOSED="own-gpu")
+        said = self.run_mode("deploy", "n2", "nas1")  # It worked on these, so nothing is wrong with this run.
+        self.assertNotIn("n3", said)
+        self.assertEqual(self.results(), [
+            "node-exporter n1 OK", "node-exporter n2 OK", "ssh n3 FAILED", *(f"node-exporter n{number} OK" for number in range(4, 10)), "node-exporter nas1 OK",
+            "node-exporter own-gpu UNREACHABLE", "dcgm-exporter own-gpu UNREACHABLE",
+        ])
+        (self.folder / "reached").unlink()
+        self.run_mode("deploy", "--again")
+        self.assertEqual({line.split()[0] for line in self.lines("reached")}, {"n3", "own-gpu"})
+        self.assertIn("everything worked", self.run_mode("deploy", "--again"))
+        self.run_mode("deploy")  # All nodes: the list begins anew.
+        self.assertEqual(self.results(), ["node-exporter gpu1 OK", "node-exporter n1 OK", "node-exporter n2 OK", "dcgm-exporter gpu1 OK"])
+
+    def test_a_question_that_nobody_sees_is_never_asked(self):
+        """Also not where somebody has options of his own."""
+        self.install("ssh", SSH.replace("cat >/dev/null\n", 'cat >/dev/null\necho "$*" | head -n 1 >> "$here/options"\n', 1))
+        self.run_mode("deploy", "oss1", D_AQUILA_EXPORTER_SSH_OPTS="-o BatchMode=no -p 2222")
+        self.assertTrue(all(line.startswith("-o BatchMode=yes -o BatchMode=no -p 2222 -o ServerAliveInterval=5") for line in self.lines("options") if "root@" in line), self.lines("options"))
+
+    def test_whoever_stops_it_leaves_nothing_behind(self):
+        started = subprocess.Popen(
+            ["bash", str(SCRIPTS / "setup-exporters.sh"), "deploy", "n1", "n2"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+            env={"PATH": f"{self.folder}:/usr/bin:/bin", "D_AQUILA_GENERATED_DIR": str(self.folder / "generated"), "D_AQUILA_EXPORTER_PAUSE": "0", "HANGS": "n1", "TMPDIR": str(self.folder)},
+        )
+        try:
+            while "n1 " not in "".join(self.lines("reached") if (self.folder / "reached").exists() else ""):
+                self.assertIsNone(started.poll())
+                time.sleep(0.05)
+            started.send_signal(signal.SIGTERM)
+            said = started.communicate(timeout=20)[0]
+        finally:
+            started.kill()
+        self.assertEqual(started.returncode, 130, said)
+        self.assertIn("deploy --again", said)
+        self.assertEqual(self.results()[0], "ssh n1 STOPPED")
+        self.assertEqual(list(self.folder.glob("tmp.*")), [])
 
     def test_the_nodes_need_no_internet(self):
         self.run_mode("deploy", "n1", "n2", MACHINE="x86_64")
         archive = self.reports / "downloads" / "node_exporter-1.8.2.linux-amd64.tar.gz"
         self.assertEqual(archive.read_text(encoding="utf-8"), "archive\n")
         self.assertEqual(len([line for line in self.lines("asked") if "github.com" in line]), 1)
-        self.assertEqual([line.split()[0] for line in self.lines("reached") if "cat > /opt/d-aquila-exporters/node-exporter/archive.part" in line], ["n1", "n2"])
+        self.assertEqual(sorted(line.split()[0] for line in self.lines("reached") if "cat > /opt/d-aquila-exporters/node-exporter/archive.part" in line), ["n1", "n2"])
 
     def open_port(self, script: str, connection: str = "10.1.0.1 50000 10.1.0.31 22", **answers: str) -> list[str]:
         """Run the part of a script for the nodes that opens the firewall. Returns what it changed, and what it said."""

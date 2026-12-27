@@ -41,6 +41,7 @@ function resetTroubles() {
   troubleTurn += 1;
   [troubleAnswer, troubleSum, troublesOpen, troubleSaid, troubleBusy, troubleIgnores] = [null, null, false, "", "", ""];
   troubleRowsNow = new Map();
+  [togetherOpen, togetherNow].forEach((rows) => rows.clear());
   put("alerts", "");
   drawTroubleSign();
 }
@@ -492,12 +493,12 @@ function troubleLine(row, place = "") {
   const links = [
     // The graphs are those of this cluster.
     row.since && hasGraphsOf(row.since) && canOpen("graphs") && !row.kind?.startsWith("cluster.") && `<button type="button" class="event-report" data-then="${id}">${t("그때의 그래프")} ›</button>`,
-    row.report && can("ops.view") && `<button type="button" class="event-report" data-incident="${escapeHtml(row.report)}">${t("보고서 쓰기")} ›</button>`,
+    row.report && can("ops.view") && `<button type="button" class="event-report" data-incident="${escapeHtml(row.report)}">${can("alerts.care") ? t("보고서 쓰기") : t("보고서 보기")} ›</button>`,
     place && mayCare() && row.server && !row.paused && `<button type="button" class="event-report" data-pause="${escapeHtml(row.server)}">${t("알림 멈추기")} ›</button>`,
     chooses && `<button type="button" class="event-report" data-ignore="${id}" aria-expanded="${choosing}">${choosing ? t("취소") : `${t("지켜보지 않기")} ›`}</button>`
   ].filter(Boolean).join("");
   return `
-    <div class="event ${row.level} ${row.paused ? "paused" : ""}">
+    <div class="event ${row.level} ${row.paused ? "paused" : ""} ${row.inside ? "inside" : ""}">
       <span></span>
       <${text} class="event-text" title="${escapeHtml(about)}">${inside}</${row.way ? "button" : "div"}>
       ${takes ? `<button type="button" class="ghost-action" id="${place}take ${id}" data-take="${id}" title="${why}" ${troubleBusy === row.id ? "disabled" : ""}>
@@ -512,11 +513,11 @@ function drawTroubles() {
   troubleRowsNow = new Map(rows.map((row) => [row.id, row]));
   troubleSum = sumTroubles(rows);
   drawTroubleSign();
-  const shown = troublesOpen ? rows : rows.slice(0, TROUBLES_SHOWN);
-  const lines = shown.map((row) => troubleLine(row)).join("");
-  const more = troublesOpen ? t("접기") : t`외 ${rows.length - TROUBLES_SHOWN}건 모두 보기`;
+  const all = foldTroubles(rows);
+  const lines = troubleLines(unfolded(troublesOpen ? all : all.slice(0, TROUBLES_SHOWN)));
+  const more = troublesOpen ? t("접기") : t`외 ${howMany(unfolded(all.slice(TROUBLES_SHOWN)))}건 모두 보기`;
   put("alerts", (lines || eventRows([{ level: "ok", title: t("확인할 것 없음"), detail: troubleSum.detail }]))
-    + (rows.length > TROUBLES_SHOWN ? `<button class="more-events" id="troublesMore" type="button" aria-expanded="${troublesOpen}">${more}</button>` : "")
+    + (all.length > TROUBLES_SHOWN ? `<button class="more-events" id="troublesMore" type="button" aria-expanded="${troublesOpen}">${more}</button>` : "")
     + (troubleSaid ? `<p class="form-error" role="alert">${escapeHtml(troubleSaid)}</p>` : ""));
   drawTroublesPage();
   drawPlans();
@@ -566,6 +567,10 @@ function pressTrouble({ target }) {
     troublesOpen = !troublesOpen;
     drawTroubles();
     if (!troublesOpen) element("troublesMore")?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (button.dataset.together) {
+    pressTogether(button.dataset.together);
     return;
   }
   if (button.dataset.incident) openIncident(button.dataset.incident);

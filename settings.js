@@ -775,7 +775,7 @@ const serversToEquip = () => [...new Set(missingTargets().filter((target) => !/i
 
 // This takes a login to each of the servers, which a page must not have. So it is one line for the terminal.
 const deployCommand = (names) => `
-  <div class="command"><code>cd /opt/d-aquila && sudo bash scripts/setup-exporters.sh deploy ${escapeHtml(names.join(" "))}</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>`;
+  <div class="command"><code>cd /opt/d-aquila && sudo bash scripts/setup-exporters.sh deploy ${escapeHtml(foldServers(names))}</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>`;
 const howToEquip = (names) => careRow({
   tone: "todo", title: t`측정 프로그램이 아직 없는 서버 ${names.length}대`,
   detail: t`${manyNames(names, 8)}. D-aquila가 설치된 서버에서 다음 명령을 실행하면 설치되고, 1분 안에 그래프에 나옵니다.`
@@ -905,18 +905,37 @@ function fillWatched({ prometheus }) {
       <p class="care-hint">${help}</p>
       <div class="chips"></div>
       <div class="add-row">
-        <input id="add-${key}" maxlength="250" spellcheck="false" placeholder="${t("서버 이름 또는 IP 주소")}" aria-label="${escapeHtml(t`${name}: 서버 이름 또는 IP 주소`)}" />
+        <input id="add-${key}" spellcheck="false" placeholder="${t("서버 이름이나 IP 주소, 예: gpu[01-20], nas1")}" aria-label="${escapeHtml(t`${name}: 서버 이름 또는 IP 주소`)}" aria-describedby="about-${key}" />
         <button class="ghost-action" type="button" id="add-button-${key}">${t("추가")}</button>
       </div>
+      <p class="care-hint" id="about-${key}" role="status"></p>
       <button class="ghost-action add-missing" type="button" data-missing hidden></button>
     </section>`).join("");
-  WATCHED.forEach(([key]) => addField(`add-${key}`, `add-button-${key}`, () => {
+  WATCHED.forEach(([key]) => {
     const input = element(`add-${key}`);
-    if (input.value.trim()) watch(key, [input.value.trim()]);
-    input.value = "";
-    input.focus();
-    showChange(careForms.watchedForm);
-  }));
+    const say = () => {
+      const [tone, text] = aboutTyped(input.value);
+      Object.assign(element(`about-${key}`), { textContent: text, className: `care-hint ${tone}` });
+      return tone !== "bad";
+    };
+    addField(input.id, `add-button-${key}`, () => {
+      if (say()) {
+        watch(key, unfoldServers(input.value).names);
+        input.value = "";
+        say();
+      }
+      input.focus();
+      showChange(careForms.watchedForm);
+    });
+    input.addEventListener("input", say);
+    // A list out of a file has one name on a line, and the field would glue them together.
+    input.addEventListener("paste", (event) => {
+      const text = event.clipboardData.getData("text").trim();
+      if (!/[\r\n]/.test(text)) return;
+      event.preventDefault();
+      document.execCommand("insertText", false, text.replace(/\s*[\r\n]+\s*/g, ", "));
+    });
+  });
   drawWatched();
 }
 
@@ -953,7 +972,8 @@ careForm("watchedForm", "links", {
   from: "watched", data: () => (careData.watched?.prometheus ? careData.watched : undefined), fill: fillWatched,
   read: () => Object.fromEntries(WATCHED.map(([key]) => {
     const typed = element(`add-${key}`)?.value.trim();
-    return [key, [...new Set([...(watched[key] || []), ...(typed ? [withPort(key, typed)] : [])])]];
+    const { names, wrong, many } = unfoldServers(typed || "");
+    return [key, [...new Set([...(watched[key] || []), ...(wrong || many ? [typed] : names.map((name) => withPort(key, name)))])]]; // The server says what is wrong.
   })),
   path: "/api/prometheus/config", take: (answer) => { careData.watched = answer; }
 });
@@ -1886,7 +1906,7 @@ function careStates() {
 const CARE_ANSWERS = { checks: "admin", versions: "admin", warranty: "admin", place: "admin", links: "links", alarms: "alarms", people: "access", private: "way", clusters: "clusterSetup", services: "services", jobs: "policy", backup: "backups" };
 
 const CARE_PAGES = {
-  checks: drawChecks, versions: drawVersions, warranty: () => { drawWarrantyNews(); fillForm(careForms.warrantyForm); }, links: drawLinks, alarms: drawAlarms,
+  checks: drawChecks, versions: drawVersions, warranty: () => { drawWarrantyNews(); fillForm(careForms.warrantyForm); }, links: () => { drawLinks(); drawReaders(); }, alarms: drawAlarms,
   people: drawPeoplePage, private: drawPrivate, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings, backup: () => { drawBackups(); drawAway(); }, services: () => drawServicesPage()
 };
 
@@ -1945,6 +1965,7 @@ function resetCare() {
   });
   resetServices();
   resetSupport();
+  resetReaders();
   [watched, openedTemplate] = [{}, null];
   [careAsked, careLate].forEach((names) => Object.keys(names).forEach((name) => { delete names[name]; }));
   put("careOld", "");
@@ -1988,7 +2009,7 @@ async function loadCare(again = false) {
     return own.answer;
   };
   await Promise.all([
-    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("clusterSetup", "/api/clusters/settings"), ask("services", "/api/services"), ask("backups", "/api/backups", can("admin.manage")), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux), ask("way", "/api/tls", linux),
+    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("clusterSetup", "/api/clusters/settings"), ask("services", "/api/services"), ask("readers", "/api/readers", linux && can("admin.manage")), ask("backups", "/api/backups", can("admin.manage")), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux), ask("way", "/api/tls", linux),
     ask("watched", "/api/prometheus/config", linux && installed.collects), ask("policy", "/api/job-policy", jobsHere), ask("partitions", "/api/partitions", jobsHere), ask("templates", "/api/job-templates", jobsHere)
   ]);
 }

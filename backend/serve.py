@@ -27,7 +27,7 @@ from backend.request_origin import BehindAProxy, OnlyEncrypted  # noqa: E402
 REPEATED = (
     "/api/live", "/api/summary", "/api/system", "/api/nodes", "/api/jobs", "/api/targets", "/api/ipmi", "/api/job-policy", "/api/approvals", "/api/parts", "/api/problems",
     "/api/history", "/api/hardware", "/api/gear", "/api/services", "/api/clusters", "/api/logs", "/api/audit", "/api/report?", "/api/jupyter/", "/api/health", "/api/auth/me",
-    "/api/admin", "/api/alert-channels", "/api/access-model", "/api/discovery", "/api/prometheus/config", "/api/partitions", "/api/job-templates", "/api/backups?",
+    "/api/admin", "/api/alert-channels", "/api/access-model", "/api/discovery", "/api/prometheus/config", "/api/partitions", "/api/job-templates", "/api/backups?", "/metrics?",
 )
 
 

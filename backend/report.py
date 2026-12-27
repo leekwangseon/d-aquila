@@ -956,7 +956,7 @@ def audit_rows(path: Path, begin: float, end: float) -> dict[str, Any]:
                 action = str(entry.get("action") or "")
                 if action.startswith("auth."):
                     logins += action == "auth.login" and entry.get("status") == "ok"
-                elif action not in {"report.note", "report.test"}:  # Work on the report itself is no change.
+                elif action not in {"report.note", "report.test", "report.check", "report.handover"}:  # Work on the report itself is no change.
                     detail = entry.get("detail")
                     rows.append({"time": moment, "user": str(entry.get("user") or "")[:64], "action": action[:80], "status": str(entry.get("status") or "")[:20], "detail": detail if isinstance(detail, dict) and len(line) < 4000 else {}})
     except OSError:

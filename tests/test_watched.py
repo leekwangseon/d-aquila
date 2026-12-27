@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import re
+import shutil
+import subprocess
 import unittest
+from pathlib import Path
 
-from backend import watched
+from fastapi import HTTPException
+
+from backend import d_aquila, watched
 
 
 class Lists(unittest.TestCase):
@@ -119,6 +126,57 @@ class Addresses(unittest.TestCase):
         self.assertEqual(watched.entries(groups), place)
         self.assertEqual(watched.groups("node-exporter", {}), [])
         self.assertEqual(watched.entries([{"labels": {"d_aquila_role": "node"}, "targets": ["n1:9100"]}]), {"n1:9100": ""})
+
+
+class Typed(unittest.TestCase):
+    """Many servers in one word. The page and the script for the servers have the same rule."""
+
+    def test_ranges_become_names(self):
+        for text, names in (
+            ("n1", ["n1"]), ("gpu[08-10,12], nas1\n10.0.0.5:9200", ["gpu08", "gpu09", "gpu10", "gpu12", "nas1", "10.0.0.5:9200"]), ("r[1-2]n[1-2].lab:9200", ["r1n1.lab:9200", "r1n2.lab:9200", "r2n1.lab:9200", "r2n2.lab:9200"]),
+            ("[fe80::1]:9100, [::1]", ["[fe80::1]:9100", "[::1]"]), ("", []), ("[10]", ["10"]), ("[10.0.0.5]", ["[10.0.0.5]"]), ("n1, n[1-2]", ["n1", "n2"]),
+        ):
+            self.assertEqual(watched.typed(text), (names, "", False), text)
+
+    def test_what_is_no_server_is_said(self):
+        for text, wrong in (("n1, a;b", "a;b"), ("gpu[a-b]", "gpu[a-b]"), ("gpu 01", "gpu 01"), ("gpu[5-2]", "gpu[5-2]"), ("gpu[1-5000]", "gpu[1-5000]"), ("r[1-999]n[1-999]", "r[1-999]n[1-999]"), ("gpu[1-", "gpu[1-"), ("n[1-2]:x", "n[1-2]:x"), (f"n[{'9' * 6000}]", f"n[{'9' * 6000}]")):
+            self.assertEqual(watched.typed(text), ([], wrong, False), text[:40])
+
+    def test_too_many_at_once_is_said_as_that(self):
+        self.assertEqual(watched.typed("gpu[1-1500], cpu[1-1000]"), ([], "", True))
+        self.assertEqual(watched.typed("gpu[1-1500], cpu[1-1000], a;b"), ([], "a;b", False))
+        self.assertEqual(len(watched.typed("gpu[1-1500], gpu[501-2000]")[0]), 2000)
+        with self.assertRaises(HTTPException) as refused:
+            d_aquila.typed_targets(["n1:9100", "gpu[1-1500], cpu[1-1000]"], 9100)
+        self.assertEqual((refused.exception.status_code, refused.exception.detail), (400, "한 번에 2000대까지 더할 수 있습니다. 나누어 더하세요."))
+        # What stands on the list already may be more. It could not be saved any more otherwise.
+        self.assertEqual(len(d_aquila.typed_targets([*(f"n{number}:9100" for number in range(3000)), "gpu[1-20]"], 9100)), 3020)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_page_reads_and_writes_them_the_same_way(self):
+        texts = ["n1", "gpu[08-10,12], nas1\n10.0.0.5:9200", "r[1-2]n[1-2].lab:9200", "[fe80::1]:9100, [::1]", "", "n1, a;b", "gpu 01", "gpu[a-b]", "gpu[5-2]", "gpu[1-5000]", "r[1-999]n[1-999]", "gpu[1-", "n[1-2]:x", "[10]", "[10]:9200", "[fe]", "[10.0.0.5]", "gpu[1-1500], cpu[1-1000]", "gpu[1-1500], cpu[1-1000], a;b", "gpu[1-1500], gpu[501-2000]"]
+        program = (Path(__file__).resolve().parents[1] / "ranges.js").read_text(encoding="utf-8")
+        said = subprocess.run(["node", "-"], input=f"""
+          const t = (texts, ...values) => (typeof texts === "string" ? texts : texts.raw.reduce((all, text, index) => all + values[index - 1] + text));
+          {program}
+          const folded = [["gpu03", "gpu01", "gpu02", "gpu07", "nas1", "mds"], ["n9", "n10", "n11"], ["n09.lab", "n10.lab"], ["10.0.0.5", "10.0.0.6"], ["n1-ib0", "n2-ib0"], []].map(foldServers);
+          console.log(JSON.stringify([{json.dumps(texts)}.map(unfoldServers), folded, aboutTyped("gpu[01-20], nas1"), aboutTyped("n1"), aboutTyped("n1, a;b"), aboutTyped("gpu[1-"), aboutTyped("gpu[1-1500], cpu[1-1000]")]));
+        """, capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(said.stderr, "")
+        found, folded, *about = json.loads(said.stdout)
+        for text, one in zip(texts, found):
+            names, wrong, many = watched.typed(text)
+            self.assertEqual((one["wrong"], one["many"]), (wrong, many), text)
+            if not wrong and not many:
+                self.assertEqual(one["names"], names, text)
+        self.assertEqual(folded, ["'gpu[01-03,07]' mds nas1", "'n[9-11]'", "'n[09-10].lab'", "10.0.0.5 10.0.0.6", "n1-ib0 n2-ib0", ""])
+        self.assertEqual(about, [["", "21대를 더합니다: gpu01, gpu02 … nas1"], ["", ""], ["bad", "서버 이름이나 IP 주소만 적으세요: a;b"], ["bad", "이렇게 적으세요: gpu[01-20]. 한 번에 2000대까지 됩니다."],
+                                 ["bad", "모두 2500대입니다. 한 번에 2000대까지 더할 수 있습니다. 나누어 더하세요."]])
+
+    def test_the_field_takes_as_long_a_list_as_the_server(self):
+        """The browser cut a longer one without a word, and the last name could become another server."""
+        settings = (Path(__file__).resolve().parents[1] / "settings.js").read_text(encoding="utf-8")
+        self.assertNotIn("maxlength", re.search(r"<input id=\"add-\$\{key\}\".*?/>", settings)[0])
 
 
 if __name__ == "__main__":

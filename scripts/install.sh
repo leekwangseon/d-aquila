@@ -1256,7 +1256,20 @@ restore() {
 
 # The program without what belongs to this one installation.
 copy_program() {
-  (cd "$1" && tar --exclude ./.git --exclude ./.agents --exclude ./.venv --exclude ./generated --exclude ./docker-compose.override.yml --exclude './.env*' --exclude ./images.tar.gz -cf - .) | tar -C "$2" -xf -
+  (cd "$1" && tar --exclude ./.git --exclude ./.agents --exclude ./.venv --exclude ./generated --exclude ./docker-compose.override.yml --exclude './.env*' --exclude ./images.tar.gz --exclude ./exporters -cf - .) | tar -C "$2" -xf -
+}
+
+# The program that measures a server, for every kind of processor that setup-exporters.sh knows. The servers there have no internet either.
+pack_exporters() {
+  local to="$1" version from arch
+  version="${D_AQUILA_NODE_EXPORTER_VERSION:-$(sed -n 's/^NODE_EXPORTER_VERSION=.*:-\([0-9.]*\)}"$/\1/p' "$REPO_ROOT/scripts/setup-exporters.sh")}"
+  from="https://github.com/prometheus/node_exporter/releases/download/v$version"
+  mkdir -p "$to"
+  for arch in amd64 arm64; do
+    curl -fsSL --connect-timeout 10 --max-time 300 "$from/node_exporter-$version.linux-$arch.tar.gz" -o "$to/node_exporter-$version.linux-$arch.tar.gz" || return 1
+  done
+  curl -fsSL --connect-timeout 10 --max-time 60 "$from/sha256sums.txt" -o "$to/sums" || return 1
+  (cd "$to" && grep -E "linux-(amd64|arm64)\.tar\.gz\$" sums | sha256sum --quiet -c - && rm sums)
 }
 
 # "--pack FILE", where there is internet: everything that an installation needs, for a server without.
@@ -1271,6 +1284,10 @@ pack() {
   prometheus="$(awk '$1 == "image:" && $2 ~ /^prom\// { print $2; exit }' "$REPO_ROOT/docker-compose.yml")"
   docker pull "$prometheus"
   docker save d-aquila:offline "$prometheus" | gzip > "$work/d-aquila/images.tar.gz"
+  if ! pack_exporters "$work/d-aquila/exporters"; then
+    rm -rf "$work"
+    die "node_exporter could not be fetched from github.com, or it arrived damaged. Try again. / github.com에서 측정 프로그램(node_exporter)을 받지 못했거나 받은 파일이 손상되었습니다. 다시 시도하세요."
+  fi
   tar -C "$work" -cf "$file" d-aquila
   rm -rf "$work"
   log "Ready / 다 만들었습니다: $file ($(du -h "$file" | cut -f1), $(uname -m))"
@@ -1284,6 +1301,10 @@ load_images() {
   log "Loading the images that came with the files."
   docker load -i "$REPO_ROOT/images.tar.gz"
   docker tag d-aquila:offline d-aquila:0.1
+  # A package of an older version has none. setup-exporters.sh looks for them here, also when somebody adds a server next year.
+  [ -d "$REPO_ROOT/exporters" ] || return 0
+  mkdir -p "$INSTALL_DIR/generated/exporters/downloads"
+  cp "$REPO_ROOT"/exporters/*.tar.gz "$INSTALL_DIR/generated/exporters/downloads/"
 }
 
 install_files() {
@@ -1300,6 +1321,7 @@ install_files() {
       --exclude /docker-compose.override.yml \
       --exclude /.env \
       --exclude /images.tar.gz \
+      --exclude /exporters \
       "$REPO_ROOT/" "$INSTALL_DIR/"
   else
     (cd "$REPO_ROOT" && tar \
@@ -1310,6 +1332,7 @@ install_files() {
         --exclude ./docker-compose.override.yml \
         --exclude ./.env \
         --exclude ./images.tar.gz \
+        --exclude ./exporters \
         -cf - .) | tar -C "$INSTALL_DIR" -xf -
   fi
   sed -i "s/localhost:9090/localhost:$(prometheus_port)/" "$INSTALL_DIR/prometheus/prometheus.yml"

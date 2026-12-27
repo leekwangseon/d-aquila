@@ -204,7 +204,7 @@ function incidentRow({ id, rows, report, begin, ended, left }) {
       <i></i>
       <span class="incident-what"><strong>${escapeHtml(incidentTogether(rows))}</strong><small>${escapeHtml(about)}</small></span>
       <span class="incident-since">${escapeHtml(incidentFull(begin))}<small>${ended ? escapeHtml(incidentUnseen(rows) ? t`${incidentLasted(seconds)} 이상` : t`${incidentLasted(seconds)} 동안`) : `<b>${escapeHtml(incidentFor(seconds))}</b>`}</small></span>
-      <span class="incident-go">${report ? t("보고서 열기") : t("보고서 쓰기")} ›</span>
+      <span class="incident-go">${report ? t("보고서 열기") : can("alerts.care") ? t("보고서 쓰기") : t("보고서 보기")} ›</span>
     </button>`;
 }
 

@@ -37,13 +37,13 @@ PAGE = """
   const incidentTitle = (row) => fromServer(row.title), incidentPlace = (row) => shownName(row.server || "");
   let incidentRow = ({ rows }) => `<past ${rows.map(({ id }) => id).join("+")}>`;
   let [incidentList, incidentTrouble, incidentWords, incidentAll, incidentKind, incidentServer, incidentUrgent, incidentOpen] = [null, "", "", false, "", "", false, ""];
-  let currentView = "troubles", arrived = 1, rows = [], troubleSaid = "", troubleAnswer = { may: true, problems: [], pauses: [] }, troubleSum = null;
-  const troubleRows = () => rows, mayCare = () => troubleAnswer.may, canOpen = () => true, buildIncidents = () => {}, loadIncidents = () => asked.push("past");
+  let currentView = "troubles", arrived = 1, allowed = [], rows = [], troubleSaid = "", troubleAnswer = { may: true, problems: [], pauses: [] }, troubleSum = null;
+  const troubleRows = () => rows, mayCare = () => troubleAnswer.may, can = (ability) => troubleAnswer.may || allowed.includes(ability), canOpen = () => true, buildIncidents = () => {}, loadIncidents = () => asked.push("past");
   const tell = (value) => console.log(JSON.stringify(value));
 """
 LIST = "\n".join([
     *re.findall(r"^(?:const (?:incidentIsSearched|incidentEnd|incidentWordsOf)|let incidentDrawn) = .*$", INCIDENT, re.M),
-    *(part(INCIDENT, name) for name in ("incidentGroups", "incidentPart", "isSought", "isSoughtIncident", "fillChoice", "drawIncidentChoices", "drawIncidentRows")), PAGE_OF_TROUBLES
+    *(part(INCIDENT, name) for name in ("incidentGroups", "incidentPart", "isSought", "isSoughtIncident", "fillChoice", "drawIncidentChoices", "drawIncidentRows")), PAGE_OF_TROUBLES, (ROOT / "together.js").read_text(encoding="utf-8")
 ])
 SOME = """
   rows = [
@@ -190,13 +190,22 @@ class OnTheOverview(unittest.TestCase):
         """The place of a row in the list is not the place on the screen. With it in the names the keyboard lost its button when a row moved."""
         real = part(TROUBLES, "troubleLine").replace("function troubleLine(", "troubleLine = function (")
         text = run_page(self, f"""
-          const TROUBLES_SHOWN = 5, pausedUntil = () => "", whenTrouble = () => "", can = () => true, sumTroubles = () => ({{ detail: "" }}), drawTroubleSign = () => {{}}, drawIncidentCare = () => {{}}, drawPlans = () => {{}}, drawWall = () => {{}}, drawServerPage = () => {{}}; let troublesOpen = false, troubleRowsNow, troubleBusy = "";
+          const TROUBLES_SHOWN = 5, pausedUntil = () => "", whenTrouble = () => "", sumTroubles = () => ({{ detail: "" }}), drawTroubleSign = () => {{}}, drawIncidentCare = () => {{}}, drawPlans = () => {{}}, drawWall = () => {{}}, drawServerPage = () => {{}}; let troublesOpen = false, troubleRowsNow, troubleBusy = "";
           {real}; {part(TROUBLES, "drawTroubles")}
           currentView = "overview"; rows = [1, 2, 3].map((n) => ({{ id: `node.down:node0${{n}}`, server: `node0${{n}}`, level: "bad", title: "꺼짐", detail: "", keys: ["k"], way: ["보기", () => {{}}] }}));
           drawTroubles(); const there = shown.alerts; currentView = "troubles"; drawTroubles(); tell([there, shown.troublesNow]);
         """)
         self.assertEqual([len(re.findall("data-pause=", one)) for one in text], [0, 3])
         self.assertEqual(re.findall(r' id="(.*?)"', text[0]), [f"{what} node.down:node0{n}" for n in (1, 2, 3) for what in ("trouble", "take")])
+
+    def test_who_may_not_write_a_report_can_read_it(self):
+        real = part(TROUBLES, "troubleLine").replace("function troubleLine(", "troubleLine = function (")
+        text = run_page(self, f"""
+          const pausedUntil = () => "", whenTrouble = () => ""; let troubleBusy = "", troubleIgnores = ""; {real};
+          const role = {{ id: "a", server: "n1", level: "bad", title: "꺼짐", detail: "", keys: [], report: "n1-5" }};
+          const mine = troubleLine(role); troubleAnswer = {{ ...troubleAnswer, may: false }}; allowed = ["ops.view"]; tell([mine, troubleLine(role)]);
+        """)
+        self.assertEqual([re.findall("보고서 (쓰기|보기)", one) for one in text], [["쓰기"], ["보기"]])
 
 
 SIGNS = """
@@ -240,7 +249,7 @@ class TheTab(unittest.TestCase):
 class InThePage(unittest.TestCase):
     def test_there_is_one_list_of_each(self):
         """A second one would sooner or later say something else."""
-        self.assertIn("troubleLine(row, ", PAGE_OF_TROUBLES)
+        self.assertIn("troubleLines(shown, ", PAGE_OF_TROUBLES)
         self.assertIn("buildIncidents(host);", part(PAGE_OF_TROUBLES, "openTroublesPage"))
         self.assertNotIn("careData.problems", PAUSES + SETTINGS)
         self.assertNotIn('"/api/problems"', SETTINGS)

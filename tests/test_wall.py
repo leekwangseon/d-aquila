@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WALL, APP, DASHBOARDS, TROUBLES, INDEX, STYLES = ((ROOT / name).read_text(encoding="utf-8") for name in ("wall.js", "app.js", "dashboards.js", "troubles.js", "index.html", "styles.css"))
+WALL, TOGETHER, APP, DASHBOARDS, TROUBLES, INDEX, STYLES = ((ROOT / name).read_text(encoding="utf-8") for name in ("wall.js", "together.js", "app.js", "dashboards.js", "troubles.js", "index.html", "styles.css"))
 
 # What the file needs of the rest of the page, and a clock that the test moves.
 PAGE = """
@@ -44,7 +44,7 @@ PAGE = """
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class OnTheWall(unittest.TestCase):
     def run_page(self, commands: str):
-        done = subprocess.run(["node", "-"], input="\n".join([PAGE, WALL, commands]), capture_output=True, encoding="utf-8", timeout=30)
+        done = subprocess.run(["node", "-"], input="\n".join([PAGE, TOGETHER, WALL, commands]), capture_output=True, encoding="utf-8", timeout=30)
         self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
         return json.loads(done.stdout)
 

@@ -107,6 +107,8 @@ CREATE TABLE IF NOT EXISTS notes (begin TEXT, until TEXT, text TEXT, user TEXT, 
 CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS latest (kind TEXT, place TEXT, since REAL, latest REAL, PRIMARY KEY (kind, place, since));
 CREATE TABLE IF NOT EXISTS shared (kind TEXT, place TEXT, since REAL, server TEXT, PRIMARY KEY (kind, place, since, server)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS papers (kind TEXT, number INTEGER, time REAL, user TEXT, brief TEXT, data BLOB NOT NULL, PRIMARY KEY (kind, number));
+CREATE TABLE IF NOT EXISTS dropped (kind TEXT, place TEXT, since REAL, how TEXT, PRIMARY KEY (kind, place, since));
 """
 
 
@@ -631,7 +633,7 @@ class Ledger:
             ends = {tuple(key): ended for *key, ended in db.execute("SELECT kind, place, since, ended FROM troubles NATURAL JOIN latest")}
             for row in rows:
                 if "was" in row:  # The clock was behind when it was written down.
-                    for table in ("troubles", "stories", "latest", "shared"):
+                    for table in ("troubles", "stories", "latest", "shared", "dropped"):
                         db.execute(f"DELETE FROM {table} WHERE kind = ? AND place = ? AND since = ?", (row["kind"], row["place"], row["was"]))
             for row in rows:
                 key, ended = (row["kind"], row["place"], row["since"]), row["ended"]
@@ -647,6 +649,10 @@ class Ledger:
                     (*key, ended, max(now, row["since"]), server_in_trouble(row), str(row["title"])[:200], str(row["detail"])[:500]),  # Right after a start the clock can be years behind, see alerts.CLOCK_IS_RIGHT_AFTER.
                 )
                 db.executemany("INSERT OR IGNORE INTO shared VALUES (?, ?, ?, ?)", [(*key, server) for server in row.get("servers", ())])
+                if row.get("how"):
+                    db.execute("INSERT OR REPLACE INTO dropped VALUES (?, ?, ?, ?)", (*key, row["how"]))
+                else:
+                    db.execute("DELETE FROM dropped WHERE kind = ? AND place = ? AND since = ?", key)
             there = {(row["kind"], row["place"], row["since"]) for row in rows}
             # The clock was ahead when these were written down. Now they stand there with their right time as well, and the ones that are over lasted just as long.
             lasted: dict[tuple[str, str], list[float | None]] = {}
@@ -659,6 +665,7 @@ class Ledger:
             for key in db.execute("SELECT kind, place, since FROM troubles WHERE ended IS NULL").fetchall():
                 if key not in there:
                     db.execute("UPDATE troubles SET ended = seen WHERE kind = ? AND place = ? AND since = ?", key)
+                    db.execute("INSERT OR REPLACE INTO dropped VALUES (?, ?, ?, 'unknown')", key)
 
         self.write(work)
 
@@ -674,6 +681,14 @@ class Ledger:
         """Every name under which something about one server stands here."""
         tables = " UNION ".join(f"SELECT server FROM {table}" for table in ("troubles", "shared", "slurm", "changes", "starts", "swaps"))
         return [name for (name,) in self.read(tables) if name and is_it(name)]
+
+    def ends(self, begin: float) -> list[tuple[str, str, str, float, str]]:
+        """Kind, place, server, when, and how each problem ended since then: "" when it was well again, "gone" when only the alarm ended (accepted, no longer watched, taken off a list), "unknown" when nobody could say anything for too long.
+
+        That stands in a table of its own, because an older version of D-aquila knows the columns of the problems.
+        """
+        return [(*about, how or "") for *about, how in self.read(
+            "SELECT kind, place, server, COALESCE(latest, ended), how FROM troubles NATURAL LEFT JOIN latest NATURAL LEFT JOIN dropped WHERE COALESCE(latest, ended) >= ?", (begin,))]
 
     def keep_stories(self, rows: Iterable[dict[str, Any]]) -> None:
         """What alerts.ProblemBook.stories() gives: what people did about each problem. Beside the problems, because an older version of D-aquila knows their columns."""
@@ -848,7 +863,8 @@ class Ledger:
             db.execute("DELETE FROM shared WHERE (kind, place, since) NOT IN (SELECT kind, place, since FROM troubles)")
             for table in ("disks", "changes", "swaps", "starts"):
                 db.execute(f"DELETE FROM {table} WHERE time < ?", (moment,))
-            db.execute("DELETE FROM stories WHERE since < ?", (moment - 366 * 86400,))
+            for table in ("stories", "dropped"):
+                db.execute(f"DELETE FROM {table} WHERE since < ?", (moment - 366 * 86400,))
             # The reports that somebody wrote stay for good, and so does what D-aquila knew about their troubles.
             db.execute("DELETE FROM incident_facts WHERE since < ? AND id NOT IN (SELECT id FROM incidents)", (moment,))
 
