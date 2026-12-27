@@ -1004,6 +1004,14 @@ class Asking(WithClock):
             self.clock.now += 30
         self.assertEqual(begun, [2, 1, 2, 1])  # The UPS every time. When the power is gone every minute counts.
 
+    def test_a_server_without_a_process_left_asks_it_later(self):
+        """A switch whose thread was refused once counted as being asked for good. Nobody would have heard of its faults any more."""
+        room = self.room()
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            self.assertEqual(room.look(), 0)
+        self.assertEqual(room.look(), 1)
+        self.assertEqual(room.row("sw1")["reach"], "ok")
+
     def test_a_device_that_says_nothing_any_more_and_comes_back(self):
         room = self.room()
         room.goes_on(5)

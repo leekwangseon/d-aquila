@@ -40,7 +40,9 @@ class QuestionTests(unittest.TestCase):
     def test_two_makers_in_one_cluster(self):
         cards = there("amd", "dcgm")
         self.assertEqual(cards.ask("avg by ({server}) ({usage})"), "avg by (instance, Hostname) (DCGM_FI_DEV_GPU_UTIL) or avg by (instance, hostname) (gpu_gfx_activity)")
-        self.assertRegex(cards.ask("count({every usage} > 0)"), r"^count\(\(label_replace\(.*\) or on \(server_\) label_replace\(.*\)\) > 0\)$")
+        self.assertRegex(cards.ask("count({every usage} > 0)"), r"^count\(\(\(label_replace\([^()]*\([^()]*\) \(DCGM.*\)\) or \(label_replace\([^()]*\([^()]*\) \(gpu_gfx.*\)\)\) > 0\)$")
+        self.assertNotIn("on (server_)", cards.ask("{every usage}"))  # A server can have cards of both.
+        self.assertRegex(there("nvidia_smi", "dcgm").ask("{every usage}"), r"^\(\(label_replace\(.*\) or on \(server_\) label_replace\(.*\)\)\)$")  # The same cards twice.
 
     def test_a_maker_that_was_there_once_stays_in_the_graphs(self):
         cards = there("dcgm")
@@ -115,6 +117,21 @@ class DriverTests(unittest.TestCase):
         with mock.patch.object(d_aquila, "cards_now", return_value=cards):
             d_aquila.add_card_use(rows, {})
         self.assertEqual([(row.get("gpu_usage_percent"), row.get("gpu_busy")) for row in rows], [(40.0, 1), (5.0, 1), (None, None), (None, None)])
+
+    def test_cards_of_two_makers_in_one_server(self):
+        """Every maker counts its cards from 0."""
+        def answer(question):
+            values = (90.0, 5.0) if "GPU_UTIL" in question else (80.0, 40.0) if "GPU_TEMP" in question else (300.0, 50.0)
+            nvidia = [{"metric": {"instance": "n1:9400", "Hostname": "n1", "gpu": str(card), "modelName": "NVIDIA L40S"}, "value": values[0]} for card in range(2)]
+            return nvidia + [{"metric": {"instance": "n1:5000", "hostname": "n1", "gpu_id": str(card), "card_model": "Instinct MI210"}, "value": values[1]} for card in range(2)]
+
+        with mock.patch.object(d_aquila, "CARDS", there("dcgm", "amd")), mock.patch.object(d_aquila, "prom_series_value", side_effect=answer):
+            cards = d_aquila.hardware_gpus({})
+            self.assertEqual({number: (card["model"], card["usage"], card["temp"], card["watts"]) for number, card in cards["n1"].items()}, {
+                "0": ("NVIDIA L40S", 90.0, 80.0, 300.0), "1": ("NVIDIA L40S", 90.0, 80.0, 300.0), "2": ("Instinct MI210", 5.0, 40.0, 50.0), "3": ("Instinct MI210", 5.0, 40.0, 50.0),
+            })
+        self.assertEqual(gpu_makers.numbered_on({("AMD", "1"): "b", ("AMD", "0"): "a"}), {"1": "b", "0": "a"})
+        self.assertEqual(gpu_makers.numbered_on({("Intel", "x-1"): "c", ("Intel", "0"): "b", ("NVIDIA", "3"): "a"}), {"3": "a", "x-1": "c", "4": "b"})
 
     def test_a_card_stays_when_it_does_not_tell_everything(self):
         """A small card knows no watts, a divided one (MIG) not how busy it is, and one that shares the memory of the server has none of its own."""

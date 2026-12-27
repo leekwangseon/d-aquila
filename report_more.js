@@ -45,9 +45,10 @@ function devicesByModel({ equipment, devices }) {
     ${unknown ? `<p class="report-gap">${t`서버 ${unknown}대는 CPU와 메모리를 알 수 없어서 아래의 합계에 들어 있지 않습니다.`}</p>` : ""}`;
 }
 
-function devicesDisks({ equipment, storage }) {
+function devicesDisks({ equipment, storage, missing }) {
   const disks = equipment.disks || [];
-  if (!disks.length) return `<p class="report-gap">${REPORT_MISSING["no-disks"]()}</p>`;
+  const gaps = missing.filter((row) => ["no-disks", "hidden-disks"].includes(row.code)).map((row) => `<p class="report-gap">${escapeHtml(REPORT_MISSING[row.code](row))}</p>`).join("");
+  if (!disks.length) return gaps || `<p class="report-gap">${REPORT_MISSING["no-disks"]()}</p>`;
   return `
     ${reportSay(t`디스크는 모두 ${sumOf(disks, "number")}개입니다.`)}
     ${reportTable([
@@ -56,7 +57,8 @@ function devicesDisks({ equipment, storage }) {
   ], disks)}
     ${reportPart(t("확인할 디스크"), reportTable([
     [t("장비"), (row) => escapeHtml(row.name)], [t("슬롯", "bay"), (row) => escapeHtml(row.slot), "number"], [t("상태"), (row) => reportSign(REPORT_DISKS[row.state] || ["off", row.state])], [t("이유"), (row) => escapeHtml(fromServer(row.why)), "wide"], [t("일련번호"), (row) => escapeHtml(row.serial)]
-  ], storage.disks.rows || []))}`;
+  ], storage.disks.rows || []))}
+    ${gaps}`;
 }
 
 function usageShort({ use, jobs, slurm }) {
@@ -97,7 +99,7 @@ function drawPicked(key, wide) {
         console.error(name, error);
         body = `<p class="report-gap">${t("이 장은 만들지 못했습니다.")}</p>`;
       }
-      const gaps = my.data.missing.filter((row) => row.chapter === name && !["no-disks", "as-of-today"].includes(row.code) && REPORT_MISSING[row.code]).map((row) => `<p class="report-gap">${escapeHtml(REPORT_MISSING[row.code](row))}</p>`).join("");
+      const gaps = my.data.missing.filter((row) => row.chapter === name && !["no-disks", "hidden-disks", "as-of-today"].includes(row.code) && REPORT_MISSING[row.code]).map((row) => `<p class="report-gap">${escapeHtml(REPORT_MISSING[row.code](row))}</p>`).join("");
       return `<section class="report-chapter" id="report-${key}-${name}"><h2>${title}</h2>${body}${gaps || (body.trim() ? "" : `<p class="report-gap">${my.spans ? t("이 기간의 기록이 없습니다.") : t("아직 찾은 장비가 없습니다.")}</p>`)}</section>`;
     }).join("");
     paper.innerHTML = reportHead(my.title, about, [

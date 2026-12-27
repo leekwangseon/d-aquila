@@ -80,7 +80,7 @@ class Tree:
         if test:
             test.addCleanup(shutil.rmtree, str(self.folder))
         self.root, self.answers = self.folder / "root", self.folder / "answers"
-        self.memory, self.boxes, self.notes, self.short = {}, [], [], {}
+        self.memory, self.boxes, self.notes, self.short, self.hidden = {}, [], [], {}, []
         if like:  # Both have the same files in common, until one of them writes a new one.
             subprocess.check_call(["cp", "-al", str(like.root), str(like.answers), str(self.folder)])
             return
@@ -154,6 +154,7 @@ class Tree:
         """A card for disks. `pci` is where it sits, such as 0000:3b:00.0."""
         place = "/sys/devices/pci{}:00/{}/host{}".format(pci[:4], pci, host)
         self.file(os.path.dirname(place) + "/class", "0x010700")
+        self.link("/sys/bus/pci/devices/" + pci, os.path.dirname(place))
         self.file("{0}/scsi_host/host{1}/proc_name".format(place, host), driver)
         self.link("/sys/class/scsi_host/host{}".format(host), "{}/scsi_host/host{}".format(place, host))
         return place
@@ -262,8 +263,8 @@ class Tree:
         if trouble not in log.getvalue() or bool(trouble) != bool(log.getvalue()):
             raise AssertionError("this is in the log: " + log.getvalue())
         self.memory = json.loads(json.dumps(memory, sort_keys=True))  # It lies in a file until the next run.
-        self.short = memory["short"]  # Most tests are about the bays, and what the pools miss has tests of its own.
-        return readable(states.metrics(self.boxes, now, {}))
+        self.short, self.hidden = memory["short"], memory["hidden"]  # Most tests are about the bays, and these have tests of their own.
+        return readable(states.metrics(self.boxes, now, {}, []))
 
     def run(self, now=NOW):
         """The bays of the only box after one run."""
@@ -430,6 +431,7 @@ def document(bays, boxes, now=NOW, percents=(), heats=()):
     if boxes:
         text += "# TYPE d_aquila_disk_box gauge\n"
         text += "".join('d_aquila_disk_box{{box="{}",vendor="{}",model="{}",bays="{}",inside="{}",whole="{}"}} 1\n'.format(*box) for box in boxes)
+    text += "# HELP d_aquila_disks_hidden How many cards have disks that nobody can see from this server.\n# TYPE d_aquila_disks_hidden gauge\nd_aquila_disks_hidden 0\n"
     return text + "# TYPE d_aquila_disks_read_seconds gauge\nd_aquila_disks_read_seconds {}\n".format(now)
 
 
@@ -1735,7 +1737,7 @@ class RaidControllers(Compared):
         tree.shelf(tree.card(5, "mpt3sas", "0000:af:00.0"), "5:0:9:0", "0x500093d012345678", "DELL", "MD1400", {0: "Slot 0"})
         wanted = self.expected().splitlines(True)
         wanted.insert(14, line("0x500093d012345678", 0, "Slot 0", state="empty"))
-        wanted.insert(-2, document([], [("0x500093d012345678", "DELL", "MD1400", 1, 0, 1)]).splitlines(True)[1])
+        wanted.insert(-5, document([], [("0x500093d012345678", "DELL", "MD1400", 1, 0, 1)]).splitlines(True)[1])
         self.assertSame(tree.look(), "".join(wanted))
 
     def test_two_tools_for_the_same_controller(self):
@@ -2445,6 +2447,356 @@ class OtherRaidTools(Compared):
             self.assertEqual(states.size_of(text, step), size, text)
 
 
+class HiddenDisks(Compared):
+    """A card makes a volume of its disks, and Linux only shows that one. Where nobody tells about the disks, D-aquila has to know it: else
+    a server looks fine as long as its last disk runs."""
+
+    def cards(self, tree):
+        """What is hidden, without the numbers of the cards."""
+        tree.look()
+        return [(one["name"], " ".join(one["volumes"]), one["tool"], one["why"]) for one in tree.hidden]
+
+    def server(self):
+        tree = Tree(self)
+        tree.server("Dell Inc.", "PowerEdge R760")
+        host = tree.card(0, "mpi3mr", "0000:01:00.0")
+        for name, target in (("sda", 1), ("sdb", 2)):
+            tree.disk(name, host, "0:0:{}:0".format(target), "PERC H965i Front", "00f1a2b3", "", vendor="DELL", parts=(name + "1",))
+        return tree
+
+    def answer(self, tree, **about):
+        perc = Perc(room=2, eid=306, groups=[("RAID0", "Optl")] * 2, older=True, **dict({"pci": "00:01:00:00"}, **about))
+        for slot in range(2):
+            perc.drive(slot, DG=slot)
+        tree.answer("perccli2 /call show J", perc.answers(perc.all()))
+        tree.answer("perccli2 /call/eall/sall show all J", perc.answers(perc.details()))
+
+    def test_a_raid_card_without_its_tool(self):
+        tree = self.server()
+        self.assertSame(tree.look(), document([], []))
+        self.assertEqual([{name: one[name] for name in ("card", "name", "volumes", "tool", "why")} for one in tree.hidden], [
+            {"card": "0000:01:00.0", "name": "PERC H965i Front", "volumes": ["sda", "sdb"], "tool": "perccli2", "why": "missing"}])
+        self.assertIn(
+            "# TYPE d_aquila_disks_hidden gauge\nd_aquila_disks_hidden 1\n"
+            "# HELP d_aquila_disks_hidden_by Such a card, and why. why is missing, silent or no tool.\n# TYPE d_aquila_disks_hidden_by gauge\n"
+            'd_aquila_disks_hidden_by{card="0000:01:00.0",called="PERC H965i Front",volumes="sda sdb",tool="perccli2",why="missing"} 1\n',
+            readable(states.metrics(tree.boxes, NOW, tree.short, tree.hidden)))
+        self.assertEqual(states.table(tree.boxes, tree.notes), (
+            "Linux only shows sda, sdb of PERC H965i Front, and this program cannot see the disks behind it. Install its tool perccli2. "
+            "Unless D-aquila has the account of the board management (BMC) of this server, nobody will notice when one of them breaks.\n"))
+        # Somebody installs the tool. It is asked at once, and then nothing is hidden any more.
+        self.answer(tree)
+        tree.look(NOW + MINUTE)
+        self.assertEqual((tree.hidden, tree.notes, [bay.state()[0] for bay in tree.boxes[0].bays.values()]), ([], [], ["ok", "ok"]))
+        tree.look(NOW + 2 * MINUTE)  # What it said counts until it is asked again.
+        self.assertEqual(tree.hidden, [])
+        # And somebody takes it away again.
+        for command in ("perccli2 /call show J", "perccli2 /call/eall/sall show all J"):
+            tree.forget(command)
+        tree.look(NOW + 20 * MINUTE)
+        self.assertEqual([(one["tool"], one["why"]) for one in tree.hidden], [("perccli2", "missing")])
+
+    def test_a_tool_that_does_not_help(self):
+        """It says nonsense, it finds no controller, it finds no disk, it speaks of another controller, or it is the one for older ones."""
+        for text in (
+                "Segmentation fault\n", Perc().answers(), json.dumps({"Controllers": [{"Command Status": {"Controller": 0, "Status": "Failure"}}]}),
+                Perc().answers(Perc(pci="00:01:00:00").all())):
+            tree = self.server()
+            tree.answer("perccli2 /call show J", text)
+            tree.answer("perccli2 /call/eall/sall show all J", Perc().answers({}))
+            self.assertEqual(self.cards(tree), [("PERC H965i Front", "sda sdb", "perccli2", "silent")], text)
+            self.assertIn("Its tool perccli2 is there, but does not tell about them.", tree.notes[-1])
+        tree = self.server()
+        self.answer(tree, pci="00:c1:00:00")
+        self.assertEqual(self.cards(tree), [("PERC H965i Front", "sda sdb", "perccli2", "silent")])
+        tree = self.server()
+        Perc().installed(tree)
+        self.assertEqual(self.cards(tree), [("PERC H965i Front", "sda sdb", "perccli2", "missing")])
+        # One that does not know the address of its controller speaks for all that it could be.
+        tree = self.server()
+        self.answer(tree, pci="N/A")
+        self.assertEqual(self.cards(tree), [])
+        # That of Dell runs well, but it does not know the card of another maker. The one for this card is missing.
+        def other(driver, address, model, **about):
+            tree = Tree(self)
+            tree.disk("sda", tree.card(0, driver, "0000:3b:00.0"), address, model, "", "", vendor="LSI")
+            for command in ("show all", "/eall/sall show all", "/eall/sall show rebuild"):
+                tree.answer("perccli64 /call{} J nolog".format(command if command[0] == "/" else " " + command), Perc().answers())
+            return tree
+
+        tree = other("megaraid_sas", "0:2:0:0", "MR9361-8i")
+        self.assertEqual(self.cards(tree), [("MR9361-8i", "sda", "storcli", "missing")])
+        # A tool that knows the place of this very card speaks for it, whatever its driver is.
+        tree, perc = other("mpt3sas", "0:1:0:0", "Logical Volume"), Perc()
+        self.assertEqual(self.cards(tree), [("LSI RAID", "sda", "", "no tool")])
+        for slot in range(2):
+            perc.drive(slot)
+        perc.installed(tree, "storcli64")
+        tree.memory = {}
+        self.assertEqual(self.cards(tree), [])
+
+    def test_a_tool_that_breaks_later(self):
+        """Its last word counts for a while. After that nobody knows how the disks are."""
+        tree = self.server()
+        self.answer(tree)
+        self.assertEqual(self.cards(tree), [])
+        for command in ("perccli2 /call show J", "perccli2 /call/eall/sall show all J"):
+            tree.answer(command, "perccli2: error while loading shared libraries: libudev.so.1\n")
+        for later, why, state in ((6 * MINUTE, [], "ok"), (20 * MINUTE, ["silent"], "unknown"), (9 * DAY, ["silent"], "unknown")):
+            tree.look(NOW + later)
+            self.assertEqual([one["why"] for one in tree.hidden], why, later)
+            self.assertEqual({bay.state()[0] for bay in tree.boxes[0].bays.values()}, {state})
+        self.answer(tree)
+        tree.look(NOW + 10 * DAY)
+        self.assertEqual((tree.hidden, tree.notes), ([], []))
+
+    def test_a_volume_that_is_gone(self):
+        """Its disks broke, and the driver has taken it away. Nobody can see them any better now, until somebody uses the card in another way."""
+        def lost():
+            tree = Tree(self)
+            tree.server("Dell Inc.", "PowerEdge R760")
+            host = tree.card(0, "megaraid_sas", "0000:3b:00.0")
+            tree.disk("sda", host, "0:3:111:0", "PERC H755 Front", "", "", vendor="DELL")
+            tree.disk("sdb", host, "0:0:5:0", "ST16000NM002G", "ZL2T0005", "")
+            tree.look()
+            tree.pull("sda")
+            tree.look(NOW + MINUTE)
+            self.assertEqual([(one["name"], one["volumes"], one["tool"], one["why"]) for one in tree.hidden], [("PERC H755 Front", [], "perccli", "missing")])
+            return tree, host
+
+        tree, host = lost()
+        self.assertTrue(tree.notes[-1].startswith("Linux does not show any volume of PERC H755 Front any more, and this program cannot see the disks behind it. "))
+        self.assertIn(
+            'd_aquila_disks_hidden_by{card="0000:3b:00.0",called="PERC H755 Front",volumes="",tool="perccli",why="missing"} 1\n',
+            readable(states.metrics(tree.boxes, NOW, tree.short, tree.hidden)))
+        for days, count in ((1, 1), (29, 1), (31, 0), (32, 0)):  # Whoever does not make a new one for a month does not need the card.
+            tree.look(NOW + days * DAY)
+            self.assertEqual(len(tree.hidden), count, days)
+        # The battery of its clock is empty, so the first look after a start is years too early.
+        tree, host = lost()
+        for when in (NOW - 900 * DAY, NOW + HOUR):
+            tree.look(when)
+            self.assertEqual(len(tree.hidden), 1, when)
+        # There is a new volume, the disks are handed on as they are, the tool is there by now, or somebody has taken out the card.
+        tree, host = lost()
+        tree.disk("sda", host, "0:3:110:0", "PERC H755 Front", "", "", vendor="DELL")
+        tree.look(NOW + HOUR)
+        self.assertEqual([(one["volumes"], one["seen"]) for one in tree.hidden], [(["sda"], NOW + HOUR)])
+        tree, host = lost()
+        tree.disk("sda", host, "0:0:6:0", "ST16000NM002G", "ZL2T0006", "")
+        tree.look(NOW + HOUR)
+        self.assertEqual(tree.hidden, [])
+        tree, host = lost()
+        perc = Perc()
+        perc.drive(0, State="UBad")
+        perc.installed(tree)
+        tree.look(NOW + HOUR)
+        self.assertEqual(tree.hidden, [])
+        tree, host = lost()
+        tree.remove("/sys/bus/pci/devices/0000:3b:00.0")
+        tree.look(NOW + HOUR)
+        self.assertEqual(tree.hidden, [])
+        # Somebody has put in one more card. That shifts the address of this one, and a network card has the old one now.
+        tree = Tree(self)
+        tree.disk("sda", tree.card(0, "megaraid_sas", "0000:3b:00.0"), "0:3:111:0", "PERC H755 Front", "", "", vendor="DELL")
+        tree.files("/sys/bus/pci/devices/0000:3b:00.0", vendor="0x1000", device="0x10e2")
+        tree.look()
+        tree.pull("sda")
+        tree.remove("/sys/bus/pci/devices/0000:3b:00.0")
+        tree.files("/sys/bus/pci/devices/0000:3b:00.0", vendor="0x15b3", device="0x1017")
+        tree.disk("sda", tree.card(1, "megaraid_sas", "0000:5e:00.0"), "1:3:111:0", "PERC H755 Front", "", "", vendor="DELL")
+        tree.look(NOW + HOUR)
+        self.assertEqual([(one["card"], one["volumes"]) for one in tree.hidden], [("0000:5e:00.0", ["sda"])])
+        # The memory of the version before this one knows nothing of it.
+        tree, host = lost()
+        del tree.memory["hidden"]
+        tree.look(NOW + HOUR)
+        self.assertEqual(tree.hidden, [])
+
+    def test_every_kind_of_card(self):
+        """Its name, and the tool that knows its disks. Where there is none that this program could ask, only the board management helps."""
+        for driver, address, vendor, model, more, wanted in (
+                ("megaraid_sas", "0:2:0:0", "DELL", "PERC H755 Front", {}, ("PERC H755 Front", "perccli", "missing")),
+                ("megaraid_sas", "0:3:111:0", "AVAGO", "MR9361-8i", {}, ("MR9361-8i", "storcli", "missing")),
+                ("mpi3mr", "0:0:1:0", "BROADCOM", "MR9660-16i", {}, ("MR9660-16i", "storcli2", "missing")),
+                ("smartpqi", "0:1:0:0", "HPE", "LOGICAL VOLUME", {"model": "P408i-a SR Gen10"}, ("P408i-a SR Gen10", "ssacli", "missing")),
+                ("hpsa", "0:1:0:0", "HP", "LOGICAL VOLUME", {"itself": "P440ar"}, ("P440ar", "ssacli", "missing")),
+                ("hpsa", "0:1:0:0", "HP", "LOGICAL VOLUME", {}, ("HP RAID", "ssacli", "missing")),
+                ("smartpqi", "0:1:0:0", "Adaptec", "data", {"model": "SmartRAID 3154-8i", "raid_level": "RAID-1(1+0)"}, ("SmartRAID 3154-8i", "", "no tool")),
+                ("aacraid", "0:0:0:0", "ASR8805", "data", {"model": "ASR8805"}, ("ASR8805", "", "no tool")),
+                ("mpt3sas", "0:1:0:0", "LSI", "Logical Volume", {"board_name": "SAS9300-8i"}, ("SAS9300-8i", "", "no tool")),
+                ("mptsas", "0:1:0:0", "Dell", "VIRTUAL DISK", {}, ("Dell RAID", "", "no tool")),
+                ("arcmsr", "0:0:0:0", "Areca", "ARC-1883-VOL#000", {}, ("ARC-1883", "", "no tool")),
+                ("3w-9xxx", "0:0:0:0", "AMCC", "9650SE-4LP DISK", {}, ("9650SE-4LP", "", "no tool")),
+                ("3w-sas", "0:0:0:0", "LSI", "9750-4i    DISK", {}, ("9750-4i", "", "no tool"))):
+            tree = Tree(self)
+            host = tree.card(0, driver, "0000:3b:00.0")
+            place = tree.disk("sda", host, address, model, "", "", vendor=vendor)
+            if "raid_level" in more:
+                tree.file(place + "/raid_level", more["raid_level"])
+            for name in ("model", "board_name"):
+                if name in more:
+                    tree.file("{}/scsi_host/host0/{}".format(host, name), more[name])
+            tree.scsi(host, "0:0:7:0", "MAKER", "BACKPLANE", kind="13")
+            if "itself" in more:
+                tree.link("/sys/class/scsi_device/0:3:0:0/device", tree.scsi(host, "0:3:0:0", vendor, more["itself"], kind="12"))
+            self.assertEqual(self.cards(tree), [(wanted[0], "sda") + wanted[1:]], driver)
+            self.assertEqual(tree.boxes, [], "a volume is no disk")
+
+    def test_the_newest_kind_of_card_under_any_name(self):
+        """Its driver has volumes and disks side by side. It tells the address of a disk with a cable, and the size of the pages of one that is
+        NVMe. A volume has neither. An older driver does not know these two, so there only the name helps."""
+        for address, border, name, hidden in (
+                ("", 0, "AOC-S4116L-H16iR", True), ("0x5000c500a1b2c3d5", 0, "ST16000NM002G", False), ("", 4095, "Made Up U.2 7.68T", False),
+                (None, None, "MR9660-16i", True), (None, None, "ST16000NM002G", False), ("", None, "ST16000NM002G", False), (None, 0, "ST16000NM002G", False),
+                ("", None, "MR9660-16i", True)):
+            tree = Tree(self)
+            place = tree.disk("sda", tree.card(0, "mpi3mr", "0000:3b:00.0"), "0:1:1:0", name, "ZL2T0001", "", vendor="SMC")
+            if address is not None:
+                tree.file(place + "/sas_address", address)
+            if border is not None:
+                tree.file("/sys/block/sda/queue/virt_boundary_mask", border)
+            self.assertEqual(self.cards(tree), [(name, "sda", "storcli2", "missing")] if hidden else [], (address, border, name))
+            self.assertEqual(sum(len(box.disks()) for box in tree.boxes), 0 if hidden else 1)
+
+    def test_two_small_disks_to_start_from(self):
+        """They sit on a card of their own. The tool of the big controller does not know them."""
+        tree, perc = Tree(self), Perc()
+        tree.server("Dell Inc.", "PowerEdge R750xs")
+        host = "/sys/devices/pci0000:00/0000:65:00.0/ata9/host8"
+        tree.file(host + "/scsi_host/host8/proc_name", "ahci")
+        tree.link("/sys/class/scsi_host/host8", host + "/scsi_host/host8")
+        tree.disk("sda", host, "8:0:0:0", "DELLBOSS VD", "", "", 937571968, "ATA", ("sda1",))
+        tree.disk("sdb", tree.card(0, "megaraid_sas", "0000:3b:00.0"), "0:3:111:0", "PERC H755 Front", "", "", vendor="DELL")
+        for slot in range(4):
+            perc.drive(slot)
+        perc.installed(tree)
+        self.assertEqual(self.cards(tree), [("Dell BOSS", "sda", "", "no tool")])
+        self.assertEqual(len(tree.boxes[0].disks()), 4)
+        self.assertTrue(tree.notes[-1].startswith("Linux only shows sda of Dell BOSS, and this program cannot see the disks behind it. Unless D-aquila has "), tree.notes)
+        tree = Tree(self)
+        tree.nvme(0, "0000:01:00.0", "Dell BOSS-N1", "CN0ABC0001", 937571968)
+        tree.nvme(1, "0000:41:00.0", "HPE NS204i-p Gen10+ Boot Controller", "PWXKV0001", 937571968)
+        tree.nvme(2, "0000:81:00.0", "Made Up NVMe 3.84TB", "S7U0NX0W100001")
+        self.assertEqual(self.cards(tree), [("Dell BOSS-N1", "nvme0", "", "no tool"), ("HPE NS204i-p Gen10+ Boot Controller", "nvme1", "", "no tool")])
+        self.assertEqual([one["card"] for one in tree.hidden], ["0000:01:00.0", "0000:41:00.0"])
+        # Under a name that nobody knows, the chip gives it away. Another device of the same maker is a disk.
+        for vendor, device, name, hidden in (
+                ("0x1b4b", "0x2241", "Something new", True), ("0x1b4b", "0x2501", "Something new", True), ("0x1b4b", "0x1092", "Something new", False),
+                ("0x144d", "0x2241", "Something new", False), ("0x1b4b", "0x2241", "WD_BLACK AN1500", False)):
+            tree = Tree(self)
+            tree.nvme(0, "0000:01:00.0", name, "S6NVME0000")
+            tree.files("/sys/devices/pci0000:00/0000:01:00.0", vendor=vendor, device=device)
+            tree.link("/sys/class/nvme/nvme0/device", "/sys/devices/pci0000:00/0000:01:00.0")
+            self.assertEqual(self.cards(tree), [("Something new", "nvme0", "", "no tool")] if hidden else [], (vendor, device))
+            self.assertEqual(len(tree.boxes), 0 if hidden else 1)
+
+    def test_volumes_of_the_same_chip(self):
+        """Linux has room for 16 letters of a name, so "ThinkSystem M.2 VD" loses the last word. The firmware tells what it is. A card with
+        this chip can also be a plain one, and then the same port has a real disk."""
+        for model, revision, vendor, called in (
+                ("ThinkSystem M.2", "00-0", "0x1b4b", "ThinkSystem M.2"), ("ThinkSystem M.2", "MV.R", "0x1b4b", "ThinkSystem M.2"),
+                ("MARVELL Raid VD", "00-0", "0x1b4b", "MARVELL Raid"), ("CISCO VD", "", "", "CISCO"), ("Made Up SSD 480G", "DL6N", "0x1b4b", ""),
+                ("Made Up SSD 480G", "00-0", "0x8086", ""), ("MEMO BOSS-256G", "0807", "0x1022", ""),
+                ("H/W RAID1", "0958", "0x8086", "H/W RAID1")):
+            tree = Tree(self)
+            host = "/sys/devices/pci0000:00/0000:65:00.0/ata9/host8"
+            tree.file(host + "/scsi_host/host8/proc_name", "ahci")
+            tree.link("/sys/class/scsi_host/host8", host + "/scsi_host/host8")
+            tree.file(tree.disk("sda", host, "8:0:0:0", model, "S5SATA0001", "", 937571968, "ATA", ("sda1",)) + "/rev", revision)
+            tree.file("/sys/bus/pci/devices/0000:65:00.0/vendor", vendor)
+            self.assertEqual(self.cards(tree), [(called, "sda", "", "no tool")] if called else [], (model, revision, vendor))
+            self.assertEqual(len(tree.boxes), 0 if called else 1)
+
+    def test_after_an_update(self):
+        """The version before this one took some volumes for disks, and remembers them. They are still there, so nobody may hear that they are gone.
+        A real disk that is gone since then is another matter."""
+        def tree_with(driver, address, vendor, model, revision="", nvme=""):
+            tree = Tree(self)
+            tree.server("Lenovo", "ThinkSystem SR650")
+            host = tree.card(0, driver, "0000:65:00.0")
+            if nvme:
+                tree.nvme(0, "0000:65:00.0", nvme, "S6BOOT0000", parts=("nvme0n1p1", "nvme0n1p2"))
+                tree.files("/sys/devices/pci0000:00/0000:65:00.0", vendor="0x1b4b", device="0x2241")
+                tree.link("/sys/class/nvme/nvme0/device", "/sys/devices/pci0000:00/0000:65:00.0")
+            else:
+                tree.file(tree.disk("sda", host, address, model, "0a1b2c3d", "", 937571968, vendor, ("sda1", "sda2")) + "/rev", revision)
+                tree.file("/sys/bus/pci/devices/0000:65:00.0/vendor", "0x1b4b")
+            for number in (1, 2):
+                tree.nvme(number, "0000:0{}:00.0".format(number), "Made Up NVMe 3.84TB", "S7U0NX0W10000{}".format(number))
+            first = "/dev/nvme0n1p" if nvme else "/dev/sda"
+            tree.file("/proc/mounts", "{0}2 / xfs rw 0 0\n{0}1 /boot xfs rw 0 0".format(first))
+            return tree
+
+        for about in (
+                ("ahci", "0:0:0:0", "ATA", "ThinkSystem M.2", "00-0"), ("aacraid", "0:0:0:0", "ASR8805", "LogicalDrv 0"), ("arcmsr", "0:0:0:0", "Areca", "ARC-1883-VOL#000"),
+                ("ahci", "", "", "", "", "Marvell_NVMe_Controller")):
+            tree = tree_with(*about)
+            with mock.patch.object(states, "is_a_volume", lambda *about: False), mock.patch.object(states, "two_in_one", lambda *about: False):
+                tree.look(NOW)
+                tree.look(NOW + MINUTE)
+            self.assertEqual([len(box.disks()) for box in tree.boxes], [3], about)
+            self.assertIn("/", " ".join(tree.memory["owners"]))
+            for later in (2, 3, 60 * 24 * 9):
+                tree.look(NOW + later * MINUTE)
+                self.assertEqual([(bay.disk.model, bay.state()[0]) for box in tree.boxes for bay in box.bays.values()], [("Made Up NVMe 3.84TB", "ok")] * 2, about)
+                self.assertEqual((len(tree.hidden), len(tree.notes), tree.short), (1, 1, {}), (about, tree.notes))
+            # The update comes in the same minute as a disk breaks.
+            tree = tree_with(*about)
+            with mock.patch.object(states, "is_a_volume", lambda *about: False), mock.patch.object(states, "two_in_one", lambda *about: False):
+                tree.look(NOW)
+            tree.pull("nvme2n1")
+            tree.look(NOW + MINUTE)
+            self.assertEqual(sorted(bay.state()[0] for box in tree.boxes for bay in box.bays.values()), ["ok", "warn"], about)
+            self.assertEqual(len(tree.hidden), 1)
+
+    def test_where_nothing_is_hidden(self):
+        """Disks that such a card hands on as they are, a virtual machine, and volumes of something that is not in this server."""
+        for driver, address, vendor, model, more in (
+                ("megaraid_sas", "0:0:5:0", "SEAGATE", "ST16000NM002G", {}), ("aacraid", "0:1:5:0", "SEAGATE", "ST16000NM002G", {}),
+                ("smartpqi", "0:0:5:0", "SEAGATE", "ST16000NM002G", {"raid_level": "N/A"}), ("mpi3mr", "0:0:5:0", "SEAGATE", "ST16000NM002G", {}),
+                ("mpt3sas", "0:0:5:0", "SEAGATE", "ST16000NM002G", {}), ("megaraid_sas", "0:2:0:0", "QEMU", "QEMU HARDDISK", {}),
+                ("arcmsr", "0:0:5:0", "SEAGATE", "ST16000NM002G", {}),
+                ("vmw_pvscsi", "0:0:0:0", "VMware", "Virtual disk", {}), ("mpt3sas", "0:0:0:0", "DellEMC", "ME5", {"dh_state": "alua"}),
+                ("mpt3sas", "0:0:0:0", "HPE", "MSA 2060 SAS", {}), ("lpfc", "0:0:0:0", "NETAPP", "LUN C-Mode", {}),
+                ("mptsas", "0:0:0:0", "VMware", "Virtual disk", {}), ("hpsa", "0:2:1:0", "HP", "MSA 2040 SAS", {"raid_level": "RAID UNKNOWN"}),
+                ("smartpqi", "0:3:1:0", "HPE", "MSA 2060 SAS", {"raid_level": "RAID UNKNOWN"}),
+                # The same driver is that of plain cards, and there it tells the address of whatever is at the cable.
+                ("mpi3mr", "0:0:0:0", "DellEMC", "ME5", {"dh_state": "alua"}), ("mpi3mr", "0:0:0:0", "NETAPP", "INF-01-00", {}),
+                ("mpi3mr", "0:0:0:0", "MAKER", "RAID ARRAY", {"sas_address": "0x500c0ff012345678"}),
+                ("mpt3sas", "0:0:0:0", "Areca", "ARC-8066-VOL#000", {}), ("megaraid_sas", "0:0:9:0", "Areca", "ARC-8066-VOL#000", {}),
+                # The host of a virtual machine hands on a volume with the name that its own card gave it.
+                ("virtio_scsi", "0:0:0:0", "Areca", "ARC-1883-VOL#000", {}), ("storvsc_host", "0:0:0:0", "AMCC", "9650SE-4LP DISK", {}), ("vmw_pvscsi", "0:0:0:0", "HPT", "DISK_0_0", {})):
+            tree = Tree(self)
+            place = tree.disk("sda", tree.card(0, driver, "0000:3b:00.0"), address, model, "ZL2T0001", "", vendor=vendor)
+            tree.files(place, **more)
+            self.assertEqual((self.cards(tree), tree.notes), ([], []), (driver, model))
+        # A box with a RAID controller of its own, at a cable for USB or for Fibre Channel.
+        for host, driver in (("/sys/devices/pci0000:00/0000:00:14.0/usb2/2-1/2-1:1.0/host0", "uas"), ("/sys/devices/pci0000:00/0000:3b:00.0/host0", "qla2xxx")):
+            tree = Tree(self)
+            tree.file(host + "/scsi_host/host0/proc_name", driver)
+            tree.link("/sys/class/scsi_host/host0", host + "/scsi_host/host0")
+            tree.disk("sda", host, "0:0:0:0", "ARC-8066-VOL#000", "ZL2T0001", "", vendor="Areca")
+            if driver != "uas":
+                tree.file("/sys/class/fc_host/host0/port_name", "0x21000024ff123456")
+            self.assertEqual((self.cards(tree), tree.boxes), ([], []), driver)
+        tree = Tree(self)
+        tree.nvme(0, "0000:01:00.0", "Dell BOSS-N1", "X")
+        tree.file("/sys/class/nvme/nvme0/transport", "tcp")
+        self.assertEqual(self.cards(tree), [])
+
+    def test_disks_that_look_like_something_else(self):
+        """The driver of Adaptec calls every disk removable, and HPE sells SSDs whose names begin like those of RAID controllers."""
+        for driver, address, vendor, model, removable, more in (
+                ("aacraid", "0:1:5:0", "SEAGATE", "ST16000NM001G", 1, {}), ("ahci", "0:0:0:0", "ATA", "MR000480GWFLV", 0, {}),
+                ("smartpqi", "0:0:5:0", "ATA", "MR000480GWFLV", 0, {"raid_level": "N/A"}), ("mpt3sas", "0:0:5:0", "ATA", "MR000960GWFLU", 0, {})):
+            tree = Tree(self)
+            tree.files(tree.disk("sda", tree.card(0, driver, "0000:3b:00.0"), address, model, "ZL2T0001", "", vendor=vendor), **more)
+            tree.file("/sys/block/sda/removable", removable)
+            self.assertEqual(self.cards(tree), [], (driver, model))
+            self.assertEqual([bay.state()[0] for box in tree.boxes for bay in box.bays.values()], ["ok"], (driver, model))
+
+
 class PlainServers(Compared):
     """Servers without a shelf and without a RAID controller: only their own disks, wherever they are connected."""
 
@@ -2481,7 +2833,7 @@ class PlainServers(Compared):
             zpool(tree, pool, version=version)
             tree.look()
             self.assertEqual(tree.short, {"md md0": {"name": "md0 / raid1", "missing": 1}, "zfs tank": {"name": "tank", "missing": 1}}, version)
-        text = states.metrics([], NOW, tree.short)
+        text = states.metrics([], NOW, tree.short, [])
         self.assertIn('\nd_aquila_disk_pool{pool="md md0",called="md0 / raid1",missing="1",state="short"} 1\n', text)
         self.assertNotIn("slot=", text, "an older D-aquila passes over it")
         # A new disk is being filled: its bay says so. Then both are whole again.
@@ -2520,7 +2872,7 @@ class PlainServers(Compared):
         tree.memory = {}
         tree.look(NOW + 10 * MINUTE)
         self.assertEqual(tree.short, {"zfs": {}})
-        self.assertIn('d_aquila_disk_pool{pool="zfs",called="",missing="",state="unknown"} 1\n', states.metrics([], NOW, tree.short))
+        self.assertIn('d_aquila_disk_pool{pool="zfs",called="",missing="",state="unknown"} 1\n', states.metrics([], NOW, tree.short, []))
 
     def with_md(self):
         """Two disks for the system, and five for data with one that waits."""

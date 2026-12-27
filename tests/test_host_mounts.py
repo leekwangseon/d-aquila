@@ -1,5 +1,6 @@
 """Checks of the autofs watcher and the login helper that need no autofs. They need Linux, but not root."""
 
+import errno
 import os
 import signal
 import sys
@@ -80,6 +81,15 @@ class OutdatedAutofs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(host_mounts, "RECORD", Path(folder, "record")):
             self.assertTrue(self.watch(gone, gone), "autofs restarted while D-aquila was starting")
+
+    def test_a_disk_without_room_only_delays_the_restart(self):
+        """The watcher ended for good then, and every home folder stayed away until somebody restarted D-aquila."""
+        fresh = "\n".join([autofs(971, 920, "0:128"), autofs(986, 971, "0:128")])
+        gone = "\n".join([autofs(753, 920, "0:127"), autofs(986, 753, "0:128")])
+        written = mock.Mock(side_effect=[OSError(errno.ENOSPC, "No space left on device"), OSError(errno.ENOSPC, "No space left on device"), None])
+        with mock.patch.object(host_mounts, "RECORD", mock.Mock(read_text=mock.Mock(side_effect=FileNotFoundError), write_text=written)):
+            self.assertTrue(self.watch(fresh, gone, gone, gone))
+        self.assertEqual(written.call_count, 3)
 
 
 class SlowHomeFolder(unittest.TestCase):

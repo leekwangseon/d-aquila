@@ -80,6 +80,7 @@ function uncoverWindows(samePerson) {
 
 function showLogin(message = "", comesBack = false) {
   clearTimeout(returnTimer);
+  returnTimer = null;
   if (comesBack) lookAgainSoon();
   coverWindows();
   loginScreen?.classList.remove("hidden");
@@ -354,7 +355,7 @@ function nodeFarmType(node) {
 function renderNodeCards(nodes) {
   const list = document.querySelector("#nodeCardList");
   if (!nodes.length) {
-    list.drawn = "";
+    list.drawn = null;
     const some = allServers().length > 0;
     renderEmptyInline("#nodeCardList", some ? t("해당하는 노드가 없습니다") : t("노드 정보 없음"), some ? (searchInput.value.trim() ? t("검색어를 바꾸거나 '모두 보기'를 누르세요.") : t("위에서 다른 조건을 고르세요.")) : whyLate("nodes", "slurm") || t("Slurm이 연결되면 노드가 표시됩니다."));
     return;
@@ -383,6 +384,13 @@ function renderNodeCards(nodes) {
     const labels = [...(node.storage?.roles || []), ...(node.storage?.version ? [`Lustre ${node.storage.version}`] : []), ...partitions.slice(0, 3), ...(partitions.length > 3 ? [`+${partitions.length - 3}`] : []), ...(node.kind === "self" ? [t("D-aquila가 설치된 서버")] : [])];
     return labels.map((label) => `<span>${escapeHtml(label)}</span>`).join("");
   };
+  // Every heading and every card by itself, in the order of the page.
+  const [order, pieces] = [[], []];
+  const piece = (key, html) => {
+    order.push(key);
+    pieces.push(html);
+    return html;
+  };
   // A node of Slurm can hold a part of the storage as well.
   const reason = (node) => (node.kind || node.unsure ? "" : [isTroubled(node) && slurmMeans(node), node.storage && isTroubled({ kind: "storage", ...node.storage }) && t`저장소: ${STORAGE_STATES[node.storage.state][1]}`].filter(Boolean).join(" · "));
   const cards = Object.keys(titles).map((type) => {
@@ -391,10 +399,9 @@ function renderNodeCards(nodes) {
     const gpus = sumOf(group, "gpu_total");
     return `
       <section class="node-group">
-        <h3>${titles[type]} <span>${group[0].kind || group[0].unsure ? t`${group.length}대` : t`${group.length}대 · CPU ${sumOf(group, "cpu_alloc")}/${sumOf(group, "cpu_total")}${gpus ? ` · GPU ${sumOf(group, "gpu_alloc")}/${gpus}` : ""}`}</span></h3>
+        ${piece(type, `<h3>${titles[type]} <span>${group[0].kind || group[0].unsure ? t`${group.length}대` : t`${group.length}대 · CPU ${sumOf(group, "cpu_alloc")}/${sumOf(group, "cpu_total")}${gpus ? ` · GPU ${sumOf(group, "gpu_alloc")}/${gpus}` : ""}`}</span></h3>`)}
         <div class="node-cards">
-          ${group.map((node) => `
-              <article class="node-card ${conditionOf(node)}" data-node="${escapeHtml(node.name)}">
+          ${group.map((node) => piece(node.name, `<article class="node-card ${conditionOf(node)}" data-node="${escapeHtml(node.name)}">
                 <header><strong title="${escapeHtml(node.name)}">${escapeHtml(shownName(node.name))}${shownName(node.name) === node.name ? "" : `<small>${escapeHtml(node.name)}</small>`}</strong><b title="${node.kind ? "" : escapeHtml(t`Slurm이 알려 준 상태: ${node.state || "-"}`)}">${escapeHtml(stateText(node))}</b></header>
                 ${uptimeText(node) ? `<small class="node-up ${node.on === false && conditionOf(node) === "down" ? "off" : node.on ? "on" : ""}" data-up></small>` : ""}
                 ${node.kind || node.unsure ? "" : bar(t("CPU 할당"), `${node.cpu_alloc || 0} / ${node.cpu_total || 0}`, nodeUsagePercent(node.cpu_alloc, node.cpu_total), TONE.cpu)}
@@ -407,14 +414,16 @@ function renderNodeCards(nodes) {
                 ${reason(node) ? `<p>${escapeHtml(reason(node))}</p>` : ""}
                 ${node.kind === "storage" && node.state === "rest" ? `<small>${t("아무도 쓰지 않아 연결을 풀어 두었습니다. 누가 쓰면 저절로 다시 연결됩니다.")}</small>` : ""}
                 <footer>${footer(node)}</footer>
-              </article>`).join("")}
+              </article>`)).join("")}
         </div>
       </section>`;
   }).join("");
-  // New cards for the same numbers would end the light around the one that somebody looks for.
-  if (list.drawn === cards) return;
-  list.innerHTML = cards;
-  list.drawn = cards;
+  // New cards for the same numbers would end the light around the one that somebody looks for. And with some hundred servers there is always one
+  // with another number: all cards for it would hold the page up every 15 seconds.
+  const kept = list.drawn && list.order === order.join("\n") ? list.querySelectorAll("h3, [data-node]") : [];
+  if (kept.length === pieces.length) kept.forEach((item, index) => { if (pieces[index] !== list.drawn[index]) item.outerHTML = pieces[index]; });
+  else list.innerHTML = cards;
+  [list.order, list.drawn] = [order.join("\n"), pieces];
 }
 
 // How busy the servers on the cards are now.
@@ -704,17 +713,21 @@ loginForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = new FormData(loginForm);
   loginMessage.textContent = t("로그인 확인 중입니다.");
+  const comesBack = returnTimer !== null;
   clearTimeout(returnTimer);
+  const button = loginForm.querySelector("[type=submit]");
+  button.disabled = true; // Refusing a wrong password takes seconds. Whoever presses again meanwhile would lose two of the five attempts.
   try {
     await apiPost("/api/auth/login", {
       username: data.get("username"),
       password: data.get("password")
-    });
+    }).finally(() => { button.disabled = false; });
     loginForm.reset();
     await startSession(await apiGet("/api/auth/me"));
   } catch (error) {
     loginMessage.textContent = t`로그인 실패: ${error.message}`;
     if (error.unreached) tellUnreached();
+    if (comesBack && isLocked()) lookAgainSoon(); // Somebody tried it at a screen on the wall, and went away again.
   }
 });
 // Only from here on is the password sent as it should be. The page may be there without this file.
@@ -723,10 +736,13 @@ loginForm.querySelector("[type=submit]").disabled = false;
 document.querySelector("#logoutButton")?.addEventListener("click", async () => {
   try {
     await apiPost("/api/auth/logout", {});
-  } finally {
-    showLogin(t("로그아웃되었습니다."));
-    resetLogs();
+  } catch (error) {
+    // Only the server can end the session. Whoever sits down here next would be inside after loading the page again.
+    alert(t`로그아웃하지 못했습니다. 아직 로그인되어 있습니다. ${error.message}`);
+    return;
   }
+  showLogin(t("로그아웃되었습니다."));
+  resetLogs();
 });
 
 checkAuth();

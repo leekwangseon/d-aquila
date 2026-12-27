@@ -119,6 +119,26 @@ class Making(WithAFolder):
         self.assertIn("audit.log", inside)
         self.assertNotIn("metrics.sqlite3", inside)
 
+    def test_the_last_whole_copy_stays_while_a_database_is_damaged(self):
+        """One bad page is enough. After seven nights no copy had the ledger any more, and nobody had been told."""
+        folder, nightly = self.folder / "backups", keeping.Nightly(lambda: self.folder, OLD, None)
+        name = lambda day: folder / f"d-aquila-202601{day:02}-030000-night.tar.gz"
+        self.assertIsNone(nightly.damaged)
+        nightly.make("night").rename(name(1))
+        self.assertEqual(nightly.damaged, [])
+        (self.folder / "ledger.sqlite3").write_bytes(b"no database at all" * 100)
+        with self.assertLogs(keeping.log, "WARNING"):
+            nightly.make("night").rename(name(2))
+            for day in range(3, 11):
+                (name(day)).write_bytes(name(2).read_bytes())
+            newest = nightly.make("night")
+        self.assertEqual((nightly.damaged, nightly.trouble), (["ledger.sqlite3"], ""))
+        self.assertEqual({copy["name"] for copy in keeping.copies(self.folder)}, {newest.name, name(1).name, *(name(day).name for day in range(5, 11))})
+        (self.folder / "ledger.sqlite3").unlink()
+        self.fill("mended")
+        nightly.make("night")
+        self.assertEqual((nightly.damaged, name(1).exists()), ([], False))
+
     def test_without_room_nothing_is_left_behind(self):
         with mock.patch.object(keeping.shutil, "disk_usage", return_value=mock.Mock(free=5)), self.assertRaises(keeping.Trouble) as refused:
             keeping.make(self.folder, "night", OLD)

@@ -79,6 +79,14 @@ class OtherMakersTests(Case):
             self.ask(rows)
             self.assertEqual([problem.title for problem in self.ask(rows[:1]).bad if problem.server == label], [f"{label} GPU 2장 중 1장만 보임"])
 
+    def test_a_card_that_is_gone_beside_those_of_another_maker(self):
+        nvidia = [{"metric": {"__name__": "DCGM_FI_DEV_GPU_TEMP", "instance": "amd01:9400", "Hostname": "amd01", "gpu": str(number), "UUID": f"GPU-{number}ab"}, "value": 40.0} for number in range(4)]
+        self.assertEqual(self.ask(self.amd({}) + nvidia).bad, [])
+        self.assertEqual([problem.title for problem in self.ask(self.amd({}, 3) + nvidia).bad], ["amd01 GPU 8장 중 7장만 보임"])
+        again = [{**row, "metric": {**{key: value for key, value in row["metric"].items() if key not in {"gpu", "UUID"}}, "__name__": "nvidia_smi_temperature_gpu", "instance": "amd01:9835", "uuid": row["metric"]["UUID"]}} for row in nvidia]
+        self.assertEqual(self.ask(self.amd({}) + nvidia + again).bad, [])
+        self.assertEqual(self.memory["gpus"], {"amd01": (8,)})  # Two programs of the same maker show the same cards.
+
     def test_one_question_asks_all_that_are_there(self):
         cards = d_aquila.gpu_makers.Cards()
         self.assertIn("DCGM_FI_DEV_GPU_TEMP|DCGM_FI_DEV_XID_ERRORS|DCGM_FI_DEV_ROW_REMAP_FAILURE", cards.states())
@@ -307,9 +315,10 @@ class ClockTests(unittest.TestCase):
 
 
 class Prometheus:
-    """A small cluster as Prometheus tells of it. `gone`: servers that do not answer."""
+    """A small cluster as Prometheus tells of it. `gone`: servers that do not answer. `waiting`: those that it has not asked yet since its start. `addresses`: where it asks them, if not by their names."""
 
     def __init__(self, names=("gpu01", "gpu02", "mgmt")):
+        self.waiting, self.addresses = set(), {}
         self.names, self.gone, self.cards, self.away, self.ahead, self.asked, self.fails = list(names), set(), {"gpu01": 8, "gpu02": 8}, set(), {}, [], ()
 
     def __call__(self, path, params=None):
@@ -317,11 +326,12 @@ class Prometheus:
         self.asked.append(query)
         if any(part in query for part in self.fails):
             raise HTTPException(status_code=503, detail="gone")
-        here = [name for name in self.names if name not in self.gone]
+        here = [name for name in self.names if name not in self.gone | self.waiting]
         row = lambda value, **labels: {"metric": labels, "value": [0, str(value)]}  # noqa: E731
-        node = lambda name: f"{name}:9100"  # noqa: E731
+        node = lambda name: f"{self.addresses.get(name, name)}:9100"  # noqa: E731
         if query == "max by (instance, job) (up)":
-            rows = [row(int(name in here), instance=node(name), job="node-exporter") for name in self.names] + [row(int(name in here), instance=f"{name}:9400", job="dcgm-exporter") for name in self.cards]
+            rows = [row(int(name in here), instance=node(name), job="node-exporter") for name in self.names if name not in self.waiting]
+            rows += [row(int(name in here), instance=f"{self.addresses.get(name, name)}:9400", job="dcgm-exporter") for name in self.cards if name not in self.waiting]
         elif "node_uname_info" in query:
             rows = [row(1, instance=node(name), nodename=name) for name in self.names]
         elif "timestamp(" in query:
@@ -381,6 +391,33 @@ class LookTests(unittest.TestCase):
         self.assertLessEqual({"gpus:gpu01:8", "link:mgmt:mlx5_0/1:25000000000", "link:gpu02:eno1:125000000"}, d_aquila.WATCHER.problems.seen)
         self.assertLess(len(self.cluster.asked), 12)
 
+    def test_the_program_for_the_cards_of_another_maker_stops(self):
+        """Then only those of the first maker are seen. None is broken, and that the program is away is told anyway."""
+        others, answers = [{"metric": {"__name__": "gpu_edge_temperature", "instance": "gpu01:5000", "hostname": "gpu01", "gpu_id": str(number), "serial_number": f"SN00{number}A"}, "value": [0, "40"]} for number in range(4)], ["1"]
+
+        def ask(path, params=None):
+            found = self.cluster(path, params)["result"]
+            if params["query"] == "max by (instance, job) (up)":
+                found.append({"metric": {"instance": others[0]["metric"]["instance"], "job": "amd-exporter"}, "value": [0, answers[0]]})
+            return {"result": found + (others if "DCGM_FI_DEV_" in params["query"] and answers[0] == "1" else [])}
+
+        with mock.patch.object(d_aquila, "prometheus", ask), mock.patch.object(d_aquila, "CARDS_OF", {}):
+            self.assertEqual(self.look().bad, [])
+            self.assertIn("gpus:gpu01:12", d_aquila.WATCHER.problems.seen)
+            answers[0] = "0"
+            self.assertEqual(self.look(NOW + 60).bad, [])
+            self.cluster.cards["gpu01"] = 7
+            self.assertEqual([problem.title for problem in self.look(NOW + 120).bad], ["gpu01 GPU 12장 중 11장만 보임"])
+            answers[0], self.cluster.cards["gpu01"] = "1", 8
+            self.assertEqual(self.look(NOW + 180).bad, [])
+            others.pop()
+            self.assertEqual([problem.title for problem in self.look(NOW + 240).bad], ["gpu01 GPU 12장 중 11장만 보임"])
+            # With two programs for the same cards, the one that answers is enough to miss one.
+            others[:] = [{"metric": {"__name__": "nvidia_smi_temperature_gpu", "instance": "gpu02:9835", "uuid": f"GPU-gpu02-{number}"}, "value": [0, "40"]} for number in range(8)]
+            self.look(NOW + 300)
+            answers[0], self.cluster.cards["gpu02"] = "0", 7
+            self.assertIn("gpu02 GPU 8장 중 7장만 보임", [problem.title for problem in self.look(NOW + 360).bad])
+
     def test_a_restart_of_d_aquila_forgets_nothing(self):
         self.look()
         self.start()
@@ -407,6 +444,28 @@ class LookTests(unittest.TestCase):
                 self.cluster.fails = (part,)
                 self.assertEqual(self.look(NOW + 60).bad, [])
         self.assertIn("gpus:gpu01:8", d_aquila.WATCHER.problems.seen)
+
+    def test_prometheus_that_starts_again_has_lost_nobody(self):
+        """After some minutes without it, its answer has one server after the other. Here is no Slurm that would know them all."""
+        d_aquila.LOOKED["nodes"], self.cluster.addresses = [], {"gpu01": "192.0.2.1", "gpu02": "192.0.2.2"}
+        d_aquila.remember_answers([{"job": "node-exporter", "instance": f"{self.cluster.addresses.get(name, name)}:9100", "health": "up"} for name in self.cluster.names])
+        self.look()
+        self.cluster.cards["gpu01"], self.cluster.away, broken = 7, {"gpu02"}, ["gpu.failed:gpu01", "link.down:gpu02:mlx5_0/1"]
+        self.assertEqual(keys(self.look(NOW + 60)), broken)
+        d_aquila.remember_answers([])  # For some seconds it has not even read its lists.
+        self.cluster.waiting = {"gpu01", "gpu02"}
+        found = self.look(NOW + 900)
+        self.assertEqual((found.bad, found.gone.intersection(broken)), ([], set()))
+        self.cluster.waiting = set()
+        self.assertEqual(keys(self.look(NOW + 960)), broken)
+        self.cluster.fails = ("node_uname",)  # It is still too busy to tell the names.
+        self.look(NOW + 1020)
+        self.cluster.fails = ()
+        self.assertEqual(keys(self.look(NOW + 1080)), broken)
+        # This one was really taken out.
+        d_aquila.remember_answers([{"job": "node-exporter", "instance": "192.0.2.2:9100", "health": "up"}])
+        self.cluster.names, self.cluster.cards = ["gpu02", "mgmt"], {"gpu02": 8}
+        self.assertIn("gpu.failed:gpu01", self.look(NOW + 1140).gone)
 
     def test_a_server_with_a_new_name_and_one_that_left(self):
         self.look()

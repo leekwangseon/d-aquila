@@ -260,6 +260,143 @@ class OldAnswers(WithWatcher):
             self.assertEqual((d_aquila.parts_view(0)[0]["old"], d_aquila.parts_in_short().get("unseen", False)), (old, old))
 
 
+class HiddenDisks(WithWatcher):
+    """Servers with disks behind a RAID controller that nobody can see through, on every screen that speaks of disks."""
+
+    def setUp(self):
+        super().setUp()
+        self.boards, self.states = [], {}
+        rows = {"hpc": self.told("PERC H965i Front", "perccli2", "missing"), "n1": self.told("PERC H965i Front", "perccli2", "missing"), "n2": self.told(), "n3": self.told("Dell BOSS-N1", "", "no tool"), "n4": self.told()[:1]}
+        self.replace(d_aquila, "DISKS_KNOWN", {"servers": {server: [{**one, "metric": {**one["metric"], "server": server}} for one in its] for server, its in rows.items()}})
+        self.replace(d_aquila, "DISKS_HIDDEN", {"servers": {}, "old": []})
+        self.replace(d_aquila, "DISKS_PATH", self.folder / "disks.json")
+        self.replace(d_aquila, "rack_layout", lambda: ([], [], [], {"n1.example.org": "Login"}))
+        self.replace(d_aquila, "ARRAYS", mock.Mock(boxes=list, never_answered=set, trouble=lambda: {"silent": [], "refused": [], "without": []}))
+        self.replace(d_aquila, "BOARD_DISKS", mock.Mock(boxes=lambda: self.boards, never_answered=set, asked=lambda: self.states, trouble=lambda: {"silent": [], "refused": [], "without": []}))
+        self.replace(d_aquila, "ASKED_ARRAYS", mock.Mock(take=lambda wait: {"state": "none"}, last={"state": "none"}))
+        self.replace(d_aquila, "ASKED_BOARDS", mock.Mock(take=lambda wait: {"state": "none"}, last={"state": "none"}))
+        self.replace(d_aquila, "disks_of_servers", lambda last: [])
+        self.replace(d_aquila, "DISKS", d_aquila.InTime(d_aquila.read_disks, None))
+        self.replace(d_aquila, "storage_view", lambda: {"servers": [], "filesystems": []})
+
+    @staticmethod
+    def told(card="", tool="", why=""):
+        line = lambda name, value, **labels: {"metric": {"__name__": f"d_aquila_disks_{name}", **labels}, "value": value}  # noqa: E731
+        return [line("read_seconds", time.time()), line("hidden", 1.0 if card else 0.0), *([line("hidden_by", 1.0, card="0000:01:00.0", called=card, volumes="sda", tool=tool, why=why)] if card else [])]
+
+    def look(self):
+        d_aquila.DISKS.forget()
+        for _ in range(2):
+            d_aquila.DISKS.take(5)
+        return [(row["servers"], row["card"]) for row in d_aquila.hidden_disks()]
+
+    def test_who_and_what_to_do(self):
+        self.assertEqual(self.look(), [(["n3"], "Dell BOSS-N1"), (["hpc", "Login"], "PERC H965i Front")])
+        boot, big = d_aquila.hidden_disks()
+        self.assertEqual(big["why"], "디스크가 RAID 컨트롤러(PERC H965i Front) 뒤에 있어서, 고장 나도 알려 드리지 못합니다.")
+        self.assertEqual(big["todo"], "그 서버에 RAID 컨트롤러의 프로그램(perccli2)을 설치하거나, 서버 관리 보드(BMC: iDRAC, iLO 등)의 계정을 D-aquila 서버의 /etc/d-aquila/bmc.conf 파일에 적으세요. 몇 분 뒤에 저절로 나옵니다.")
+        self.assertEqual(boot["todo"], "서버 관리 보드(BMC: iDRAC, iLO 등)의 계정을 D-aquila 서버의 /etc/d-aquila/bmc.conf 파일에 적으세요. 몇 분 뒤에 저절로 나옵니다.")
+        self.assertEqual(d_aquila.with_hidden_disks(), ["hpc", "Login", "n3"])
+        self.assertEqual((d_aquila.disks_in_short()["hidden"], d_aquila.disk_sources()["hidden"]), (3, d_aquila.hidden_disks()))
+        self.assertEqual(d_aquila.disk_sources()["old"], ["n4"], "its program does not know yet that it has to look for such cards")
+        for text in (big["why"], big["todo"], boot["todo"]):
+            self.assertIsNone(d_aquila.language.KOREAN.search(d_aquila.language.say(text, "en")), text)
+
+    def test_the_board_helps(self):
+        """Somebody writes down its account. It is asked, and then it tells about the disks, or it does not."""
+        self.states = {"hpc": "", "n3": "without"}
+        self.look()
+        self.assertEqual({row["todo"][:22] for row in d_aquila.hidden_disks() if "hpc" in row["servers"] or "n3" in row["servers"]}, {"서버 관리 보드(BMC: iDRAC, i"})
+        self.assertIn("처음 읽고 있습니다", next(row["todo"] for row in d_aquila.hidden_disks() if "hpc" in row["servers"]))
+        self.assertIn("알려 주지 않습니다", next(row["todo"] for row in d_aquila.hidden_disks() if "n3" in row["servers"]))
+        self.states["n1"] = "without"
+        self.assertEqual(next(row["todo"] for row in d_aquila.hidden_disks() if "Login" in row["servers"]), "그 서버에 RAID 컨트롤러의 프로그램(perccli2)을 설치하세요. 몇 분 뒤에 저절로 나옵니다.")
+        self.states["hpc"] = "ok"
+        disks = d_aquila.disks
+        self.boards = [disks.make_box("hpc/bmc/0", "bmc", time.time(), [disks.make_bay(0, "ok", model="X", serial="ZZDUMMY0")], disks.shape_of("DELL", "", 1), vendor="DELL", model="", host="hpc", inside=True)]
+        self.assertEqual(self.look(), [(["n3"], "Dell BOSS-N1"), (["Login"], "PERC H965i Front")])
+
+    def test_a_card_that_does_not_like_to_be_read(self):
+        """HPE warns of an old firmware of this one. Whoever is told to let D-aquila read it hears of that first."""
+        name = "HPE NS204i-u Gen11 Boot Controller"
+        told = d_aquila.disk_words.to_see_it(name, "", "no tool", None, "/etc/d-aquila/bmc.conf")
+        self.assertTrue(told.startswith("먼저 그 서버의 NS204i 부팅 카드의 펌웨어가 1.0.14.1055 이상인지 확인하세요."))
+        self.assertIn("1.0.14.1055", d_aquila.language.say(told, "en"))
+        self.assertIsNone(d_aquila.language.KOREAN.search(d_aquila.language.say(told, "en")))
+        self.assertEqual(d_aquila.disk_words.to_see_it(name, "", "no tool", "refused", "/etc/d-aquila/bmc.conf"), told, "as soon as the account is right, it is read")
+        self.assertIn("알려 주지 않습니다", d_aquila.disk_words.to_see_it(name, "", "no tool", "ok", "x"))
+        # There is one account for the whole server, so what is said about another card in it must not send anybody past this warning.
+        several = [row for card in ((name, "", "no tool"), ("P408i-a SR Gen10", "ssacli", "missing"), ("Some RAID", "", "no tool")) for row in self.told(*card)]
+        self.replace(d_aquila, "DISKS_KNOWN", {"servers": {"oss01": [{**one, "metric": {**one["metric"], "server": "oss01"}} for one in several]}})
+        self.look()
+        words = {row["card"]: row["todo"] for row in d_aquila.hidden_disks()}
+        self.assertEqual(words, {name: told, "Some RAID": told, "P408i-a SR Gen10": "그 서버에 RAID 컨트롤러의 프로그램(ssacli)을 설치하세요. 몇 분 뒤에 저절로 나옵니다."})
+
+    def test_a_board_that_does_not_let_us_in(self):
+        """The account is wrong, or nobody answers at that address. That is what has to be mended: nobody knows yet what this board could tell."""
+        for state, word in (("refused", "계정과 비밀번호"), ("silent", "주소와 관리 보드의 네트워크")):
+            for tool, why in (("", "no tool"), ("perccli", "missing")):
+                text = d_aquila.disk_words.to_see_it("PERC H755 Front", tool, why, state, "/etc/d-aquila/bmc.conf")
+                self.assertTrue(word in text and "/etc/d-aquila/bmc.conf" in text and "표시등" not in text, text)
+                self.assertEqual("perccli" in text, bool(tool))
+                self.assertIsNone(d_aquila.language.KOREAN.search(d_aquila.language.say(text, "en")), text)
+        self.assertIn("실행되는지", d_aquila.disk_words.to_see_it("PERC H755 Front", "perccli", "silent", "refused", "x"))
+
+    def test_a_server_with_two_names(self):
+        """Its own programs call it otherwise than Slurm does, and the file with the boards has the name of Slurm."""
+        self.replace(d_aquila.NAMING, "_hosts", {"hpc": "gpu01"})
+        self.replace(d_aquila, "rack_layout", lambda: ([], [], [], {"gpu01": "Big one"}))
+        self.assertIn((["Big one", "n1"], "PERC H965i Front"), self.look())
+        self.states = {"gpu01": "ok"}
+        disks = d_aquila.disks
+        box = disks.make_box("gpu01/bmc/0", "bmc", time.time(), [disks.make_bay(0, "ok", model="X", serial="ZZDUMMY0")], disks.shape_of("DELL", "", 1), vendor="DELL", model="", host="gpu01", inside=True)
+        self.boards = [box]
+        self.assertEqual(self.look(), [(["n3"], "Dell BOSS-N1"), (["n1"], "PERC H965i Front")])
+        # What the board says is also seen by the server itself. So it is not the card that the board tells about.
+        self.replace(d_aquila, "disks_of_servers", lambda last: [{**box, "id": "hpc/inside", "host": "hpc", "source": "server"}])
+        self.assertIn((["Big one"], "PERC H965i Front"), self.look())
+        self.assertEqual([row["servers"] for row in d_aquila.hidden_disks("gpu01")], [["Big one"]])
+        self.assertEqual((d_aquila.hidden_disks("n2"), d_aquila.hidden_disks("nobody")), ([], []))
+
+    def test_disks_that_say_nothing_any_more(self):
+        """They were fine, and then their server fell silent. Nobody may read that all disks are fine."""
+        disks = d_aquila.disks
+        box = lambda host, *bays: disks.make_box(f"{host}/inside", "server", time.time(), [*bays], disks.shape_of("", "", len(bays)), vendor="", model="", host=host, inside=True)  # noqa: E731
+        fine = lambda slot, state="ok", why="": disks.make_bay(slot, state, why, model="X", serial=f"ZZDUMMY{slot}")  # noqa: E731
+        old = disks.outdated(box("n1", fine(0), fine(1)), time.time() + 9999, None)
+        self.replace(d_aquila, "DISKS_KNOWN", {"servers": {"n1": self.told(), "n2": self.told()}})
+        self.replace(d_aquila, "disks_of_servers", lambda last: [old, box("n2", fine(5), fine(6, "unknown", "no word about its health"))])
+        self.look()
+        self.replace(d_aquila, "targets", lambda: {"targets": []})
+        self.replace(d_aquila, "parts_view", lambda wait=None: [])
+        check = lambda servers=(): next(({key: row[key] for key in ("state", "count", "missing")} for row in d_aquila.upkeep_checks([*servers], [], {}) if row["id"] == "disks-fine"), None)  # noqa: E731
+        short = d_aquila.disks_in_short()
+        self.assertEqual((short["count"], short["silent"], "unseen" in short), (4, {"count": 2, "at": ["Login"]}, False), "one that never says how it is does not count")
+        self.assertEqual(check(), {"state": "todo", "count": 2, "missing": ["Login"]})
+        # That a server is off is told elsewhere, and then nobody has to look after its disks.
+        off = [{"name": "n1.example.org", "label": "Login", "on": False, "kind": "watched", "condition": "down"}]
+        self.assertEqual((d_aquila.disks_in_short(off)["silent"], check(off)), ({"count": 0, "at": []}, {"state": "ok", "count": 2, "missing": []}))
+        # D-aquila itself does not get to look any more, so nobody knows anything of any disk.
+        now = d_aquila.DISKS.age()
+        self.replace(d_aquila.DISKS, "age", lambda: now + 99999)
+        self.replace(d_aquila.DISKS, "is_new", lambda limit: False)
+        self.assertEqual((d_aquila.disks_in_short()["unseen"], check()), (True, {"state": "todo", "count": 0, "missing": ["Login", "n2"]}))
+
+    def test_a_tool_that_is_silent(self):
+        self.assertEqual(d_aquila.disk_words.to_see_it("P408i-a SR Gen10", "ssacli", "silent", None, "x"), "RAID 컨트롤러의 프로그램(ssacli)이 답하지 않습니다. 그 서버에서 이 프로그램이 실행되는지 확인하세요.")
+
+    def test_the_check_and_the_facts(self):
+        self.look()
+        check = lambda: next((row for row in d_aquila.upkeep_checks([], [], {}) if row["id"] == "disks-fine"), None)  # noqa: E731
+        self.replace(d_aquila, "targets", lambda: {"targets": []})
+        self.replace(d_aquila, "parts_view", lambda wait=None: [])
+        self.assertEqual({key: check()[key] for key in ("state", "count", "wrong", "missing")}, {"state": "todo", "count": 0, "wrong": [], "missing": ["hpc", "Login", "n3"]})
+        self.replace(d_aquila, "DISKS_KNOWN", {"servers": {"n1": self.told()}})  # Somebody installed the tools, and now every server sees its disks.
+        self.look()
+        self.assertIsNone(check())
+        self.assertEqual((d_aquila.hidden_disks(), d_aquila.disks_in_short()["hidden"]), ([], 0))
+
+
 class BaysThatStayEmpty(WithWatcher):
     """The whole way: an array lists two disks less, and somebody says that this is on purpose."""
 

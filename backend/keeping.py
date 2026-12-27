@@ -151,8 +151,8 @@ def room_for(folder: Path, needed: int) -> None:
         raise Trouble(NO_ROOM)
 
 
-def make(folder: Path, kind: str, own: version.Version | None, zone: tzinfo | None = None) -> Path:
-    """One file with everything, or none at all. Raises Trouble."""
+def make(folder: Path, kind: str, own: version.Version | None, zone: tzinfo | None = None, damaged: list[str] | None = None) -> Path:
+    """One file with everything, or none at all. Raises Trouble. `damaged` takes the names of the databases that nobody can read any more. They are not in it."""
     kept = own_folder(folder / FOLDER)
     clean_up(folder)
     files = covered(folder)
@@ -194,10 +194,24 @@ def make(folder: Path, kind: str, own: version.Version | None, zone: tzinfo | No
         raise Trouble(f"사본을 만들지 못했습니다. ({str(exc)[:200]})") from None
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    for old in [copy for copy in copies(folder) if copy["kind"] == kind and copy["name"] != target.name][MOST[kind] - 1:]:
+    older = [copy for copy in copies(folder) if copy["kind"] == kind and copy["name"] != target.name]
+    spare = older[MOST[kind] - 1:]
+    if left_out and spare:  # Whoever mends that needs the last one that still has everything, however many nights ago it was made.
+        last = next((copy for copy in older if is_whole(kept / copy["name"])), None)
+        spare = [copy for copy in spare if copy is not last]
+    for old in spare:
         with suppress(OSError):
             (kept / old["name"]).unlink()
+    if damaged is not None:
+        damaged += left_out
     return target
+
+
+def is_whole(copy: Path) -> bool:
+    """Whether nothing had to be left out of it. That stands at its end, so all of it is read."""
+    with suppress(OSError, EOFError, zlib.error, tarfile.TarError, ValueError, AttributeError), tarfile.open(copy) as archive:
+        return any(member.name == ABOUT and not json.loads(archive.extractfile(member).read()).get("left_out") for member in archive)
+    return False
 
 
 def clean_up(folder: Path) -> None:
@@ -230,6 +244,7 @@ class Nightly:
         self.own = own
         self.zone = zone
         self.trouble = ""
+        self.damaged: list[str] | None = None  # What had to be left out of the last copy. None: there was none since the start.
         self._busy = threading.Lock()
         self._again = 0.0
 
@@ -237,8 +252,9 @@ class Nightly:
         if not self._busy.acquire(blocking=False):
             raise Trouble("지금 사본을 만들고 있습니다. 잠시 뒤 다시 시도하세요.")
         try:
-            made = make(self.folder(), kind, self.own, self.zone)
-            self.trouble = ""
+            damaged: list[str] = []
+            made = make(self.folder(), kind, self.own, self.zone, damaged)
+            self.trouble, self.damaged = "", damaged
             return made
         finally:
             self._busy.release()

@@ -30,6 +30,23 @@ class MarkOfThePage(unittest.TestCase):
                 answer = client.get(path)
                 self.assertEqual((answer.status_code, answer.headers.get("x-aquila-page")), (status, d_aquila.PAGE_MARK), path)
 
+    def test_what_the_browser_has_already_is_not_sent_again(self):
+        """All files together are 800 KB. They came anew with every opening and every reload, also through a VPN and on a phone."""
+        client = TestClient(d_aquila.app)
+        kept = [*(f"/{name}" for name in sorted(d_aquila.PAGE_FILES - {"index.html"})), "/assets/d-aquila.svg", "/vendor/three/three.core.min.js"]
+        for path in kept:
+            first = client.get(path)
+            self.assertEqual((first.status_code, first.headers["cache-control"]), (200, "private, no-cache"), path)  # Kept, but the browser has to ask every time.
+            again = client.get(path, headers={"If-None-Match": first.headers["etag"]})
+            self.assertEqual((again.status_code, again.content, again.headers["cache-control"]), (304, b"", "private, no-cache"), path)
+        for path in ("/", "/index.html"):  # It says which files belong together.
+            self.assertIn("no-store", client.get(path).headers["cache-control"], path)
+        with tempfile.TemporaryDirectory() as name, mock.patch.object(d_aquila, "ROOT", Path(name)):  # After an update the new one comes at once.
+            for words in ("the old one", "the other one"):
+                (Path(name) / "app.js").write_text(words, encoding="utf-8")
+                answer = client.get("/app.js", headers={"If-None-Match": first.headers["etag"]} if words == "the old one" else {"If-None-Match": answer.headers["etag"]})
+                self.assertEqual((answer.status_code, answer.text), (200, words))
+
     def test_another_one_after_every_change(self):
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
@@ -69,6 +86,15 @@ class Scripts(unittest.TestCase):
         self.assertEqual(files - d_aquila.PAGE_FILES, set())
         windows = [(ROOT / "scripts" / name).read_text(encoding="utf-8") for name in ("package-windows.ps1", "package-windows-setup.ps1")]
         self.assertEqual({file for file in d_aquila.PAGE_FILES for script in windows if f'"{file};.' not in script}, set())
+
+    def test_the_picture_of_the_racks_comes_with_the_first_look_at_them(self):
+        """It takes a second place on the graphics card. Whoever only opens the overview does not wait for it."""
+        self.assertEqual(self.page.count("hardware3d.js"), 0)
+        later = {file for name in re.findall(r'<script src="\./([\w-]+\.js)', self.page) for file in re.findall(r'\bimport\("\./([\w-]+\.js)"\)', (ROOT / name).read_text(encoding="utf-8"))}
+        self.assertEqual(later, {"hardware3d.js"})
+        self.assertLessEqual(later, d_aquila.PAGE_FILES)
+        opening = (ROOT / "parts.js").read_text(encoding="utf-8").partition("\nfunction openHardware() {")[2].partition("\n}")[0]
+        self.assertRegex(opening, r'if \(hardTab === "racks"\) \{\s*bringRackScene\(\);')
 
     def test_without_slurm_no_box_speaks_of_it(self):
         """Most clusters that this page shows may have another way to share their servers, or none."""
@@ -141,6 +167,63 @@ class TheField(unittest.TestCase):
         self.assertIn("job.workdir && opensFiles()", (ROOT / "jobs.js").read_text(encoding="utf-8"))
 
 
+class SigningIn(unittest.TestCase):
+    def test_the_button_rests_while_a_password_is_checked(self):
+        """Refusing a wrong one takes seconds, and backend/login_guard.py counts every question. The fifth shuts the person out for ten minutes."""
+        handler = re.search(r'^loginForm\?\.addEventListener\("submit".*?^\}\);', (ROOT / "app.js").read_text(encoding="utf-8"), re.M | re.S).group(0)
+        self.assertRegex(handler, r'(?s)button\.disabled = true;.*apiPost\("/api/auth/login".*?\}\)\.finally\(\(\) => \{ button\.disabled = false; \}\);')
+
+
+class SigningOut(unittest.TestCase):
+    def test_the_page_says_so_only_after_the_server_did_it(self):
+        """The page cannot reach the cookie. After a lost request the next person would be inside by loading the page again."""
+        handler = re.search(r'querySelector\("#logoutButton"\)\?\.addEventListener\(.*?^\}\);', (ROOT / "app.js").read_text(encoding="utf-8"), re.M | re.S).group(0)
+        self.assertNotIn("finally", handler)
+        failed, _, done = handler.partition("catch (error) {")[2].partition("\n  }\n")
+        self.assertIn("return;", failed)
+        self.assertNotIn("showLogin", failed)
+        self.assertIn("showLogin", done)
+
+
+class LateAnswers(unittest.TestCase):
+    """What was asked before a change may come after it, and must not put on the screen again what is gone."""
+
+    def test_every_change_in_the_settings_turns_older_answers_away(self):
+        """loadCare() asks every 15 seconds, waits up to 30, and throws away what was asked at an earlier careTurn."""
+        found = 0
+        for file in ("settings.js", "gear.js", "pauses.js"):
+            lines = (ROOT / file).read_text(encoding="utf-8").splitlines()
+            for number, line in enumerate(lines):
+                near = "\n".join(lines[max(number - 2, 0):number + 2])
+                # saveForm() does it for every form, and the names of the accounts are only read.
+                if re.match(r"\s*careData\.(?!accounts)[\w.]+ = ", line) and "take: (answer) => {" not in near:
+                    self.assertIn("careTurn += 1", near, f"{file}:{number + 1}")
+                    found += 1
+        self.assertGreater(found, 7)
+
+    def test_the_settings_say_when_nothing_newer_came(self):
+        """Somebody presses "다시 점검" and the check fails. What stands there from before must not pass for its result."""
+        settings = (ROOT / "settings.js").read_text(encoding="utf-8")
+        load = re.search(r"^async function loadCare\(.*?^\}", settings, re.M | re.S).group(0)
+        self.assertRegex(load, r"(?s)careLate\[name\] = stays \? answer\.failed : \"\";.*drawCare\(\);")
+        self.assertRegex(settings, r'put\("careOld", careLate\[')
+        self.assertIn('id="careOld"', (ROOT / "index.html").read_text(encoding="utf-8"))
+
+    def test_the_next_name_stays_while_the_one_before_is_checked(self):
+        add = re.search(r"^async function addPerson\(\) \{\n(.*?)^\}", (ROOT / "settings.js").read_text(encoding="utf-8"), re.M | re.S).group(1)
+        self.assertRegex(add, r'(?s) await .*\n  if \(input\.value\.trim\(\) === typed\) input\.value = "";')
+
+    def test_a_report_keeps_what_was_saved_while_an_older_answer_was_on_its_way(self):
+        script = (ROOT / "incident.js").read_text(encoding="utf-8")
+        for start in (r"async function loadIncident\(\)", r"setInterval\(async \(\) =>"):
+            ask = re.search(rf"^{start} \{{\n(.*?)^\}}", script, re.M | re.S).group(1)
+            self.assertRegex(ask, r"(?s)before\] = \[.*incidentData\];.* await apiGet.*incidentData [!=]== before.*takeIncident\(answer\)", start)
+
+    def test_past_jobs_are_those_of_the_days_that_were_chosen_last(self):
+        ask = re.search(r"^async function loadPastJobs\(\) \{\n(.*?)^\}", (ROOT / "jobs.js").read_text(encoding="utf-8"), re.M | re.S).group(1)
+        self.assertRegex(ask, r"(?s)const turn = \+\+pastTurn;.* await .*if \(turn !== pastTurn\) return;.*pastJobs = answer;")
+
+
 class CodesOfTheReport(unittest.TestCase):
     """The server sends codes and report.js has the words. A code without words would leave a gap on paper."""
 
@@ -182,6 +265,12 @@ class Troubles(unittest.TestCase):
             for problem in found.bad:
                 parts = re.match(pattern, problem.detail, re.S)
                 self.assertEqual((parts[2], parts[3]), (state, None if reason == "(null)" else reason), problem.detail)
+
+    def test_a_pause_is_counted_by_the_clock_of_the_server(self):
+        """It ends when the server says so. With a PC two hours ahead, "one hour" kept every alarm quiet for three."""
+        pauses = (ROOT / "pauses.js").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"Date\.now\(\)|new Date\(\)", pauses), [])
+        self.assertIn("serverSeconds()", pauses)
 
 
 if __name__ == "__main__":

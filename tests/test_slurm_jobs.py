@@ -72,6 +72,15 @@ class Values(unittest.TestCase):
         self.assertEqual(job["UserId"], "alice(1000)")
         self.assertEqual(job["StdOut"], "/home/alice/a b.out")
 
+    def test_a_reason_cannot_pose_as_another_field_of_a_node(self):
+        # A health check names the settings of slurm.conf in it. Everything behind the reason is written by people as well.
+        line = "NodeName=n1 CPUAlloc=0 CPUTot=64 Gres=gpu:4 NodeAddr=10.0.0.1 Version=23.11.4 RealMemory=515000 State=DOWN+DRAIN Partitions=gpu {} Comment=State=IDLE Extra=rack=3"
+        for reason in ("NHC: RealMemory=250000 expected 515000 [root@2026-12-26T10:00:00]", "gres/gpu count reported lower than configured (3 < 4), was State=IDLE Gres=gpu:4 [slurm@2026-12-26T10:00:00]", "RMA case=12345 waiting for parts", "broken fan"):
+            node = slurm.parse_node_fields(line.format(f"Reason={reason}"))
+            self.assertEqual([node[name] for name in ("CPUTot", "Gres", "NodeAddr", "Version", "RealMemory", "State", "Reason")], ["64", "gpu:4", "10.0.0.1", "23.11.4", "515000", "DOWN+DRAIN", reason])
+            with mock.patch.object(slurm, "run_slurm", side_effect=lambda args, *_: line.format(f"Reason={reason}") if "node" in args else "PartitionName=gpu State=UP"):
+                self.assertEqual([(row["nodes"], row["nodes_ready"], row["cpus"], row["gpus"], row["node_memory_mb"]) for row in slurm.partition_choices(None)], [(1, 0, 64, 4, 515000)])
+
     def test_output_names(self):
         job = {"id": "10_4", "base_id": "10", "raw_id": "14", "name": "train", "user": "alice", "nodelist": "gpu[01-02]"}
         self.assertEqual(slurm.expand_pattern("logs/%x-%A_%a.out", job), "logs/train-10_4.out")

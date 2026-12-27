@@ -54,6 +54,13 @@ class Hours(Book):
         self.look(T0 + 1800, 10, row())
         self.assertEqual(round(self.cells()["up"][0]), 20)
 
+    def test_a_power_failure_after_the_clock_was_ahead_loses_a_few_minutes_only(self):
+        self.look(T0 + 9 * 3600, 2, row())
+        self.look(T0, 20, row())
+        self.book = ledger.Ledger(self.path, SEOUL)  # What the next start finds. Nobody closed the other one.
+        self.addCleanup(self.book.close)
+        self.assertGreaterEqual(round(self.cells()["up"][0] or 0), 15)
+
     def test_a_restart_in_the_middle_of_an_hour_loses_nothing(self):
         self.look(T0, 20, row(cpu=10.0))
         self.book.close()
@@ -291,6 +298,29 @@ class Troubles(Book):
         ended = self.book.troubles(T0, T0 + 1)[0]["ended"]
         self.assertTrue(T0 + 2700 <= ended <= T0 + 3600)
 
+    def test_one_that_begins_while_the_clock_is_years_behind(self):
+        """The alarms go on from the time of the last look, and this book is told by the clock."""
+        wrong = T0 - 2000 * 86400
+        self.book.keep_troubles([self.trouble()], wrong)
+        self.book.keep_troubles([self.trouble(T0 + 600)], wrong + 600)
+        self.assertEqual([(one["since"], one["ended"], one["latest"]) for one in self.book.troubles(T0, T0 + 86400)], [(T0, T0 + 600, None)])
+
+    def test_one_that_was_written_down_while_the_clock_was_ahead(self):
+        """The alarms put its time right as soon as the clock is. It is one trouble all the same."""
+        self.book.keep_troubles([self.trouble(since=T0 + 9 * 3600)], T0 + 9 * 3600 + 120)
+        self.book.keep_troubles([self.trouble()], T0 + 180)
+        self.book.keep_troubles([self.trouble(T0 + 600)], T0 + 720)
+        self.assertEqual([(one["since"], one["ended"]) for one in self.book.troubles(T0, T0 + 86400)], [(T0, T0 + 600)])
+
+    def test_one_that_was_over_before_the_clock_was_put_right(self):
+        ahead, first, second = 9 * 3600, self.trouble(T0 + 300.25), self.trouble(T0 + 900.5, since=T0 + 600)
+        self.book.keep_troubles([self.trouble(row["ended"] + ahead, since=row["since"] + ahead) for row in (first, second)], T0 + ahead + 1000)
+        self.book.keep_troubles([first, second], T0 + 1060)
+        self.assertEqual([(one["since"], one["ended"]) for one in self.book.troubles(T0, T0 + 86400)], [(T0, T0 + 300.25), (T0 + 600, T0 + 900.5)])
+        # While the clock is behind all of them lie in the future, and nothing is wrong with them.
+        self.book.keep_troubles([second], T0 - 86400)
+        self.assertEqual([(one["since"], one["ended"]) for one in self.book.troubles(T0, T0 + 86400)], [(T0, T0 + 300.25), (T0 + 600, T0 + 900.5)])
+
     def test_which_server_it_was(self):
         for kind, place, title, server in (
             ("gpu.hot", "gpu01", "gpu01 GPU 90°C", "gpu01"), ("target.down", "10.0.0.3", "node03 수집 중단", "node03"), ("disk.failed", "0x5:3", "oss01 3번 디스크 고장", "oss01"),
@@ -449,6 +479,29 @@ class FillingIn(Book):
         past = ledger.Past(self.book, self.sources())
         self.assertEqual(past._next(T0 + 86400 + 1800)[1], DAY - timedelta(days=1))
         self.assertEqual(past._next(T0 + 86400 + 3 * 3600)[1], DAY)
+
+    def test_days_that_were_not_over_while_the_clock_was_ahead(self):
+        """A server that starts with its clock some days ahead takes days for over that have only begun, until it has asked for the time."""
+        asked = lambda: [command[command.index("-S") + 1][:10] for command in self.asked if command[0] == "sacct"]  # noqa: E731
+        past, evening = ledger.Past(self.book, self.sources()), T0 + 18 * 3600
+        with mock.patch.object(ledger, "PAST_DAYS", 4):
+            while past.step(evening + 2 * 86400):
+                pass
+            self.assertIn(DAY.isoformat(), asked())
+            self.asked.clear()
+            while past.step(evening):
+                pass
+            self.assertLess(max(self.book.filled("jobs")), DAY.isoformat())
+            self.assertNotIn(DAY.isoformat(), asked())
+            while past.step(T0 + 86400 + 3 * 3600):
+                pass
+        self.assertEqual(asked().count(DAY.isoformat()), 1)
+
+    def test_what_is_due_does_not_wait_for_a_time_that_was_wrong(self):
+        keeper = ledger.Keeper(self.book, self.sources(storage=lambda: [{"place": "/home", "label": "home", "kind": "nfs", "total": 100, "used": 40}]))
+        keeper.look(T0 + 400 * 86400)
+        keeper.look(T0)
+        self.assertEqual([one["used"] for one in self.book.storage(DAY, DAY)], [40])
 
     def test_without_accounting(self):
         self.away = True

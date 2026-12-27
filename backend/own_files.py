@@ -194,9 +194,9 @@ def broken_database(exc: sqlite3.Error) -> bool:
     return isinstance(exc, sqlite3.DatabaseError) and not isinstance(exc, sqlite3.OperationalError)
 
 
-def judge_own(writing: str, restored: dict[str, Any], report: dict[str, Any] | None, now: float, when: Callable[[float], str], copy: str = "") -> Findings:
+def judge_own(writing: str, restored: dict[str, Any], report: dict[str, Any] | None, now: float, when: Callable[[float], str], copy: str = "", damaged: list[str] | None = None) -> Findings:
     """writing: why nothing can be kept right now. restored: when the settings came from somewhere else. report: what came of the last monthly mail.
-    copy: why the copy of this night could not be made."""
+    copy: why the copy of this night could not be made. damaged: the files that are not in the last one, because nobody can read them. None: not known yet."""
     found = Findings()
     if writing:
         found.bad.append(Problem("aquila.trouble", "writing", "D-aquila가 기록을 남기지 못함", f"{in_words(writing)} 그래프와 리포트, 변경 기록이 저장되지 않습니다. 알림은 계속 나갑니다."))
@@ -206,6 +206,10 @@ def judge_own(writing: str, restored: dict[str, Any], report: dict[str, Any] | N
             found.bad.append(Problem("aquila.trouble", "copy weak", "D-aquila 자료의 사본을 만들지 못함", f"{copy} 한 시간마다 자동으로 다시 만들어 봅니다. 마지막으로 만든 사본은 그대로 있습니다."))
         else:
             found.good.add("aquila.trouble:copy weak")
+    if damaged:
+        found.bad.append(Problem("aquila.trouble", "damaged weak", "D-aquila의 기록 파일이 손상됨", f"{', '.join(damaged)} 파일이 손상되어 사본에 넣지 못했습니다. 이 파일이 들어 있는 마지막 사본은 지우지 않고 남겨 둡니다. 그 사본으로 되살리는 방법은 관리/설정의 백업에 있습니다."))
+    elif damaged is not None:
+        found.good.add("aquila.trouble:damaged weak")
     since = float(restored.get("time") or 0)
     lost = Problem("aquila.trouble", "settings", "D-aquila 설정이 사라짐", "설정 파일이 깨졌고 사본도 없어 처음 상태로 켰습니다. 관리/설정에서 알림 받을 곳부터 다시 적으세요. 깨진 파일은 지우지 않고 남겨 두었습니다.", since)
     copied = Problem("aquila.trouble", "settings weak", "D-aquila 설정을 사본으로 되살림", "설정 파일이 깨져 있어 마지막으로 저장된 사본으로 켰습니다. 관리/설정에서 알림 받을 곳과 보증 날짜가 맞는지 확인하세요.", since)

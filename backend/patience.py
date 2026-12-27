@@ -52,11 +52,16 @@ class Asker:
         """The answer. Raises HTTPError when it is an error, and another OSError when there is none."""
         with self._lock:
             if self.silent:
+                self._keep_trying()
                 raise NoAnswer(self.silent)
             question = self._open.get(path)
             if question is None:
-                question = self._open[path] = Question()
-                threading.Thread(target=self._work, args=(path, question), name="question", daemon=True).start()
+                question = Question()
+                try:
+                    threading.Thread(target=self._work, args=(path, question), name="question", daemon=True).start()
+                except RuntimeError as exc:  # The server has no process left for the moment. The next one who wants to know asks again.
+                    raise NoAnswer(str(exc)) from exc
+                self._open[path] = question
         if not question.done.wait(question.began + self.limit / 2 - time.monotonic()) and self._heard < question.began:
             self._test()
         question.done.wait(question.began + self.limit - time.monotonic())
@@ -116,9 +121,16 @@ class Asker:
                 other.error, other.missed = NoAnswer(why), True
                 other.done.set()
             self._open.clear()
-            if not self._trying:
-                self._trying = True
+            self._keep_trying()
+
+    def _keep_trying(self) -> None:
+        """Somebody has to find out when it answers again. A server without a process left refuses that thread, so everybody who asks sees to it."""
+        if not self._trying:
+            try:
                 threading.Thread(target=self._try_again, name="question-again", daemon=True).start()
+                self._trying = True
+            except RuntimeError:
+                pass
 
     def _small(self) -> bool:
         """Whether anybody answers the small question, whatever he says."""
@@ -141,7 +153,10 @@ class Asker:
             if self._testing or self.silent:
                 return
             self._testing = True
-        threading.Thread(target=look, name="question-small", daemon=True).start()
+        try:
+            threading.Thread(target=look, name="question-small", daemon=True).start()
+        except RuntimeError:
+            self._testing = False
 
     def _try_again(self) -> None:
         while True:

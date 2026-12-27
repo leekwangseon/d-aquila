@@ -87,6 +87,13 @@ class MonthTests(Case):
         self.assertEqual(len(self.at(1, 12)), 1)
         self.assertTrue(self.book.fact("report_mail")["ok"])
 
+    def test_it_is_tried_again_when_the_clock_was_days_ahead(self):
+        """A server that starts in the morning with the wrong date, before the mail server is there."""
+        self.fails = True
+        self.minutes(self.when(3, 9), 5)
+        self.fails = False
+        self.assertEqual(len(self.minutes(self.when(1, 9), 5)), 1)
+
     def test_on_a_full_disk_it_does_not_go_out_again_and_again(self):
         with mock.patch.object(self.book, "write", return_value=None):
             self.assertEqual(self.minutes(self.when(1), 180), [])
@@ -214,6 +221,21 @@ class DayAndWeekTests(Case):
         self.assertEqual(len(self.at(1, 8, 2)), 1)
 
 
+class UntilTests(Case):
+    def test_when_the_last_one_went_out(self):
+        """The inspection goes on from there, see d_aquila.send_report. One that never got out must not leave a hole."""
+        self.plan = {"check": row("day")}
+        self.at(10)
+        self.fails = True
+        self.minutes(self.when(11), 3)
+        self.assertEqual(self.book.fact("report_until:check"), self.when(10))
+        self.fails, self.plan = False, {"check": row("week")}
+        self.mails.changed({"check": row("day")}, self.when(11, 9))
+        self.assertEqual(self.book.fact("report_until:check"), self.when(10))
+        self.mails.changed({}, self.when(11, 10))  # It was switched off in the meantime.
+        self.assertIsNone(self.book.fact("report_until:check"))
+
+
 class LastDayTests(unittest.TestCase):
     """The jobs of a day are counted two hours after it. A report that is due at midnight must not go out without them."""
 
@@ -231,6 +253,18 @@ class LastDayTests(unittest.TestCase):
             self.assertTrue(self.ready(kind, 3, ["2026-12-26"], fine), "not for ever")
             self.assertTrue(self.ready(kind, 0, [], {"ok": False, "why": "no accounting"}), "nobody counts jobs here")
         self.assertTrue(self.ready("devices", 0, [], fine))
+
+
+class WrongClockTests(Case):
+    def test_none_goes_out_while_the_clock_is_known_to_be_behind(self):
+        """After a power failure, with an empty battery of the clock, it can be last year for some minutes. The mail of that day went out long ago, and after it the one of today would go out once more."""
+        self.plan, self.mails.ready = {"check": row("day")}, d_aquila.ready_to_send
+        self.book.remember("report_sent:check", "2026-12-27")
+        with mock.patch.dict(d_aquila.LOOKED, at=1.0):
+            with mock.patch.object(d_aquila.WATCHER, "behind", 1e7):
+                self.at(15, 14, month=7, year=2025)
+            self.assertEqual(self.at(27, 14), [])
+            self.assertEqual(self.at(28), [("check", "2026-12-27", "2026-12-27")])
 
 
 class SummerTimeTests(Case):
@@ -286,7 +320,7 @@ class ShortTexts(unittest.TestCase):
     def test_equipment_whose_size_nobody_knows(self):
         row = {"kind": "slurm", "label": "n1", "vendor": "", "model": "", "virtual": False, "cores": 8, "memory_gb": 16, "gpus": 0, "gpu_model": "", "until": ""}
         equipment = inventory.with_sums({"servers": [row, {**row, "label": "n2", "cores": 0, "memory_gb": 0}], "others": [], "ending": [{"label": f"n{number}", "until": "2026-01-01", "days": -3} for number in (1, 2)], "sums": {"servers": 2, "cores": 8, "memory_gb": 16, "gpus": 0}}, None)
-        _, text = report_mail.short_devices({"range": {"end": "2026-12-25"}, "equipment": equipment, "devices": {"rows": []}}, "Demo", "ko")
+        _, text = report_mail.short_devices({"range": {"end": "2026-12-25"}, "equipment": equipment, "devices": {"rows": []}, "storage": {"hidden": []}}, "Demo", "ko")
         self.assertIn("서버 1대는 CPU와 메모리를 알 수 없어서", text)
         self.assertIn("- 2026-01-01: n1, n2", text)
         self.assertNotIn("GPU", text)
@@ -295,7 +329,7 @@ class ShortTexts(unittest.TestCase):
         row = {"kind": "slurm", "label": "n1", "vendor": "", "model": "", "virtual": False, "cores": 8, "memory_gb": 16, "gpus": 0, "gpu_model": "", "until": ""}
         ending = [{"label": f"n{number}", "until": "2026-01-01", "days": -3} for number in range(1, 9)]
         equipment = inventory.with_sums({"servers": [{**row, "label": f"n{number}", "model": f"M{number}"} for number in range(12)], "others": [], "ending": ending, "sums": {"servers": 12, "cores": 96, "memory_gb": 192, "gpus": 0}}, None)
-        subject, text = report_mail.short_devices({"range": {"end": "2026-12-25"}, "equipment": equipment, "devices": {"rows": []}}, "Demo", "en")
+        subject, text = report_mail.short_devices({"range": {"end": "2026-12-25"}, "equipment": equipment, "devices": {"rows": []}, "storage": {"hidden": []}}, "Demo", "en")
         self.assertIsNone(language.KOREAN.search(subject + text), text)
         self.assertIn("- Servers: 12", text)
         self.assertIn("- 2026-01-01: n1, n2, n3, n4, n5, n6 and 2 more", text)

@@ -77,6 +77,8 @@ class Facts:
     spaces_of: set[str] = field(default_factory=set)  # The servers whose disks somebody measured just now.
     storage: list[Row] | None = None  # name, state
     disks: list[Row] | None = None  # place, box, name, state, why, server, looked
+    hidden: list[Row] = field(default_factory=list)  # servers (labels), card, todo. Disks behind a RAID card that nobody can see through.
+    tells: set[str] = field(default_factory=set)  # The servers that say themselves whether they see all their disks. One of them that is neither above nor has any disk has none.
     parts: list[Row] | None = None  # name, label, count, old, bad and warn (lists of names)
     gear: list[Row] | None = field(default_factory=list)  # server, label, kind, reach, load, wrong (titles and levels). Nothing where nobody asks such a device.
     air: dict[str, float] | None = None
@@ -351,7 +353,9 @@ class Sheet:
             self.unseen("disks", f"디스크 {len(silent)}개가 지금 어떤지 알 수 없습니다: {in_order(disk['box'] for disk in silent)}", "두 시간 넘게 응답이 없습니다. 그 장비가 켜져 있고 네트워크가 이어져 있는지 확인하세요.", lost=True)
         if mute:
             self.unseen("disks", f"디스크 {mute}개는 상태를 알려 주지 않습니다.", "디스크 앞의 표시등을 직접 보고 확인하세요.")
-        heard = {disk["server"] for disk in there if disk["server"]}
+        for row in facts.hidden:
+            self.unseen("disks", f"서버 {len(row['servers'])}대는 디스크가 RAID 컨트롤러({row['card']}) 뒤에 있어서 고장이 있는지 볼 수 없습니다: {in_order(row['servers'])}", row["todo"])
+        heard = {disk["server"] for disk in there if disk["server"]} | facts.tells
         blind = [server["label"] for server in facts.servers or [] if server["name"].split(".")[0] not in heard and not server["virtual"]]
         if blind and not facts.windows:
             self.unseen("disks", f"서버 {len(blind)}대의 디스크에 고장이 있는지 볼 수 없습니다: {in_order(blind)}", "그 서버에 D-aquila의 측정 프로그램을 설치하거나, 서버 관리 보드(BMC: iDRAC, iLO 등)의 계정을 적으면 볼 수 있습니다.")

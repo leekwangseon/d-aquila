@@ -6,6 +6,8 @@ const careForms = {};
 let carePage = "checks";
 let careTurn = 0; // goes up with every change that is saved here
 const careAsked = {}; // the questions that are on their way, by name
+const careCame = {}; // when each answer came
+const careLate = {}; // why the one after it did not come, while the old one stays on the screen
 
 // --- pieces that every part uses --------------------------------------------------------------
 
@@ -13,6 +15,11 @@ const CARE_MARKS = { ok: "M6 12.500l4 4L18.500 8", warn: "M12 6v7.500M12 17.500v
 const careMark = (tone) => `<span class="care-mark ${tone}"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${CARE_MARKS[tone]}"/></svg></span>`;
 const manyNames = (names, most = 5) => (names.length > most ? t`${names.slice(0, most).join(", ")} 외 ${names.length - most}대` : names.join(", "));
 const element = (id) => document.getElementById(id);
+
+// Disks behind a RAID card that nobody can see through: at which servers, why that matters, and what to do.
+const hiddenDisks = ({ servers, why, todo }) => ({
+  tone: "todo", title: t`디스크를 볼 수 없는 서버 ${servers.length}대`, detail: `${manyNames(servers, 8)}. ${fromServer(why)} ${fromServer(todo)}`
+});
 
 // One line: how something is doing, in words, and a button that leads there.
 function careRow({ tone, title, detail, go, after = "" }) {
@@ -242,10 +249,10 @@ const CHECKS = {
     warn: ({ wrong }) => t`연결이 끊겼거나 제대로 답하지 않습니다: ${manyNames(wrong)}`
   },
   "disks-fine": {
-    name: t("디스크"), go: ["view:hardware:racks", t("랙에서 보기")],
+    name: t("디스크"), go: ({ state, missing }) => (state === "todo" && missing.length ? ["care:links", t("연결 보기")] : ["view:hardware:racks", t("랙에서 보기")]),
     ok: ({ count }) => t`디스크 ${count}개에 이상이 없습니다.`,
     warn: ({ wrong }) => t`고장 났거나 곧 고장 날 수 있는 디스크가 ${wrong.length}개 있습니다: ${someOf(wrong)}`,
-    todo: () => t("연결된 저장소 장비와 서버에 디스크가 없습니다.")
+    todo: ({ missing }) => (missing.length ? t`디스크가 고장 나도 알 수 없는 서버나 저장소 장비가 ${missing.length}대 있습니다: ${manyNames(missing)}` : t("연결된 저장소 장비와 서버에 디스크가 없습니다."))
   },
   "parts-fine": {
     name: t("서버 부품"), go: ["view:hardware:parts", t("부품 상태 보기")],
@@ -317,7 +324,7 @@ function drawChecks() {
     const away = check.on && check.away;
     const detail = !check.on ? t("점검하지 않습니다.") : !away ? words(check) : check.state === "warn" ? AWAY[away] : `${AWAY[away]} ${t("그래서 지금은 확인할 수 없습니다.")}`;
     return careRow({
-      tone: check.state === "unknown" ? "off" : check.state, title: name, detail, go: !check.on || (needs && !can(needs)) ? null : away ? ["care:links", t("연결 보기")] : go,
+      tone: check.state === "unknown" ? "off" : check.state, title: name, detail, go: !check.on || (needs && !can(needs)) ? null : away ? ["care:links", t("연결 보기")] : typeof go === "function" ? go(check) : go,
       after: `<input class="switch" type="checkbox" role="switch" id="check-${check.id}" data-check="${check.id}" aria-label="${escapeHtml(t`${name} 점검하기`)}" ${check.on ? "checked" : ""} ${can("admin.manage") ? "" : "disabled"} />`
     });
   }).join(""));
@@ -596,21 +603,24 @@ function loginLink() {
 
 // The disks: how many somebody tells about, and which of the storage arrays do not.
 function diskLink() {
-  const { arrays, found } = careData.links.disks;
+  const { arrays, found, hidden } = careData.links.disks;
+  const { count: quiet = 0, at = [] } = latestDisks.silent || {};
   const state = { title: t("디스크") };
   const wrong = arraysInTrouble();
   if (wrong.length) return { ...state, tone: "warn", detail: t`상태를 알려 주지 않는 저장소 장비가 있습니다: ${manyNames(wrong)}` };
+  if (!latestDisks.count && hidden.length) return { ...state, tone: "todo", detail: t("아직 상태를 볼 수 있는 디스크가 없습니다. 이유와 할 일은 아래에 있습니다.") };
   if (!latestDisks.count) return { ...state, tone: "todo", detail: t("디스크가 고장 나면 랙 그림에서 그 디스크만 붉게 보여 줄 수 있습니다. 저장소 장비는 아래에서 더하고, 서버의 디스크는 서버에 측정 프로그램을 설치하면 나옵니다.") };
   const servers = new Set([...found.bmc, ...found.server]).size;
   const parts = [found.array.length && t`저장소 장비 ${found.array.length}대`, servers && t`서버 ${servers}대`].filter(Boolean);
   if (latestDisks.unseen) return { ...state, tone: "warn", detail: t`디스크 ${latestDisks.count}개의 상태를 지금은 알 수 없습니다. D-aquila가 설치된 서버가 너무 바쁘지 않은지, 멈춘 디스크가 없는지 확인하세요.` };
-  return { ...state, tone: "ok", detail: t`디스크 ${latestDisks.count}개의 상태를 받고 있습니다. (${parts.join(", ")})` };
+  if (quiet) return { ...state, tone: "warn", detail: t`디스크 ${latestDisks.count}개 가운데 ${quiet}개는 지금 어떤지 알 수 없습니다. 소식이 끊긴 곳: ${manyNames(at)}` };
+  return { ...state, tone: hidden.length ? "todo" : "ok", detail: t`디스크 ${latestDisks.count}개의 상태를 받고 있습니다. (${parts.join(", ")})` };
 }
 
 const arraysInTrouble = () => ["refused", "silent", "without"].flatMap((state) => careData.links.disks.arrays[state]);
 
 function drawDiskLink() {
-  const { arrays, boards, typed } = careData.links.disks;
+  const { arrays, boards, typed, hidden, unread, old } = careData.links.disks;
   const words = (name) => (arrays.refused.includes(name) ? ["bad", t("로그인을 거절합니다. 계정과 비밀번호를 확인하세요.")]
     : arrays.silent.includes(name) ? ["bad", t("답하지 않습니다. 장비가 켜져 있는지, 관리 주소가 맞는지 확인하세요.")]
     : arrays.without.includes(name) ? ["warn", t("이 장비는 디스크 상태를 알려 주지 않습니다.")] : ["ok", ""]);
@@ -622,16 +632,18 @@ function drawDiskLink() {
       after: row && can("admin.manage") ? `<button class="ghost-action" type="button" data-array="${escapeHtml(name)}">${t("빼기")}</button>` : ""
     });
   });
+  rows.push(...hidden.map((row) => careRow(hiddenDisks(row))));
   // The same accounts read the power. Some of them may do that and nothing else.
   if (boards.refused.length) rows.push(careRow({ tone: "off", title: t("서버의 관리 보드 (iDRAC, iLO 등)"), detail: t`디스크를 읽으려면 계정에 웹 로그인 권한이 더 필요합니다: ${manyNames(boards.refused)}` }));
-  if (arrays.state === "open") rows.push(careRow({ tone: "bad", title: arrays.file, detail: t("다른 사람도 읽을 수 있는 파일이라 비밀번호를 읽지 않았습니다. 파일 권한을 600으로 바꾸세요.") }));
-  // An exporter from before D-aquila looked at disks. Those that have none at all stand below, at the servers that are watched.
+  if (boards.silent.length) rows.push(careRow({ tone: "off", title: t("서버의 관리 보드 (iDRAC, iLO 등)"), detail: t`답하지 않습니다. 관리 보드의 주소와 네트워크를 확인하세요: ${manyNames(boards.silent)}` }));
+  rows.push(...[arrays, boards].filter((asked) => asked.state === "open").map(({ file }) => careRow({ tone: "bad", title: file, detail: t("다른 사람도 읽을 수 있는 파일이라 비밀번호를 읽지 않았습니다. 파일 권한을 600으로 바꾸세요.") })));
+  // An exporter from before D-aquila looked at disks, or from before it told of those that it cannot see. Those that have none at all stand below, at the servers that are watched.
   const without = new Set(serversToEquip());
-  const old = careData.links.disks.unread.filter((name) => !without.has(name));
-  if (old.length) rows.push(careRow({
-    tone: "todo", title: t`디스크 상태를 보내지 않는 저장소 서버 ${old.length}대`,
-    detail: t`${manyNames(old, 8)}. 측정 프로그램이 예전 것이면 디스크를 읽지 않습니다. D-aquila가 설치된 서버에서 다음 명령을 한 번 더 실행하세요.`
-  }) + deployCommand(old));
+  const dated = [...unread.filter((name) => !without.has(name)), ...old];
+  if (dated.length) rows.push(careRow({
+    tone: "todo", title: t`디스크를 읽는 프로그램을 새로 설치할 서버 ${dated.length}대`,
+    detail: t`${manyNames(dated, 8)}. 이 프로그램이 없거나 예전 것이면 고장 난 디스크나 RAID 컨트롤러 뒤에 가려진 디스크를 알려 드리지 못합니다. D-aquila가 설치된 서버에서 다음 명령을 한 번 더 실행하세요.`
+  }) + deployCommand(dated));
   put("diskLink", careRow(diskLink()) + rows.join(""));
 }
 
@@ -672,6 +684,7 @@ function drawLinks() {
   const wrong = links.filter((link) => ["warn", "bad"].includes(link.tone));
   put("linkVerdict", wrong.length
     ? careVerdict(wrong.some((link) => link.tone === "bad") ? "bad" : "warn", t`${wrong.map((link) => link.title).join(", ")}: 확인이 필요합니다`, t("아래에 이유와 할 일이 적혀 있습니다."))
+    : careData.links.disks.hidden.length ? careVerdict("todo", t("볼 수 없는 디스크가 있습니다"), t("연결은 모두 정상입니다. 아래 '디스크'에 이유와 할 일이 적혀 있습니다."))
     : careVerdict("ok", t("모두 잘 연결되어 있습니다"), t("값이 15초마다 새로 들어옵니다.")));
   put("slurmLink", careRow(slurmLink()) + letGo("slurm", "Slurm"));
   element("storageLink").hidden = !storage;
@@ -767,7 +780,9 @@ element("diskLink").addEventListener("click", async ({ target }) => {
   if (!name || !window.confirm(t`저장소 장비를 목록에서 뺄까요? ${name}`)) return;
   target.disabled = true;
   try {
-    careData.links.disks = await apiPost("/api/storage/arrays/remove", { name });
+    const disks = await apiPost("/api/storage/arrays/remove", { name });
+    careTurn += 1; // An answer that is on its way was asked before this change.
+    careData.links.disks = disks;
     await refreshData();
     drawCare();
   } catch (error) {
@@ -786,7 +801,9 @@ element("arrayForm").addEventListener("submit", async (event) => {
   form.querySelector("[type=submit]").disabled = true;
   say(t("장비에 연결하고 있습니다. 10초쯤 걸릴 수 있습니다."));
   try {
-    careData.links.disks = await apiPost("/api/storage/arrays", { name, address, second, username, password });
+    const disks = await apiPost("/api/storage/arrays", { name, address, second, username, password });
+    careTurn += 1; // An answer that is on its way was asked before this change.
+    careData.links.disks = disks;
     form.reset();
     say(t`연결했습니다: ${name}. 하드웨어 화면의 랙에서 디스크를 볼 수 있습니다.`, "ok");
     await refreshData();
@@ -1351,7 +1368,7 @@ async function addPerson() {
   const there = people.find((person) => person.kind === kind && person.name === name);
   if (there && !there.locked) there.role = role;
   if (!there) people.push({ kind, name, role, listed: true, unknown: !known });
-  input.value = "";
+  if (input.value.trim() === typed) input.value = ""; // The account server may take 15 seconds, and the next name may stand here by then.
   drawPeople();
   showChange(careForms.peopleForm);
   return input.focus();
@@ -1373,7 +1390,7 @@ function drawPeoplePage() {
 async function loadAccounts() {
   if (careData.accounts) return;
   careData.accounts = { users: [], groups: [] };
-  careData.accounts = await apiGet("/api/accounts", 15000).catch(() => careData.accounts);
+  careData.accounts = await apiGet("/api/accounts", 15000).catch(() => null); // Then it is asked again when somebody opens this the next time.
   offerNames();
 }
 
@@ -1618,7 +1635,9 @@ element("templateList").addEventListener("click", async ({ target }) => {
   if (target.dataset.action === "edit") return openTemplate(item);
   if (!window.confirm(t`${ownName(item.name)} 템플릿을 지울까요?`)) return;
   try {
-    careData.templates = await apiPost(`/api/job-templates/${encodeURIComponent(item.id)}/delete`, {});
+    const answer = await apiPost(`/api/job-templates/${encodeURIComponent(item.id)}/delete`, {});
+    careTurn += 1; // An answer that is on its way was asked before this change.
+    careData.templates = answer;
     drawCare();
   } catch (error) {
     alert(t`템플릿을 지우지 못했습니다: ${error.message}`);
@@ -1658,9 +1677,9 @@ element("backupNow").addEventListener("click", async ({ currentTarget: button })
   const say = (text, tone = "") => { element("backupSay").textContent = text; element("backupSay").className = `care-hint ${tone}`; };
   button.disabled = true;
   say(t("사본을 만들고 있습니다. 기록이 많으면 몇 분 걸립니다."));
-  careTurn += 1;
   try {
     const { made, ...answer } = await apiPost("/api/backups/make", {});
+    careTurn += 1; // An answer that is on its way was asked before this change.
     careData.backups = answer;
     const link = document.createElement("a");
     [link.href, link.download] = [backupLink(made), ""];
@@ -1773,7 +1792,7 @@ function careStates() {
   }
   if (links?.auth) {
     const wrong = allLinks().filter((link) => ["warn", "bad"].includes(link.tone));
-    states.links = wrong.length ? [wrong.some((link) => link.tone === "bad") ? "bad" : "warn", t`${wrong[0].title} 확인`] : ["ok", t("모두 연결됨")];
+    states.links = wrong.length ? [wrong.some((link) => link.tone === "bad") ? "bad" : "warn", t`${wrong[0].title} 확인`] : links.disks.hidden.length ? ["todo", t`${t("디스크")} 확인`] : ["ok", t("모두 연결됨")];
   }
   if (alarms?.in_use) states.alarms = brokenAlarms(alarms).length ? ["bad", t("보내지 못함")] : failedAlarms(alarms).length ? ["warn", t("일부에게만 보냄")] : !alarms.in_use.length ? ["todo", Object.values(alarms.ways).includes("events") ? t("작업과 승인만") : t("꺼져 있음")] : ["ok", t`켜짐: ${alarms.in_use.map((name) => CHANNEL_NAMES[name]).join(", ")}`];
   if (access?.access_model) {
@@ -1811,6 +1830,8 @@ function drawCare() {
     item.dataset.tone = tone;
     item.querySelector("small").textContent = text;
   });
+  const asked = CARE_ANSWERS[carePage];
+  put("careOld", careLate[asked] ? escapeHtml(t`${formatWhen(careCame[asked])}에 불러온 내용입니다. 새로 불러오지 못했습니다: ${careLate[asked]}`) : "");
   CARE_PAGES[carePage]();
 }
 
@@ -1853,7 +1874,8 @@ function resetCare() {
     showChange(entry);
   });
   [watched, openedTemplate] = [{}, null];
-  Object.keys(careAsked).forEach((name) => { delete careAsked[name]; });
+  [careAsked, careLate].forEach((names) => Object.keys(names).forEach((name) => { delete names[name]; }));
+  put("careOld", "");
   element("arrayForm").reset();
   element("clusterAddForm").reset();
   element("clusterAddForm").hidden = true;
@@ -1884,9 +1906,11 @@ async function loadCare(again = false) {
     own.answer = apiGet(path, 30000).catch((error) => ({ failed: error.message })).then((answer) => {
       if (careAsked[name] !== own) return;
       delete careAsked[name];
-      // One answer that got lost is no reason to take away what is on the screen.
-      if (own.turn !== careTurn || (answer.failed && careData[name] && !careData[name].failed)) return;
-      careData[name] = answer;
+      if (own.turn !== careTurn) return;
+      // One answer that got lost is no reason to take away what is on the screen. But the screen says that it is not from now.
+      const stays = answer.failed && careData[name] && !careData[name].failed;
+      careLate[name] = stays ? answer.failed : "";
+      if (!stays) [careData[name], careCame[name]] = [answer, Date.now()];
       drawCare();
     });
     return own.answer;

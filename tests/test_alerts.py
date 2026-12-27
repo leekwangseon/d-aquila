@@ -20,12 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi import HTTPException  # noqa: E402
 
-from backend import alerts, d_aquila, language, messages, upkeep  # noqa: E402
+from backend import alerts, d_aquila, language, ledger, messages, upkeep  # noqa: E402
 from backend.alerts import Findings, Problem  # noqa: E402
 
 
 class MailServer(socketserver.ThreadingTCPServer):
-    """Accepts mail like a real server. `refuse` holds addresses it does not want."""
+    """Accepts mail like a real server. `refuse` holds addresses it does not want. `slow`: how many seconds it needs to look at a mail that it has. `goodbye`: its last word."""
 
     allow_reuse_address = True
     daemon_threads = True
@@ -58,16 +58,17 @@ class MailServer(socketserver.ThreadingTCPServer):
                     while (part := self.rfile.readline()) != b".\r\n":
                         data += part
                     self.server.mails.append((to, email.message_from_bytes(data, policy=mail_policy)))
+                    time.sleep(self.server.slow)
                     say("250 ok")
                 elif word == "QUIT":
-                    say("221 bye")
+                    say(self.server.goodbye)
                     return
                 else:
                     say("250 ok")
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), self.Handler)
-        self.mails, self.refuse, self.login = [], set(), False
+        self.mails, self.refuse, self.login, self.slow, self.goodbye = [], set(), False, 0.0, "221 bye"
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def settings(self, **more):
@@ -129,6 +130,21 @@ class MailTests(WithMailServer):
         self.assertEqual(mail["Subject"], "장애: gpu11 꺼짐")
         self.assertEqual(mail.get_content().replace("\r\n", "\n"), "본문입니다.\n둘째 줄")
         self.assertEqual(mail["Auto-Submitted"], "auto-generated")
+
+    def test_a_mail_that_the_server_has_is_sent(self):
+        """Otherwise the same alarm would come again and again. Before it takes a mail the server may look into it for a while, and not every one says goodbye as it should."""
+        self.server.slow = 0.6
+        with mock.patch.object(messages, "TIMEOUT", 0.3):
+            messages.send_mail(self.server.settings(), ["a@example.com"], "slow", "")
+        self.server.slow = 0.0
+        for self.server.goodbye in ("421 4.4.2 closing", "250 ok"):
+            messages.send_mail(self.server.settings(), ["a@example.com"], self.server.goodbye, "")
+        self.server.refuse = {"b@example.com"}
+        with self.assertRaises(messages.PartlySent):
+            messages.send_mail(self.server.settings(), ["a@example.com", "b@example.com"], "partly", "")
+        with self.assertRaises(messages.SendError):
+            messages.send_mail(self.server.settings(), ["b@example.com"], "to nobody", "")
+        self.assertEqual(self.subjects, ["slow", "421 4.4.2 closing", "250 ok", "partly"])
 
     def test_a_file_goes_with_it(self):
         messages.send_mail(self.server.settings(), ["a@example.com"], "리포트", "본문", {"report-2026-11.xlsx": b"PK\x03\x04"})
@@ -493,6 +509,20 @@ class WatchTests(WithMailServer):
         self.run_for(90, 600, good={"node.down:n1"})
         self.assertEqual(self.subjects, [])
 
+    def test_a_short_break_is_not_told_while_another_way_is_broken(self):
+        """That one has still to hear of the end, so the problem is not forgotten yet. Everybody else has heard of it."""
+        web, good = self.messenger(), {"node.down:n1"}
+        web.answers["slack"] = (500, {})
+        self.run_for(0, 300, [NODE("n1")])
+        self.run_for(300, 600, good=good)
+        self.run_for(600, 630, [NODE("n1")])
+        self.run_for(630, 900, good=good)
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 해결: n1 꺼짐"])
+        self.run_for(900, 1020, [NODE("n1")])
+        self.assertEqual(len(self.subjects), 2)
+        self.run_for(1020, 1080, [NODE("n1")])
+        self.assertEqual(self.subjects[2:], ["[D-aquila] 장애: n1 꺼짐"])
+
     def test_nodes_that_fail_together_share_a_mail(self):
         self.run_for(0, 60, [NODE("n1")])
         self.run_for(60, 900, [NODE("n1"), NODE("n2"), NODE("n3")])
@@ -516,6 +546,31 @@ class WatchTests(WithMailServer):
         self.watcher = self.make()
         self.run_for(900, 1200, good={"node.down:n1"})
         self.assertEqual(self.subjects[1:], ["[D-aquila] 해결: n1 꺼짐"])
+
+    def test_the_new_memory_is_on_the_disk_before_the_old_one_goes(self):
+        """Some file systems would keep an empty file when the power goes in between. Then nobody misses what does not come back with it."""
+        done = []
+        with mock.patch.object(alerts.os, "fsync", side_effect=lambda _: done.append("written")), mock.patch.object(alerts.os, "replace", side_effect=lambda *_: done.append("exchanged")):
+            self.run_for(0, 30, [NODE("n1")])
+            self.assertTrue(alerts._save(self.folder / "one.json", {}))
+        self.assertEqual(done, ["written", "exchanged"] * 2)
+
+    def test_a_restart_while_the_next_way_hangs_does_not_tell_twice(self):
+        """Somebody restarts D-aquila because of the mail that has just come, while it still tries to reach Slack."""
+        web, send = self.messenger(), messages.send
+
+        def cut(channel, *rest):
+            if channel == "slack":
+                raise KeyboardInterrupt  # Nothing after this is done any more.
+            send(channel, *rest)
+
+        for start, what in ((0, {"bad": [NODE("n1")]}), (3000, {"good": {"node.down:n1"}})):
+            with mock.patch.object(messages, "send", cut), self.assertRaises(KeyboardInterrupt):
+                self.run_for(start, start + 600, **what)
+            self.watcher = self.make()
+            self.run_for(start + 600, start + 1200, **what)
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 해결: n1 꺼짐"])
+        self.assertEqual(len(web.heard), 2)
 
     def test_an_unsteady_node_does_not_flood_the_mailbox(self):
         for turn in range(12):
@@ -565,10 +620,25 @@ class WatchTests(WithMailServer):
         self.assertEqual(self.watcher.problems.history(), [])
 
     def test_only_so_many_are_remembered(self):
-        nodes = [f"n{number}" for number in range(alerts.MOST_REMEMBERED + 10)]
+        """But everything that ended just now, until the ledger has seen it. When the power comes back, more than that can end at once."""
+        nodes, book = [f"n{number}" for number in range(alerts.MOST_REMEMBERED + 10)], ledger.Ledger(self.folder / "ledger.sqlite3", None)
+        self.addCleanup(book.close)
+        shown = lambda: [row["place"] for row in self.watcher.problems.history()]  # noqa: E731
         self.run_for(0, 150, map(NODE, nodes))
-        self.run_for(150, 300, good={f"node.down:{name}" for name in nodes})
-        self.assertEqual([row["place"] for row in self.watcher.problems.history()], nodes[10:])
+        book.keep_troubles(self.watcher.problems.history(), 1_000_120)
+        self.run_for(150, 330, good={f"node.down:{name}" for name in nodes})
+        book.keep_troubles(self.watcher.problems.history(), 1_000_330)
+        self.assertEqual(([row["ended"] for row in book.troubles(0, 2_000_000)], shown()), ([1_000_150] * len(nodes), nodes))
+        self.run_for(330, alerts.UNSTEADY_WITHIN + 180)
+        self.assertEqual(shown(), nodes[10:])
+
+    def test_a_large_cluster_does_not_hold_up_the_pages(self):
+        """They wait while it looks for news. With a thousand nodes down it must not compare each of them with all others."""
+        nodes = [f"n{number}" for number in range(300)]
+        self.run_for(0, 300, map(NODE, nodes))
+        with mock.patch.object(alerts, "_base", wraps=alerts._base) as asked:
+            self.assertEqual(self.watcher.problems.news("mail", list(alerts.PROBLEMS), 1_000_300), ([], []))
+            self.assertLess(asked.call_count, 10 * len(nodes))
 
     def test_a_file_from_before_they_were_remembered(self):
         self.run_for(0, 300, [NODE("n1")])
@@ -659,6 +729,47 @@ class WatchTests(WithMailServer):
         self.run_for(0, 600)
         self.assertEqual(self.subjects, [])
 
+    def test_a_server_whose_battery_is_empty(self):
+        """After a power failure its clock begins long ago, until it has asked for the time. Nothing began back then."""
+        since = lambda: {row["place"]: row["since"] for row in self.watcher.problems.history() if row["ended"] is None}  # noqa: E731
+        self.run_for(0, 600, [NODE("n1")])
+        self.watcher, self.started = self.make(), 99_000
+        self.run_for(-900_000, -899_400, [NODE("n1"), NODE("n2"), Problem("link.down", "sw1:3", "sw1 3번 포트 끊김", since=99_990.0)])
+        self.assertEqual(since(), {"n1": 1_000_000, "n2": 1_000_570, "sw1:3": 1_000_560})
+        self.started = 1_000_900
+        self.run_for(1200, 1500, [NODE("n1"), NODE("n2"), Problem("link.down", "sw1:3", "sw1 3번 포트 끊김", since=1_000_900.0)])
+        self.assertEqual(since(), {"n1": 1_000_000, "n2": 1_000_570, "sw1:3": 1_000_560})
+        self.assertEqual([(row["since"], row["ended"]) for row in self.watcher.problems.history() if row["kind"] == "aquila.off"], [(1_000_570, 1_001_200)])
+
+    def test_what_has_just_begun_when_the_clock_is_put_right(self):
+        """The time server answers a minute after the start. A server that is still starting has been away for that minute, and not since the power failure two months ago."""
+        web, there, switch = self.messenger(), Problem("cluster.problem", "c2:node.down:n7", "seoul · n7 꺼짐"), Problem("gear.down", "sw1", "sw1 스위치 응답 없음", since=100_050.0)
+        self.run_for(0, 600, [NODE("n0"), NODE("n1")])
+        right, self.watcher, self.started, self.server.refuse = 6_000_000, self.make(), 99_000, {"ops@example.com"}
+        heard = []
+        for now, bad, good in (
+            (100_000, [there], [NODE("n1").key]), (100_030, [there, NODE("n2")], [NODE("n1").key]),
+            (right, [there, NODE("n2"), switch], [NODE("n1").key]),  # It was found silent after the last look, by the old clock.
+            *((right + later, [switch], [there.key, NODE("n1").key, NODE("n2").key]) for later in range(30, 330, 30)),
+        ):
+            web.heard[:] = []
+            self.started = now - 1000 if now < right else right - 90
+            self.found = Findings(bad, set(good))
+            self.watcher.step(now, passed=60 if now == right else 30)
+            heard += [(now - right if now >= right else now, asked["text"]) for _, asked in web.heard]
+        self.assertEqual(heard, [
+            (100_000, "🔴 장애: seoul · n7 꺼짐"), (0, "D-aquila 서버가 꺼졌다 켜졌습니다"), (90, "🟢 해결: n1 꺼짐"), (150, "🟢 해결: seoul · n7 꺼짐"), (300, "🔴 장애: sw1 스위치 응답 없음"),
+        ])
+        self.assertEqual({key: item["since"] for key, item in self.watcher.problems.items.items() if not item["ended"]}, {"node.down:n0": 1_000_000, "gear.down:sw1": right - 40})
+        self.assertEqual(self.watcher.right(right - 40), right - 40)
+
+    def test_a_clock_that_was_ahead_before_the_start_is_put_right_in_the_end(self):
+        self.run_for(86400, 87000, [NODE("n1")])
+        self.watcher, self.started = self.make(), 1_000_600
+        self.run_for(630, 630 + alerts.CLOCK_IS_RIGHT_AFTER + 60, [NODE("n1")])
+        self.assertAlmostEqual(self.watcher.problems.items["node.down:n1"]["since"], 1_000_000, delta=120)
+        self.assertEqual(self.watcher.looked, 1_000_660 + alerts.CLOCK_IS_RIGHT_AFTER)
+
     def test_the_way_out_may_come_back_later(self):
         self.run_for(0, 300)
         self.watcher, self.started = self.make(), 1_005_000
@@ -688,6 +799,13 @@ class WatchTests(WithMailServer):
         self.assertIn("이 주소가 없습니다", self.watcher.status()["alive"]["detail"])
         self.assertEqual(self.subjects, [])
 
+    def test_what_is_known_survives_a_power_failure(self):
+        """An empty file forgets what is open, and what there was: a server that does not come back after the power cut would be missed by nobody."""
+        order = []
+        with mock.patch.object(alerts.os, "fsync", side_effect=lambda _: order.append("on the disk")), mock.patch.object(alerts.os, "replace", side_effect=lambda *_: order.append("exchanged")):
+            self.assertTrue(alerts._save(self.folder / "alerts.json", {"seen": ["slurm"]}))
+        self.assertEqual(order, ["on the disk", "exchanged"])
+
     def test_a_check_that_hangs_is_a_problem_of_its_own(self):
         gate = threading.Event()
         look = alerts.Look(lambda: gate.wait() and Findings(good={"disk.full:?"}), alerts.DISKS_SILENT)
@@ -699,6 +817,13 @@ class WatchTests(WithMailServer):
     def test_a_broken_check_tells_nothing(self):
         with self.assertLogs(alerts.log):
             self.assertEqual(alerts.Look(lambda: 1 / 0).take(5), Findings())
+
+    def test_a_server_without_a_process_left_does_not_end_the_watching(self):
+        """The one moment in which no thread could start was the end of every alarm, until somebody restarted D-aquila."""
+        look = alerts.Look(lambda: Findings(good={"node.down:n1"}))
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")), self.assertLogs(alerts.log):
+            self.assertEqual(look.take(5), Findings())
+        self.assertEqual(look.take(5).good, {"node.down:n1"})
 
 
 def row(job, status, base=None, **more):
@@ -734,6 +859,20 @@ class JobTests(WithMailServer):
         self.assertEqual(self.server.mails[0][0], ["a@example.com"])
         self.assertIn("종료 코드 1", self.server.mails[0][1].get_content())
         self.assertEqual(self.watcher.jobs.items, {})
+
+    def test_a_restart_between_two_mails_does_not_send_the_first_one_again(self):
+        self.add(), self.add("8", "b@example.com")
+        send = messages.send_mail
+
+        def cut(settings, to, *rest):
+            if to == ["b@example.com"]:
+                raise KeyboardInterrupt
+            send(settings, to, *rest)
+
+        with mock.patch.object(messages, "send_mail", cut), self.assertRaises(KeyboardInterrupt):
+            self.look([row("7", "failed"), row("8", "failed")])
+        again = alerts.Watcher(self.folder, [], dict, lambda: alerts.Writer("Demo"))
+        self.assertEqual((len(self.subjects), list(again.jobs.news())), (1, ["b@example.com"]))
 
     def test_success_and_cancel_are_not_told(self):
         for status in ("completed", "cancelled"):
@@ -1021,6 +1160,23 @@ class LookTests(unittest.TestCase):
         self.assertEqual([item.title for item in found.bad], ["n1 꺼짐", "n2 GPU 91°C"])
         self.assertEqual([item.title for item in self.look(self.gone, self.gone).bad], ["Slurm 응답 없음", "Prometheus 응답 없음"])
 
+    def test_no_server_is_compared_with_all_the_others(self):
+        """With 1500 of them that took the processor for seconds, at every look."""
+        walks = []
+
+        class Names(dict):
+            def items(self):
+                walks.append(1)
+                return super().items()
+
+        nodes = [{"name": f"n{number}", "hostname": f"n{number}", "addr": f"10.0.0.{number}", "state": "IDLE", "reason": ""} for number in range(1, 101)]
+        names = Names({node["addr"]: node["name"] for node in nodes})
+        d_aquila.add_uptime(rows := [dict(node) for node in nodes], names, {}, {node["addr"]: True for node in nodes})
+        self.assertEqual((len(walks), {row["on"] for row in rows}), (1, {True}))
+        with mock.patch.object(d_aquila, "hardware_names", return_value=dict(names)), mock.patch.object(d_aquila, "shared_addresses", return_value=set()) as shared:
+            self.assertEqual(self.look([nodes], lambda path, params=None: {"activeTargets": [], "result": []}).bad, [])
+        self.assertLess(shared.call_count, 10)
+
     def asked(self, up, before=()):
         """Prometheus asks these servers. `before` are those of which it still knows that they answered once."""
         def answer(path, params=None):
@@ -1238,11 +1394,12 @@ class LookTests(unittest.TestCase):
 
     def test_a_node_that_never_started_does_not_hide_the_others(self):
         # What Slurm says about a node that was added and is still switched off.
-        new = "NodeName=n2 CPUAlloc=0 CPUTot=8 CPULoad=N/A Gres=gpu:4 NodeAddr=n2 NodeHostName=n2 RealMemory=6000 FreeMem=N/A State=DOWN* Partitions=gpu BootTime=None"
+        new = "NodeName=n2 CPUAlloc=0 CPUTot=8 CPULoad=N/A Gres=gpu:4 NodeAddr=n2 NodeHostName=n2 Version=(null) RealMemory=6000 FreeMem=N/A State=DOWN* Partitions=gpu BootTime=None"
         old = "NodeName=n1 CPUAlloc=8 CPUTot=8 CPULoad=7.95 Gres=(null) NodeAddr=n1 NodeHostName=n1 RealMemory=6000 FreeMem=512 State=DOWN* Partitions=cpu Reason=broken fan"
         with mock.patch.object(d_aquila, "run_command", return_value=f"{old}\n{new}\n"):
             rows = d_aquila.slurm_node_rows()
             self.assertEqual([(row["name"], row["cpu_load"], row["cpu_total"], row["gpu_total"]) for row in rows], [("n1", 7.95, 8, 0), ("n2", None, 8, 4)])
+            self.assertEqual([(row["version"], row["gres"], row["partitions"]) for row in rows], [("", "", "cpu"), ("", "gpu:4", "gpu")])  # "(null)" is the version of nobody.
             with mock.patch.object(d_aquila, "prometheus", side_effect=self.gone), mock.patch.object(d_aquila, "read_nvidia_smi", return_value={"summary": {"count": 0}}):
                 self.assertEqual([item.title for item in d_aquila.look_at_cluster().bad], ["n1 꺼짐", "n2 꺼짐"])
 

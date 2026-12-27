@@ -384,7 +384,7 @@ class Ledger:
                 put(self._today[name], middle.hour, row, minutes, self._lengths.setdefault(name, {}))
                 self._stops[name] = put_stop(self._today[name], middle.hour, row, minutes, self._stops.get(name, (None, 0.0)))
                 self._touched.add(name)
-            if now - self._written >= WRITE_EVERY:
+            if not 0 <= now - self._written < WRITE_EVERY:  # A last time that is still to come is from a clock that was ahead.
                 self._written = now
                 self.flush()
 
@@ -498,9 +498,16 @@ class Ledger:
                 db.execute(
                     "INSERT INTO troubles VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET ended = excluded.ended, seen = excluded.seen, title = excluded.title, detail = excluded.detail"
                     " WHERE ended IS NOT excluded.ended OR title != excluded.title OR detail != excluded.detail OR (excluded.ended IS NULL AND excluded.seen - seen > 600)",
-                    (*key, ended, now, server_in_trouble(row), str(row["title"])[:200], str(row["detail"])[:500]),
+                    (*key, ended, max(now, row["since"]), server_in_trouble(row), str(row["title"])[:200], str(row["detail"])[:500]),  # Right after a start the clock can be years behind, see alerts.CLOCK_IS_RIGHT_AFTER.
                 )
             there = {(row["kind"], row["place"], row["since"]) for row in rows}
+            # The clock was ahead when these were written down. Now they stand there with their right time as well, and the ones that are over lasted just as long.
+            lasted: dict[tuple[str, str], list[float | None]] = {}
+            for row in rows:
+                lasted.setdefault((row["kind"], row["place"]), []).append(None if row["ended"] is None else row["ended"] - row["since"])
+            for *key, ended in db.execute("SELECT kind, place, since, ended FROM troubles WHERE since > ? AND since < ?", (now, now + PAST_DAYS * 86400)).fetchall():
+                if tuple(key) not in there and any(ended is None or one is not None and abs(ended - key[2] - one) < 1e-5 for one in lasted.get((key[0], key[1]), ())):
+                    db.execute("DELETE FROM troubles WHERE kind = ? AND place = ? AND since = ?", key)
             # Nobody knows about these any more, for example because the server was taken away. They ended when they were seen last.
             for key in db.execute("SELECT kind, place, since FROM troubles WHERE ended IS NULL").fetchall():
                 if key not in there:
@@ -657,6 +664,9 @@ class Ledger:
 
     def mark(self, kind: str, day: date, found: bool) -> None:
         self.write(lambda db: db.execute("INSERT OR REPLACE INTO filled VALUES (?, ?, ?)", (kind, day.isoformat(), int(found))))
+
+    def unmark(self, after: date) -> None:
+        self.write(lambda db: db.execute("DELETE FROM filled WHERE day > ?", (after.isoformat(),)))
 
     def _sure(self, now: float) -> float:
         """The time that counts for throwing away. A clock that jumps years ahead must first have gone on like that for two days, or everything would be gone at once."""
@@ -919,7 +929,7 @@ class Keeper:
             self._said.add(name)
 
     def _now_and_then(self, name: str, now: float, every: float) -> bool:
-        if now < self._due.get(name, 0):
+        if now < self._due.get(name, 0) <= now + every:  # One that lies further ahead is from a clock that was wrong.
             return False
         self._due[name] = now + every
         return True
@@ -987,9 +997,14 @@ class Past:
         self._later: dict[tuple[str, date], float] = {}
         self._done: dict[str, set[str]] = {}
         self._events_at = 0.0
+        self._looked = 0.0
+
+    def _newest(self, now: float) -> date:
+        """The last day that is over, and that Slurm has summed up."""
+        return day_of(now - SETTLED, self.ledger.zone) - timedelta(days=1)
 
     def _next(self, now: float) -> tuple[str, date] | None:
-        newest = day_of(now - SETTLED, self.ledger.zone) - timedelta(days=1)
+        newest = self._newest(now)
         best: tuple[str, date] | None = None
         for kind in self.KINDS:
             if now < self._resting.get(kind, 0):
@@ -1008,6 +1023,10 @@ class Past:
     def step(self, now: float | None = None) -> bool:
         """Fill in one day of one kind. False: there is nothing to do."""
         now = time.time() if now is None else now
+        if now < self._looked:  # The clock was ahead until now, and days counted as over that were not. They are asked for again when they are.
+            self.ledger.unmark(self._newest(now))
+            self._done, self._resting, self._later, self._events_at = {}, {}, {}, 0.0
+        self._looked = now
         if self.ledger.trouble:
             self.ledger.read("SELECT 1")
         if now - self._events_at > 3600:

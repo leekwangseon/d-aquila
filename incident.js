@@ -287,11 +287,11 @@ function showIncidents(host) {
 }
 
 async function loadIncident() {
-  const turn = ++incidentTurn;
+  const [turn, before] = [++incidentTurn, incidentData];
   try {
     const answer = await apiGet(`/api/incidents/${incidentName}`, 20000);
     if (turn !== incidentTurn) return;
-    takeIncident(answer);
+    if (incidentData === before) takeIncident(answer); // Otherwise something was saved meanwhile, which this answer does not know yet.
   } catch (error) {
     if (turn !== incidentTurn) return;
     if (incidentData) sayIncident("bad", error.message);
@@ -328,10 +328,11 @@ function takeIncident(answer) {
 // Others write as well, and a trouble that goes on has news.
 setInterval(async () => {
   if (document.hidden || currentView !== "report" || reportKind !== "incident" || !incidentData || incidentSaving || incidentHasDrafts()) return;
-  const [name, turn] = [incidentName, incidentTurn];
+  const [name, turn, before] = [incidentName, incidentTurn, incidentData];
   try {
     const answer = await apiGet(`/api/incidents/${name}`, 20000);
-    if (turn !== incidentTurn || incidentSaving || incidentHasDrafts()) return;
+    // What was saved meanwhile is not in this answer yet.
+    if (turn !== incidentTurn || incidentData !== before || incidentSaving || incidentHasDrafts()) return;
     const more = answer.rows.map(({ id, ended }) => `${id}${ended}`).join() !== incidentData.rows.map(({ id, ended }) => `${id}${ended}`).join();
     takeIncident(answer);
     if (more) loadIncidentFacts(turn);

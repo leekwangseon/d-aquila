@@ -714,6 +714,26 @@ class Logs(Asking):
         self.assertEqual(self.report(bmc)["clock"], -7200)
         self.assertEqual({entry["doubt"] for entry in self.sources.book.entries()}, {"clock"})
 
+    def test_what_is_written_by_a_clock_that_is_far_behind(self):
+        """A board whose battery is empty begins in an old year. What it writes now belongs to now, and what it had written before nobody can tell."""
+        text = "Fan 5A RPM is less than the lower critical threshold."
+        for behind in (70 * DAY, 700 * DAY):
+            with self.subTest(days=behind / DAY):
+                self.setUp()
+                bmc = self.server(idrac9())
+                logs = {name: bmc.places[f"{IDRAC}/LogServices/{name}/Entries"]["Members"] for name in ("Sel", "Lclog")}
+                logs["Sel"].append({"Message": "Fan 9 failed.", "Severity": "Critical", "Created": is_now(-10 * DAY - behind)})  # Without a number it is read at every look.
+                bmc.places[IDRAC]["DateTime"] = is_now(-behind)
+                self.look()
+                before = self.log()
+                for number, name in enumerate(logs, 9000):  # One event in both of its logs.
+                    logs[name].insert(0, {"Id": str(number), "Created": is_now(200 - behind), "Message": text, "MessageId": "FAN0001", "Severity": "Critical"})
+                for seconds in (300, 600, 900):
+                    bmc.places[IDRAC]["DateTime"] = is_now(seconds - behind)
+                    self.look(later=300)
+                self.assertEqual([(entry["time"], entry["doubt"], entry["text"]) for entry in self.sources.book.entries(NOW)], [(NOW + 200, "clock", text)])
+                self.assertEqual(len(self.log()), len(before) + 1)
+
     def test_what_comes_without_a_time_is_new_when_it_is_new(self):
         bmc = self.server(supermicro())
         self.look()

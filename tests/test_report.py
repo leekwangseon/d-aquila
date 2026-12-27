@@ -7,7 +7,9 @@ import json
 import random
 import re
 import tempfile
+import threading
 import time
+import tracemalloc
 import unittest
 import zipfile
 from datetime import date, datetime, timedelta, timezone
@@ -88,6 +90,28 @@ class NothingKnown(Case):
         })
         self.assertEqual((made["glance"]["light"], made["advice"]), (None, []))
         self.assertTrue(report.excel(made, "ko", SEOUL))
+
+    def test_disks_that_nobody_can_see(self):
+        """The report counts only those that somebody saw, so it has to say whose are missing. Of a time long ago it says nothing of disks at all."""
+        told = lambda made: [(row["code"], row.get("names")) for row in made["missing"] if row["code"] in {"no-disks", "hidden-disks", "long-ago"} and row["chapter"] == "storage"]  # noqa: E731
+        self.assertEqual(told(self.make()), [("no-disks", None)])
+        self.facts["hidden"] = ["n2", "n10"]
+        made = self.make()
+        self.assertEqual(told(made), [("hidden-disks", "n2, n10")])
+        words = "서버 2대에는 RAID 컨트롤러 뒤에 있어서 볼 수 없는 디스크가 있습니다. 그 디스크는 이 리포트에 없습니다: n2, n10"
+        self.assertEqual([words in report.why_missing(made, str, which) for which in ("whole", "devices", "usage")], [True, True, False])
+        self.assertIn(words, report_mail.short_devices(made, "Demo", "ko")[1])
+        self.assertIn("2 servers have disks behind a RAID controller that cannot be seen.", report_mail.short_devices(made, "Demo", "en")[1])
+        # Of the other servers nobody knows a disk either, so the general sentence stays. A virtual one has no disk of its own.
+        servers = [{"name": name, "label": name, "kind": "watched", "vendor": "", "model": "", "virtual": virtual} for name, virtual in (("n2", False), ("n10", False), ("vm1", True))]
+        self.facts["servers"] = servers
+        self.assertEqual(told(self.make()), [("hidden-disks", "n2, n10")])
+        self.facts["servers"] = [*servers, {**servers[0], "name": "n3", "label": "n3"}]
+        self.assertEqual(told(self.make()), [("no-disks", None), ("hidden-disks", "n2, n10")])
+        self.facts["disks"] = [{"name": "n1", "slots": [bay(1)]}]
+        self.assertEqual(told(self.make()), [("hidden-disks", "n2, n10")])
+        old = self.make(now=NOW + 60 * 86400)
+        self.assertEqual((told(old), old["storage"]["hidden"]), ([("long-ago", None)], []))
 
     def test_a_cluster_without_slurm_misses_no_jobs(self):
         self.days(kind="watched", cpu=50.0)
@@ -290,6 +314,17 @@ class WhatWasWrong(Case):
             for name in ("n1", "n2", "n3"):
                 self.days(name, begin=begin, **({"watts": 100.0} if name in meters else {}))
         self.assertEqual(self.make()["glance"]["kwh"], {"value": 48.0, "before": None})
+
+    def test_a_long_time_does_not_fill_the_memory(self):
+        """For every hour of the report the names of all servers were kept twice. For a year of 500 servers that was half a gigabyte."""
+        names, days = [f"n{number}" for number in range(100)], 8
+        for back in range(days):
+            self.book.fill(BEGIN + timedelta(days=back), {name: day_of(watts=400.0) for name in names}, dict.fromkeys(names, "slurm"))
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        made = report.Measured(self.book, BEGIN, BEGIN + timedelta(days=days - 1), lambda *_: [], now=NOW)
+        self.assertEqual((made.watts[BEGIN, 0], len(made.watts)), (40000.0, days * 24))
+        self.assertLess(tracemalloc.get_traced_memory()[1] / len(names) / days, 2000, "bytes for one server and one day")
 
     def test_boards_that_stand_under_their_address(self):
         for name in ("n1", "n2"):
@@ -549,13 +584,13 @@ class Advice(Case):
                 device("ups-old", "ups", level="warn", parts=[of_a_device("battery", "배터리", "warn", "배터리를 교체할 때")]), device("ups-cuts", "ups", cuts=[[cut + hour * 3600, cut + hour * 3600 + 9] for hour in range(3)]), device("ups-full", "ups"), device("pdu-full", "pdu"),
             ],
             "servers": [server("n1", condition="down"), server("n2", condition="warn"), server("n3"), server("oss01", kind="storage", condition="warn", state="part"), server("oss02", kind="storage", condition="warn", state="back")], "different": ["n3"], "alarms": False,
-            "disks": [{"name": "oss01", "slots": [bay(1, "failed"), bay(2, "warn"), bay(3), bay(4, "empty")]}],
+            "disks": [{"name": "oss01", "slots": [bay(1, "failed"), bay(2, "warn"), bay(3), bay(4, "empty")]}], "hidden": ["n3"],
             "hardware": {"health": [{"server": "n1", "part": "fan", "name": "Fan 1", "level": "bad", "why": ""}, {"server": "n1", "part": "disk", "name": "Disk 1", "level": "bad", "why": ""}, {"server": "n2", "part": "memory", "name": "B3", "level": "warn", "why": ""}]},
             "warranty": {"servers": [{"name": "n1", "label": "n1", "tag": "ABC1234", "until": "2026-10-01", "days": -40}, {"name": "n2", "label": "n2", "tag": "", "until": "2026-12-01", "days": 20}, {"name": "n3", "label": "n3", "tag": "", "until": "2028-12-01", "days": 800}], "others": []},
         }
         self.assertEqual(self.codes(), [
             ("gear.down", "now", ["silent"]), ("gear.bad", "now", ["broken"]), ("disk.failed", "now", ["oss01 #1"]), ("part.bad", "now", ["n1 Fan 1"]), ("gpu.failed", "now", ["n1"]), ("node.down", "now", ["n1"]), ("storage.part", "now", ["oss01"]), ("storage.full", "now", ["/full"]),
-            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("part.warn", "soon", ["n2 B3"]), ("node.often", "soon", ["n1"]), ("node.drained", "soon", ["n2"]), ("storage.back", "soon", ["oss02"]), ("gpu.hot", "soon", ["n1"]), ("room.hot", "soon", []), ("ups.old", "soon", ["ups-old"]), ("ups.cuts", "soon", ["ups-cuts"]), ("ups.full", "soon", ["ups-full"]), ("pdu.full", "soon", ["pdu-full"]), ("gear.warn", "soon", ["sick"]), ("link.down", "soon", ["n2"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
+            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("disk.hidden", "soon", ["n3"]), ("part.warn", "soon", ["n2 B3"]), ("node.often", "soon", ["n1"]), ("node.drained", "soon", ["n2"]), ("storage.back", "soon", ["oss02"]), ("gpu.hot", "soon", ["n1"]), ("room.hot", "soon", []), ("ups.old", "soon", ["ups-old"]), ("ups.cuts", "soon", ["ups-cuts"]), ("ups.full", "soon", ["ups-full"]), ("pdu.full", "soon", ["pdu-full"]), ("gear.warn", "soon", ["sick"]), ("link.down", "soon", ["n2"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
             ("warranty.ends", "plan", ["n2"]), ("gpu.idle", "plan", ["n1"]), ("versions.differ", "plan", ["n3"]),
         ])
         # With other limits for the alarms, the report speaks of these. The kept numbers stay the same.
@@ -698,12 +733,27 @@ class MakerTests(unittest.TestCase):
             self.ask(maker, BEGIN - timedelta(days=number), END)
         self.assertLessEqual(len(maker._known), maker.KEPT + 1)
 
+    def test_one_that_was_made_before_its_last_day_was_over(self):
+        """Somebody looks at this month shortly before it ends. What goes out right after midnight has to have all of it."""
+        today = [END]
+        maker = report.Maker(lambda begin, end, tell: {"over": end < today[0]}, lambda: today[0])
+        self.assertEqual(self.ask(maker, BEGIN, END), {"state": "ready", "share": 0.0, "step": "waiting", "report": {"over": False}})
+        today[0] = END + timedelta(days=1)
+        self.assertEqual([self.ask(maker, BEGIN, END)["report"] for _ in range(2)], [{"over": True}, {"over": True}])
+
     def test_what_went_wrong_is_said(self):
         def broken(*_):
             raise RuntimeError("no luck")
 
         with self.assertLogs("uvicorn.error", "ERROR"):
             self.assertEqual(self.ask(report.Maker(broken, lambda: NOW_DAY), BEGIN, END), {"state": "failed", "share": 0.0, "step": "waiting", "why": "no luck"})
+
+    def test_a_server_without_a_process_left_makes_it_later(self):
+        """This report would have been 'being made' until somebody restarted D-aquila."""
+        maker = report.Maker(lambda begin, end, tell: {"n": 1}, lambda: NOW_DAY)
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")), self.assertRaises(RuntimeError):
+            maker.ask(BEGIN, END)
+        self.assertEqual(self.ask(maker, BEGIN, END)["report"], {"n": 1})
 
 
 NOW_DAY = date(2026, 11, 11)
@@ -819,6 +869,9 @@ class Addresses(Case):
                 _, to, subject, text, *more = send.call_args.args
                 self.assertEqual((to, subject.startswith(start), list(more[0]) if more else []), (["a@example.com"], True, files), kind)
                 self.assertFalse([char for char in subject + text if "가" <= char <= "힣"], text)
+        with mock.patch.object(d_aquila, "send_report") as send:  # An inspection to try looks back from today, and not from the first of last month.
+            self.ask("POST", "/api/report/test", json={"recipients": ["a@example.com"], "kind": "check"})
+        self.assertEqual(send.call_args.args[2:4], (NOW_DAY, NOW_DAY))
 
     def test_the_file_of_each_kind(self):
         self.days(cpu=50.0)

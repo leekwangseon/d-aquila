@@ -1,12 +1,15 @@
 """Checks of the numbers of right now: how they are read, second by second, and how they become the lines of a graph."""
 
 import http.server
+import json
 import logging
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -314,7 +317,7 @@ class Pages(unittest.TestCase):
         for when in range(NOW - 1500, NOW + 1, 15):
             history.add({"cpu": 20, "jobs_running": 3, "server_memory": 40, "watts:n1": 300}, now=when)
         own = live.Live("head", metrics_history.Recent(), dict, dict)
-        for name, value in (("HISTORY", history), ("LIVE", own), ("LIVE_LINES", {}), ("session_user", lambda token: "hana"), ("has_permission", lambda user, what: self.may)):
+        for name, value in (("HISTORY", history), ("LIVE", own), ("LIVE_LINES", {}), ("LIVE_DRAWN", {}), ("session_user", lambda token: "hana"), ("has_permission", lambda user, what: self.may)):
             patch = mock.patch.object(d_aquila, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -348,6 +351,34 @@ class Pages(unittest.TestCase):
         self.assertEqual(self.client.get("/api/live/nodes?metric=secrets").status_code, 400)
         self.may = False
         self.assertEqual((self.client.get("/api/live/nodes").status_code, self.client.get("/api/live").status_code), (403, 200))
+
+    def test_the_same_lines_are_drawn_once_for_everybody(self):
+        """All who look are told the same moment for the next question. With 500 servers ten people kept the server busy for two seconds of every five."""
+        own, drawn = d_aquila.LIVE, []
+        draw, one = own.servers, live.Exporter("http://n1:9100/metrics")
+
+        def slowly(*what):
+            drawn.append(what[0])
+            time.sleep(0.05)
+            return draw(*what)
+
+        def ask(people=5):
+            with ThreadPoolExecutor(people) as pool:
+                answers = {answer.text for answer in pool.map(lambda _: self.client.get("/api/live/nodes?metric=cpu&every=1"), range(people))}
+            self.assertEqual(len(answers), 1)
+            return {name: cells[-1] for name, cells in json.loads(answers.pop())["nodes"].items()}, len(drawn)
+
+        with mock.patch.object(own, "servers", slowly), mock.patch.object(own, "_others"), mock.patch.object(d_aquila, "prometheus", return_value={"result": []}):
+            self.assertEqual((ask(), ask()), (({}, 1), ({}, 1)))
+            for number, busy in enumerate((70, 30), 1):  # Every new second counts at once,
+                one.now, one.when, one.fresh = {"cores": 4, "cpu": busy, "memory_total": 100, "memory_free": 40, "net_rx": 5, "net_tx": 5}, live.time.monotonic(), True
+                own._exporters = {"n1": one}
+                own.tick(NOW + number)
+                self.assertEqual((ask()[0]["n1"], len(drawn)), (busy, 1 + number))
+            d_aquila.LIVE_LINES["cpu", 1].last = {"n2": [(NOW + 2, 11)]}, "gone"  # and so does what Prometheus says.
+            self.assertEqual((ask()[0]["n2"], len(drawn)), (11, 4))
+            self.assertEqual(self.client.get("/api/live/nodes?metric=cpu&every=1").json()["error"], "gone")
+            self.assertEqual(self.client.get("/api/live/nodes?metric=memory&every=1").json()["metric"], "memory")
 
     def test_whom_to_ask(self):
         def target(instance, url, health="up"):

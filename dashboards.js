@@ -892,11 +892,15 @@ function drawHealth(now) {
   // Nobody knows how any of them is now. That is not "fine".
   const unseen = filesystems.length > 0 && servers.length > 0 && servers.every((server) => server.state === "unknown");
   const strange = (latestDisks.more || []).length;
+  // Those that somebody can see are fine. Of the others nobody knows it, so the light is not green.
+  const { count: quiet = 0 } = latestDisks.silent || {};
+  const blind = [latestDisks.hidden ? t`서버 ${latestDisks.hidden}대는 볼 수 없음` : "", quiet ? t`${quiet}개는 소식 없음` : ""].filter(Boolean).join(" · ");
+  const seen = (latestDisks.troubles || []).length ? t("고장 없음") : t("정상");
   const partsThat = (level) => sumOf(latestParts.troubles || [], level);
   const signals = [
     ["D-aquila", connected], ...(usesSlurm() ? [["Slurm", slurm, ...slurmInstead]] : []), ...(can("ops.view") ? [["Prometheus", prometheus, isLate("targets") && !lateAnswers.get("targets").told ? t("확인 안 됨") : ""]] : []),
     ...(filesystems.length ? [[t("저장소 (Lustre)"), !cutOff().length && !away && !unseen, unseen && !cutOff().length ? t("확인 안 됨") : away && !cutOff().length ? t`서버 ${away}대 응답 없음` : "", unseen && !cutOff().length ? "" : "bad"]] : []),
-    ...(latestDisks.count ? [[t`디스크 ${latestDisks.count}개`, !broken && !strange && !latestDisks.unseen, broken ? t`${broken}개 고장` : strange ? t("확인 필요") : t("확인 안 됨"), broken || strange ? "bad" : "", latestDisks.troubles.length ? t("고장 없음") : t("정상")]] : []),
+    ...(latestDisks.count ? [[t`디스크 ${latestDisks.count}개`, !broken && !strange && !latestDisks.unseen && !blind, broken ? t`${broken}개 고장` : strange ? t("확인 필요") : latestDisks.unseen ? t("확인 안 됨") : `${seen} · ${blind}`, broken || strange ? "bad" : "", seen]] : blind ? [[t("디스크"), false, blind]] : []),
     ...(latestGear.count ? [[t`스위치·전원 장치 ${latestGear.count}대`, !latestGear.bad && !latestGear.unknown, latestGear.bad ? t`문제 ${latestGear.bad}대` : t("확인 안 됨"), latestGear.bad ? "bad" : "", latestGear.warn ? t("고장 없음") : t("정상")]] : []),
     ...(latestParts.count ? [[t`서버 부품 ${latestParts.count}개`, !partsThat("bad") && !latestParts.unseen, partsThat("bad") ? t`${partsThat("bad")}개 고장` : t("확인 안 됨"), partsThat("bad") ? "bad" : "", partsThat("warn") ? t("고장 없음") : t("정상")]] : [])
   ];

@@ -1006,7 +1006,7 @@ def note_cuts(report: Row, memory: Memory, now: float) -> None:
         memory.cuts = [*(cut for cut in memory.cuts if now - (cut[0] or 0) < 400 * DAY), [max(since, before), None]][-500:]
     elif source and source != "battery" and goes_on:  # Nobody saw the end where it said nothing for a while. Then it lasted at least until the look before.
         began = memory.cuts[-1][0] or now
-        memory.cuts[-1][1] = now if now - before < 300 else max(began, before)
+        memory.cuts[-1][1] = now if 0 <= now - before < 300 else max(began, before)
 
 
 def judge_loads(report: Row, memory: Memory, now: float) -> list[Row]:
@@ -1232,10 +1232,16 @@ class Devices:
                     known = self._known[name] = Known(asked)  # One with another account begins anew.
                 if not known.busy and now >= known.due:
                     known.busy, known.begun = True, known.begun or time.time()
-                    begun.append(threading.Thread(target=self._look, args=(known,), name="gear", daemon=True))
-        for thread in begun:
-            thread.start()
-        return begun
+                    begun.append((known, threading.Thread(target=self._look, args=(known,), name="gear", daemon=True)))
+        for place, (known, thread) in enumerate(begun):
+            try:
+                thread.start()
+            except RuntimeError:  # The server has no process left for the moment. These are asked at the next look.
+                for later, _ in begun[place:]:
+                    later.busy = False
+                del begun[place:]
+                break
+        return [thread for _, thread in begun]
 
     def _look(self, known: Known) -> None:
         name, began, strange, report = known.asked.name, time.monotonic(), "", None

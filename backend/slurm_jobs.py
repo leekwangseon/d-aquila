@@ -431,6 +431,20 @@ def parse_job_fields(line: str) -> dict[str, str]:
     return fields
 
 
+def parse_node_fields(line: str) -> dict[str, str]:
+    """Split one line of `scontrol show node -o`. The first of two equal names wins.
+
+    The free texts of a node come last, so a reason like "NHC: RealMemory=250000, expected 515000" cannot pretend to be an earlier field. The reason is kept whole.
+    Slurm writes "(null)" where it knows nothing, like the version of a node that never started. That is no value.
+    """
+    fields: dict[str, str] = {}
+    for match in re.finditer(r"(?:^|\s)([A-Za-z][\w/:]*)=(.*?)(?=\s+[A-Za-z][\w/:]*=|$)", line.strip()):
+        fields.setdefault(match.group(1), match.group(2).strip())
+    if "Reason" in fields:
+        fields["Reason"] = re.search(r"(?:^|\s)Reason=(.*?)(?=\s+(?:Comment|Extra|InstanceId|InstanceType|ReservationName)=|$)", line.strip()).group(1).strip()
+    return {name: value for name, value in fields.items() if value != "(null)"}
+
+
 def tres_gpus(tres: str) -> int:
     plain = re.search(r"(?:^|,)gres/gpu=(\d+)", tres or "")
     if plain:
@@ -785,6 +799,8 @@ def _write_submissions(account: Account, records: list[dict[str, Any]]) -> None:
     handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(handle, "w", encoding="utf-8") as stream:
         json.dump({"user": account.name, "records": records[:MAX_SUBMISSION_RECORDS]}, stream, ensure_ascii=False)
+        stream.flush()
+        os.fsync(stream.fileno())  # See own_files.py.
     os.replace(temporary, path)
 
 
@@ -1270,7 +1286,7 @@ def partition_choices(account: Account | None) -> list[dict[str, Any]]:
             "node_cpus": 0, "node_gpus": 0, "node_memory_mb": 0,
         }
     for line in run_slurm(["scontrol", "show", "node", "-d", "-o"], account).splitlines():
-        item = parse_job_fields(line)
+        item = parse_node_fields(line)
         state = item.get("State", "").upper()
         ready = not re.search(r"DOWN|DRAIN|FAIL|MAINT|NOT_RESPONDING|UNKNOWN|POWERED_DOWN|REBOOT|INVAL|\*", state)
         cpus = int(item.get("CPUTot") or 0)

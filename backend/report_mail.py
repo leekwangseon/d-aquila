@@ -16,7 +16,7 @@ from typing import Any
 
 from backend import alerts, gear_days, language, ledger, messages
 from backend.hardware import BOX
-from backend.report import last_month
+from backend.report import MISSING_WORDS, last_month, listed
 
 
 log = logging.getLogger("uvicorn.error")
@@ -114,6 +114,7 @@ class Mails:
         self.send = send
         self.ready = ready
         self.retry = alerts.Retry()
+        self.looked = 0.0
         self.sent: dict[str, str] = {}  # The turns that went out, also when that cannot be written down.
         self.last: dict[str, dict[str, Any] | None] = {}  # The same for what came of the last try.
 
@@ -140,6 +141,8 @@ class Mails:
             self.book.remember(self.fact("report_sent", kind), turn.key)
             self.last[kind] = None  # What went wrong before says nothing about the new choice.
             self.book.remember(self.fact("report_mail", kind), None)
+            if kind not in before:  # Nobody wanted it for a while, so it does not go on from the one long ago.
+                self.book.remember(self.fact("report_until", kind), None)
             self.retry.start_over([kind])
 
     def outcome(self, kind: str) -> dict[str, Any] | None:
@@ -172,6 +175,9 @@ class Mails:
 
     def step(self, now: float | None = None) -> None:
         now = time.time() if now is None else now
+        if now < self.looked:  # The clock was ahead until now. What did not get out must not wait until that time has come once more.
+            self.retry.set_back(now, self.looked - now)
+        self.looked = now
         for kind in KINDS:
             try:
                 self._look(kind, now)
@@ -203,6 +209,7 @@ class Mails:
             return
         self.sent[kind] = turn.key
         self.book.remember(self.fact("report_sent", kind), turn.key)
+        self.book.remember(self.fact("report_until", kind), now)
         self._came_of(kind, now, "")
         if partly:
             self.last[kind] = {"time": now, "ok": True, "why": partly}
@@ -241,6 +248,8 @@ def short_devices(report: Mapping[str, Any], place: str, reader: str) -> tuple[s
     unknown = sum(row["kind"] != BOX and not row["cores"] for row in equipment["servers"])
     if unknown:
         lines.append(say(f"서버 {unknown}대는 CPU와 메모리를 알 수 없어서 합계에 들어 있지 않습니다."))
+    if report["storage"]["hidden"]:
+        lines.append(say(MISSING_WORDS["hidden-disks"].format(count=len(report["storage"]["hidden"]), names=say(listed(report["storage"]["hidden"])))))
     if equipment["models"] or report["devices"]["rows"]:
         lines += ["", say("모델별"), *cut([f"- {row['number']} x {' '.join(filter(None, (row['vendor'], row['model']))) or say('모델을 모름')}" + (f" ({row['gpus']} x {row['gpu_model'] or 'GPU'})" if row["gpus"] else "") for row in (*equipment["models"], *({**row, "vendor": row["maker"], "gpus": 0} for row in gear_days.models_of(report["devices"]["rows"])))], say)]
     if equipment["ending"]:

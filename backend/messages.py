@@ -26,6 +26,8 @@ from backend import language
 
 # A mail server that looks up names on a network without DNS can take a while to say hello.
 TIMEOUT = 30
+# Once it has the whole mail, it may look for viruses before it says so, and some servers wait for 30 seconds on purpose. Whoever hangs up before that sends the same mail again.
+TAKING_TIMEOUT = 120
 CHANNELS = {"mail": "메일", "teams": "Teams", "telegram": "텔레그램", "slack": "Slack", "webhook": "Webhook"}
 # People look at these on a phone, so they get a short text, and at first only what is urgent.
 MESSENGERS = ("teams", "telegram", "slack")
@@ -173,14 +175,18 @@ def send_mail(settings: dict[str, Any], to: list[str], subject: str, text: str, 
     mail["Message-ID"] = make_msgid("d-aquila", address.rsplit("@", 1)[1])
     # Keeps out-of-office replies from answering a machine.
     mail["Auto-Submitted"] = "auto-generated"
+    refused = None
     try:
         with _connect(settings, host, port) as smtp:
             if user:
                 smtp.login(user, str(settings.get("smtp_password") or ""))
+            smtp.sock.settimeout(TAKING_TIMEOUT)
             refused = smtp.send_message(mail, from_addr=address, to_addrs=to)
+            smtp.sock.settimeout(TIMEOUT)
     except (OSError, smtplib.SMTPException, UnicodeError, ValueError) as exc:
-        away = isinstance(exc, SAME_FOR_ALL) or isinstance(exc, OSError) and not isinstance(exc, smtplib.SMTPException)
-        raise (NoWay if away else SendError)(explain_mail_error(exc, host, port)) from exc
+        if refused is None:  # Otherwise the server has the mail, and only says goodbye in a way of its own.
+            away = isinstance(exc, SAME_FOR_ALL) or isinstance(exc, OSError) and not isinstance(exc, smtplib.SMTPException)
+            raise (NoWay if away else SendError)(explain_mail_error(exc, host, port)) from exc
     if refused:
         names = ", ".join(refused)
         raise PartlySent(f"일부에게만 보냈습니다. 메일 서버가 거절한 주소: {names}")

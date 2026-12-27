@@ -153,8 +153,10 @@ class Measured:
         self.servers: dict[str, One] = {}
         self.hours: dict[tuple[date, int], dict[str, Mean]] = {}
         self.watts: dict[tuple[date, int], float] = {}
-        self._metered: dict[tuple[date, int], set[str]] = {}
-        self._still: dict[tuple[date, int], set[str]] = {}  # Seen in this hour, and not off. Only these can have drawn anything.
+        # For each hour of a day the watts of all, who told them, and who was seen and not off: only these can have drawn anything. The servers are
+        # bits of a number. As names in sets they were half a gigabyte for a year of 500 servers.
+        self._drawn: dict[date, tuple[dict[int, float], list[int], list[int]]] = {}
+        self._bits: dict[str, int] = {}
         self.first: date | None = None  # when somebody first looked at the servers
         self.span = (ledger.start_of(begin, book.zone), min(ledger.start_of(end + timedelta(days=1), book.zone), now or math.inf))
         self.silent = silent_slurm(book, *self.span)
@@ -171,6 +173,7 @@ class Measured:
         for day, sums in self._sums.items():
             for hour in range(24):
                 self.hours[day, hour] = {field: Mean(lines[2][hour], lines[3][hour]) if field in self.unsized else Mean(lines[0][hour], lines[1][hour]) for field, lines in sums.items()}
+        self.watts.update({(day, hour): value for day, (watts, _, _) in self._drawn.items() for hour, value in watts.items()})
         self._too_few = self._without_most_meters()
         self._from_graphs(book, graphs)
 
@@ -182,7 +185,7 @@ class Measured:
         for field in ledger.MINUTES:
             if one.kind in ledger.BESIDE_SLURM and field in ledger.OF_SLURM:
                 continue
-            one.minutes[field] += sum(value for value in cells[field] if value is not None)
+            one.minutes[field] += sum([value for value in cells[field] if value is not None])
         if one.kind in ledger.BESIDE_SLURM:
             cells = {**cells, **{field: [None] * 24 for field in ledger.OF_SLURM}}  # Its days in the list of Slurm say nothing.
         self._falls(one, day, cells)
@@ -191,37 +194,40 @@ class Measured:
             one.means[field].total += sum(values)
             one.means[field].weight += len(values)
         for field in ledger.HIGHEST:
-            one.most[field] = highest(one.most[field], max((value for value in cells[field] if value is not None), default=None))
-        one.hot_hours += sum(value is not None and value >= self.limits.gpu for value in cells["gpu_heat"])
-        for hour, value in enumerate(cells["watts"]):
+            one.most[field] = highest(one.most[field], max([value for value in cells[field] if value is not None], default=None))
+        one.hot_hours += sum([value is not None and value >= self.limits.gpu for value in cells["gpu_heat"]])
+        bit = self._bits.setdefault(name, 1 << len(self._bits))
+        watts, told, still = self._drawn.setdefault(day, ({}, [0] * 24, [0] * 24))
+        for hour, (value, seen, off, down) in enumerate(zip(*(cells[field] for field in ("watts", "seen", "off", "down")))):
             if value is not None:
                 one.kwh = (one.kwh or 0.0) + value / 1000
-                self.watts[day, hour] = self.watts.get((day, hour), 0.0) + value
-                self._metered.setdefault((day, hour), set()).add(name)
-            if (cells["seen"][hour] or value is not None) and not cells["off"][hour] and not cells["down"][hour]:
-                self._still.setdefault((day, hour), set()).add(name)
+                watts[hour] = watts.get(hour, 0.0) + value
+                told[hour] |= bit
+            if (seen or value is not None) and not off and not down:
+                still[hour] |= bit
         weights = {"cpu": about.get("cores"), "memory": about.get("memory_mb"), "gpu": about.get("gpus"), "gpu_given": about.get("gpus")} if counts else {}
         sums = self._sums.setdefault(day, {field: tuple([0.0] * 24 for _ in range(4)) for field in OF_AN_HOUR})
         for field, weight in {**weights, "network": 1}.items():
-            totals, whole, plain, number = sums[field]
-            for hour, value in enumerate(cells[field]):
+            (totals, whole, plain, number), line, size = sums[field], cells[field], weight or 1
+            if not weight and any([value is not None for value in line]):
+                self.unsized.add(field)
+            for hour, value in enumerate(line):
                 if value is not None:
-                    if not weight:
-                        self.unsized.add(field)
-                    totals[hour] += value * (weight or 1)
-                    whole[hour] += weight or 1
+                    totals[hour] += value * size
+                    whole[hour] += size
                     plain[hour] += value
                     number[hour] += 1
 
     def _without_most_meters(self) -> set[tuple[date, int]]:
         """Hours in which most of the servers that have a meter told nothing, because Prometheus did not answer. The rest is not what the cluster drew."""
-        first: dict[str, tuple[date, int]] = {}
-        for key in sorted(self._metered):
-            for name in self._metered[key]:
-                first.setdefault(name, key)
-        found = {key for key, told in self._metered.items() if 3 * len(told) < 2 * len(told | {name for name in self._still.get(key, ()) if name in first and first[name] <= key})}
-        for key in found:
-            del self.watts[key]
+        found, with_meter = set(), 0  # Those that told something until this hour.
+        for day, (_, told_in, still_in) in sorted(self._drawn.items()):
+            for hour, (told, still) in enumerate(zip(told_in, still_in)):
+                with_meter |= told
+                if told and 3 * told.bit_count() < 2 * (told | still & with_meter).bit_count():
+                    found.add((day, hour))
+                    del self.watts[day, hour]
+        self._drawn.clear()
         return found
 
     def _falls(self, one: One, day: date, cells: ledger.Cells) -> None:
@@ -789,6 +795,7 @@ RULES = (
     Rule("storage.soon", "soon", full_storage("high"), "저장 공간을 정리하거나 늘릴 계획을 세우세요.", "{names}: {percent}% 찼습니다.", of_now=False),
     Rule("storage.grows", "soon", full_storage("grows"), "저장 공간을 정리하거나 늘릴 계획을 세우세요.", "{names}: {percent}% 찼고, 이 속도면 {full_in}일 뒤에 가득 찹니다.", of_now=False),
     Rule("disk.warn", "soon", bays_that("warn"), "이상 징후가 있는 디스크를 미리 교체하세요.", "{names}: 곧 고장 날 수 있다고 스스로 알린 디스크가 {count}개 있습니다."),
+    Rule("disk.hidden", "soon", lambda report: one_line(report["storage"]["hidden"]), "고장을 볼 수 없는 디스크를 볼 수 있게 하세요.", "{names}: 디스크가 RAID 컨트롤러 뒤에 있어서, 고장 나도 알림이 가지 않는 서버가 {count}대 있습니다. 할 일은 관리/설정의 '연결'에 나옵니다."),
     Rule("part.warn", "soon", parts_that("warn"), "이상을 알린 부품을 확인하세요.", "{names}: 서버의 관리 보드가 주의가 필요하다고 알린 부품이 {count}개 있습니다."),
     Rule("node.often", "soon", lambda report: one_line([row["server"] for row in report["availability"]["servers"] if row["fell"] >= OFTEN], times=OFTEN), "자주 멈추는 서버를 점검하세요.", "{names}: 이 기간에 {times}번 이상 멈춘 서버가 {count}대 있습니다. 메모리, 전원, 온도를 차례로 확인하세요.", of_now=False),
     Rule("node.drained", "soon", nodes_that("warn"), "점검 상태로 남은 노드를 다시 쓸 수 있게 하세요.", "{names}: 점검 상태라서 새 작업을 받지 않는 노드가 {count}대 있습니다."),
@@ -934,7 +941,7 @@ def make(book: ledger.Ledger, graphs: Callable[[float, float], list[tuple[int, d
         "troubles": had,
         "use": use(measured, of_days),
         "jobs": job_sums(of_days, days),
-        "storage": {"limit": limits.storage, "places": storage(book, begin, end), "disks": disks_now(facts.get("disks")), "events": book.disks(first, last), "since": book.disks_since()},
+        "storage": {"limit": limits.storage, "places": storage(book, begin, end), "disks": disks_now(facts.get("disks")), "hidden": facts.get("hidden") or [], "events": book.disks(first, last), "since": book.disks_since()},
         "power": power(measured, price, zone),
         "hardware": {"events": None, "health": None, "inventory": None, **(facts.get("hardware") or {})},
         "equipment": inventory.with_sums(equipment(facts.get("servers") or [], facts.get("warranty") or {}), facts.get("disks")),
@@ -944,7 +951,7 @@ def make(book: ledger.Ledger, graphs: Callable[[float, float], list[tuple[int, d
     del of_days  # Before the other half of a long time comes into memory.
     if not report["facts"]["now"]:
         # What is broken today says nothing about a time long ago.
-        report["storage"]["disks"] = disks_now(None)
+        report["storage"] |= {"disks": disks_now(None), "hidden": []}
         report["hardware"] |= {"health": None, "inventory": None}
     report["advice"] = advice(report)
     report["known"] = known_since(book, measured)
@@ -1028,7 +1035,7 @@ def missing(book: ledger.Ledger, report: dict[str, Any], measured: Measured) -> 
     def tell(chapter: str, code: str, **values: Any) -> None:
         rows.append({"chapter": chapter, "code": code, **values})
 
-    accounting = book.fact("accounting") or {}
+    accounting, hidden = book.fact("accounting") or {}, report["storage"]["hidden"]
     if book.trouble:
         tell("all", "ledger-broken", why=why_not_written(book.trouble))
     if not measured.servers:
@@ -1066,10 +1073,13 @@ def missing(book: ledger.Ledger, report: dict[str, Any], measured: Measured) -> 
         tell("storage", "too-few-days", least=LEAST_GROWTH_DAYS)
     if not report["facts"]["now"]:
         tell("storage", "long-ago")
-    elif not report["storage"]["disks"]["count"]:
+    elif report["storage"]["disks"]["count"]:
+        if report["known"]["disks"] and report["known"]["disks"] > report["range"]["begin"]:
+            tell("storage", "disks-later", since=report["known"]["disks"])
+    elif not hidden or any(row["kind"] != BOX and not row["virtual"] and row["label"] not in hidden for row in report["equipment"]["servers"]):
         tell("storage", "no-disks")
-    elif report["known"]["disks"] and report["known"]["disks"] > report["range"]["begin"]:
-        tell("storage", "disks-later", since=report["known"]["disks"])
+    if hidden:
+        tell("storage", "hidden-disks", count=len(hidden), names=listed(hidden))
     if report["power"]["kwh"] is None:
         tell("power", "no-watts")
     elif report["power"]["from"] == "gpu":
@@ -1118,15 +1128,16 @@ class Maker:
     def ask(self, begin: date, end: date, fresh: bool = False) -> dict[str, Any]:
         """{"state": "making", "share", "step"}, {"state": "ready", "report"} or {"state": "failed", "why"}."""
         with self._lock:
-            item = self._known.get((begin, end))
-            old = item and item["state"] != "making" and (fresh or time.monotonic() - item["at"] > (60 if item["state"] == "failed" else self._good_for(end)))
+            item, today = self._known.get((begin, end)), self.today()
+            # One that was begun before its last day was over is not the whole report, however new it is.
+            old = item and item["state"] != "making" and (fresh or item["day"] <= end < today or time.monotonic() - item["at"] > (60 if item["state"] == "failed" else self._good_for(end)))
             if item is None or old:
-                item = {"state": "making", "share": 0.0, "step": "waiting", "at": time.monotonic()}
-                self._known[begin, end] = item
+                item = {"state": "making", "share": 0.0, "step": "waiting", "at": time.monotonic(), "day": today}
+                threading.Thread(target=self._work, args=(begin, end, item), name="report", daemon=True).start()
+                self._known[begin, end] = item  # Only now. A server without a process left refuses the thread, and nobody would ever make this report.
                 for key in sorted((key for key in self._known if self._known[key]["state"] != "making"), key=lambda key: self._known[key]["at"])[:-self.KEPT or None]:
                     del self._known[key]
-                threading.Thread(target=self._work, args=(begin, end, item), name="report", daemon=True).start()
-            return {key: value for key, value in item.items() if key != "at"}
+            return {key: value for key, value in item.items() if key not in {"at", "day"}}
 
     def wait(self, begin: date, end: date, most: float = 600) -> dict[str, Any] | None:
         """The report itself, for the file and the mail. None: it could not be made."""
@@ -1318,6 +1329,7 @@ MISSING_WORDS = {
     "too-few-days": "저장 공간이 차는 속도는 {least}일이 지나야 알 수 있습니다.",
     "no-disks": "디스크 하나하나의 상태는 알 수 없습니다. 서버에 측정 프로그램이나 관리 보드(BMC)의 계정이 있어야 합니다.",
     "disks-later": "디스크가 고장 나거나 바뀐 일은 {since}부터 알 수 있습니다.",
+    "hidden-disks": "서버 {count}대에는 RAID 컨트롤러 뒤에 있어서 볼 수 없는 디스크가 있습니다. 그 디스크는 이 리포트에 없습니다: {names}",
     "no-watts": "전력을 잰 기록이 없습니다. 서버의 관리 보드(BMC)나 전력계가 있어야 잴 수 있습니다.",
     "only-gpus": "서버 전체의 전력을 알 수 없어서 GPU의 전력만 더했습니다. 실제로는 더 많이 씁니다.",
     "some-meters": "전력을 재는 서버는 {of}대 가운데 {known}대뿐입니다. 실제로는 더 많이 씁니다.",
@@ -1335,8 +1347,8 @@ MISSING_WORDS = {
 def why_missing(report: dict[str, Any], say: Callable[[str], str], which: str = "whole") -> list[str]:
     """Each reason once: two chapters can lack something for the same one. which: one of SHEETS, or the whole report."""
     about = {
-        "devices": lambda row: row["chapter"] in {"equipment", "hardware", "devices"} or row["code"] == "no-disks",
-        "usage": lambda row: row["chapter"] in {"use", "jobs", "storage"} and row["code"] not in {"no-disks", "disks-later"},
+        "devices": lambda row: row["chapter"] in {"equipment", "hardware", "devices"} or row["code"] in {"no-disks", "hidden-disks"},
+        "usage": lambda row: row["chapter"] in {"use", "jobs", "storage"} and row["code"] not in {"no-disks", "hidden-disks", "disks-later"},
     }.get(which, lambda row: True)
     rows = [say(MISSING_WORDS[row["code"]].format(**{name: say(value) if isinstance(value, str) else value for name, value in row.items()})) for row in report["missing"] if about(row)]
     return list(dict.fromkeys(rows))

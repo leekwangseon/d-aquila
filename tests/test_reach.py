@@ -76,3 +76,11 @@ class KnockTests(unittest.TestCase):
             self.assertLess(time.monotonic() - begin, 2)
             self.assertEqual(reach.ask({"a": ("nas01", [self.port]), "b": ("nobody", [1]), "c": ("", [1]), "d": ("127.0.0.1", [self.port])}), {"a": True, "d": True})
         self.assertEqual(reach.ask({}), {})
+
+    def test_a_server_without_a_process_left_asks_for_the_names_later(self):
+        names = reach.Names()
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            for _ in range(names.MOST + 1):
+                self.assertEqual(names.of(["nas01"], 0), {})
+        with mock.patch.object(reach.socket, "getaddrinfo", return_value=[(0, 0, 0, "", ("127.0.0.1", 0))]):
+            self.assertEqual(names.of(["nas01"], 5), {"nas01": ["127.0.0.1"]})

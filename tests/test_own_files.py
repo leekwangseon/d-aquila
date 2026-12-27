@@ -162,8 +162,8 @@ class Databases(InAFolder):
 
 
 class Judged(unittest.TestCase):
-    def judge(self, writing="", restored=None, report=None, now=1_800_000_000.0, copy=""):
-        return own_files.judge_own(writing, restored or {}, report, now, lambda seconds: "12월 1일 08:00", copy)
+    def judge(self, writing="", restored=None, report=None, now=1_800_000_000.0, copy="", damaged=None):
+        return own_files.judge_own(writing, restored or {}, report, now, lambda seconds: "12월 1일 08:00", copy, damaged)
 
     def bad(self, **what):
         return [(problem.place, alerts.is_urgent(problem.key)) for problem in self.judge(**what).bad]
@@ -175,6 +175,11 @@ class Judged(unittest.TestCase):
     def test_a_night_without_a_copy(self):
         self.assertEqual(self.bad(copy="디스크에 남은 공간이 부족합니다."), [("copy weak", False)])
         self.assertEqual(self.bad(copy="디스크에 남은 공간이 부족합니다.", writing="disk is full"), [("writing", True)])  # One thing to do, so one message.
+
+    def test_a_file_that_nobody_can_read_any_more(self):
+        self.assertEqual(self.bad(damaged=["ledger.sqlite3"]), [("damaged weak", False)])
+        self.assertIn("ledger.sqlite3", self.judge(damaged=["ledger.sqlite3"]).bad[0].detail)
+        self.assertIn("aquila.trouble:damaged weak", self.judge(damaged=[]).good)
 
     def test_a_full_disk(self):
         self.assertEqual(self.bad(writing="[Errno 28] No space left on device"), [("writing", True)])
@@ -219,6 +224,41 @@ class OnAFullDisk(unittest.TestCase):
         self.assertTrue(d_aquila.AUDIT.trouble)
         d_aquila.audit("auth.logout", "alice")
         self.assertEqual([json.loads(line)["action"] for line in d_aquila.AUDIT_LOG_PATH.read_text().splitlines()], ["auth.login", "auth.logout"])
+
+    def test_what_cannot_be_saved_does_not_count(self):
+        """It would have worked until the next start, although the answer was that it is not saved."""
+        config = d_aquila.complete_settings({})
+        before = json.dumps(config, sort_keys=True)
+        forms = {"/api/approvals": {"template_id": "cpu-basic", "parameters": {}}, "/api/prometheus/config": {"node_targets": ["n9"], "dcgm_targets": [], "ipmi_targets": []}}
+        for name, value in {"session_user": lambda token: "root", "has_permission": lambda user, permission: True, "RUNTIME_CONFIG": config}.items():
+            patch = mock.patch.object(d_aquila, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        with mock.patch.object(own_files, "save_settings", side_effect=FULL):
+            for path, form in forms.items():
+                with self.subTest(path):
+                    self.assertEqual(self.client.post(path, json=form, headers={"Origin": "http://testserver"}).status_code, 507)
+                    self.assertEqual(json.dumps(config, sort_keys=True), before)
+
+    def test_an_approval_that_cannot_be_saved_can_be_given_again(self):
+        config = d_aquila.complete_settings({"approvals": [{"id": "a1", "template_id": "cpu-basic", "requester": "bob", "status": "pending", "parameters": {}}]})
+        before = json.dumps(config, sort_keys=True)
+        decide = lambda: self.client.post("/api/approvals/a1/decision", json={"action": "approve"}, headers={"Origin": "http://testserver"}).status_code  # noqa: E731
+        with mock.patch.object(d_aquila, "CONFIG_PATH", d_aquila.GENERATED_DIR / "config.json"), mock.patch.object(d_aquila, "session_user", return_value="root"), mock.patch.object(d_aquila, "has_permission", return_value=True), mock.patch.object(d_aquila, "RUNTIME_CONFIG", config):
+            with mock.patch.object(own_files, "save_settings", side_effect=FULL):
+                self.assertEqual(decide(), 507)
+            self.assertEqual(json.dumps(config, sort_keys=True), before)
+            self.assertEqual((decide(), config["approvals"][0]["status"]), (200, "approved"))
+
+    def test_what_is_refused_does_not_count_after_the_next_start_either(self):
+        """The settings were written, and then there was no room for the list that Prometheus reads."""
+        path, form = d_aquila.GENERATED_DIR / "config.json", {"node_targets": ["n9:9100"], "dcgm_targets": [], "ipmi_targets": []}
+        with mock.patch.object(d_aquila, "CONFIG_PATH", path), mock.patch.object(d_aquila, "session_user", return_value="root"), mock.patch.object(d_aquila, "has_permission", return_value=True), mock.patch.object(d_aquila, "RUNTIME_CONFIG", d_aquila.complete_settings({})):
+            d_aquila.save_runtime_config()
+            before = json.loads(path.read_text(encoding="utf-8"))
+            with mock.patch.object(d_aquila, "write_whole", side_effect=FULL):
+                self.assertEqual(self.client.post("/api/prometheus/config", json=form, headers={"Origin": "http://testserver"}).status_code, 507)
+        self.assertEqual([json.loads(file.read_text(encoding="utf-8")) for file in (path, own_files.copy_of(path))], [before, before])
 
     def test_a_setting_that_cannot_be_saved_says_why(self):
         for wrong, words in ((FULL, "가득 찼습니다"), (OSError(errno.EROFS, "Read-only file system"), "읽기 전용")):

@@ -47,6 +47,7 @@ const ACTION_LABELS = { cancel: t("작업 취소"), hold: t("보류"), release: 
 let jobTab = "mine";
 let myJobIds = new Set();
 let pastJobs = null;
+let pastTurn = 0; // goes up with every question for them
 let submitOptions = null;
 let openJob = null;
 let jupyterTimer = null;
@@ -224,9 +225,11 @@ async function loadPastJobs() {
   if (document.body.classList.contains("windows-edition") || onlyWatches()) return;
   const whose = currentUser.username;
   pastJobs = pastJobs || { jobs: [], loading: true };
+  const turn = ++pastTurn;
   const days = document.querySelector("#pastJobDays")?.value || "7";
   const answer = await apiGet(`/api/jobs/history?days=${days}`, 30000).catch((error) => ({ jobs: [], error: error.message }));
   if (whose !== currentUser.username) return; // Somebody else has signed in since.
+  if (turn !== pastTurn) return; // Half a year takes longer than one day, which somebody may have chosen meanwhile.
   pastJobs = answer;
   renderPastJobs(searchInput.value);
 }

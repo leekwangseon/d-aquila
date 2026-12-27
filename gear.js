@@ -434,6 +434,7 @@ function editGear(name) {
 }
 
 function takeGear(answer) {
+  careTurn += 1; // An answer that is on its way was asked before this change.
   careData.links.gear = answer.gear;
   drawCare();
 }
@@ -495,6 +496,7 @@ async function addFoundGear() {
   if (failed.length) drawGearFound();
   else clearGearForm();
   if (last) {
+    careTurn += 1; // An answer that is on its way was asked before this change.
     careData.links = { ...careData.links, ...(await apiGet("/api/discovery")) };
     drawCare();
   }

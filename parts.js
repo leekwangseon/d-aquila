@@ -69,8 +69,10 @@ function openHardware() {
     if (chosen) button.scrollIntoView({ block: "nearest", inline: "nearest" }); // On a phone the last tab is half outside.
   });
   document.querySelectorAll("[data-hard-panel]").forEach((panel) => { panel.hidden = panel.dataset.hardPanel !== hardTab; });
-  if (hardTab === "racks") loadRacks();
-  else {
+  if (hardTab === "racks") {
+    bringRackScene();
+    loadRacks();
+  } else {
     drawParts();
     loadParts();
   }
@@ -195,7 +197,7 @@ function drawPartTable() {
     ["partTroubles", "partNotes"].forEach((id) => put(id, ""));
     return;
   }
-  const { servers } = partData;
+  const { servers, hidden } = partData;
   const known = servers.filter(isKnownServer);
   const [bad, warn] = ["bad", "warn"].map((level) => servers.reduce((sum, server) => sum + loudParts(server, level), 0));
   const count = servers.reduce((sum, server) => sum + Object.values(server.kinds).reduce((all, cell) => all + cell.count, 0), 0);
@@ -204,7 +206,7 @@ function drawPartTable() {
     !some ? { level: "unknown", title: t("살펴볼 서버가 없습니다") }
       : bad ? { level: "bad", title: warn ? t`고장 난 부품 ${bad}개, 확인할 부품 ${warn}개` : t`고장 난 부품 ${bad}개`, detail }
         : warn ? { level: "warn", title: t`확인할 부품 ${warn}개`, detail }
-          : known.length ? { level: "ok", title: known.length < servers.length ? t("상태를 아는 부품은 모두 정상입니다") : t("모든 부품이 정상입니다"), detail }
+          : known.length ? { level: "ok", title: known.length < servers.length || hidden.length ? t("상태를 아는 부품은 모두 정상입니다") : t("모든 부품이 정상입니다"), detail }
             : { level: "unknown", title: t("아직 부품 상태를 알 수 없습니다"), detail }
   ));
   drawPartTroubles(servers);
@@ -233,7 +235,7 @@ function drawPartTroubles(servers) {
 }
 
 // Whom nobody can ask, and what to do about it.
-function partNotes({ boards, servers }) {
+function partNotes({ boards, servers, hidden }) {
   const labels = new Map(servers.map((server) => [server.name, server.label]));
   const reach = (...ways) => servers.filter((server) => ways.includes(server.reach));
   const names = (found) => manyNames(found.map((server) => labels.get(server.name)));
@@ -243,6 +245,8 @@ function partNotes({ boards, servers }) {
     boards.state === "open" && { tone: "bad", title: t`다른 사람도 읽을 수 있어서 D-aquila가 쓰지 않는 파일: ${boards.file}`, detail: t`비밀번호가 들어 있습니다. 서버에서 chmod 600 ${boards.file} 명령을 실행하면 바로 읽습니다.` },
     boards.state === "lost" && { tone: "bad", title: t`찾을 수 없는 파일: ${boards.file}`, detail: t`${BMC_LIST}의 accounts 줄에 적은 파일입니다. 위치를 확인하세요.` },
     boards.wrong?.length && { tone: "warn", title: t`이해할 수 없는 줄이 있는 파일: ${BMC_LIST}`, detail: t`${boards.wrong.join(", ")}번째 줄을 확인하세요.` },
+    // First, because one of them may say what has to be done before the board of its server is read.
+    ...hidden.map(hiddenDisks),
     without.length && { tone: "todo", title: t`관리 보드(BMC: iDRAC, iLO 등) 계정이 없는 서버 ${without.length}대`, detail: t`${names(without)}. 주소와 읽기 전용 계정을 이 서버의 ${BMC_LIST} 파일에 적으면 모든 부품이 보입니다.${sensors} 적는 방법은 설명서(README)의 '전력'에 있습니다.` },
     refused.length && { tone: "warn", title: t`관리 보드가 로그인을 거절한 서버 ${refused.length}대`, detail: t`${names(refused)}. ${BMC_LIST} 파일의 계정과 비밀번호가 맞는지, 그 계정에 웹 로그인 권한이 있는지 확인하세요.` },
     silent.length && { tone: "warn", title: t`관리 보드가 답하지 않는 서버 ${silent.length}대`, detail: t`${names(silent)}. 관리 보드의 주소와 네트워크를 확인하세요.` },
@@ -350,9 +354,10 @@ function drawPartHead(server) {
     address ? `<a class="ghost-action" id="partToBoard" href="${escapeHtml(address)}" target="_blank" rel="noopener noreferrer" title="${t("서버를 켜고 끄거나 화면을 보는 일은 관리 보드의 페이지에서 합니다.")}">${t`${escapeHtml(server.board || "BMC")} 열기`}</a>` : ""
   ].join("");
   const sensors = server.source === "sensors" ? t("아래 값은 센서(IPMI)가 알려 준 것이라 일부만 보입니다.") : "";
-  put("partServerTop", partVerdict({ level: server.power === "off" && level === "ok" ? "note" : level, title, detail: first || (level === "note" ? t("고장은 아니지만 알아 둘 것이 있습니다.") : level !== "ok" || server.power === "off" ? "" : server.source === "bmc" ? t("모든 부품이 정상입니다.") : t("센서로 상태를 아는 부품은 모두 정상입니다.")), after: buttons && `<div class="part-ways">${buttons}</div>` })
+  put("partServerTop", partVerdict({ level: server.power === "off" && level === "ok" ? "note" : level, title, detail: first || (level === "note" ? t("고장은 아니지만 알아 둘 것이 있습니다.") : level !== "ok" || server.power === "off" ? "" : server.source === "bmc" ? (server.hidden.length ? t("상태를 아는 부품은 모두 정상입니다.") : t("모든 부품이 정상입니다.")) : t("센서로 상태를 아는 부품은 모두 정상입니다.")), after: buttons && `<div class="part-ways">${buttons}</div>` })
     + [server.why && careRow({ tone: server.reach === "refused" || server.reach === "silent" ? "warn" : "todo", title: fromServer(server.why), detail: [sensors, server.old && server.looked ? t`아래는 ${formatWhen(server.looked * 1000)}에 읽은 내용입니다.` : ""].filter(Boolean).join(" ") }),
-      numberOf(server.clock) !== null && careRow({ tone: "warn", title: t("관리 보드의 시계가 틀립니다"), detail: Math.abs(server.clock) > 366 * 86400 ? t`그 시계로는 지금이 ${new Date((server.looked + server.clock) * 1000).getUTCFullYear()}년입니다. 관리 보드의 설정에서 시계(NTP)를 맞추세요.` : t`실제보다 ${roughSpan(Math.abs(server.clock)) || t("몇 초")} ${server.clock > 0 ? t("빠릅니다") : t("느립니다")}. 하드웨어 기록의 시각도 그만큼 다를 수 있습니다. 관리 보드의 설정에서 시계(NTP)를 맞추세요.` })].filter(Boolean).join(""));
+      numberOf(server.clock) !== null && careRow({ tone: "warn", title: t("관리 보드의 시계가 틀립니다"), detail: Math.abs(server.clock) > 366 * 86400 ? t`그 시계로는 지금이 ${new Date((server.looked + server.clock) * 1000).getUTCFullYear()}년입니다. 관리 보드의 설정에서 시계(NTP)를 맞추세요.` : t`실제보다 ${roughSpan(Math.abs(server.clock)) || t("몇 초")} ${server.clock > 0 ? t("빠릅니다") : t("느립니다")}. 하드웨어 기록의 시각도 그만큼 다를 수 있습니다. 관리 보드의 설정에서 시계(NTP)를 맞추세요.` }),
+      ...server.hidden.map((row) => careRow({ tone: "todo", title: t("디스크를 볼 수 없습니다"), detail: `${fromServer(row.why)} ${fromServer(row.todo)}` }))].filter(Boolean).join(""));
   const dell = /dell/i.test(server.vendor);
   put("partWho", [
     [t("모델"), modelText(server)], [dell ? t("서비스 태그") : t("일련번호"), server.tag], [t("전원"), { on: t("켜짐"), off: t("꺼져 있음") }[server.power]], [t("마지막 부팅"), server.started ? formatWhen(server.started * 1000) : ""],

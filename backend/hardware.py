@@ -391,7 +391,7 @@ BOX = "box"
 NO_SERVER = {
     "kind": BOX, "state": "", "storage": None, "reason": "", "partitions": "", "virtual": False, "cpu_total": 0, "cpu_alloc": 0, "cpu_usage_percent": None,
     "memory_usage_percent": None, "mem_total_mb": 0, "gpu_total": 0, "gpu_alloc": 0, "gpu_model": "", "gpus": [], "watts": None, "watts_from": "", "boot_time": "",
-    "serial": "", "versions": {}, "seat": None,
+    "serial": "", "versions": {}, "seat": None, "disks_hidden": [],
 }
 
 

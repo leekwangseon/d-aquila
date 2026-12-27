@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -465,12 +466,12 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write
         return dict(lines)
 
     def test_the_settings_file_of_monitoring(self):
-        written = self.written(D_AQUILA_ONDEMAND_URL="https://ondemand.example.org")
+        written = self.written(D_AQUILA_ONDEMAND_URL="https://ondemand.example.org", D_AQUILA_NODE_EXPORTER_PORT="9200")
         self.assertEqual(written, {
             "COMPOSE_FILE": "docker-compose.monitor.yml", "D_AQUILA_MODE": "monitor", "D_AQUILA_BIND": "0.0.0.0", "D_AQUILA_LOGIN": "admins",
             "D_AQUILA_COLLECT": "false", "D_AQUILA_PROMETHEUS_URL": "http://localhost:9090", "D_AQUILA_PROMETHEUS_PORT": "9090", "D_AQUILA_PROMETHEUS_BIND": "127.0.0.1",
             "D_AQUILA_BUNDLED_PROMETHEUS": "false", "D_AQUILA_COMMAND_TIMEOUT": "10", "D_AQUILA_AUTH_MODE": "pam", "D_AQUILA_AUTH_SESSION_SECONDS": "28800",
-            "D_AQUILA_COOKIE_SECURE": "false", "D_AQUILA_ONDEMAND_URL": "'https://ondemand.example.org'",
+            "D_AQUILA_COOKIE_SECURE": "false", "D_AQUILA_ONDEMAND_URL": "'https://ondemand.example.org'", "D_AQUILA_NODE_EXPORTER_PORT": "'9200'",
             "D_AQUILA_TLS": "self", "D_AQUILA_TLS_PORT": "8443", "D_AQUILA_TLS_CERT": "''", "D_AQUILA_TLS_KEY": "''",
         })
 
@@ -1007,6 +1008,40 @@ class Exporters(unittest.TestCase):
         self.assertEqual(self.results(), ["node-exporter gpu1 OK", "node-exporter n1 OK", "node-exporter n2 OK", "dcgm-exporter gpu1 OK"])
         self.assertIn("forget the exporter at their next start: n2.", said)
         self.assertIn("inside the image", said)
+
+    def test_another_port_is_said_once(self):
+        """An update asked every node on the usual port again. Nobody answers there, and all graphs of the nodes end."""
+        lists, installed = self.folder / "generated" / "prometheus" / "file_sd", {"D_AQUILA_INSTALL_DIR": str(self.folder)}
+
+        def ports(**settings):
+            self.run_mode("plan", **installed, **settings)
+            return [set(re.findall(r":(\d+)\"", (lists / f"{job}.json").read_text(encoding="utf-8"))) for job in ("node-exporter", "dcgm-exporter")]
+
+        self.assertEqual(ports(), [{"9100"}, {"9400"}])
+        self.assertEqual(ports(D_AQUILA_NODE_EXPORTER_PORT="9200", D_AQUILA_DCGM_EXPORTER_PORT="9500"), [{"9200"}, {"9500"}])
+        self.assertEqual(ports(), [{"9200"}, {"9500"}])  # An older version did not write it into the settings.
+        self.run_mode("deploy", "oss1", **installed)
+        self.assertIn("NODE_EXPORTER_PORT='9200'", "\n".join(self.lines("reached")))
+        # Servers that somebody added with another port say nothing about the nodes.
+        (lists / "node-exporter.json").write_text(json.dumps([{"labels": {"job": "node-exporter"}, "targets": ["n1:9100", "nas1:9200", "nas2:9200"]}], indent=2), encoding="utf-8")
+        self.assertEqual(ports(), [{"9100"}, {"9500"}])
+        (self.folder / ".env").write_text("D_AQUILA_NODE_EXPORTER_PORT='9300'\n", encoding="utf-8")
+        self.assertEqual(ports(), [{"9300"}, {"9500"}])
+        self.assertEqual(ports(D_AQUILA_NODE_EXPORTER_PORT="9100"), [{"9100"}, {"9500"}])
+
+    def test_an_update_while_slurm_is_away(self):
+        """Only this server was left on the list then, and no disk and no temperature of a node was watched until Slurm answered again."""
+        lists = self.folder / "generated" / "prometheus" / "file_sd"
+        listed = lambda: [re.findall(r"\"([^\"]+):\d+\"", (lists / f"{job}.json").read_text(encoding="utf-8")) for job in ("node-exporter", "dcgm-exporter")]
+        self.install("scontrol", "#!/bin/bash\nexit 1\n")
+        self.run_mode("plan")
+        self.assertEqual(listed(), [["localhost"], []])  # Nobody knows the nodes yet.
+        self.install("scontrol", SCONTROL)
+        self.run_mode("plan")
+        self.assertEqual(listed(), [["gpu1", "n1", "n2"], ["gpu1"]])
+        self.install("scontrol", "#!/bin/bash\nexit 1\n")
+        self.assertIn("stay on the lists", self.run_mode("plan"))
+        self.assertEqual(listed(), [["gpu1", "n1", "n2"], ["gpu1"]])
 
     def test_only_the_servers_that_were_named(self):
         self.run_mode("plan")

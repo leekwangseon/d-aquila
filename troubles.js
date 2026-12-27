@@ -395,7 +395,7 @@ function sumTroubles(rows) {
     }[level],
     detail: level === "ok" ? [
       looksAfter ? t("D-aquila가 지켜보는 모든 것에 문제가 없습니다.") : t("작업과 파일에 지장을 주는 문제가 없습니다."),
-      missing ? t`측정 프로그램이 없는 서버 ${missing}대는 자세히 알 수 없습니다.` : "", t`${formatClock(troubleAnswer.looked * 1000)}에 살펴봤습니다.`
+      missing ? t`측정 프로그램이 없는 서버 ${missing}대는 자세히 알 수 없습니다.` : "", looksAfter && latestDisks.hidden ? t`서버 ${latestDisks.hidden}대는 디스크가 고장 나도 알 수 없습니다.` : "", t`${formatClock(troubleAnswer.looked * 1000)}에 살펴봤습니다.`
     ].filter(Boolean).join(" ") : level === "unknown" ? unknown.detail : level === "quiet" ? paused
       : titles.slice(0, 3).join(", ") + (titles.length > 3 ? ` ${t`외 ${titles.length - 3}건`}` : "")
   };

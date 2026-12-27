@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 from backend import patience
 
@@ -116,6 +117,36 @@ class Asking(unittest.TestCase):
         [thread.start() for thread in threads]
         [thread.join(5) for thread in threads]
         self.assertEqual((found, self.asked.count("/same")), ([b"/same"] * 8, 1))
+
+    def without_threads(self, *names):
+        """For a moment the server starts no thread with one of these names."""
+        start = threading.Thread.start
+
+        def refuse(thread):
+            if thread.name in names:
+                raise RuntimeError("can't start new thread")
+            start(thread)
+
+        return mock.patch.object(threading.Thread, "start", refuse)
+
+    def test_a_server_without_a_process_left_is_no_end(self):
+        """Prometheus was never asked again after such a moment, until somebody restarted D-aquila."""
+        with self.without_threads("question"):
+            self.assertIsInstance(self.ask("/one")[0], patience.NoAnswer)
+        self.assertEqual(self.ask("/one")[0], b"/one")
+        self.small = self.others = None
+        with self.without_threads("question-again", "question-small"):
+            self.assertIsInstance(self.ask("/two")[0], patience.NoAnswer)
+            self.assertIsInstance(self.ask("/two")[0], patience.NoAnswer)
+            self.assertTrue(self.asker.silent)
+        self.small = self.others = 0.0
+        self.assertIsInstance(self.ask("/two")[0], patience.NoAnswer)
+        self.until(lambda: not self.asker.silent)
+        self.assertEqual(self.ask("/two")[0], b"/two")
+        self.others = self.LIMIT * 0.7  # And the small question goes out again, too.
+        self.assertEqual(self.ask("/three")[0], b"/three")
+        self.assertIn(patience.Asker.SMALL, self.asked)
+        self.assertFalse(self.asker._testing)
 
     def test_a_quick_no_is_an_answer(self):
         self.assertEqual(self.ask("/no")[0].code, 404)

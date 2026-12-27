@@ -194,7 +194,7 @@ _slots: dict[tuple[str, str], _Slot] = {}
 def _node_address(node: str) -> str:
     """Resolve a compute node the way the server itself does. The name comes from Slurm, never from the user."""
     output = slurm_jobs.run_slurm(["scontrol", "show", "node", "-o", node], None)
-    name = slurm_jobs.parse_job_fields(output.splitlines()[0] if output else "").get("NodeAddr") or node
+    name = slurm_jobs.parse_node_fields(output.splitlines()[0] if output else "").get("NodeAddr") or node
     # JupyterLab listens on IPv4. A server that only knows its own name answers with IPv6 first.
     found = accounts.on_server(["getent", "ahostsv4", "--", name]).stdout.decode("utf-8", errors="replace").split()
     if found:

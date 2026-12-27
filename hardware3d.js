@@ -1205,6 +1205,8 @@ const point = new THREE.Vector3();
 // The names of the racks are buttons above them. The nearest names win where several would lie on top of each other.
 function name() {
   const { clientWidth, clientHeight } = host;
+  // All sizes are asked for before anything is written. In turns, the browser would work the page out again for every single rack.
+  const sizes = new Map([...signs.children].map((sign) => [sign, [sign.offsetWidth / 2 + 3, sign.offsetHeight + 2]]));
   // On a planet the racks are too small for names.
   signs.style.opacity = Math.max(1 - space.bent * 2.5, 0).toFixed(2);
   signs.style.visibility = space.bent > 0.4 ? "hidden" : "";
@@ -1216,14 +1218,14 @@ function name() {
     point.project(camera);
     return { sign, away, seen: point.z < 1, x: ((point.x + 1) / 2) * clientWidth, y: Math.max(((1 - point.y) / 2) * clientHeight, 0) };
   }).sort((a, b) => a.away - b.away).forEach(({ sign, seen, x, y }) => {
-    const [half, tall] = [sign.offsetWidth / 2 + 3, sign.offsetHeight + 2];
+    const [half, tall] = sizes.get(sign);
     // The name of a rack at the edge of the picture stays whole.
     const middle = Math.max(Math.min(x, clientWidth - half), half);
     const place = Math.max(y, roof + tall);
     const free = seen && space.bent < 0.4 && !sunk(sign.dataset.rack) && x > 0 && x < clientWidth && y < clientHeight && taken.every((other) => Math.abs(other.x - middle) > other.half + half || Math.abs(other.y - place) > tall);
     if (free) taken.push({ x: middle, y: place, half });
     sign.style.visibility = free ? "visible" : "hidden";
-    sign.style.transform = `translate(-50%, -100%) translate(${middle.toFixed(1)}px, ${place.toFixed(1)}px)`;
+    if (free) sign.style.transform = `translate(-50%, -100%) translate(${middle.toFixed(1)}px, ${place.toFixed(1)}px)`;
   });
 }
 
@@ -1563,6 +1565,7 @@ function start() {
   build();
   glow = new Glow(renderer, shared.time);
   glow.under(parts.sky);
+  glow.prepare(scene, camera);
   renderer.domElement.addEventListener("webglcontextlost", (event) => event.preventDefault());
   renderer.domElement.addEventListener("webglcontextrestored", () => {
     pace.renew();

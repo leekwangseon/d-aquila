@@ -69,6 +69,7 @@ NAMES = "nvidia_smi_gpu_info"
 FAULTS = {name: what for exporter in EXPORTERS.values() for name, what in exporter.faults}
 UNIQUE_LABELS = ("UUID", "uuid", "serial_number")
 SERVER_LABELS, MODEL_LABELS = (tuple(filter(None, (getattr(exporter, label) for exporter in EXPORTERS.values()))) for label in ("server", "model"))
+NUMBER_LABELS = {"gpu": "NVIDIA", "gpu_id": "AMD", "card": "AMD", "dev_file": "Intel", "uuid": "NVIDIA"}  # What has the number of a card, and who made the cards that have it.
 NOTHING = "(vector(0) > 1)"  # A question that never has an answer, for what nobody measures.
 GAP = re.compile(r"\{(usage|heat|watts|used|whole)\}")
 ALL = re.compile(r"\{every (usage|heat|watts|used|whole)\}")
@@ -101,15 +102,18 @@ class Cards:
         return [EXPORTERS[key] for key in self.there or ["dcgm"]]
 
     def every(self, what: str) -> str:
-        """One row for each card of the cluster. Where two exporters speak of the same server, the first one counts."""
+        """One row for each card of the cluster. Where two exporters for the same maker speak of the same server, the first one counts."""
         # A card can have several rows, one for each of its tiles or slices. Each has a part of the memory, but all have the watts of the whole card.
         whole_card = "sum" if what in {"used", "whole"} else "max"
-        several = [[times(number, f"{whole_card} by ({labels_of_card(exporter)}) ({name})") for name, number in getattr(exporter, what)] for exporter in self.exporters()]
-        several = [names for names in several if names]
+        several = [(exporter.card, [times(number, f"{whole_card} by ({labels_of_card(exporter)}) ({name})") for name, number in getattr(exporter, what)]) for exporter in self.exporters()]
+        several = [(card, names) for card, names in several if names]
         if len(several) == 1:
-            return several[0][0] if len(several[0]) == 1 else f"({' or '.join(several[0])})"
-        by_server = [f'label_replace({name}, "server_", "$1", "instance", "(.+?)(:[0-9]+)?")' for names in several for name in names]
-        return f"({' or on (server_) '.join(by_server)})" if by_server else NOTHING
+            return several[0][1][0] if len(several[0][1]) == 1 else f"({' or '.join(several[0][1])})"
+        by_maker: dict[str, list[str]] = {}
+        for card, names in several:
+            by_maker.setdefault(NUMBER_LABELS[card.rpartition(", ")[2]], []).extend(f'label_replace({name}, "server_", "$1", "instance", "(.+?)(:[0-9]+)?")' for name in names)
+        together = [f"({' or on (server_) '.join(names)})" for names in by_maker.values()]
+        return f"({' or '.join(together)})" if together else NOTHING
 
     def ask(self, question: str) -> str:
         """Fill the gaps: {usage}, {heat}, {watts}, {used}, {whole} ask one exporter after the other, by the labels in {server} and {card}, and "{every usage}" all together."""
@@ -168,7 +172,22 @@ def whole_name(short: str, names: Iterable[str]) -> str:
 def card_in(labels: Mapping[str, Any], known: Known = {}) -> str:
     """The number of a card, or whatever tells it from the others."""
     named = known.get(short_uuid(labels), {}).get("index")
-    return str(named) if named else next((str(labels[label]).removeprefix("card") for label in ("gpu", "gpu_id", "card", "dev_file", "uuid") if labels.get(label)), "0")
+    return str(named) if named else next((str(labels[label]).removeprefix("card") for label in NUMBER_LABELS if labels.get(label)), "0")
+
+
+def maker_in(labels: Mapping[str, Any]) -> str:
+    return next((maker for label, maker in NUMBER_LABELS.items() if labels.get(label)), "")
+
+
+def numbered_on(cards: Mapping[tuple[str, str], Any]) -> dict[str, Any]:
+    """(maker, number) -> card, as number -> card. Every maker counts from 0, so the cards of a second one in the same server go on behind those of the first."""
+    found: dict[str, Any] = {}
+    behind = 0
+    for maker in ("", *dict.fromkeys(NUMBER_LABELS.values())):
+        numbers = {number: card for (whose, number), card in cards.items() if whose == maker}
+        found.update({str(behind + int(number)) if number.isdecimal() else number: card for number, card in numbers.items()})
+        behind += max((int(number) + 1 for number in numbers if number.isdecimal()), default=0)
+    return found
 
 
 def unique_of(labels: Mapping[str, Any], known: Known = {}) -> str:

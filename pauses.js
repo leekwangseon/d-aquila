@@ -82,9 +82,12 @@ element("troubleRows").addEventListener("click", ({ target }) => {
 
 // --- the form for a pause ---------------------------------------------------------------------
 
+// The server ends a pause by its own clock. With a PC that is two hours ahead, "one hour" would keep every alarm quiet for three.
+const pauseClock = () => serverSeconds() * 1000;
+
 // Nine in the morning, so many days from today.
 function morning(days) {
-  const day = new Date();
+  const day = new Date(pauseClock());
   day.setDate(day.getDate() + days);
   day.setHours(9, 0, 0, 0);
   return day;
@@ -100,7 +103,7 @@ function openPause(server = "") {
   element("pauseServer").innerHTML = `<option value="">${t("모든 서버와 장비")}</option>${list.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(shownName(name))}</option>`).join("")}`;
   element("pauseServer").value = names.get(oneName(server)) || "";
   const last = morning(MOST_PAUSE_DAYS);
-  if (last - Date.now() > MOST_PAUSE_DAYS * 86400000) last.setDate(last.getDate() - 1);
+  if (last - pauseClock() > MOST_PAUSE_DAYS * 86400000) last.setDate(last.getDate() - 1);
   Object.assign(element("pauseDay"), { min: dayOf(morning(1)), max: dayOf(last), value: dayOf(morning(2)) });
   setText("#pauseSays", "");
   element("pauseDayField").hidden = true;
@@ -115,8 +118,8 @@ element("pauseForm").addEventListener("change", () => { element("pauseDayField")
 element("pauseForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const chosen = pauseUntil();
-  const until = chosen === "hour" ? Date.now() + 3600000 : chosen === "tomorrow" ? morning(1).getTime() : new Date(`${element("pauseDay").value}T09:00`).getTime();
-  if (!(until > Date.now())) {
+  const until = chosen === "hour" ? pauseClock() + 3600000 : chosen === "tomorrow" ? morning(1).getTime() : new Date(`${element("pauseDay").value}T09:00`).getTime();
+  if (!(until > pauseClock())) {
     setText("#pauseSays", t("내일이나 그 뒤의 날짜를 고르세요."));
     return;
   }

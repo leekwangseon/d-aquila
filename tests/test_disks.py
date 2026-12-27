@@ -782,6 +782,53 @@ class AskingBmcs(Looking):
 
 
 class ABmc(AskingBmcs):
+    def test_the_cards_that_a_board_tells_about(self):
+        """Linux sees only what these cards made of their disks. Each of them is off the list when the board knows a disk of it, and only then."""
+        cards = [{"card": name, "tool": "", "why": "no tool"} for name in ("PERC H740P Mini", "MegaRAID 9580-8i8e", "Dell BOSS")]
+        big, other, small = cards
+        nobody = {"RAID.Slot.4-1": None, "CPU.1": None}
+
+        def left(*others, state="ok"):
+            """After another look, and after somebody has started this program anew."""
+            known = disks.known_to_boards(self.sources.boxes(), self.memory, {"oss01": state} if state is not None else {})
+            return disks.still_hidden(cards, disks.told_by_boards(known, others).get("oss01", ()))
+
+        bmc = self.put(idrac9(**nobody, **{"RAID.Integrated.1-1": None}))
+        self.assertEqual(left(), cards, "nobody has asked it yet")
+        self.look()
+        self.seen()
+        self.assertEqual(left(), [big, other], "it knows only the two small disks to start from")
+        # It lists the disks of the PERC as well, and says what this controller is called.
+        bmc = self.put(idrac9(**nobody))
+        bmc.places[f"{EMBEDDED}/Storage/RAID.Integrated.1-1"]["StorageControllers"] = [{"Name": "PERC H740P Mini", "Model": "PERC H740P Mini"}]
+        self.look()
+        self.seen()
+        self.assertEqual(left(), [other])
+        self.assertEqual({disk["by"] for shelf in self.memory["disks"].values() for disk in shelf["disks"].values()}, {"RAID.Integrated.1-1 PERC H740P Mini", "BOSS.Slot.6-1"})
+        # The server sees the two small ones itself, so what the board says about them tells nothing about a card.
+        own = disks.make_box("oss01/inside", "server", NOW, [disks.make_bay(slot, "ok", serial=f"M2DUMMY{slot}") for slot in (0, 1)], disks.shape_of("", "", 2), vendor="", model="", host="oss01")
+        self.assertEqual(left(own), [other, small])
+        # Somebody starts this program anew. Until the board has answered, and while its server is off, it counts what it has said before.
+        self.sources = disks.Boards(self.network, UTC)
+        for state, hidden in (("", [other]), ("ok", [other]), ("silent", cards), ("refused", cards), (None, cards)):
+            self.assertEqual(left(state=state), hidden, state)
+        # It answers, and then it says nothing for longer than its last word counts.
+        self.look()
+        self.assertEqual(left(state="silent"), [other])
+        self.network.there.pop("10.0.0.31")
+        self.look(1200)
+        self.assertEqual((self.sources.asked(), left(state="silent")), ({"oss01": "silent"}, cards))
+
+    def test_cards_without_a_name_that_fits(self):
+        """Then nobody can say which one the board tells about, so all of them stay on the list until it knows as many controllers as there are cards."""
+        cards = [{"card": name, "tool": "", "why": "no tool"} for name in ("MR416i-o Gen11", "NS204i-u Gen11")]
+        self.assertEqual(disks.still_hidden(cards, ["DE00A000"]), cards)
+        self.assertEqual(disks.still_hidden(cards, ["DE00A000", "DE07B000"]), [])
+        self.assertEqual(disks.still_hidden(cards, ["DE00A000 HPE MR416i-o Gen11"]), cards[1:])
+        self.assertEqual(disks.still_hidden(cards[:1] * 2, ["1 MR416i-o", "2 MR416i-o"]), [])
+        self.assertEqual(disks.still_hidden(cards, ["", "DE00A000 HPE MR416i-o Gen11"]), cards[1:], "one from an older memory has no name, and it may be the same")
+        self.assertEqual((disks.still_hidden(cards[:1], ["0"]), disks.still_hidden([], ["0"]), disks.still_hidden(cards, [])), ([], [], cards))
+
     def test_an_idrac_with_a_raid_controller_and_a_shelf(self):
         self.put(idrac9())
         asked = self.paths()
@@ -795,7 +842,9 @@ class ABmc(AskingBmcs):
         self.assertEqual(picture(shelf), "ooooo.oooooo")
         self.assertEqual(bay(shelf, 4), {
             "slot": 4, "state": "ok", "size": 4000225165312, "model": "TOSHIBA MG04ACA4", "serial": "XEDUMMY004", "heat": None, "why": "", "percent": None, "device": "", "group": "",
+            "_by": "RAID.Slot.4-1",
         })
+        self.assertNotIn("_by", bay(self.seen()[shelf["id"]], 4), "nobody else needs it")
         self.assertEqual(asked[:5], ["/redfish/v1/", "/redfish/v1/SessionService/Sessions", "/redfish/v1/Systems", EMBEDDED, f"{EMBEDDED}/Storage?{FIRST_LEVEL}"])
         self.assertEqual((len(asked), len(self.paths(299)), len(self.paths(1))), (12, 0, 6))  # Four controllers have drives. The three enclosures are asked once a day.
 
@@ -1780,6 +1829,49 @@ class Servers(unittest.TestCase):
         self.assertEqual(disks.pools_of(series, NOW), {
             "oss01": [{"pool": "md md0", "name": "md0 / raid1", "short": True}, {"pool": "zfs", "name": "zfs", "short": False}], "oss02": [], "oss04": None})
         self.assertEqual(picture(of_servers(*series)[0]), "o")
+
+    def test_cards_that_hide_their_disks(self):
+        """A server with an older program does not say whether it has one, and one with a newer program does, also when it has none."""
+        card = lambda name, tool="", why="no tool", server="oss01": row("d_aquila_disks_hidden_by", server=server, card="0000:3b:00.0", called=name, volumes="sda", tool=tool, why=why)  # noqa: E731
+        series = [
+            *a_shelf(bays=1), disk_row(0), row("d_aquila_disks_hidden", 2.0), card("PERC H755 Front", "perccli", "missing"), card("Dell BOSS-N1"),
+            *a_shelf("oss02"), row("d_aquila_disks_read_seconds", NOW - 99999, "oss03"), row("d_aquila_disks_hidden", 0.0, "oss03.example.org"), card("", server="oss04")]
+        self.assertEqual(disks.hidden_of(series), {
+            "oss01": [{"card": "PERC H755 Front", "tool": "perccli", "why": "missing"}, {"card": "Dell BOSS-N1", "tool": "", "why": "no tool"}], "oss03": [], "oss04": [{"card": "RAID", "tool": "", "why": "no tool"}]})
+        self.assertEqual(picture(of_servers(*series)[0]), "o")
+        # Prometheus asks one server at two addresses. It has not two cards for that, and the board that knows the disks of this one knows all of them.
+        twice = disks.hidden_of([{**one, "metric": {**one["metric"], "instance": address}} for address in ("10.0.0.1:9100", "oss01:9100") for one in (row("d_aquila_disks_hidden", 1.0), card("PERC H755 Front"))])
+        self.assertEqual(twice, {"oss01": [{"card": "PERC H755 Front", "tool": "", "why": "no tool"}]})
+        self.assertEqual(disks.still_hidden(twice["oss01"], ["RAID.SL.3-1 PERC H755 Front"]), [])
+        # Two cards of one kind are two.
+        pair = [row("d_aquila_disks_hidden_by", card=address, called="MR416i-o Gen11", tool="", why="no tool") for address in ("0000:3b:00.0", "0000:5e:00.0")]
+        self.assertEqual(len(disks.hidden_of(pair)["oss01"]), 2)
+
+    def test_the_board_knows_what_the_server_does_not_see(self):
+        box = lambda host, *serials: disks.make_box(f"{host}/x", "bmc", NOW, [disks.make_bay(slot, "ok", model="M", serial=serial) for slot, serial in enumerate(serials)], disks.shape_of("", "", len(serials)), vendor="", model="", host=host)  # noqa: E731
+        for board, own, told in (
+            (["ZL2T0001"], [], True), (["ZL2T0001"], ["ZL2T0001"], False), (["ZL2T0001"], ["ZL2T0001000098765432"], False), (["ZL2T0001", "ZL2T0002"], ["ZL2T0001"], True),
+            ([""], ["ZL2T0001"], False), ([""], [], True),
+        ):
+            with self.subTest(board=board, own=own):
+                servers = [box("oss01", *own)] if own else []
+                self.assertEqual(disks.told_by_boards(disks.known_to_boards([box("oss01", *board)], {}, {}), [*servers, box("oss02", "ZL2T0009")]), {"oss01": {""}} if told else {})
+        empty = disks.make_box("oss01/x", "bmc", NOW, [disks.make_bay(0, "empty")], disks.shape_of("", "", 1), vendor="", model="", host="oss01")
+        self.assertEqual(disks.told_by_boards(disks.known_to_boards([empty], {}, {}), []), {})
+        # What is old does not count, but a board that says that its server is off speaks now.
+        full = box("oss01", "ZL2T0001")
+        self.assertEqual([len([*disks.known_to_boards([one], {}, {})]) for one in (full, disks.outdated(full, NOW + 9999, UTC), disks.quiet(full, disks.SERVER_OFF))], [1, 0, 1])
+        # The tool of its RAID controller fell silent or was removed, so the server only remembers this disk. What the board says about it is news.
+        program = (Path(__file__).parent.parent / "scripts" / "disk-states.py").read_text(encoding="utf-8")
+        self.assertIn(disks.SILENT_TOOL.partition(" has ")[2], program)
+        self.assertIn(disks.NO_TOOL, program)
+        for why, told in ((f"{disks.SILENT_TOOL} 2026-12-24 00:00 UTC", {"oss01": {""}}), (f"{disks.NO_TOOL}, and it did not answer or is not installed", {"oss01": {""}}), ("the system stopped it", {})):
+            for read in (NOW, NOW - 9999):  # Somebody can switch off the server after that. Then its last word counts.
+                own = of_servers(disk_row(0, "inside", state="unknown", why=why, serial="ZL2T0001"), row("d_aquila_disks_read_seconds", read))
+                self.assertEqual(disks.told_by_boards(disks.known_to_boards([box("oss01", "ZL2T0001")], {}, {}), own), told, (why, read))
+        # One server with two names: that of Slurm stands in the file with the boards.
+        self.assertEqual(disks.told_by_boards(disks.known_to_boards([box("gpu01", "ZL2T0001", "ZL2T0002")], {}, {}), [box("dgxa", "ZL2T0001")], lambda name: {"dgxa": "gpu01"}.get(name, name)), {"gpu01": {""}})
+        self.assertEqual(disks.told_by_boards(disks.known_to_boards([box("gpu01", "ZL2T0001")], {}, {}), [box("dgxa", "ZL2T0001")], lambda name: {"dgxa": "gpu01"}.get(name, name)), {})
 
     def test_the_same_number_at_two_servers(self):
         """A shelf has one name wherever it is seen. What is inside a server is a matter of its own."""

@@ -93,6 +93,44 @@ def one(reason: str) -> str:
     return reason
 
 
+def behind(card: str) -> str:
+    """Why nobody would hear of it when one of these disks breaks."""
+    return f"디스크가 RAID 컨트롤러({card}) 뒤에 있어서, 고장 나도 알려 드리지 못합니다."
+
+
+# HPE warns of older firmware of this small card to start from: whoever only reads through the board can do harm while its disks are rebuilt (a00117194en_us).
+DELICATE = "NS204"
+
+
+def to_see_it(card: str, tool: str, why: str, board: str | None, file: str, delicate: bool = False) -> str:
+    """What to do about the disks behind a card, see hidden_by() in scripts/disk-states.py. "board" is how the last look at the board management of this server
+    ended: None is a server without an account for it, and "" one that nobody has looked at yet. "file" is the one for these accounts, and "delicate" is a server
+    that has a DELICATE card, be it this one or another."""
+    if board == "":
+        return "서버 관리 보드(BMC: iDRAC, iLO 등)를 처음 읽고 있습니다. 몇 분 뒤에 저절로 나옵니다."
+    if tool and why == "silent":
+        return f"RAID 컨트롤러의 프로그램({tool})이 답하지 않습니다. 그 서버에서 이 프로그램이 실행되는지 확인하세요."
+    if board in (None, "refused") and not tool and (delicate or DELICATE in card):
+        return (
+            "먼저 그 서버의 NS204i 부팅 카드의 펌웨어가 1.0.14.1055 이상인지 확인하세요. 그보다 낮으면 디스크를 복구하는 동안 관리 보드로 읽기만 해도 데이터가 어긋날 수 있다고 HPE가 알렸습니다. "
+            f"그다음 서버 관리 보드(iLO)의 계정을 D-aquila 서버의 {file} 파일에 적으세요.")
+    if board == "refused":
+        if tool:
+            return f"서버 관리 보드(BMC: iDRAC, iLO 등)가 로그인을 거절합니다. D-aquila 서버의 {file} 파일에 적은 계정과 비밀번호가 맞는지, 그 계정에 웹 로그인 권한이 있는지 확인하세요. 그 서버에 RAID 컨트롤러의 프로그램({tool})을 설치해도 됩니다."
+        return f"서버 관리 보드(BMC: iDRAC, iLO 등)가 로그인을 거절합니다. D-aquila 서버의 {file} 파일에 적은 계정과 비밀번호가 맞는지, 그 계정에 웹 로그인 권한이 있는지 확인하세요."
+    if board == "silent":
+        if tool:
+            return f"서버 관리 보드(BMC: iDRAC, iLO 등)가 답하지 않습니다. D-aquila 서버의 {file} 파일에 적은 주소와 관리 보드의 네트워크를 확인하세요. 그 서버에 RAID 컨트롤러의 프로그램({tool})을 설치해도 됩니다."
+        return f"서버 관리 보드(BMC: iDRAC, iLO 등)가 답하지 않습니다. D-aquila 서버의 {file} 파일에 적은 주소와 관리 보드의 네트워크를 확인하세요."
+    if tool and board is None and not delicate:
+        return f"그 서버에 RAID 컨트롤러의 프로그램({tool})을 설치하거나, 서버 관리 보드(BMC: iDRAC, iLO 등)의 계정을 D-aquila 서버의 {file} 파일에 적으세요. 몇 분 뒤에 저절로 나옵니다."
+    if tool:
+        return f"그 서버에 RAID 컨트롤러의 프로그램({tool})을 설치하세요. 몇 분 뒤에 저절로 나옵니다."
+    if board is None:
+        return f"서버 관리 보드(BMC: iDRAC, iLO 등)의 계정을 D-aquila 서버의 {file} 파일에 적으세요. 몇 분 뒤에 저절로 나옵니다."
+    return "서버 관리 보드(BMC: iDRAC, iLO 등)도 이 디스크를 알려 주지 않습니다. 그 서버의 표시등이나 제조사의 프로그램으로 확인하세요."
+
+
 def korean(reasons: str) -> str:
     if not reasons:
         return ""

@@ -61,8 +61,13 @@ class Names:
         names, until = set(names), time.monotonic() + wait
         waiting, threads = deque(sorted(names, key=lambda name: name in self.known)), []
         while len(threads) < len(names) and self._free.acquire(blocking=False):
-            threads.append(threading.Thread(target=self._work, args=(waiting,), name="name-of-server", daemon=True))
-            threads[-1].start()
+            thread = threading.Thread(target=self._work, args=(waiting,), name="name-of-server", daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:  # The server has no process left for the moment. What was known before still counts.
+                self._free.release()
+                break
+            threads.append(thread)
         for thread in threads:
             thread.join(max(0.0, until - time.monotonic()))
         waiting.clear()

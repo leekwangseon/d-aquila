@@ -12,8 +12,17 @@ SERVERS=("${@:2}")
 SSH_USER="${D_AQUILA_EXPORTER_SSH_USER:-root}"
 SSH_OPTS="${D_AQUILA_EXPORTER_SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new}"
 NODE_EXPORTER_VERSION="${D_AQUILA_NODE_EXPORTER_VERSION:-1.8.2}"
-NODE_EXPORTER_PORT="${D_AQUILA_NODE_EXPORTER_PORT:-9100}"
-DCGM_EXPORTER_PORT="${D_AQUILA_DCGM_EXPORTER_PORT:-9400}"
+# Another port than usual is said once, to the installer. Every later run has to go by it, or nobody would answer any more. It stands in the
+# settings, or after an older version only in the list, where all servers have it.
+port_of() {
+  local port
+  port="$(sed -n "s/^$1=//p" "${D_AQUILA_INSTALL_DIR:-/opt/d-aquila}/.env" 2>/dev/null | tr -d "\"'" | tail -n 1 || true)"
+  [ -n "$port" ] || port="$(sed -n 's/^ *"[^"]*:\([0-9][0-9]*\)",\{0,1\}$/\1/p' "$FILE_SD_DIR/$2.json" 2>/dev/null | sort -u || true)"
+  case "$port" in ""|*[!0-9]*) port="$3" ;; esac
+  printf '%s' "$port"
+}
+NODE_EXPORTER_PORT="${D_AQUILA_NODE_EXPORTER_PORT:-$(port_of D_AQUILA_NODE_EXPORTER_PORT node-exporter 9100)}"
+DCGM_EXPORTER_PORT="${D_AQUILA_DCGM_EXPORTER_PORT:-$(port_of D_AQUILA_DCGM_EXPORTER_PORT dcgm-exporter 9400)}"
 DCGM_EXPORTER_IMAGE="${D_AQUILA_DCGM_EXPORTER_IMAGE:-nvcr.io/nvidia/k8s/dcgm-exporter:3.3.8-3.6.0-ubuntu22.04}"
 OPEN_FIREWALL="${D_AQUILA_OPEN_FIREWALL:-true}"
 # What the installer was told once counts for every server, also for one that is added later.
@@ -104,6 +113,7 @@ remote() {
   feed "$1" "$2" < /dev/null
 }
 
+LISTS_STAY=""
 detect_nodes() {
   mkdir -p "$REPORT_DIR"
   local raw="$REPORT_DIR/scontrol-nodes.txt"
@@ -118,7 +128,13 @@ detect_nodes() {
   fi
 
   if [ ! -s "$raw" ]; then
-    log "Slurm nodes were not detected. Falling back to standalone localhost mode."
+    # Slurm can be away for a while, for example for an update of its own. Its nodes are still there, and somebody has to go on watching them.
+    if command -v scontrol >/dev/null 2>&1 && grep -q ':[0-9]' "$FILE_SD_DIR/node-exporter.json" 2>/dev/null; then
+      LISTS_STAY="true"
+      log "Slurm does not answer. The servers that are watched already stay on the lists."
+    else
+      log "Slurm nodes were not detected. Falling back to standalone localhost mode."
+    fi
     printf 'localhost\n' > "$REPORT_DIR/all-nodes.txt"
     printf 'localhost\n' > "$REPORT_DIR/cpu-nodes.txt"
     return
@@ -194,8 +210,10 @@ starts_from_image() {
 
 write_plan() {
   mkdir -p "$FILE_SD_DIR" "$REPORT_DIR"
-  json_targets "$REPORT_DIR/all-nodes.txt" "$NODE_EXPORTER_PORT" "node-exporter" "$FILE_SD_DIR/node-exporter.json"
-  json_targets "$REPORT_DIR/gpu-nodes.txt" "$DCGM_EXPORTER_PORT" "dcgm-exporter" "$FILE_SD_DIR/dcgm-exporter.json"
+  if [ -z "$LISTS_STAY" ]; then
+    json_targets "$REPORT_DIR/all-nodes.txt" "$NODE_EXPORTER_PORT" "node-exporter" "$FILE_SD_DIR/node-exporter.json"
+    json_targets "$REPORT_DIR/gpu-nodes.txt" "$DCGM_EXPORTER_PORT" "dcgm-exporter" "$FILE_SD_DIR/dcgm-exporter.json"
+  fi
   if [ ! -f "$FILE_SD_DIR/ipmi-exporter.json" ]; then
     printf '[]\n' > "$FILE_SD_DIR/ipmi-exporter.json"
   fi

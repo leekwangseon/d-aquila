@@ -86,6 +86,8 @@ class Card:
 class Gpus:
     count: int = 0
     cards: dict[str, Card] = field(default_factory=dict)  # By their serial number, because the others move up when one is gone.
+    told: dict[tuple[str, str], int] = field(default_factory=dict)  # Maker and exporter -> how many cards it told of.
+    unheard: int = 0  # The cards of another maker whose exporter does not answer now. They count as there.
 
 
 XID_MEANS = {
@@ -108,20 +110,21 @@ def short(text: Any, most: int = 60) -> str:
 
 def gpus_of(rows: Iterable[Mapping[str, Any]], named: Any, known: gpu_makers.Known = {}) -> dict[str, Gpus]:
     """The cards of each server, from the answer to gpu_makers.Cards.states(). The slices of one card (MIG) share its number."""
-    seen: dict[str, dict[str, set[str]]] = {}
+    seen: dict[str, dict[str, dict[str, set[str]]]] = {}  # Server -> maker -> exporter -> cards.
     found: dict[str, Gpus] = {}
     for row in rows:
         labels, value = row["metric"], row["value"]
         number, key, server = re.sub(r"[^\w.-]", "", gpu_makers.card_in(labels, known))[:20], gpu_makers.unique_of(labels, known), named(labels)
-        # Two exporters on one server show the same cards.
-        seen.setdefault(server, {}).setdefault(str(labels.get("instance") or ""), set()).add(number or key)
+        # Two exporters on one server show the same cards, unless they are for cards of another maker.
+        seen.setdefault(server, {}).setdefault(gpu_makers.maker_in(labels), {}).setdefault(str(labels.get("instance") or ""), set()).add(number or key)
         card = found.setdefault(server, Gpus()).cards.setdefault(key, Card(number or "?", short(gpu_makers.model_of(labels, known))))
         what = gpu_makers.FAULTS.get(str(labels.get("__name__")))
         if value is not None and what:
             before = getattr(card, what)
             setattr(card, what, value if before is None else min(value, before) if what == "health" else max(value, before))
     for server, its in found.items():
-        its.count = max(len(numbers) for numbers in seen[server].values())
+        its.count = sum(max(len(numbers) for numbers in exporters.values()) for exporters in seen[server].values())
+        its.told = {(maker, exporter): len(numbers) for maker, exporters in seen[server].items() for exporter, numbers in exporters.items()}
     return found
 
 
@@ -129,7 +132,7 @@ def judge_gpus(servers: Mapping[str, Gpus], blind: Iterable[str], started: Mappi
     """`blind`: servers whose exporter answers without showing any GPU. `started`: when each server was switched on. `known`: the problems that are remembered."""
     found, known = Findings(), [key for key in known if key.startswith("gpu.failed:")]
     for server, its in servers.items():
-        whole = judge_count(found, server, its.count, memory, now)
+        whole = judge_count(found, server, its.count + its.unheard, memory, now) and not its.unheard
         for key, card in its.cards.items():
             judge_card(found, server, key, card, started.get(server, 0), memory, now)
         if whole and its.cards:

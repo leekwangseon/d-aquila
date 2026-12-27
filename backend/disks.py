@@ -350,7 +350,9 @@ def of_servers(series: Iterable[Mapping[str, Any]], now: float, zone: tzinfo | N
             there = bays.setdefault(box, {}).get(slot)
             if not there or WORST_FIRST.index(state) < WORST_FIRST.index(there["state"]):
                 texts = {name: words(labels.get(name)) for name in DESCRIBES[1:]}
-                bays[box][slot] = make_bay(slot, state, why, size=whole(labels.get("bytes")) or None, **texts)
+                # When the server says nothing itself, "why" only says that. Then this still tells what it knew.
+                told = {"_remembered": True} if SILENT_TOOL in why or NO_TOOL in why else {}
+                bays[box][slot] = make_bay(slot, state, why, size=whole(labels.get("bytes")) or None, **texts, **told)
         elif slot is not None:
             values[(kind, box, slot)] = value
     found = []
@@ -398,6 +400,78 @@ def pools_of(series: Iterable[Mapping[str, Any]], now: float) -> dict[str, list[
         elif labels.get("__name__") == "d_aquila_disk_pool" and words(labels.get("pool")):
             found.setdefault(server, []).append({"pool": words(labels["pool"]), "name": words(labels.get("called")) or words(labels["pool"]), "short": labels.get("state") == "short"})
     return {server: found.get(server, []) if now - looked <= NEWS_FOR else None for server, looked in read.items()}
+
+
+# The words of scripts/disk-states.py for a disk that only the tool of a RAID controller has told about, long ago: the tool does not answer, or somebody has removed it.
+SILENT_TOOL, NO_TOOL = "the tool of the RAID controller has not answered since", "only the tool of the RAID controller can see this disk"
+
+
+def hidden_of(series: Iterable[Mapping[str, Any]]) -> dict[str, list[dict[str, str]]]:
+    """The cards whose disks a server cannot see itself, by server: Linux shows it only the volumes that such a card made of them. An empty list is a server that sees every disk it has.
+    One whose program is older says nothing of that, so it is not in here. A card does not change while its server is silent, so its last word counts."""
+    found: dict[str, dict[tuple[str, str], dict[str, str]]] = {}
+    for row in series:
+        labels = row["metric"]
+        if labels.get("__name__") not in {"d_aquila_disks_hidden", "d_aquila_disks_hidden_by"}:
+            continue
+        cards = found.setdefault(short(labels.get("server", "")), {})
+        if labels["__name__"] == "d_aquila_disks_hidden_by":
+            # Where Prometheus asks a server at two addresses, every card comes twice. It is still one, also for still_hidden().
+            name = words(labels.get("called")) or "RAID"
+            cards[words(labels.get("card")), name] = {"card": name, "tool": words(labels.get("tool")), "why": words(labels.get("why"))}
+    return {server: list(cards.values()) for server, cards in found.items()}
+
+
+def known_to_boards(boards: Iterable[Box], memory: Mapping[str, Any], states: Mapping[str, str]) -> Iterator[tuple[str, str, str]]:
+    """Every disk that the board management of a server tells about: the server, the serial number, and the controller. "states" is how the last look at each of them ended.
+
+    One that says nothing any more tells about no disk. But one that nobody has asked since this program was started will say the same as before, which "memory" of
+    together() knows. So will one whose server is switched off, or has only just started.
+    """
+    for box in boards:
+        for bay in box["slots"]:
+            if has_disk(bay) and not bay["why"].startswith(NO_NEWS):
+                yield box["host"], serial_of(bay), bay.get("_by", "")
+    for shelf in (memory.get("disks") or {}).values():
+        box = shelf.get("box") or {}
+        for disk in shelf["disks"].values() if box.get("source") == "bmc" and states.get(box["host"]) in {"", "ok"} else ():
+            yield box["host"], serial_of(disk), disk.get("by", "")
+
+
+def told_by_boards(known: Iterable[tuple[str, str, str]], servers: Iterable[Box], one_name: Callable[[str], str] = short) -> dict[str, set[str]]:
+    """The controllers of which the board management of a server knows a disk that the server does not see itself. "one_name" is for a server that has two names."""
+    own: dict[str, BySerial] = {}
+    for box in servers:
+        for bay in box["slots"]:
+            # What a server only knows from the tool of its RAID controller, and that tool has fallen silent or is gone, it does not see any more.
+            if serial_of(bay) and not bay.get("_remembered"):
+                own.setdefault(one_name(box["host"]), BySerial()).add(serial_of(bay), True)
+    found: dict[str, set[str]] = {}
+    for host, serial, controller in known:
+        its = own.get(one_name(host))
+        # Without a number nobody can tell whether this is one that the server sees.
+        if not its or (serial and not its.find(serial)):
+            found.setdefault(one_name(host), set()).add(controller)
+    return found
+
+
+# What tells one card from another in all of its names: "755" of "PERC H755 Front", and "BOSS" of "BOSS.SL.14-1".
+CARD_MARK = re.compile(r"\d{3,}|BOSS|M\.2")
+
+
+def still_hidden(cards: Iterable[dict[str, str]], controllers: Iterable[str]) -> list[dict[str, str]]:
+    """The cards of a server that are left when its board management tells about the disks of these controllers, see told_by_boards()."""
+    left, others = list(cards), 0
+    # What was remembered before the names were has none. Where others have one, it says nothing new.
+    for controller in sorted(filter(None, controllers)) or list(controllers):
+        marks = set(CARD_MARK.findall(controller.upper()))
+        its = next((card for card in left if marks & set(CARD_MARK.findall(card["card"].upper()))), None)
+        if its:
+            left.remove(its)
+        else:
+            others += 1
+    # Nobody can say which cards these others are. As long as there are fewer of them than cards, the disks of one card are still hidden.
+    return left if others < len(left) else []
 
 
 # ---------------------------------------------------------------------------
@@ -584,6 +658,10 @@ class Sources:
             for box in known.answer[1] if known.answer else []:
                 found.append(box if self._fresh(known) else outdated(box, now, self.zone))
         return found
+
+    def asked(self) -> dict[str, str]:
+        """How the last look at each of them ended. "" is one that nobody has looked at yet."""
+        return {short(name): known.state for name, known in self._known.items()}
 
     def never_answered(self) -> set[str]:
         """Those that were not heard since this program was started."""
@@ -1360,8 +1438,10 @@ class Redfish(Talk):
 
     def drives(self, system: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
         """Every drive on the lists of a system, with the name of the controller. Some BMCs say no more there than where it lives."""
+        called = self.known.notes.setdefault("controllers", {})  # What people know them by.
         for controller in self.members(link(system.get("Storage"))) if link(system.get("Storage")) else ():
             place = link(controller)
+            called[last(place)] = " ".join(dict.fromkeys(filter(None, (words(one.get(name)) for one in (controller, *rows(controller.get("StorageControllers"))) for name in ("Name", "Model")))))
             if place and self.way and self.can("one") and any(map(only_link, rows(controller.get("Drives")))):
                 controller = self.full(place, "one")
                 if any(map(only_link, rows(controller.get("Drives")))):
@@ -1504,7 +1584,8 @@ class Boards(Sources):
             for place in sorted({disk.chassis for disk in disks if "Enclosure." in disk.chassis}):
                 about, cage = bmc.maybe(place, lambda place=place: bmc.enclosure(place)), dell_cage(last(place))
                 cages[cage] = {**cages.get(cage, {}), **about, "bays": max(about.get("bays", 0), cages.get(cage, {}).get("bays", 0))}
-        found = in_cages(beside_the_others(disks), known.notes)
+        found, called = in_cages(beside_the_others(disks), known.notes), known.notes.get("controllers", {})
+        found = {key: [disk._replace(bay={**disk.bay, "_by": f"{disk.controller} {called.get(disk.controller, '')}".strip()}) for disk in its] for key, its in found.items()}
         return [self._box(known.board.server, system, cage, inside, its, cages.get(its[0].cage, {}), looked) for (cage, inside), its in found.items()]
 
     @staticmethod
@@ -1633,7 +1714,7 @@ def put_back(box: Box, shelf: dict[str, Any], seen: BySerial, named: BySerial | 
         bays[slot] = {**make_bay(slot, "failed" if disk["sure"] else "unknown", why, **{name: disk[name] for name in DESCRIBES}), "_gone": disk["gone"]}
     for bay in box["slots"]:
         if has_disk(bay):
-            disks[str(bay["slot"])] = {name: bay[name] for name in DESCRIBES}
+            disks[str(bay["slot"])] = {**{name: bay[name] for name in DESCRIBES}, **({"by": bay["_by"]} if bay.get("_by") else {})}
     box["slots"] = [bays[slot] for slot in sorted(bays)]
     # Where it begins stays as well, also when the first bay is empty by now.
     box["slots"] = filled(box, *shelf.get("slots", ())[:1])["slots"]

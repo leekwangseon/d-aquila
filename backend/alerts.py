@@ -14,7 +14,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -55,6 +55,8 @@ MOST_REMEMBERED = 200
 RETRY_AFTER = (60, 120, 300, 900, 1800)
 # An update of D-aquila is over after a few minutes. When nobody watched for longer than this, people have to know.
 AWAY = 600
+# A server whose battery is empty starts with a clock that is years behind, until it has asked for the time. For so long after its start nobody believes it.
+CLOCK_IS_RIGHT_AFTER = 3600
 # On a phone nobody reads more than this of a list.
 MOST_ON_A_PHONE = 10
 
@@ -541,7 +543,9 @@ def _save(path: Path, data: dict[str, Any]) -> bool:
         path.parent.mkdir(parents=True, exist_ok=True)
         handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(data, stream, ensure_ascii=False)
+            stream.write(json.dumps(data, ensure_ascii=False))  # json.dump() takes ten times as long.
+            stream.flush()
+            os.fsync(stream.fileno())  # See own_files.py. This one changes all the time, so a power failure would mostly find it empty.
         os.replace(temporary, path)
     except OSError as exc:
         if path not in _UNSAVED:
@@ -626,6 +630,11 @@ class Retry:
         self._waits = {name: (count, until - by) for name, (count, until) in list(self._waits.items())}
         self.failing = {name: since - by if since > now else since for name, since in list(self.failing.items())}
         self.last = {name: {**last, "time": min(last["time"], now)} for name, last in list(self.last.items())}
+
+    def go_on(self, by: float) -> None:
+        """See ProblemBook.go_on. All of this is from after the start."""
+        self.failing = {name: since + by for name, since in list(self.failing.items())}
+        self.last = {name: {**last, "time": last["time"] + by} for name, last in list(self.last.items())}
 
     def works(self, name: str) -> None:
         """Something got out again after a while. What held it up may have held up the others, so they are tried at once."""
@@ -730,6 +739,7 @@ class ProblemBook:
         for problem in found.bad:
             item = self.items.get(problem.key)
             if item and item.get("closed") and now - item["closed"] <= UNSTEADY_WITHIN:  # Its end was not told yet, and now it goes on.
+                item["back"] = now  # Not every way: whoever heard of its end hears of it again only when it lasts, like the first time.
                 self.past = [row for row in self.past if (row["kind"], row["place"], row["since"]) != (problem.kind, problem.place, item["since"])]
             about = {"title": problem.title, "detail": problem.detail, "server": problem.server, "seen": now, "ended": None, "closed": None}
             if not item or item.get("closed") and now - item["closed"] > UNSTEADY_WITHIN:
@@ -746,7 +756,9 @@ class ProblemBook:
         for key, item in list(self.items.items()):
             if key not in bad:
                 self._not_bad(key, item, "good" if key in found.good else "gone" if key in found.gone else "", now)
-        self.past = [row for row in self.past if now - row["ended"] < REMEMBER][-MOST_REMEMBERED:]
+        # When the power comes back, a thousand can end at once. The ledger comes once a minute, and has to see how each of them ended.
+        late = len(self.past) - MOST_REMEMBERED
+        self.past = [row for place, row in enumerate(self.past) if now - row["ended"] < (REMEMBER if place >= late else UNSTEADY_WITHIN)]
 
     def _begun(self, problem: Problem, now: float, before: dict[str, Any] | None) -> dict[str, Any]:
         """A new problem. before: it was there some time ago, and a way that does not work has still to hear that it was over."""
@@ -816,7 +828,7 @@ class ProblemBook:
             rows = [one for item in self.items.values() for one in (item, *item.get("before", ()))]
             for row in (*rows, *self.past):
                 row["since"] = right(row["since"])
-                row.update({name: max(right(row[name]), row["since"]) for name in ("opened", "seen", "ended", "closed") if row.get(name)})
+                row.update({name: max(right(row[name]), row["since"]) for name in ("opened", "seen", "ended", "closed", "back") if row.get(name)})
                 if row.get("story"):
                     row["story"] = [{**step, **{name: right(step[name]) for name in ("time", "until") if name in step}} for step in row["story"]]
             for row in rows:
@@ -824,6 +836,15 @@ class ProblemBook:
                 row.update({name: {way: right(when) for way, when in row[name].items()} for name in ("heard",) if row.get(name)})
             self._ended = {key: right(when) for key, when in self._ended.items()}
             self._first, self._looked = right(self._first), right(self._looked)
+
+    def go_on(self, after: float, by: float) -> None:
+        """The clock was behind until now, and has just been put right. Nobody watched in the time that it left out, so what has only begun or ended since the start (after) is no older for that."""
+        with self._lock:
+            for item in self.items.values():
+                for name in ("ended", "back") if item["opened"] else ("since", "seen"):
+                    if (item.get(name) or 0) >= after and not item.get("closed"):
+                        item[name] += by
+            self._first += by
 
     @staticmethod
     def _row(key: str, item: dict[str, Any], ended: float | None = None) -> dict[str, Any]:
@@ -844,8 +865,9 @@ class ProblemBook:
         story.append({"time": now, "what": what, "who": who, **more})
         del story[1:-care.LONGEST_STORY]
         if item.get("closed"):  # Told after the end. Read from the file, the two are not the same list.
+            place = key.split(":", 1)[1]
             for row in self.past:
-                if (row["kind"], row["place"], row["since"]) == (item["kind"], key.split(":", 1)[1], item["since"]):
+                if row["place"] == place and row["since"] == item["since"] and row["kind"] == item["kind"]:
                     row["story"] = story
 
     def stories(self) -> list[dict[str, Any]]:
@@ -887,7 +909,8 @@ class ProblemBook:
     def _started(self, channel: str, kinds: Iterable[str], now: float, urgent: bool, leave: Iterable[str]) -> list[dict[str, Any]]:
         hushed = self.hushed(now)
         going_on = {key: item for key, item in self.items.items() if item["opened"] and not item.get("ended")}
-        wanted = {key for key, item in going_on.items() if item["kind"] in kinds and key not in leave and (not urgent or is_urgent(key)) and not hushed(item.get("server") or "")}
+        lasts = lambda item: now - item.get("back", 0) >= START_AFTER_KIND.get(item["kind"], START_AFTER)  # noqa: E731
+        wanted = {key for key, item in going_on.items() if item["kind"] in kinds and key not in leave and (not urgent or is_urgent(key)) and lasts(item) and not hushed(item.get("server") or "")}
         found = []
         for key in (key for key in going_on if key in wanted and channel not in going_on[key]["told"]):
             item, worse = going_on[key], going_on.get(_worse(key))
@@ -901,17 +924,20 @@ class ProblemBook:
     def _over(self, channel: str, now: float) -> list[dict[str, Any]]:
         hushed, rows = self.hushed(now), []
         mine = {key: item for key, item in self.items.items() if channel in item["told"] or channel in item.get("missed", ())}
+        still_ending = {_base(key) for key, item in mine.items() if item.get("ended") and not item.get("closed")}
         for key, item in mine.items():
             rows += [(key, one) for one in item.get("before", ())]
-            others = [other for name, other in mine.items() if name != key and _base(name) == _base(key)]
             # When a thing gets well, each of its problems ends in its own time. They wait for the last one.
-            if item.get("closed") and not any(other.get("ended") and not other.get("closed") for other in others) and not self._goes_on(mine.get(_worse(key))):
+            if item.get("closed") and _base(key) not in still_ending and not self._goes_on(mine.get(_worse(key))):
                 rows.append((key, item))
         rows = [(key, one) for key, one in rows if channel in one["told"] or channel in one.get("missed", ()) and not hushed(one.get("server") or "")]
-        found = []
+        found, going_on = [], {}
+        for key, item in self.items.items():
+            if self._goes_on(item):
+                going_on.setdefault(_base(key), []).append(item)
         for group in things(rows):
             (key, worst), *_milder = group
-            left = [item for name, item in self.items.items() if _base(name) == _base(key) and self._goes_on(item) and item["since"] <= worst["ended"]]
+            left = [item for item in going_on.get(_base(key), ()) if item["since"] <= worst["ended"]]
             found.append({**worst, "items": [one for _key, one in group], "late": channel not in worst["told"], "now": left[0]["title"] if left else ""})
         ending = any(item.get("ended") and not item.get("closed") for item in self.items.values())
         return [] if found and ending and now - min(row["closed"] for row in found) < SHARE_WAIT else found
@@ -927,6 +953,7 @@ class ProblemBook:
                 item.setdefault("heard", {})[channel] = now
                 self._heard(item, channel)
             self._note_told(items, "told", channel, now)
+        self.save()  # The next way may hang for half a minute. If D-aquila is restarted meanwhile, nobody has to hear the same again.
 
     def told_the_end(self, rows: list[dict[str, Any]], channel: str, now: float) -> None:
         with self._lock:
@@ -935,11 +962,13 @@ class ProblemBook:
                 item["told"] = [name for name in item["told"] if name != channel]
                 self._heard(item, channel)
             self._note_told(items, "told-over", channel, now)
+        self.save()
 
     def _note_told(self, items: list[dict[str, Any]], what: str, channel: str, now: float) -> None:
+        told = {id(item) for item in items}
         for key, item in self.items.items():
             for one in (item, *item.get("before", ())):
-                if any(one is told for told in items):
+                if id(one) in told:
                     self._step(key, one, what, now, channel)
 
     @staticmethod
@@ -965,7 +994,8 @@ class ProblemBook:
         with self._lock:
             hushed, own = self.hushed(now), f"aquila.trouble:channel:{channel}"
             here = {key: item for key, item in self.items.items() if item["opened"] and not item.get("closed") and key != own}
-            leave = {_base(key) for key, item in here.items() if any(item is one for one in new)}
+            told_now = {id(item) for item in new}
+            leave = {_base(key) for key, item in here.items() if id(item) in told_now}
             told = {_base(key) for key, item in here.items() if channel in item["told"]} - leave
             others = {key for key, item in here.items() if _base(key) not in told | leave and not hushed(item.get("server") or "")}
             return len(told), len({_base(key) for key in others}), any(map(is_urgent, others))
@@ -1299,6 +1329,7 @@ class JobBook:
             if item:
                 item["told"] += [task["id"] for task in told["news"]]
                 item["lost"] = False
+        self.save()
 
     def clean(self, now: float) -> None:
         with self._lock:
@@ -1336,8 +1367,13 @@ class Look:
     def take(self, wait: float) -> Findings:
         if self._thread is None:
             self._result = None
-            self._thread = threading.Thread(target=self._work, name="alert-check", daemon=True)
-            self._thread.start()
+            thread = threading.Thread(target=self._work, name="alert-check", daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:  # The server has no process left for the moment. A thread that never ran must not stay here: nobody can wait for it, and that would end the watching for good.
+                log.exception("Could not check the cluster for problems")
+                return Findings()
+            self._thread = thread
         self._thread.join(wait)
         if self._thread.is_alive():
             return Findings(bad=[self.stuck] if self.stuck else [])
@@ -1554,21 +1590,45 @@ class Watcher:
         self.job_exit: Callable[[str], str] = lambda _job: ""
         self.warranties: Warranties | None = None
         self.looked: float | None = None  # When it looked at the cluster for the last time.
+        self.began = (0.0, 0.0)  # What the clock said at the first look, and when somebody had looked for the last time before that.
+        self.behind = 0.0  # By how much the clock of the server is behind at least.
+        self.wrong = (0.0, 0.0, 0.0)  # From when to when the clock was behind, by its own time, and by how much.
+        self._clock = self._ticks = 0.0  # What the clock said at the last look, and the seconds that nobody puts right.
 
-    def step(self, now: float | None = None, wait: float = 20) -> None:
-        now = time.time() if now is None else now
+    def step(self, now: float | None = None, wait: float = 20, passed: float | None = None) -> None:
+        """passed: the seconds since the last look, however the clock was put right in between."""
+        if now is None:
+            now, ticks = time.time(), time.monotonic()
+            passed, self._ticks = ticks - self._ticks, ticks
+        if self.looked is None:
+            self.began = (now, max(self.absence.last, self.problems.newest()))
+        first, before = self.began
+        soon = now < started_at() + CLOCK_IS_RIGHT_AFTER
+        self.behind = behind = before - first if soon and first <= now < before else 0.0
+        late = now - self._clock - passed if soon and passed is not None and self.looked is not None else 0.0
+        if late > INTERVAL:  # It has just been put right.
+            self.wrong = (first - SIGN_KEPT if first < before else max(first - SIGN_KEPT, before), now - late, late)
+        self._clock = now
+        now += behind  # The time goes on from the last look. Else all that is wrong now would have begun years ago, and stand in the reports of every month since then.
         ahead = max(self.looked or 0.0, self.problems.newest()) - now
         if ahead > 0:  # The clock of the server was wrong, and somebody has put it right. Or nothing would be told until it has caught up.
             for book in (self.problems, self.retry, self.pulse, self.late):
                 book.set_back(now, ahead)
+        elif late > INTERVAL and (left_out := now - self.looked - passed) > 0:  # After a power failure many servers are still starting. They have not been away for as long as the clock seems to say now.
+            self.problems.go_on(max(first, before), left_out)
+            self.retry.go_on(left_out)
         found = Findings()
         for look in self.looks:
             found.add(look.take(wait))
+        if behind:  # Some looks reckon by the same clock since when it is so.
+            found.bad = [replace(problem, since=problem.since + behind) if problem.since and problem.since + behind <= now else problem for problem in found.bad]
+        elif self.wrong[2]:
+            found.bad = [replace(problem, since=self.right(problem.since)) if problem.since else problem for problem in found.bad]
         found.add(self.look_at_ways(now))
         self.problems.update(found, now)
         self.problems.note_pauses(self.pauses.now(now), now)
         self.looked = now
-        away = self.absence.here(now)
+        away = None if behind else self.absence.here(now)  # How long nobody watched can only be told with the right time.
         if away:
             self.problems.past = [*self.problems.past, {"place": "", **{key: away[key] for key in ("kind", "title", "detail", "since", "ended")}}]
         self.tell_absence(now)
@@ -1586,6 +1646,11 @@ class Watcher:
             self.tell_jobs(now)
             self.jobs.clean(now)
             self.jobs.save()
+
+    def right(self, when: float) -> float:
+        """When that really was. A look goes on with what it noted before the clock was put right."""
+        begin, end, by = self.wrong
+        return when + by if begin <= when <= end else when
 
     def tell_absence(self, now: float) -> None:
         item, settings = self.absence.item, self.settings()
@@ -1694,6 +1759,7 @@ class Watcher:
                 if not self._send(channel, now, lambda: messages.send(channel, settings, subject, text, "alert.reminder", {"problems": self._payload(items, writer)})):
                     continue
             self.problems.reminded = {**self.problems.reminded, channel: today}
+            self.problems.save()
 
     def tell_warranties(self, now: float) -> None:
         """Nobody has to get up for this, so whoever wants only what is urgent does not hear of it."""

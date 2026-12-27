@@ -205,9 +205,13 @@ async def auth_middleware(request: Request, call_next):
         response.headers["X-Aquila-Page"] = PAGE_MARK
         return response
     response = await call_next(request)
-    if not path.startswith("/jupyter/"):
+    if is_kept(path):
+        # The browser keeps it, and asks every time whether it is still the same. So nobody sees an old one, and nobody waits for one that he has.
+        response.headers["Cache-Control"] = "private, no-cache"
+    elif not path.startswith("/jupyter/"):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
+    if not path.startswith("/jupyter/"):
         # On a login node another user can have a page on another port. It must not show this one without a frame around it and let somebody click there.
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
@@ -742,6 +746,8 @@ def changing_settings(*names: str) -> Iterator[None]:
             for name in names:
                 RUNTIME_CONFIG.pop(name, None)
             RUNTIME_CONFIG.update(before)
+            with suppress(OSError):
+                save_runtime_config()  # They stand in the file already when it was something after them that could not be written.
             raise
 
 
@@ -1758,13 +1764,6 @@ def read_own_gpus() -> dict[str, Any]:
     found = read_nvidia_smi()
     cards = [] if found["summary"]["count"] or IS_WINDOWS else gpu_makers.in_the_kernel()
     return {"gpus": cards, "summary": gpu_makers.summary(cards)} if cards else found
-
-
-def parse_kv_line(line: str) -> dict[str, str]:
-    parsed: dict[str, str] = {}
-    for match in re.finditer(r"(\w+)=(.*?)(?=\s+\w+=|$)", line.strip()):
-        parsed[match.group(1)] = match.group(2).strip()
-    return parsed
 
 
 def measured(value: str | None) -> float | None:
@@ -2984,7 +2983,8 @@ def look_at_slurm(found: alerts.Findings) -> tuple[list[dict[str, Any]], set[str
     found.good.add("slurm.down:slurm")
     names = hardware_names()
     add_uptime(rows, names, usage, answers_of(names))
-    found.add(alerts.judge_nodes({**row, "power": board_power(f"node.down:{row['name']}", row["name"])} for row in rows))
+    boards = powers_of_boards()
+    found.add(alerts.judge_nodes({**row, "power": board_power(f"node.down:{row['name']}", row["name"], boards)} for row in rows))
     WATCHER.resting = set().union(*(names_of(row) for row in rows if "MAINT" in row["state"].upper()))
     quiet = [row for row in rows if alerts.node_condition(row["state"]) == "down" or re.search("MAINT|POWER", row["state"].upper())]
     names = {str(row[key]).split(".")[0] if key != "addr" else row[key] for row in quiet for key in ("name", "hostname", "addr")}
@@ -3043,12 +3043,22 @@ def give_up(name: str) -> None:
     log.warning("%s is not used here any more, so nobody misses it", name)
 
 
-def board_power(key: str, name: str) -> str:
+def powers_of_boards() -> dict[str, dict[str, Any]]:
+    """Name of a server -> what its management board said about its power."""
+    found: dict[str, dict[str, Any]] = {}
+    for server in PARTS.last or []:
+        if server.get("board_power"):
+            found.setdefault(disks.short(server["name"]), server["board_power"])
+    return found
+
+
+def board_power(key: str, name: str, boards: dict[str, dict[str, Any]] | None = None) -> str:
     """Whether a server that does not answer has power, as its management board said. "": nobody knows.
 
     The boards are asked only every few minutes. That there was power before the server fell silent (since then there is this problem) says nothing.
+    boards: powers_of_boards(), from whoever asks for many servers.
     """
-    says = next((server["board_power"] for server in PARTS.last or [] if disks.short(server["name"]) == disks.short(name) and server.get("board_power")), None)
+    says = (powers_of_boards() if boards is None else boards).get(disks.short(name))
     since = (WATCHER.problems.items.get(key) or {}).get("since")
     return "" if not says or says["power"] == "on" and (since is None or says["looked"] <= since) else says["power"]
 
@@ -3127,7 +3137,8 @@ def look_at_servers(rows: list[dict[str, Any]], names: dict[str, str], nodes: li
     own = socket.gethostname().split(".")[0]
     answering = {alerts.host_of(row["instance"]) for row in near if row["health"] == "up"} & servers.keys()
     alone = not any(servers[host] != own for host in answering) and not any(on and servers[host] != own for host, on in reached.items())
-    found = alerts.judge_servers(reached, servers, answering, alone, lambda host: board_power(f"server.down:{host}", servers[host]))
+    boards = powers_of_boards()
+    found = alerts.judge_servers(reached, servers, answering, alone, lambda host: board_power(f"server.down:{host}", servers[host], boards))
     off = {host for host, on in reached.items() if not on}
     found.add(alerts.judge_targets(rows, {**names, **servers}, quiet | off, {host for host, on in reached.items() if on}))
     # What had only begun and is not wrong any more in this way: the server went off after its exporter, or Slurm tells it now.
@@ -3159,6 +3170,8 @@ def gpu_heat(names: dict[str, str]) -> dict[str, float]:
 
 def remember_answers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Note which exporters answer. One that never did was never started: something to do, but nothing that broke."""
+    if not rows:
+        return []  # Prometheus has just started and needs some seconds to read its lists. Nobody was taken out of them.
     seen, asked = WATCHER.problems.seen, {answer_key(row) for row in rows}
     jobs: dict[str, set[str]] = {}
     for row in rows:
@@ -3226,7 +3239,8 @@ def look_at_cluster() -> alerts.Findings:
             WATCHER.problems.seen.add("prometheus")
             # Asked for the last day, so that a node that is off now still has its name.
             names = hardware_names() or {}
-            names = {**{alerts.host_of(address): name for address, name in names.items() if alerts.host_of(address) not in shared_addresses(names)}, **names}
+            shared = shared_addresses(names)  # Once for all: with thousands of servers this question is a long one.
+            names = {**{alerts.host_of(address): name for address, name in names.items() if alerts.host_of(address) not in shared}, **names}
             found.good.add("target.down:prometheus")
             servers, reached = look_at_servers(rows, names, nodes, quiet)
             found.add(servers)
@@ -3409,6 +3423,7 @@ DEVICES: dict[str, Any] = {"at": -math.inf, "found": alerts.Findings(), "nodes":
 WIRES = f'{{__name__=~"node_network_(up|speed_bytes)",device!~"{network.NOT_REAL}|{devices.COME_AND_GO}"}}'
 INFINIBAND = '{__name__=~"node_infiniband_(state_id|rate_bytes_per_second)"}'
 GPU_PROGRAMS = re.compile(r"dcgm|gpu|nvidia|amd|xpu", re.I)  # The names of the jobs that ask for GPUs and nothing else.
+CARDS_OF: dict[str, dict[str, int]] = {}  # Exporter -> who made the cards that it told of last, and how many there were.
 
 
 def asked_strictly(query: str) -> list[dict[str, Any]] | None:
@@ -3466,7 +3481,8 @@ CARDS_OF_SERVERS = f'node_network_info{{address!~"|00:00:00:00:00:00",device!~"{
 def judge_exporters(up: list[dict[str, Any]], memory: devices.Memory, now: float) -> alerts.Findings:
     """What Prometheus knows of the devices in the servers. `up`: which exporters it asks, and whether they answer."""
     found, own = alerts.Findings(), socket.gethostname().split(".")[0]
-    names = hardware_names() or {}
+    known = hardware_names()
+    names = known or {}
     nodes = DEVICES["nodes"] = LOOKED["nodes"] or DEVICES["nodes"]
     DEVICES["measured"] = set()  # For the inspection: the servers whose clock and cables were looked at just now.
     storage = storage_view()["servers"]
@@ -3488,6 +3504,15 @@ def judge_exporters(up: list[dict[str, Any]], memory: devices.Memory, now: float
     if own not in gpus and (count := own_gpu_count()):
         gpus[own] = devices.Gpus(count)
     blind = {named(row["metric"]) for row in up if row["value"] and GPU_PROGRAMS.search(str(row["metric"].get("job"))) and states is not None}
+    # A server with cards of two makers has an exporter for each. While one of them is away, only the cards of the other are seen, and none is broken.
+    for its in gpus.values():
+        for (maker, exporter), number in its.told.items():
+            CARDS_OF.setdefault(exporter, {})[maker] = number
+    for row in up:
+        its, exporter = None if row["value"] else gpus.get(named(row["metric"])), str(row["metric"].get("instance") or "")
+        for maker, number in CARDS_OF.get(exporter, {}).items() if its and its.told else ():
+            if maker not in {whose for whose, _ in its.told}:
+                its.told[maker, exporter], its.unheard = number, its.unheard + number
     found.add(devices.judge_gpus(gpus, blind, started, WATCHER.problems.known({"gpu.failed"}), memory, now))
 
     if clocks:
@@ -3505,8 +3530,10 @@ def judge_exporters(up: list[dict[str, Any]], memory: devices.Memory, now: float
 
     # A silent server that is known only by its address may be any of those that are missed.
     unknown = any(not row["value"] and watched.is_address(host_of_instance(row["metric"]).strip("[]")) and host_of_instance(row["metric"]) not in {*names, *called} for row in up)
-    if not unknown and (nodes or "slurm" not in WATCHER.problems.seen):
-        there = {own} | {named(row["metric"]) for row in up} | {row["name"] for row in [*nodes, *storage]}
+    if known is not None and not unknown and (nodes or "slurm" not in WATCHER.problems.seen):
+        # After some minutes without Prometheus its answer has only the servers that it has asked again so far. The others in its lists have not left.
+        listed = {word.removeprefix("up:").split(" ")[0] for word in list(WATCHER.problems.seen) if word.startswith("up:")}
+        there = {own} | {named({"instance": instance}) for instance in listed} | {named(row["metric"]) for row in up} | {row["name"] for row in [*nodes, *storage]}
         devices.forget_others(memory, there)
         found.gone |= {key for key, item in list(WATCHER.problems.items.items()) if item["kind"] in devices.KINDS and item.get("server") and item["server"] not in there and not gear.is_gear(item["server"])}
         # The exporters of GPUs may call a server otherwise. One that still says how hot it is has not left.
@@ -3554,7 +3581,7 @@ def look_at_slurmdbd(now: float) -> alerts.Findings:
         found.good.add(key)
     elif answers is False and "slurmdbd" in seen:
         state["silent"] = state["silent"] or now
-        if now - state["silent"] >= SLURMDBD_PATIENCE:
+        if now - WATCHER.right(state["silent"]) >= SLURMDBD_PATIENCE:
             detail = "작업은 계속 실행되지만, 그동안 끝난 작업과 사용량이 기록되지 않습니다. slurmdbd 서비스와 데이터베이스가 실행 중인지 확인하세요."
             found.bad.append(alerts.Problem("slurm.down", "slurmdbd weak", "Slurm 기록 서비스(slurmdbd) 응답 없음", detail, state["silent"]))
     state.update(at=time.monotonic(), found=found)
@@ -3603,7 +3630,7 @@ def look_at_gear() -> alerts.Findings:
 def look_at_own_files() -> alerts.Findings:
     """D-aquila itself. The graphs are written every 15 seconds, so they know first when nothing can be written any more, and when it works again."""
     AUDIT.again(AUDIT_LOG_PATH)
-    found = own_files.judge_own(HISTORY.trouble or LEDGER.trouble or AUDIT.trouble, RUNTIME_CONFIG.get("restored") or {}, MONTHLY.worst(), time.time(), message_writer().when, BACKUPS.trouble)
+    found = own_files.judge_own(HISTORY.trouble or LEDGER.trouble or AUDIT.trouble, RUNTIME_CONFIG.get("restored") or {}, MONTHLY.worst(), time.time(), message_writer().when, BACKUPS.trouble, BACKUPS.damaged)
     certificates.TLS.look()
     found.add(certificates.TLS.judge(time.time()))
     return found
@@ -3812,6 +3839,24 @@ LIVE = live.Live(socket.gethostname().split(".")[0], RECENT, node_exporters, car
 LIVE_LINES: dict[tuple[str, int], InTime] = {}
 
 
+class Drawn:
+    """The last picture, and what it was drawn from. Live.wait tells everybody who looks when to ask again, so they all ask at the same moment, and ten people had the same lines drawn ten times."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._of: tuple[Any, ...] = ()
+        self._picture = b""
+
+    def take(self, of: tuple[Any, ...], draw: Callable[[], bytes]) -> bytes:
+        with self._lock:  # The others wait for the first one.
+            if of != self._of:
+                self._picture, self._of = draw(), of
+            return self._picture
+
+
+LIVE_DRAWN: dict[tuple[str, int], Drawn] = {}
+
+
 def live_grid(every: int) -> live.Grid:
     if every not in live.PACES:
         raise HTTPException(status_code=400, detail="지원하지 않는 항목입니다.")
@@ -3835,13 +3880,18 @@ def kept_lines(metric: str, every: int) -> tuple[dict[str, live.Line], str]:
 
 
 @app.get("/api/live/nodes")
-def live_nodes(metric: str = "cpu", every: int = 5) -> JSONResponse:
+def live_nodes(metric: str = "cpu", every: int = 5) -> Response:
     """One number of every server in the same minutes."""
     grid = live_grid(every)
     if (known_metric(metric), every) not in LIVE_LINES:
         LIVE_LINES[metric, every] = InTime(lambda: kept_lines(metric, every), ({}, ""), good_for=metrics_history.INTERVAL)
     kept, error = LIVE_LINES[metric, every].take(4)
-    return JSONResponse({"metric": metric, "unit": NODE_QUERIES[metric][0], **grid._asdict(), "nodes": LIVE.servers(metric, grid, kept), **cut_short(metric, kept), **({"error": error} if error else {})})
+    more = {**cut_short(metric, kept), **({"error": error} if error else {})}
+
+    def draw() -> bytes:
+        return JSONResponse({"metric": metric, "unit": NODE_QUERIES[metric][0], **grid._asdict(), "nodes": LIVE.servers(metric, grid, kept), **more}).body
+
+    return Response(LIVE_DRAWN.setdefault((metric, every), Drawn()).take((grid, LIVE.looks, kept, more), draw), media_type="application/json")
 
 
 @app.get("/api/targets")
@@ -4283,7 +4333,8 @@ def nodes() -> dict[str, Any]:
             "edition": "windows",
             "labels": rack_layout()[3],
         }
-    return {**every_server(), "labels": rack_layout()[3], "disks": disks_in_short()}
+    everything = every_server()
+    return {**everything, "labels": rack_layout()[3], "disks": disks_in_short(everything["nodes"] + everything["others"])}
 
 
 def slurm_node_rows(exporter_usage: dict[str, dict[str, float]] | None = None) -> list[dict[str, Any]]:
@@ -4291,7 +4342,7 @@ def slurm_node_rows(exporter_usage: dict[str, dict[str, float]] | None = None) -
     rows = []
     exporter_usage = exporter_usage or {}
     for line in output.splitlines():
-        item = parse_kv_line(line)
+        item = slurm_jobs.parse_node_fields(line)
         if not item.get("NodeName"):
             continue
         node_name = item.get("NodeName", "")
@@ -4479,7 +4530,7 @@ def set_prometheus_config(request: WatchedServersRequest, username: str = Cookie
     """Which servers D-aquila's own Prometheus asks. It reads the lists again by itself within half a minute."""
     user = session_user(username)
     require_permission(user, "prometheus.manage")
-    with LISTS_LOCK:
+    with LISTS_LOCK, changing_settings("prometheus"):
         now, lists = watched_targets(), {}
         for key in EXPORTERS:
             port = usual_port(key, now[key])
@@ -4698,8 +4749,9 @@ def request_approval(request: ApprovalRequest, username: str = Cookie(default=No
         "parameters": asked,
         "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
-    RUNTIME_CONFIG.setdefault("approvals", []).insert(0, approval)
-    save_runtime_config()
+    with changing_settings("approvals"):
+        RUNTIME_CONFIG["approvals"] = [approval, *(RUNTIME_CONFIG.get("approvals") or [])]
+        save_runtime_config()
     audit("approval.request", user, {"approval_id": approval["id"], "template_id": request.template_id}, "ok")
     notify_event("approval.request", approval)
     return {"approval": approval}
@@ -4718,6 +4770,7 @@ def decide_approval(approval_id: str, request: ApprovalDecisionRequest, username
     with APPROVAL_LOCK:
         if approval.get("status") != "pending":
             raise HTTPException(status_code=409, detail="이미 처리한 승인 요청입니다.")
+        before = dict(approval)
         approval["status"] = "approved" if request.action == "approve" else "rejected"
         approval["reviewer"] = user
         approval["comment"] = request.comment
@@ -4729,7 +4782,14 @@ def decide_approval(approval_id: str, request: ApprovalDecisionRequest, username
             except HTTPException as exc:
                 # Still approved, so the requester can submit it after fixing the cause.
                 approval["auto_submit_error"] = str(exc.detail)
-        save_runtime_config()
+        try:
+            save_runtime_config()
+        except OSError:
+            if approval["status"] != "submitted":  # A job that Slurm has by now cannot be taken back.
+                for key in approval.keys() - before.keys():
+                    approval.pop(key)
+                approval.update(before)
+            raise
     audit("approval.decision", user, {"approval_id": approval_id, "action": request.action}, "ok")
     notify_event("approval.decision", approval)
     return {"approval": approval}
@@ -4855,7 +4915,7 @@ def hardware_names() -> dict[str, str] | None:
 
 
 def hardware_gpus(names: dict[str, str]) -> dict[str, dict[str, dict[str, Any]]]:
-    found: dict[str, dict[str, dict[str, Any]]] = {}
+    found: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
     known = gpu_makers.names_of_cards(prom_vector(gpu_makers.NAMES)) if "nvidia_smi" in CARDS.there else {}
     questions = {"usage": "max by ({card}) ({usage})", "temp": "max by ({card}) ({heat})", "watts": "max by ({card}) ({watts})"}
     for key, rows in zip(questions, at_once(*(partial(prom_series_value, CARDS.ask(question)) for question in questions.values()))):
@@ -4864,10 +4924,10 @@ def hardware_gpus(names: dict[str, str]) -> dict[str, dict[str, dict[str, Any]]]
             name = name_in(names, labels) or NAMING.cut(gpu_makers.server_in(labels) or host)
             if row["value"] is None:
                 continue
-            number, model = gpu_makers.card_in(labels, known), gpu_makers.model_of(labels, known)
+            number, model = (gpu_makers.maker_in(labels), gpu_makers.card_in(labels, known)), gpu_makers.model_of(labels, known)
             gpu = found.setdefault(name, {}).setdefault(number, {"model": model})
             gpu[key] = round(row["value"], 1)
-    return found
+    return {name: gpu_makers.numbered_on(cards) for name, cards in found.items()}
 
 
 CARDS_SEEN: dict[str, int] = {}  # Server -> how many cards it had when somebody looked last. The graphs look every 15 seconds.
@@ -4994,6 +5054,9 @@ DISKS_KNOWN: dict[str, Any] = {}
 DISKS_SAVED = {"at": -math.inf, "states": "[]"}
 DISKS_SAVED_SECONDS = 600
 DISKS_FORGOTTEN = 7 * 86400  # A server that said nothing for so long was taken away.
+# What the last look heard of cards that hide their disks, by server, without those that the board management knows. See disks.hidden_of().
+# "old" are the servers whose program is from before anybody asked for that. They may have such cards, and do not say so.
+DISKS_HIDDEN: dict[str, Any] = {"servers": {}, "old": []}
 SERVER_ZONE = None if IS_WINDOWS else alerts.server_zone(accounts.host_root())
 
 
@@ -5113,11 +5176,17 @@ def read_disks() -> list[disks.Box]:
     ASKED_ARRAYS.take(0)
     ASKED_BOARDS.take(0)
     leave_empty(DISKS_KNOWN.setdefault("boxes", {}).get("disks") or {})
-    found = [*ARRAYS.boxes(), *BOARD_DISKS.boxes(), *disks_of_servers(DISKS_KNOWN.setdefault("servers", {}))]
-    boxes = hardware.name_boxes(disks.together(found, DISKS_KNOWN.setdefault("boxes", {}), SERVER_ZONE))
+    boards, servers = BOARD_DISKS.boxes(), disks_of_servers(DISKS_KNOWN.setdefault("servers", {}))
+    boxes = hardware.name_boxes(disks.together([*ARRAYS.boxes(), *boards, *servers], DISKS_KNOWN.setdefault("boxes", {}), SERVER_ZONE))
+    told = disks.told_by_boards(disks.known_to_boards(boards, DISKS_KNOWN["boxes"], BOARD_DISKS.asked()), servers, one_name)
+    tell = {one_name(server): cards for server, cards in disks.hidden_of(row for rows in DISKS_KNOWN["servers"].values() for row in rows).items()}
+    DISKS_HIDDEN["servers"] = {server: disks.still_hidden(cards, told.get(server, ())) for server, cards in tell.items()}
+    DISKS_HIDDEN["old"] = [server for server in DISKS_KNOWN["servers"] if one_name(server) not in tell]
     for box, bay in ((box, bay) for box in boxes for bay in box["slots"]):
         if bay["state"] == "failed" and missing_disks(DISKS_KNOWN["boxes"].get("disks") or {}, box["id"], bay["slot"], disks.serial_of(bay)):
             bay["gone"] = True  # Somebody may have taken it out for good, and can say so.
+        if disks.has_disk(bay) and bay["why"].startswith(disks.NO_NEWS):
+            bay["silent"] = True  # Some disks never say how they are. This one did, and now nobody does.
         bay["why"] = disk_words.korean(bay["why"])
     # Temperatures change all the time, and nobody needs them after a restart. So most of the time nothing is written.
     states = json.dumps([[box["id"], *((bay["slot"], bay["state"], bay["serial"]) for bay in box["slots"])] for box in boxes])
@@ -5140,7 +5209,7 @@ def nobody_knows(box: disks.Box, since: float) -> disks.Box:
     """What was seen last is not how it is now. Which disks there are, and what was wrong with them, stays readable."""
     news = f"{disks.clock(since, SERVER_ZONE)}부터 새 소식 없음"
     return {**box, "old": True, "slots": [
-        bay if bay["state"] == "empty" else {**bay, "state": "unknown", "gone": False, "heat": None, "percent": None, "why": " · ".join(filter(None, [news, bay["why"] and f"{bay['why']} (그 전 상태)"]))}
+        bay if bay["state"] == "empty" else {**bay, "state": "unknown", "gone": False, "silent": True, "heat": None, "percent": None, "why": " · ".join(filter(None, [news, bay["why"] and f"{bay['why']} (그 전 상태)"]))}
         for bay in box["slots"]
     ]}
 
@@ -5148,6 +5217,44 @@ def nobody_knows(box: disks.Box, since: float) -> disks.Box:
 def disk_pools() -> dict[str, list[dict[str, Any]] | None]:
     """What the last look at the disks heard about pools that miss one."""
     return {} if IS_WINDOWS else disks.pools_of([row for rows in list(DISKS_KNOWN.get("servers", {}).values()) for row in rows], time.time())
+
+
+def one_name(server: str) -> str:
+    """The one name of a server that has two: some write down that of Slurm, and its own programs tell the other."""
+    return disks.short(NAMING.in_lists(disks.short(server)))
+
+
+def labels_by_one_name() -> dict[str, str]:
+    return {one_name(name): label for name, label in rack_layout()[3].items()}
+
+
+def hidden_disks(only: str = "") -> list[dict[str, Any]]:
+    """The servers with disks behind a card that nobody can see through. When one of these breaks, nobody hears of it. Those for which the same has to be done stand together. "only" is one server."""
+    labels, boards = labels_by_one_name(), {one_name(name): state for name, state in BOARD_DISKS.asked().items()}
+    found: dict[tuple[str, str], list[str]] = {}
+    for server, cards in DISKS_HIDDEN["servers"].items():
+        delicate = any(disk_words.DELICATE in card["card"] for card in cards)
+        for card in cards if only in {"", server} else ():
+            todo = disk_words.to_see_it(card["card"], card["tool"], card["why"], boards.get(server), power.BMC_FILE, delicate)
+            found.setdefault((card["card"], todo), []).append(labels.get(server) or server)
+    return [{"servers": sorted(set(names), key=hardware.natural), "card": card, "why": disk_words.behind(card), "todo": todo} for (card, todo), names in sorted(found.items())]
+
+
+def with_hidden_disks() -> list[str]:
+    """The names of all these servers, each of them once."""
+    return sorted({name for row in hidden_disks() for name in row["servers"]}, key=hardware.natural)
+
+
+def silent_disks(servers: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """Of how many disks nobody says any more how they are, by the server or array that they belong to. "servers" are those of every_server(): one that is off, or away altogether, is told of elsewhere."""
+    labels, away = labels_by_one_name(), {one_name(row["name"]) for row in servers if row.get("on") is False}
+    found: dict[str, int] = {}
+    for box in disks_view() or []:
+        count, host = sum(bool(bay.get("silent")) for bay in box["slots"]), one_name(box["host"]) if box["host"] else ""
+        if count and host not in away:
+            name = labels.get(host) or host or name_of_box(box, rack_layout()[3])
+            found[name] = found.get(name, 0) + count
+    return found
 
 
 def disk_sources() -> dict[str, Any]:
@@ -5161,6 +5268,7 @@ def disk_sources() -> dict[str, Any]:
         "arrays": {**ASKED_ARRAYS.take(0), **ARRAYS.trouble()}, "boards": {**ASKED_BOARDS.take(0), **BOARD_DISKS.trouble()},
         "found": {source: sorted(names, key=hardware.natural) for source, names in found.items()},
         "unread": [server["name"] for server in storage_view()["servers"] if server["name"] not in heard] if MODE.collects and not IS_WINDOWS else [],
+        "hidden": hidden_disks(), "old": sorted({*DISKS_HIDDEN["old"]} - found["bmc"], key=hardware.natural),
         "typed": [{key: row[key] for key in ("name", "address", "username")} for row in typed_arrays()],  # The password goes in, but never out again.
     }
 
@@ -5230,8 +5338,8 @@ def name_of_disk(box: disks.Box, bay: disks.Bay, labels: dict[str, str]) -> str:
     return disks.name_of(bay) if front else f"{box['called'].removeprefix(box['host']).strip()} {disks.name_of(bay)}"
 
 
-def disks_in_short() -> dict[str, Any]:
-    """For the overview: how many disks there are, and in which boxes somebody has to look at some of them."""
+def disks_in_short(servers: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
+    """For the overview: how many disks there are, and in which boxes somebody has to look at some of them. "servers" is for silent_disks()."""
     labels, count, troubles = rack_layout()[3], 0, []
     for box in disks_view() or []:
         count += sum(map(disks.has_disk, box["slots"]))
@@ -5245,8 +5353,10 @@ def disks_in_short() -> dict[str, Any]:
         {"title": one.title, "detail": one.detail, "state": "failed" if alerts.is_urgent(one.key) else "warn"}
         for one in look_at_bays().bad if one.place.endswith((":together", ":together weak", " pool"))]
     # Not one of them can be judged now. A few that never say how they are are another matter.
-    unseen = count > 0 and all(bay["state"] in {"empty", "unknown"} for box in disks_view() or [] for bay in box["slots"])
-    return {"count": count, "troubles": sorted(troubles, key=lambda trouble: trouble["state"] != "failed"), "more": more, **({"unseen": True} if unseen else {})}
+    unseen, silent = count > 0 and all(bay["state"] in {"empty", "unknown"} for box in disks_view() or [] for bay in box["slots"]), silent_disks(servers)
+    return {
+        "count": count, "troubles": sorted(troubles, key=lambda trouble: trouble["state"] != "failed"), "more": more, "hidden": len(with_hidden_disks()),
+        "silent": {"count": sum(silent.values()), "at": sorted(silent, key=hardware.natural)}, **({"unseen": True} if unseen else {})}
 
 
 # --- the other parts of the servers. See parts.py ---------------------------------------------
@@ -5373,7 +5483,7 @@ def get_parts(inventory: bool = False, short: bool = False, username: str = Cook
         for row, server in zip(shown, servers or []):
             store = parts.in_store(server)
             row.update(store, numbered=store["numbered"] + drives.get(disks.short(server["name"]), []))
-    return {"ready": servers is not None, "boards": part_boards(), "kinds": [*parts.KINDS, "disk"], "servers": shown}
+    return {"ready": servers is not None, "boards": part_boards(), "kinds": [*parts.KINDS, "disk"], "servers": shown, "hidden": hidden_disks()}
 
 
 @app.get("/api/parts/{server}")
@@ -5386,7 +5496,7 @@ def get_parts_of(server: str, username: str = Cookie(default=None, alias=SESSION
     key = found.get("asked_as") or disks.short(server)
     # Only whoever may change things here gets the way to the page where a server can be switched off.
     address = BOARD_PARTS.address(key) if has_permission(user, "admin.manage") else ""
-    return {**found, "log": parts.BOOK.entries(server=key)[:20], "log_since": parts.BOOK.since().get(key), "bmc_url": address}
+    return {**found, "log": parts.BOOK.entries(server=key)[:20], "log_since": parts.BOOK.since().get(key), "bmc_url": address, "hidden": hidden_disks(one_name(server))}
 
 
 MOST_SHOWN = 2000
@@ -5518,11 +5628,16 @@ def add_uptime(rows: list[dict[str, Any]], names: dict[str, str] | None, usage: 
     server runs on all the same.
     """
     own = socket.gethostname().split(".")[0]
+    asked: dict[str, set[str]] = {}  # Name or address of a server -> its exporters. Made once, not for every server again.
+    for host, name in (names or {}).items():
+        if host in answers:
+            asked.setdefault(host, set()).add(host)
+            asked.setdefault(name, set()).add(host)
     for row in rows:
         here, state = names_of(row), str(row.get("state") or "")
         measured_here = next((usage[name] for name in (row.get("measured_as"), *sorted(here)) if name in usage), {})
         seconds = measured_here.get("uptime_seconds")
-        heard = {answers[host] or server_answered(host) for host, name in (names or {}).items() if host in answers and {host, name} & here}
+        heard = {answers[host] or server_answered(host) for name in here for host in asked.get(name, ())}
         kind = row.get("kind")
         there = state in {"ok", "spare", "back", "part"} if kind == "storage" else state == "MONITORED" if kind else alerts.node_condition(state) != "down" and not STARTING.search(state)
         if own in here:
@@ -5540,15 +5655,18 @@ def add_uptime(rows: list[dict[str, Any]], names: dict[str, str] | None, usage: 
 
 def beside_slurm(rows: list[dict[str, Any]], names: dict[str, str] | None, usage: dict[str, dict[str, float]], storage: dict[str, Any], answers: dict[str, bool]) -> list[dict[str, Any]]:
     """The servers that are no nodes of Slurm: those of the storage, others that Prometheus asks, and this one."""
-    known = set().union(*map(names_of, rows))
-    own = socket.gethostname().split(".")[0]
+    places: dict[str, int] = {}  # What a node may be called -> where it stands in the list.
+    for place, row in enumerate(rows):
+        for name in names_of(row):
+            places.setdefault(name, place)
+    known, own = set(places), socket.gethostname().split(".")[0]
     found = []
     for server in storage_servers(storage):
         about = {key: server[key] for key in ("state", "roles", "version", "disks")}
         names_here = {server["name"], server["address"]} - {""}
-        node = next((row for row in rows if names_here & names_of(row)), None)
-        if node:
-            node["storage"] = about  # One server can do both.
+        nodes_here = [places[name] for name in names_here if name in places]
+        if nodes_here:
+            rows[min(nodes_here)]["storage"] = about  # One server can do both.
             continue
         known |= names_here
         measured_as = next((name for name in (server["name"], *((names or {}).get(host) for host in names_here)) if name in usage), server["name"])
@@ -5679,6 +5797,7 @@ def hardware_servers() -> list[dict[str, Any]]:
                 "gpu_model": gpu_model,
                 "gpus": [{key: card.get(key) for key in ("index", "usage", "temp", "watts")} for card in cards],
                 "disks": fact.get("disks"),
+                "disks_hidden": list(dict.fromkeys(card["card"] for card in of(DISKS_HIDDEN["servers"], row) or [])),
                 "watts": whole_power or round(gpu_power) or None,
                 "watts_from": "server" if whole_power else "gpu" if gpu_power else "",
                 "boot_time": row.get("boot_time") or "",
@@ -6587,7 +6706,7 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
 
         # The sensors have a check of their own, for whoever has none.
         sensors = [row for row in asked if "ipmi" in row["job"].lower()]
-        programs = [row for row in asked if row not in sensors]
+        programs = [row for row in asked if "ipmi" not in row["job"].lower()]
         # The board management that D-aquila asks by itself is one of them, too.
         boards = boards_view()
         mend = boards["state"] in {"open", "lost"} or bool(boards["wrong"]) or (boards["state"] == "tool" and boards["count"] > 0)
@@ -6606,10 +6725,11 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
             # One server alone has nothing to differ from.
             check("versions-match", compared if compared > 1 else 0, upkeep.different(versions), away="" if compared > 1 else no_values),
         ]
-        boxes = disks_view() or []
-        if boxes:
-            count, given = sum(disks.has_disk(bay) for box in boxes for bay in box["slots"]), rack_layout()[3]
-            found.append(check("disks-fine", count, [f"{name_of_box(box, given)} {bay.get('called') or '#%s' % bay['slot']}" for state in ("failed", "warn") for box in boxes for bay in box["slots"] if bay["state"] == state]))
+        boxes, blind = disks_view() or [], sorted({*with_hidden_disks(), *silent_disks(servers)}, key=hardware.natural)
+        if boxes or blind:
+            count, given = sum(disks.has_disk(bay) and not bay.get("silent") for box in boxes for bay in box["slots"]), rack_layout()[3]
+            broken = [f"{name_of_box(box, given)} {bay.get('called') or '#%s' % bay['slot']}" for state in ("failed", "warn") for box in boxes for bay in box["slots"] if bay["state"] == state]
+            found.append(check("disks-fine", count, broken, missing=blind))
         looked_at = [(server["label"], one) for server in parts_view() or [] for several in server["parts"].values() for one in several if one["level"] not in {"empty", "unknown"} and not one.get("quiet")]
         if looked_at:
             found.append(check("parts-fine", sum(not one.get("spare") for _, one in looked_at), [f"{label} {one['name']}" for level in parts.TROUBLES for label, one in looked_at if one["level"] == level]))
@@ -7002,7 +7122,7 @@ def report_facts(begin: float, end: float) -> dict[str, Any]:
     places = {device["name"]: device.get("place") or "" for device in devices}
     return {
         "cluster": message_writer().place, "servers": servers, "warranty": view["warranty"], "different": upkeep.different(view["versions"]),
-        "disks": ledger_disks(), "alarms": bool(alarms_in_use()), "audit": AUDIT_LOG_PATH, "price": report_settings()["price"], "hardware": hardware_for_report(begin, end),
+        "disks": ledger_disks(), "hidden": with_hidden_disks(), "alarms": bool(alarms_in_use()), "audit": AUDIT_LOG_PATH, "price": report_settings()["price"], "hardware": hardware_for_report(begin, end),
         "gear": [{**row, "rack": places.get(row["id"], "")} for row in gear_view()],
     }
 
@@ -7143,7 +7263,12 @@ def send_report(kind: str, when: str, begin: date, end: date, to: list[str], rea
         raise messages.SendError("메일 서버가 설정되지 않았습니다.")
     place = message_writer().place
     if kind == "check":
-        subject, text = inspection.short_form(inspect({"day": 1, "week": 7}.get(when, 30), fresh=True), place, reader, SERVER_ZONE)
+        made = inspect({"day": 1, "week": 7}.get(when, 30), fresh=True)
+        # It goes on where the last mail ended. That is longer ago when this one is late, after a month of 31 days, and after the day on which the clocks go back. And when one never went out, or the hour was changed.
+        last = min(report_mail.at(begin, report_mail.table(report_settings())["check"]["hour"], SERVER_ZONE), LEDGER.fact("report_until:check") or math.inf)
+        if last < made["past"]["begin"]:
+            made = {**made, "past": inspection_past(made["days"], made["time"], last)}
+        subject, text = inspection.short_form(made, place, reader, SERVER_ZONE)
         messages.send_mail(channels, to, subject, text)
         return
     if kind == "devices":  # What is there now.
@@ -7167,7 +7292,9 @@ def test_report_mail(request: ReportTestRequest, username: str = Cookie(default=
         raise HTTPException(status_code=400, detail="리포트를 받을 메일 주소를 적으세요.")
     when = row["when"] if row["when"] != "off" else report_mail.KINDS[request.kind][0] if request.kind == "check" else "month"
     begin, end = report.last_month(server_day())
-    if when == "week":
+    if request.kind == "check":  # It looks back from now.
+        begin = end = server_day()
+    elif when == "week":
         end = server_day() - timedelta(days=server_day().weekday() + 1)
         begin = end - timedelta(days=6)
     try:
@@ -7283,6 +7410,8 @@ def ready_to_send(kind: str) -> bool:
 
     A report with jobs that is due in the first hours of the night waits until those of the last day are counted.
     """
+    if WATCHER.behind:
+        return False  # By this clock a mail of last year may be due. After it the one of today would go out once more.
     if kind == "check":
         return LOOKED["at"] > -math.inf or time.monotonic() - STARTED > 900
     if kind == "devices" or datetime.now(LEDGER.zone).hour >= SUMMED_BY or (LEDGER.fact("accounting") or {}).get("ok") is False:
@@ -7316,7 +7445,7 @@ def bays_to_inspect() -> list[dict[str, Any]] | None:
     if boxes is None:
         return None
     return [
-        {"place": f"{box['id']}:{bay['slot']}", "box": name_of_box(box, labels), "name": f"{name_of_box(box, labels)} {disks.name_of(bay)}", "state": bay["state"], "why": bay["why"], "server": disks.short(box["host"]) if box["host"] else "", "looked": box["looked"]}
+        {"place": f"{box['id']}:{bay['slot']}", "box": name_of_box(box, labels), "name": f"{name_of_box(box, labels)} {disks.name_of(bay)}", "state": bay["state"], "why": bay["why"], "server": one_name(box["host"]) if box["host"] else "", "looked": box["looked"]}
         for box in boxes for bay in box["slots"]
     ]
 
@@ -7395,8 +7524,8 @@ def inspection_facts() -> inspection.Facts:
             facts.warranty = upkeep.ending(warranty)
             facts.undated = sum(row["days"] is None for several in warranty.values() for row in several)
         called = {name: node["name"] for node in LOOKED["nodes"] for name in names_of(node)}
-        measured = set(SPACES["servers"]) if time.monotonic() - SPACES["at"] < 10 * SPACES_SECONDS else set()
-        facts.spaces_of = {server["name"] for server in servers if any(called.get(name, name) in {server["name"], server["name"].split(".")[0]} for name in measured)}
+        measured = {called.get(name, name) for name in list(SPACES["servers"])} if time.monotonic() - SPACES["at"] < 10 * SPACES_SECONDS else set()
+        facts.spaces_of = {server["name"] for server in servers if {server["name"], server["name"].split(".")[0]} & measured}
     memory = devices.remembered(list(seen))
     facts.gpus = {server: int(count) for server, (count,) in memory["gpus"].items()}
     facts.links_known = len(memory["link"])
@@ -7406,6 +7535,8 @@ def inspection_facts() -> inspection.Facts:
     facts.spaces = asked("disk space", lambda: places_with_disks(own))
     facts.storage = asked("storage", lambda: [] if IS_WINDOWS else [{"name": server["name"], "state": server["state"]} for server in storage_view()["servers"]])
     facts.disks = asked("disks", bays_to_inspect)
+    facts.hidden = asked("hidden disks", hidden_disks) or []
+    facts.tells = set(DISKS_HIDDEN["servers"])
     facts.parts = asked("parts", parts_to_inspect)
     facts.gear = asked("devices", gear_to_inspect)
     facts.air = asked("air", lambda: {server["label"]: server["inlet"] for server in parts_view() or [] if server.get("inlet") is not None and now - (server.get("looked") or 0) < parts.Servers.GOOD_FOR})
@@ -7417,8 +7548,8 @@ def inspection_facts() -> inspection.Facts:
     return facts
 
 
-def inspection_past(days: int, now: float) -> dict[str, Any]:
-    begin = now - days * 86400
+def inspection_past(days: int, now: float, last: float = math.inf) -> dict[str, Any]:
+    begin = min(now - days * 86400, last)
     first = math.ceil(begin / 3600) * 3600
     hours = {when for when, _ in HISTORY.hours(first - 2 * 86400, now)}
     here = sorted(when for when in hours if when >= first)
@@ -7564,10 +7695,17 @@ def tell_center(center: dict[str, Any]) -> dict[str, Any]:
 def tell_centers() -> None:
     """Every center has a thread of its own, so that one that does not answer holds up nobody."""
     time.sleep(50)  # Until then the cluster was looked at once.
+    reported = False
     while True:
-        for center in list(centers()):
-            if not CLUSTER_SENDER.busy(center["id"]):
-                threading.Thread(target=tell_center, args=(center,), name="cluster-news", daemon=True).start()
+        try:
+            for center in list(centers()):
+                if not CLUSTER_SENDER.busy(center["id"]):
+                    threading.Thread(target=tell_center, args=(center,), name="cluster-news", daemon=True).start()
+            reported = False
+        except Exception:  # noqa: BLE001 - the server may have no process left for the moment. Without the next round every center would call this cluster silent.
+            if not reported:
+                log.exception("Could not tell the centers how this cluster is")
+            reported = True
         time.sleep(clusters.EVERY)
 
 
@@ -7813,7 +7951,7 @@ def add_cluster(request: ClusterAddRequest, username: str = Cookie(default=None,
     """Let another cluster send its news here. The code is in this answer and in no other."""
     user, address = cluster_admin(username), address_for_news(request.address)
     row = {"id": clusters.new_id(), "key": clusters.new_key(), "address": address, "in_the_open": in_the_open(address), "added": time.time(), "code_at": time.time(), "tell": False}
-    with CLUSTERS_LOCK:
+    with CLUSTERS_LOCK, changing_settings("clusters"):
         if len(connected_clusters()) >= clusters.MOST_CLUSTERS:
             raise HTTPException(status_code=400, detail=f"클러스터는 {clusters.MOST_CLUSTERS}개까지 연결할 수 있습니다.")
         row["name"] = free_name(request.name)
@@ -7829,7 +7967,7 @@ def renew_cluster_code(request: ClusterCodeRequest, username: str = Cookie(defau
     user = cluster_admin(username)
     address = address_for_news(request.address.strip() or one_of(connected_clusters(), request.id)["address"])
     changes = {"key": clusters.new_key(), "address": address, "in_the_open": in_the_open(address), "code_at": time.time()}
-    with CLUSTERS_LOCK:
+    with CLUSTERS_LOCK, changing_settings("clusters"):
         row = {**one_of(connected_clusters(), request.id), **changes}
         RUNTIME_CONFIG["clusters"] = [row if other["id"] == row["id"] else other for other in connected_clusters()]
         save_runtime_config()
@@ -7842,7 +7980,7 @@ def renew_cluster_code(request: ClusterCodeRequest, username: str = Cookie(defau
 def change_cluster(request: ClusterChangeRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     """Another name, or whether its problems are told here, too."""
     user = cluster_admin(username)
-    with CLUSTERS_LOCK:
+    with CLUSTERS_LOCK, changing_settings("clusters"):
         row = dict(one_of(connected_clusters(), request.id))
         request = after_others(request, {"id": row["id"], "name": row["name"], "tell": bool(row.get("tell"))}, cluster_settings)
         if request.name is not None:
@@ -7858,7 +7996,7 @@ def change_cluster(request: ClusterChangeRequest, username: str = Cookie(default
 @app.post("/api/clusters/remove")
 def remove_cluster(request: ClusterRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = cluster_admin(username)
-    with CLUSTERS_LOCK:
+    with CLUSTERS_LOCK, changing_settings("clusters"):
         row = one_of(connected_clusters(), request.id)
         RUNTIME_CONFIG["clusters"] = [other for other in connected_clusters() if other["id"] != row["id"]]
         save_runtime_config()
@@ -7890,7 +8028,7 @@ def connect_center(request: CenterRequest, username: str = Cookie(default=None, 
         if center["id"] not in {row["id"] for row in centers()}:
             CLUSTER_SENDER.forget(center["id"])
         raise HTTPException(status_code=400, detail=result["detail"])
-    with CLUSTERS_LOCK:
+    with CLUSTERS_LOCK, changing_settings("centers"):
         RUNTIME_CONFIG["centers"] = [*(row for row in centers() if row["id"] != center["id"] and row["address"] != center["address"]), center][:clusters.MOST_CENTERS]
         save_runtime_config()
     audit("clusters.connect", user, {"address": center["address"]}, "ok" if result["ok"] else "error")
@@ -7901,7 +8039,7 @@ def connect_center(request: CenterRequest, username: str = Cookie(default=None, 
 def set_center_page(request: CenterPageRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     """The address that opens this D-aquila from the screen of the center. It is sent at once, so this also tries the way again."""
     user = cluster_admin(username)
-    with CLUSTERS_LOCK:
+    with CLUSTERS_LOCK, changing_settings("centers"):
         before = one_of(centers(), request.id)
         request = after_others(request, {"id": request.id, "page": before.get("page") or ""}, lambda: {"settings": cluster_settings()})
         page = address_in(request.page) if request.page.strip() else ""
@@ -7917,7 +8055,7 @@ def set_center_page(request: CenterPageRequest, username: str = Cookie(default=N
 @app.post("/api/clusters/disconnect")
 def disconnect_center(request: ClusterRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = cluster_admin(username)
-    with CLUSTERS_LOCK:
+    with CLUSTERS_LOCK, changing_settings("centers"):
         row = one_of(centers(), request.id)
         RUNTIME_CONFIG["centers"] = [other for other in centers() if other["id"] != row["id"]]
         save_runtime_config()
@@ -7941,17 +8079,25 @@ def mark_of_page(folder: Path) -> str:
 PAGE_MARK = mark_of_page(ROOT)
 
 
+def is_kept(path: str) -> bool:
+    """The scripts, the styles and the pictures. The page that names them is sent anew every time."""
+    return path.startswith(("/assets/", "/vendor/")) or (path[1:] in PAGE_FILES and path != "/index.html")
+
+
 @app.get("/", include_in_schema=False)
 def index_page() -> HTMLResponse:
     return HTMLResponse((ROOT / "index.html").read_text(encoding="utf-8").replace('data-page=""', f'data-page="{PAGE_MARK}"', 1))
 
 
+SENDER = StaticFiles(directory=ROOT, check_dir=False)  # It knows how to tell a browser that its copy is still the same.
+
+
 @app.get("/{name}", include_in_schema=False)
-def page_file(name: str) -> Response:
+def page_file(name: str, request: Request) -> Response:
     # Everything else in the project folder stays private: settings, logs, job records.
     if name not in PAGE_FILES:
         raise HTTPException(status_code=404, detail="없는 주소입니다.")
-    return index_page() if name == "index.html" else FileResponse(ROOT / name)
+    return index_page() if name == "index.html" else SENDER.file_response(ROOT / name, (ROOT / name).stat(), request.scope)
 
 
 for folder in ("assets", "vendor"):

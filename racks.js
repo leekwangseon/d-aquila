@@ -13,6 +13,13 @@ let rackSaving = false;
 
 const inRacks = () => document.querySelector('[data-view-panel="hardware"]').classList.contains("active");
 
+// The 3D picture takes a second place on the graphics card and has much to prepare, so it comes when somebody opens the racks for the first time.
+let rackScene = null;
+
+function bringRackScene() {
+  rackScene ||= import("./hardware3d.js").catch(() => { rackScene = null; }); // The line was cut. The next opening asks again.
+}
+
 // --- data ------------------------------------------------------------------------
 
 let rackTurn = 0; // goes up when this page saves: an answer from before that is old
@@ -197,6 +204,7 @@ function rackTip(server) {
     ...(broken.length ? [{ name: t("디스크가 고장 난 슬롯"), value: broken.length > 8 ? `${broken.slice(0, 8).join(", ")} …` : broken.join(", ") }] : []),
     ...(isBox(server) && server.host ? [{ name: t("연결된 서버"), value: labelOf(server.host) }] : []),
     ...(server.storage ? [{ name: t("저장소에서 맡은 일"), value: rolesOf(server) }] : []),
+    ...(server.disks_hidden.length ? [{ name: t("RAID 컨트롤러 뒤의 디스크"), value: t("볼 수 없음") }] : []),
     ...(full >= 0 ? [{ name: t("가장 많이 찬 디스크"), value: Charts.format(full, "%"), color: TONE.disk }] : []),
     ...(server.label !== plainName(server) ? [{ name: t("실제 이름"), value: plainName(server) }] : []),
     ...(server.model ? [{ name: t("모델"), value: modelText(server) }] : []),
@@ -322,7 +330,10 @@ function drawRackPanel(servers, racks) {
   picker.value = rackPicked || "";
 
   const server = servers.find((item) => item.name === rackPicked);
-  document.querySelector("#rackDetail").innerHTML = server ? rackDetail(server) : `<p>${t("그림에서 서버를 누르거나 목록에서 고르면 사양과 상태가 나옵니다.")}</p>`;
+  const detail = document.querySelector("#rackDetail");
+  const held = detail.contains(document.activeElement); // The numbers in it are new every few seconds. Whoever has come to the button with the keyboard stays there.
+  detail.innerHTML = server ? rackDetail(server) : `<p>${t("그림에서 서버를 누르거나 목록에서 고르면 사양과 상태가 나옵니다.")}</p>`;
+  if (held) detail.querySelector("[data-rename]")?.focus({ preventScroll: true });
   drawFronts(server);
   document.querySelector("#rackServerForm").hidden = !rackDraft || !server;
   document.querySelector("#rackForm").hidden = !rackDraft;
@@ -470,7 +481,9 @@ function rackDetail(server) {
     ["CPU", both(server.kind === "slurm" && server.cpu_total ? t`${server.cpu_alloc} / ${server.cpu_total} 코어 할당` : server.cpu_total ? t`${server.cpu_total} 코어` : "", cpu === null ? "" : usage(server.cpu_usage_percent))],
     [t("메모리"), both(server.mem_total_mb ? formatBytes(server.mem_total_mb * 1048576) : "", usage(server.memory_usage_percent))],
     ["GPU", server.gpu_total ? both(`${server.gpu_model || "GPU"} × ${server.gpu_total}`, server.kind === "slurm" ? t`${server.gpu_alloc}장 할당` : "") : t("없음")],
-    [t("디스크"), there.length ? [t`${there.length}개`, diskWord(server)?.[0]].filter(Boolean).join(" · ") : server.disks === null || server.disks === undefined ? "" : t`${server.disks}개`],
+    // Linux takes a volume of a RAID card for one disk, so its number says nothing where disks are hidden.
+    [t("디스크"), there.length ? [t`${there.length}개`, diskWord(server)?.[0]].filter(Boolean).join(" · ") : server.disks_hidden.length || server.disks === null || server.disks === undefined ? "" : t`${server.disks}개`],
+    [t("볼 수 없는 디스크"), server.disks_hidden.length ? t`RAID 컨트롤러(${server.disks_hidden.join(", ")}) 뒤의 디스크. 고장 나도 알 수 없습니다.` : ""],
     [t("전력"), wattsText(server)],
     [t("저장소에서 맡은 일"), rolesOf(server)],
     [t("저장소 디스크"), (server.storage?.disks || []).map((disk) => [disk.name, disk.usage_percent === undefined ? "" : Charts.format(disk.usage_percent, "%")].filter(Boolean).join(" ")).join(", ")],
@@ -1000,4 +1013,5 @@ function rackProblem(id, chosen) {
 window.addEventListener("rack-scene-ready", () => {
   document.querySelector("#rackNo3d").hidden = true;
   drawRacks();
+  if (rackChosen) window.RackScene.look(rackChosen); // Somebody came here for one of them.
 });

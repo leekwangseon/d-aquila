@@ -285,16 +285,29 @@ def at_once(jobs: dict, seconds: float) -> dict:
 # ---------------------------------------------------------------------------
 
 
-# Volumes of RAID controllers and storage systems, disks of virtual machines, and what a board only pretends to have.
-# Nobody can pull one of these out of a bay.
-NO_DISK = re.compile(
-    r"virtual|qemu|vmware|vbox|msft|xensrc|nutanix|persistentdisk|ephemeraldisk|amazon|nvme_card|volume|\bvd\b|\blun\b|raid|\bperc\b"
-    r"|\bmr\d|\bmsa\b|\bme[45]\b|\bmd3\d|dellemc|\bpure\b|\bdgc\b|nimble|3pardata|netapp|open-v|lio-org|iscsi|\bboss\b|\bns204|\bsfa\d"
-    r"|idrac|floppy",
-    re.I,
+# Volumes of storage systems and disks of virtual machines. No card in this server knows what is behind them.
+LENT_NAMES = (
+    r"qemu|vmware|vbox|msft|xensrc|nutanix|persistentdisk|ephemeraldisk|amazon|\bmsa\b|\bme[45]\b|\bmd3\d|dellemc|\bpure\b|\bdgc\b|nimble|3pardata"
+    r"|netapp|open-v|lio-org|iscsi|\bsfa\d"
 )
+# These, volumes of RAID controllers, and what a board only pretends to have. Nobody can pull one of them out of a bay.
+# The controllers called MR begin with another digit than 0: MR000480GWFLV is an SSD.
+NO_DISK = re.compile(LENT_NAMES + r"|virtual|nvme_card|volume|\bvd\b|\blun\b|raid|\bperc\b|\bmr[1-9]|dell ?boss|\bns204|idrac|floppy", re.I)
+LENT = re.compile(LENT_NAMES, re.I)
 # How Linux reaches a disk that several controllers share: such a disk is part of a storage system.
 SHARED = ("alua", "rdac", "emc", "hp_sw")
+# Makers of RAID cards that put their own name on every volume. A disk that they hand on as it is keeps the name of its maker.
+MADE_BY_A_CARD = re.compile(r"(areca|hpt|amcc|3ware)$", re.I)
+# Drivers of plain cards, which only hand on what is connected to them.
+PLAIN_CARDS = ("mptsas", "mpt2sas", "mpt3sas", "mpi3mr", "pm80xx", "mvsas", "isci")
+# Those of the cards that a virtual machine only seems to have. The card that made a volume is in its host.
+IN_A_GUEST = ("virtio_scsi", "vmw_pvscsi", "storvsc_host")
+# Where the RAID controllers of HPE put the volumes of a storage system that is connected to them.
+OF_A_SYSTEM = (("hpsa", "2"), ("smartpqi", "3"))
+# What a small card with two disks to start from calls the volume that it makes of them. Its maker chooses the name, but nearly all of them use
+# a chip of Marvell: this vendor, and the two for NVMe disks.
+TO_START_FROM = re.compile(r"\bvd\b|dell ?boss|\bns204|\braid\d?\b", re.I)
+MARVELL, MARVELL_NVME = "0x1b4b", ("0x2241", "0x2501")
 # What Linux says about the way to a disk. Any other word is one that passes, such as "resetting" or "blocked".
 WAYS = {"running": "ok", "live": "ok", "quiesce": "ok", "offline": "failed", "transport-offline": "failed", "dead": "failed"}
 
@@ -353,12 +366,32 @@ def scsi_disks(server: Server) -> list:
         if not re.fullmatch(r"sd[a-z]+", name) or not is_a_disk(server, name, about, way):
             continue
         disk = Disk(
-            [name], clean(server.raw(about + "vpd_pg80")[4:].decode("ascii", "replace")), server.word(about + "wwid").partition(".")[2],
-            server.word(about + "model"), (server.number("/sys/block/" + name + "/size") or 0) * 512, server.word(about + "state"), place_of(server, way),
+            [name], *numbers_of(server, name), server.word(about + "model"), (server.number("/sys/block/" + name + "/size") or 0) * 512,
+            server.word(about + "state"), place_of(server, way),
         )
         disk.bay, disk.fixed = bay_of(server, way), bool(re.search(r"/ata\d+/", way))
         found.append(disk)
     return found
+
+
+def numbers_of(server: Server, name: str) -> tuple:
+    """The serial number, and the number that is the only one in the world."""
+    about = "/sys/block/" + name + "/"
+    if name.startswith("nvme"):
+        return server.word(about + "device/serial"), server.word(about + "wwid").partition(".")[2]
+    return clean(server.raw(about + "device/vpd_pg80")[4:].decode("ascii", "replace")), server.word(about + "device/wwid").partition(".")[2]
+
+
+def without_volumes(server: Server, memory: dict, disks: dict) -> dict:
+    """An older version of this program took some volumes for disks. They are still there, so they are not gone, and nobody needs an alarm."""
+    old = {old["key"] for olds in memory.get("bays", {}).values() for old in olds.values()} | set(memory.get("owners", {}).values())
+    if not old - set(disks):
+        return memory
+    called = names_of(disks)
+    volumes = {key_of(*numbers_of(server, name), name) for name in server.names("/sys/block") if re.fullmatch(r"sd[a-z]+|nvme\d+n\d+", name) and name not in called}
+    volumes -= set(disks)
+    bays = {name: {slot: old for slot, old in olds.items() if old["key"] not in volumes} for name, olds in memory.get("bays", {}).items()}
+    return dict(memory, bays={name: olds for name, olds in bays.items() if olds}, owners={name: key for name, key in memory.get("owners", {}).items() if key not in volumes})
 
 
 def is_a_disk(server: Server, name: str, about: str, way: str) -> bool:
@@ -367,15 +400,47 @@ def is_a_disk(server: Server, name: str, about: str, way: str) -> bool:
     if not place:
         return False  # Somebody pulls it out at this very moment.
     host, channel = place.groups()
+    driver = driver_of(server, host)
     return not (
-        NO_DISK.search(server.word(about + "vendor") + " " + server.word(about + "model"))
-        # A SATA port that the BIOS has switched to hot plug makes every disk "removable", also one in a bay.
-        or "/usb" in way or (server.word("/sys/block/" + name + "/removable") == "1" and not re.search(r"/ata\d+/", way))
-        or server.word(about + "raid_level") not in ("", "N/A") or server.word(about + "dh_state") in SHARED
-        or any(server.there("/sys/class/" + kind + "/host" + host) for kind in ("fc_host", "iscsi_host"))
-        # This driver has the disks themselves on the first two channels, and its volumes behind them.
-        or (driver_of(server, host) == "megaraid_sas" and int(channel) > 1)
+        is_lent(server, host, channel, about, way) or NO_DISK.search(server.word(about + "vendor") + " " + server.word(about + "model"))
+        # A SATA port that the BIOS has switched to hot plug makes every disk "removable", also one in a bay. So does the driver of Adaptec.
+        or (server.word("/sys/block/" + name + "/removable") == "1" and not re.search(r"/ata\d+/", way) and driver != "aacraid")
+        or is_a_volume(server, driver, int(channel), name, about)
     )
+
+
+def is_lent(server: Server, host: str, channel: str, about: str, way: str) -> bool:
+    """A stick, or something that a storage system or the host of a virtual machine lends to this server."""
+    driver, vendor = driver_of(server, host), server.word(about + "vendor")
+    return bool(
+        LENT.search(vendor + " " + server.word(about + "model")) or "/usb" in way or server.word(about + "dh_state") in SHARED
+        or any(server.there("/sys/class/" + kind + "/host" + host) for kind in ("fc_host", "iscsi_host"))
+        # A box with a RAID controller of its own, at the cable of a card of somebody else.
+        or (driver, channel) in OF_A_SYSTEM or (driver in PLAIN_CARDS + IN_A_GUEST + RAID_DRIVERS and MADE_BY_A_CARD.match(vendor)))
+
+
+def is_a_volume(server: Server, driver: str, channel: int, name: str, about: str):
+    """Did a RAID card make this of its disks? People may call a volume whatever they like, but the driver of the card knows it. None where it
+    does not say so."""
+    level = server.word(about + "raid_level")
+    if level not in ("", "N/A") or driver == "3w-sas" or MADE_BY_A_CARD.match(server.word(about + "vendor")):
+        return True
+    if level:
+        return False
+    if driver == "megaraid_sas":
+        return channel > 1  # The disks themselves are on the first two.
+    if driver == "aacraid":
+        return channel == 0
+    if driver in ("mptsas", "mpt2sas", "mpt3sas"):
+        return channel == 1
+    if driver == "mpi3mr":
+        # It tells the address of each SAS or SATA disk, and an NVMe disk takes nothing that begins in the middle of a page. Only a volume
+        # has neither. Older drivers say nothing about these two.
+        address, border = about + "sas_address", server.number("/sys/block/" + name + "/queue/virt_boundary_mask")
+        return False if server.word(address) or border else True if server.there(address) and border == 0 else None
+    # All volumes of this chip have the firmware MV.R00-0, whatever their name is. Linux shows four letters of it, and which ones depends on its age.
+    chip = server.word(about + "rev") in ("00-0", "MV.R") and server.word("/sys/bus/pci/devices/" + card_of(server.real(about)) + "/vendor") == MARVELL
+    return True if chip else None
 
 
 def driver_of(server: Server, host: str) -> str:
@@ -413,13 +478,22 @@ def bay_of(server: Server, way: str):
     return shelf, slot, vendor, model
 
 
+def two_in_one(server: Server, about: str) -> bool:
+    """Is this no disk, but a small card with two of them? It looks like an NVMe disk to Linux. `about`: its folder below /sys/class/nvme."""
+    if server.word(about + "transport") not in ("pcie", ""):
+        return False  # It is in another machine.
+    return bool(TO_START_FROM.search(server.word(about + "model"))) or (
+        server.word(about + "device/vendor") == MARVELL and server.word(about + "device/device") in MARVELL_NVME
+        and not re.match("WD", server.word(about + "model")))  # A card for games has this chip too, and is sold as one disk.
+
+
 def nvme_disks(server: Server) -> list:
     slots = {server.word("/sys/bus/pci/slots/" + slot + "/address"): slot for slot in server.names("/sys/bus/pci/slots")}
     found = []
     for name in server.names("/sys/class/nvme"):
         about = "/sys/class/nvme/" + name + "/"
         model, address = server.word(about + "model"), server.word(about + "address")
-        if server.word(about + "transport") not in ("pcie", "") or NO_DISK.search(model):
+        if server.word(about + "transport") not in ("pcie", "") or NO_DISK.search(model) or two_in_one(server, about):
             continue
         # Below a controller, a disk that could have two of them is called nvme0c0n1. Everybody else calls it nvme0n1.
         spaces = [re.sub(r"c\d+n", "n", space) for space in server.names(about) if re.fullmatch(r"nvme\d+(c\d+)?n\d+", space)]
@@ -1294,7 +1368,99 @@ def raid(server: Server, names: tuple, reader, drivers: tuple):
 
 def is_behind(box: Box, answer: dict) -> bool:
     """Does this enclosure belong to the RAID controller that gave this answer?"""
-    return box.driver in answer["drivers"] and answer["card"] in ("", box.card)
+    return speaks_for(answer, box.driver, box.card)
+
+
+def speaks_for(answer: dict, driver: str, card: str) -> bool:
+    return driver in answer["drivers"] and answer["card"] in ("", card)
+
+
+def volumes_of_cards(server: Server):
+    """Every volume that a card in this server made of its disks: card, driver, vendor, model, what Linux calls it, and the number of the
+    host. Linux does not show the disks themselves."""
+    for name in sorted(server.names("/sys/block"), key=lambda name: (len(name), name)):
+        about = "/sys/block/" + name + "/device/"
+        way = server.real(about)
+        place = re.search(r"/host(\d+)/.*/\d+:(\d+):\d+:\d+$", way)
+        if not place or not re.fullmatch(r"sd[a-z]+", name) or is_lent(server, *place.groups(), about, way) or is_a_disk(server, name, about, way):
+            continue
+        host, channel = place.groups()
+        driver, vendor, model = driver_of(server, host), server.word(about + "vendor"), server.word(about + "model")
+        made = is_a_volume(server, driver, int(channel), name, about)
+        # An older driver of a RAID card does not say it, but then the name did. At any other card nobody knows what such a name means.
+        if made or (made is None and driver in RAID_DRIVERS) or (re.search(r"/ata\d+/", way) and TO_START_FROM.search(model)):
+            yield card_of(way), driver, vendor, model, name, host
+    for name in server.names("/sys/class/nvme"):
+        about = "/sys/class/nvme/" + name + "/"
+        if two_in_one(server, about):
+            yield server.word(about + "address"), "nvme", "", server.word(about + "model"), name, ""
+
+
+def hidden_by(server: Server, answers: list, before: list, disks: dict, now: float) -> list:
+    """The cards whose disks nobody can see from this server: Linux only shows the volumes, and no tool tells about the disks. When one of
+    them breaks, nobody would hear of it. `answers`: what the tools say about each controller by now. `before`: what came out the last time."""
+    def is_told(card, driver):
+        """Does a tool tell about the disks of this card? A volume has some, so an answer without any of them does not count."""
+        return any(
+            answer["card"] == card if answer["card"] and card else driver in answer["drivers"]
+            for answer in answers if any(box["drives"] for box in answer["boxes"]))
+
+    def kind_of(card):
+        """What is at this address. Whoever puts a card in or takes one out can shift the addresses of all others, and then it is another device."""
+        return [server.word("/sys/bus/pci/devices/" + card + "/" + what) for what in ("vendor", "device", "subsystem_vendor", "subsystem_device")]
+
+    found, shown = {}, collections.Counter(disk.place.partition(" ")[0] for disk in disks.values())
+    for card, driver, vendor, model, name, host in volumes_of_cards(server):
+        if not is_told(card, driver):
+            found.setdefault(card, {
+                "card": card, "name": name_of_card(server, host, vendor, model), "volumes": [], "driver": driver, "vendor": vendor, "seen": now,
+                "kind": kind_of(card), "disks": shown[card]})["volumes"].append(name)
+    for old in before:
+        # When the last volume of a card breaks, some drivers take it away. The card is still there, and nobody knows more about its disks than
+        # before. It is another matter when Linux shows more disks at it now: somebody has given up the volume. And whoever does not make a new
+        # one for a month does not need the card. Right after a start the clock can be years behind, and that is no month.
+        card = old["card"]
+        if (card not in found and now - old.get("seen", 0) < 30 * DAY and shown[card] <= old["disks"] and server.there("/sys/bus/pci/devices/" + card)
+                and old.get("kind") == kind_of(card) and not is_told(card, old["driver"])):
+            found[card] = dict(old, volumes=[])
+    for one in found.values():
+        one["tool"], one["why"] = tool_for(server, one["driver"], one["vendor"])
+    return list(found.values())
+
+
+def tool_for(server: Server, driver: str, vendor: str) -> tuple:
+    """The tool that knows the disks of such a card, and why nobody has heard from it. The one of Dell may not know the cards of other makers."""
+    names = next((names for names, _, drivers in TOOLS.values() if driver in drivers), ())
+    if not names or (driver == "smartpqi" and not re.match("HP", vendor, re.I)):
+        return "", "no tool"  # Others sell the controller of HPE too, and its tool does not know theirs.
+    tool = names[0 if re.match("DELL", vendor, re.I) else -1]
+    return re.sub("64$", "", tool), "silent" if server.program(tool) else "missing"
+
+
+def name_of_card(server: Server, host: str, vendor: str, model: str) -> str:
+    """What the card calls itself. Where it says nothing, its volumes are called like it, or they only say that they are volumes."""
+    about = "/sys/class/scsi_host/host" + host + "/"
+    itself = server.word(about + "model") or server.word(about + "board_name") if host else ""
+    if itself:
+        return itself
+    for address in server.names("/sys/class/scsi_device") if host else ():
+        about = "/sys/class/scsi_device/" + address + "/device/"
+        if address.partition(":")[0] == host and server.word(about + "type") == "12":  # The controller itself.
+            return server.word(about + "model")
+    if re.search("volume|virtual disk", model, re.I):
+        return (vendor + " RAID").strip()
+    return re.sub(r"\s+(VD|DISK)$|-VOL#\d+$", "", model).replace("DELLBOSS", "Dell BOSS")
+
+
+def about_hidden(one: dict) -> str:
+    """For a person at this server. Whether its board management tells about these disks is something that only D-aquila knows."""
+    shows = "only shows {} of {}".format(", ".join(one["volumes"]), one["name"]) if one["volumes"] else "does not show any volume of {} any more".format(one["name"])
+    words = "Linux {}, and this program cannot see the disks behind it. ".format(shows)
+    if one["why"] == "silent":
+        words += "Its tool {} is there, but does not tell about them. ".format(one["tool"])
+    elif one["tool"]:
+        words += "Install its tool {}. ".format(one["tool"])
+    return words + "Unless D-aquila has the account of the board management (BMC) of this server, nobody will notice when one of them breaks."
 
 
 def join_raid(boxes: list, answer: dict, silent: str, disks: dict, before: dict, known: dict) -> None:
@@ -1731,7 +1897,8 @@ def look(server: Server, memory: dict, now: float) -> tuple:
     """Everything once. Comes back with the boxes, what to remember for the next time, and what a person may want to know."""
     try:
         memory = as_today(memory)
-        return judge(server, ask_all(server, memory, now), memory, now)
+        asked = ask_all(server, memory, now)
+        return judge(server, asked, without_volumes(server, memory, asked["disks"]), now)
     except Exception:  # Whatever is wrong with the memory must not stop every run from now on.
         if not memory:
             raise
@@ -1753,8 +1920,9 @@ def as_today(memory: dict) -> dict:
 def ask_all(server: Server, memory: dict, now: float) -> dict:
     """Ask everybody who may know something, all at the same time."""
     disks, ways, known = disks_of(server), enclosures(server), dict(memory.get("health", {}))
-    asked = memory.get("asked", 0)
-    due = not 0 <= now - asked < RAID_PAUSE
+    asked, tools = memory.get("asked", 0), [name for names, _, _ in TOOLS.values() for name in names if server.program(name)]
+    # Whoever installs a tool, because it was missing here, wants to see at once that this was all.
+    due = not 0 <= now - asked < RAID_PAUSE or not set(tools) <= set(memory.get("tools", ()))
     jobs = {"zfs": lambda: zfs(server), "md": lambda: md(server), "mounts": lambda: mounts(server), "heats": lambda: heats(server)}
     jobs["health"] = lambda: health(server, disks, known, now)
     for way in ways:
@@ -1762,7 +1930,7 @@ def ask_all(server: Server, memory: dict, now: float) -> dict:
     for name, about in TOOLS.items() if due else ():
         jobs[name] = lambda about=about: raid(server, *about)
     found = at_once(jobs, WHOLE_RUN)
-    return {"disks": disks, "ways": ways, "found": found, "health": dict(known), "asked": now if due else asked}
+    return {"disks": disks, "ways": ways, "found": found, "health": dict(known), "asked": now if due else asked, "tools": tools}
 
 
 def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
@@ -1772,7 +1940,7 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
     for way in ways:
         way["felt"] = last_felt(words, "enclosure " + way["address"], found, len(way["bays"]), now)
         count_the_bays(way, next((old["first"] for old in known.values() if old["whole"] and way["id"] in titles(old["names"])), 0))
-    boxes, pools, answered, short = shelves(ways, called, [set(old["names"]) for old in known.values()]), {}, [], {}
+    boxes, pools, answered, heard, short = shelves(ways, called, [set(old["names"]) for old in known.values()]), {}, [], [], {}
     tell_apart(boxes, before, known)
     disks = {disk.key: disk for disk in called.values()}
     for name in TOOLS:
@@ -1781,10 +1949,13 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
                 join_raid(boxes, answer, silent, disks, before, known)
                 pools.update(answer["pools"])
                 answered.append(answer)
+                heard += [] if silent else [answer]
                 short.update(as_said(answer.get("short", {}), silent))
             else:
                 short["raid raid" + number] = {}
                 notes.append("The tool of the RAID controller gets no answer from controller {}, so nobody knows the disks behind it.".format(number))
+    hidden = hidden_by(server, heard, memory.get("hidden", []), asked["disks"], now)
+    notes += [about_hidden(one) for one in hidden]
     volumes, maybe = on_volumes(server, boxes, answered, called)
     called.update(volumes)
     by_the_card(boxes, disks)
@@ -1837,10 +2008,10 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
         "names": sorted(box.names), "vendor": box.vendor, "model": box.model, "inside": box.inside, "whole": box.whole, "first": box.first,
         "room": box.count} for box in boxes}
     return boxes, {
-        "version": 2, "asked": asked["asked"], "words": words.after, "owners": owners, "bays": records,
+        "version": 2, "asked": asked["asked"], "tools": asked["tools"], "words": words.after, "owners": owners, "bays": records,
         "boxes": dict({name: known[name] for name in records if name in known}, **about),
         "places": {place: number for place, number in places.items() if str(number) in records.get("inside", {})},
-        "health": {key: one for key, one in asked["health"].items() if now - one["asked"] < WEEK}, "short": short,
+        "health": {key: one for key, one in asked["health"].items() if now - one["asked"] < WEEK}, "short": short, "hidden": hidden,
     }, notes
 
 
@@ -1903,8 +2074,8 @@ def series(name: str, value, **labels) -> str:
     return "{}{{{}}} {}".format(name, ",".join('{}="{}"'.format(*pair) for pair in pairs), value)
 
 
-def metrics(boxes: list, now: float, short: dict) -> str:
-    """The file for node_exporter. `short`: the pools that miss a disk, and no bay says so."""
+def metrics(boxes: list, now: float, short: dict, hidden: list) -> str:
+    """The file for node_exporter. `short`: the pools that miss a disk, and no bay says so. `hidden`: the cards whose disks nobody can see."""
     names = {name for box in boxes for disk in box.disks() for name in disk.names}
     disks, percents, heats, about = [], [], [], []
     for box, bays in in_order(boxes):
@@ -1924,6 +2095,11 @@ def metrics(boxes: list, now: float, short: dict) -> str:
         ("d_aquila_disk_pool", "A pool that misses a disk, and nobody knows its bay. state is short or unknown.", [
             series("d_aquila_disk_pool", 1, pool=pool, called=one.get("name", ""), missing=one.get("missing", ""), state="short" if one else "unknown")
             for pool, one in sorted(short.items())]),
+        # The number is always there. Without it, this program is one from before anybody asked for such cards.
+        ("d_aquila_disks_hidden", "How many cards have disks that nobody can see from this server.", ["d_aquila_disks_hidden {}".format(len(hidden))]),
+        ("d_aquila_disks_hidden_by", "Such a card, and why. why is missing, silent or no tool.", [
+            series("d_aquila_disks_hidden_by", 1, card=one["card"], called=one["name"], volumes=" ".join(one["volumes"]), tool=one["tool"], why=one["why"])
+            for one in hidden]),
         ("d_aquila_disks_read_seconds", "", ["d_aquila_disks_read_seconds {:.0f}".format(now)]),
     ]
     lines = []
@@ -1957,8 +2133,9 @@ def table(boxes: list, notes: list) -> str:
             lines += ["  " + "  ".join(text.ljust(width) for text, width in zip(row, wide)).rstrip() for row in found]
         if empty:
             lines.append("  empty: " + " ".join(empty))
-    return "\n".join(lines[1:] or ["This server has no disk that somebody could pull out of a bay, or Linux does not know it."]) + "\n" + "".join(
-        "\n" + note + "\n" for note in notes)
+    if not lines and not notes:
+        notes = ["This server has no disk that somebody could pull out of a bay, or Linux does not know it."]
+    return "\n".join(["\n".join(lines[1:]) + "\n"] * bool(lines) + [note + "\n" for note in notes])
 
 
 def recall(path: str) -> dict:
@@ -2042,7 +2219,7 @@ def main() -> int:
         sys.stdout.buffer.write(table(boxes, notes).encode("utf-8"))
         return 0
     memory["hanging"] = server.hanging
-    written = [write(options.out, metrics(boxes, now, memory["short"]), 0o644)]
+    written = [write(options.out, metrics(boxes, now, memory["short"], memory["hidden"]), 0o644)]
     if path:
         written.append(write(path, json.dumps(memory, sort_keys=True), 0o600, keep=True))
     return 0 if all(written) else 1

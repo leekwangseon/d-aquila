@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
 
-from backend import alerts, care, d_aquila
+from backend import alerts, care, d_aquila, messages
 from backend.alerts import Findings, Problem
 from tests.test_alerts import TOKEN, WebServer, WithMailServer
 
@@ -170,6 +170,22 @@ class ReminderTests(CareCase):
         self.watcher = self.make()
         self.until(at(2, 14), [node("n1"), node("n2"), node("n3")])
         self.assertEqual(self.subjects[1:], ["[D-aquila] 아직 남은 장애: n3 꺼짐"])
+
+    def test_a_restart_while_the_next_way_hangs_does_not_remind_twice(self):
+        self.web()
+        self.until(at(2, 8, 55), [node("n1")])
+        send = messages.send
+
+        def cut(channel, *rest):
+            if channel == "slack":
+                raise KeyboardInterrupt
+            send(channel, *rest)
+
+        with mock.patch.object(messages, "send", cut), self.assertRaises(KeyboardInterrupt):
+            self.until(at(2, 9, 30), [node("n1")])
+        self.watcher = self.make()
+        self.until(at(2, 10), [node("n1")])
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 아직 남은 장애: n1 꺼짐"])
 
     def test_a_restart_at_nine_does_not_tell_twice(self):
         self.until(at(2, 9, 2), [node("n1")])

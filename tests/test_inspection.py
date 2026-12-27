@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import time
 import unittest
-from datetime import timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -105,6 +106,17 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(told, [("servers", "n2 꺼짐"), ("slurm", "n3 Slurm"), ("slurm", "작업에 쓸 수 없는 노드 1대"), ("watching", "모르는 것"), ("alarms", "메일")])
         self.assertEqual(inspection.make(given)["result"]["state"], "bad")
 
+    def test_disks_behind_a_raid_controller(self):
+        """Nobody would hear of it when one of them breaks. The servers that do not see all their disks say so themselves, and one without any disk has none."""
+        row = {"servers": ["n2"], "card": "PERC H965i Front", "why": "…", "todo": "do this"}
+        lines = lambda **more: [(one["state"], one["says"], one["needs"]) for one in rows(facts(**more)) if one["id"] == "disks"]  # noqa: E731
+        told = ("unknown", ["서버 1대는 디스크가 RAID 컨트롤러(PERC H965i Front) 뒤에 있어서 고장이 있는지 볼 수 없습니다: n2"], "do this")
+        self.assertEqual(lines(disks=[disk()], hidden=[row], tells={"n1", "n2"}), [("ok", ["디스크 1개가 모두 정상입니다."], ""), told])
+        self.assertEqual(lines(disks=[disk(), disk(place="b:2", server="n2")], hidden=[row], tells={"n2"})[1:], [told])
+        self.assertEqual(lines(disks=[disk()], tells={"n2"}), [("ok", ["디스크 1개가 모두 정상입니다."], "")])
+        self.assertEqual([says for state, says, _ in lines(disks=[disk()]) if state == "unknown"], [["서버 1대의 디스크에 고장이 있는지 볼 수 없습니다: n2"]])
+        self.assertIn("RAID controller (PERC H965i Front)", language.say(told[1][0], "en"))
+
     def test_a_server_that_is_off_before_any_alarm(self):
         self.assertEqual(states(facts(servers=[server("n1"), server("n2", on=False)]), "servers"), ["bad"])
         self.assertEqual(states(facts(servers=[server("n1"), server("n2", on=False, asleep=True)]), "servers"), ["ok"])
@@ -195,6 +207,26 @@ class PastTests(unittest.TestCase):
             for later, off in ((1, False), (100, False), (200, True)):
                 says = " ".join(d_aquila.inspection_past(1, full + later)["says"])
                 self.assertEqual("꺼져 있어서" in says, off, later)
+
+    def test_each_mail_goes_on_where_the_last_one_ended(self):
+        """A month has 31 days, a mail can be late or never go out, and a day on which the clocks go back has 25 hours. What happened then has to be in one of the mails."""
+        berlin, eight = ZoneInfo("Europe/Berlin"), lambda zone, *day: datetime(*day, 8, tzinfo=zone).timestamp()
+        for when, begin, now, zone, since, *went in (
+            ("month", date(2026, 12, 1), eight(SEOUL, 2027, 1, 1), SEOUL, eight(SEOUL, 2026, 12, 1)),
+            ("month", date(2027, 2, 1), eight(SEOUL, 2027, 3, 1), SEOUL, eight(SEOUL, 2027, 1, 30)),
+            ("day", date(2026, 12, 31), eight(SEOUL, 2027, 1, 1) + 7 * 3600, SEOUL, eight(SEOUL, 2026, 12, 31)),
+            ("day", date(2026, 12, 31), eight(SEOUL, 2027, 1, 1), SEOUL, eight(SEOUL, 2026, 12, 31)),
+            ("week", date(2027, 10, 25), eight(berlin, 2027, 11, 1), berlin, eight(berlin, 2027, 10, 25)),
+            ("day", date(2026, 12, 31), eight(SEOUL, 2027, 1, 1), SEOUL, eight(SEOUL, 2026, 12, 29), eight(SEOUL, 2026, 12, 29)),
+            ("day", date(2026, 12, 31), eight(SEOUL, 2027, 1, 1), SEOUL, eight(SEOUL, 2026, 12, 31), eight(SEOUL, 2026, 12, 31) + 60),
+        ):
+            here = {"SERVER_ZONE": zone, "INSPECTED": {}, "HISTORY": mock.Mock(hours=lambda begin, end: []), "LEDGER": mock.Mock(disks=lambda begin, end: [], fact=dict(zip(["report_until:check"], went)).get), "inspection_facts": lambda: facts(now=now)}  # noqa: B023
+            with (
+                mock.patch.multiple(d_aquila, **here), mock.patch.object(d_aquila.time, "time", lambda: now), mock.patch.object(d_aquila.report, "troubles", return_value={"rows": []}) as troubles,  # noqa: B023
+                mock.patch.object(d_aquila.messages, "mail_ready", return_value=True), mock.patch.object(d_aquila.messages, "send_mail"),
+            ):
+                d_aquila.send_report("check", when, begin, begin, ["a@example.com"], "ko")
+            self.assertEqual(troubles.call_args.args[1:], (since, now, now), (when, begin))
 
     def test_a_time_in_which_nobody_watched(self):
         begin = NOW - 86400

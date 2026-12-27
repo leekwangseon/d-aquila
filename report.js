@@ -12,7 +12,7 @@ const REPORT_LIGHTS = {
 };
 const REPORT_REASONS = {
   "disk.failed": t("고장 난 디스크", "reason"), "part.bad": t("고장 난 부품"), "node.down": t("꺼져 있는 서버"), "storage.full": t("거의 다 찬 저장 공간"), "storage.soon": t("많이 찬 저장 공간"), "storage.grows": t("빨리 차는 저장 공간"), "storage.part": t("일부가 끊긴 저장소"), "storage.back": t("연결을 되찾고 있는 저장소"),
-  "disk.warn": t("이상 징후가 있는 디스크"), "part.warn": t("주의가 필요한 부품"), "node.often": t("자주 멈추는 서버"), "node.drained": t("점검 상태로 남은 노드"), "gpu.hot": t("뜨거워지는 GPU"), "gpu.failed": t("고장 난 GPU"), "room.hot": t("더웠던 서버실"), "link.down": t("끊긴 네트워크 연결"),
+  "disk.warn": t("이상 징후가 있는 디스크"), "disk.hidden": t("볼 수 없는 디스크", "reason"), "part.warn": t("주의가 필요한 부품"), "node.often": t("자주 멈추는 서버"), "node.drained": t("점검 상태로 남은 노드"), "gpu.hot": t("뜨거워지는 GPU"), "gpu.failed": t("고장 난 GPU"), "room.hot": t("더웠던 서버실"), "link.down": t("끊긴 네트워크 연결"),
   "gear.down": t("응답이 없는 스위치·전원 장치"), "gear.bad": t("고장을 알린 스위치·전원 장치"), "gear.warn": t("주의가 필요한 스위치·전원 장치"), "ups.old": t("교체할 때가 된 UPS 배터리"), "ups.cuts": t("잦은 정전"), "ups.full": t("부하가 높은 UPS"), "pdu.full": t("한계에 가까운 랙 전원"),
   "warranty.over": t("보증이 끝난 장비"), "alarms.none": t("받는 사람이 없는 장애 알림"), availability: t("낮은 가동률")
 };
@@ -53,6 +53,7 @@ const REPORT_MISSING = {
   "too-few-days": ({ least }) => t`저장 공간이 차는 속도는 ${least}일이 지나야 알 수 있습니다.`,
   "no-disks": () => t("디스크 하나하나의 상태는 알 수 없습니다. 서버에 측정 프로그램이나 관리 보드(BMC)의 계정이 있어야 합니다."),
   "disks-later": ({ since }) => t`디스크가 고장 나거나 바뀐 일은 ${reportDate(since)}부터 알 수 있습니다.`,
+  "hidden-disks": ({ count, names }) => t`서버 ${count}대에는 RAID 컨트롤러 뒤에 있어서 볼 수 없는 디스크가 있습니다. 그 디스크는 이 리포트에 없습니다: ${fromServer(names)}`,
   "no-watts": () => t("전력을 잰 기록이 없습니다. 서버의 관리 보드(BMC)나 전력계가 있어야 잴 수 있습니다."),
   "only-gpus": () => t("서버 전체의 전력을 알 수 없어서 GPU의 전력만 더했습니다. 실제로는 더 많이 씁니다."),
   "some-meters": ({ known, of }) => t`전력을 재는 서버는 ${of}대 가운데 ${known}대뿐입니다. 실제로는 더 많이 씁니다.`,

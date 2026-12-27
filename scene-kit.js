@@ -397,6 +397,19 @@ export class Glow {
     this.aurora = new THREE.ShaderMaterial({ vertexShader: FULL_VERTEX, fragmentShader: AURORA_FRAGMENT, uniforms, depthTest: false, depthWrite: false });
   }
 
+  // The graphics card gets every shader at once, while the numbers are still on their way. Asked for one by one with the first
+  // picture, the page would stand still for as long as each of them takes.
+  prepare(scene, camera) {
+    const { renderer, quad } = this;
+    renderer.setRenderTarget(this.full);
+    renderer.compile(scene, camera);
+    [[this.aurora, this.lights], [this.shrink, this.lights], [this.grow, this.lights], [this.final, null]].forEach(([look, target]) => {
+      quad.material = look;
+      renderer.setRenderTarget(target);
+      renderer.compile(this.scene, this.camera);
+    });
+  }
+
   resize(width, height) {
     this.full.setSize(width, height);
     this.lights.setSize(Math.max(width >> 2, 2), Math.max(height >> 2, 2));

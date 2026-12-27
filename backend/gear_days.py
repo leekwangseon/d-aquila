@@ -12,7 +12,7 @@ from collections.abc import Iterable, Mapping
 from datetime import date
 from typing import Any
 
-from backend import gear, ledger
+from backend import care, gear, ledger
 from backend.hardware import natural
 
 
@@ -78,8 +78,32 @@ class Days:
 
 
 def rename(book: ledger.Ledger, old: str, new: str) -> None:
-    """Its days go with it. One that had the new name before keeps its own."""
-    book.write(lambda db: db.execute("UPDATE OR IGNORE gear SET name = ? WHERE name = ?", (new, old)))
+    """Its days go with it. One that had the new name before keeps its own.
+
+    So do its troubles, and what people wrote about them. The alarms know them by the new name from now on, and every one would be there twice.
+    """
+    was, called = old.removeprefix(gear.PREFIX), new.removeprefix(gear.PREFIX)
+
+    def work(db: sqlite3.Connection) -> None:
+        db.execute("UPDATE OR IGNORE gear SET name = ? WHERE name = ?", (new, old))
+        ids = {}
+        for kind, place, since in db.execute("SELECT kind, place, since FROM troubles WHERE server = ?", (old,)).fetchall():
+            there = f"{called}{place.removeprefix(was)}"
+            ids[care.trouble_id(kind, place, since)] = care.trouble_id(kind, there, since)
+            for table in ("troubles", "latest", "stories"):
+                db.execute(f"UPDATE OR REPLACE {table} SET place = ? WHERE kind = ? AND place = ? AND since = ?", (there, kind, place, since))
+        db.execute("UPDATE troubles SET server = ? WHERE server = ?", (new, old))
+        for name, text in db.execute("SELECT id, data FROM incidents").fetchall():
+            data = json.loads(text)
+            mine = [row for row in data["rows"] if row["server"] == old]
+            for row in mine:
+                row.update(server=new, place=f"{called}{row['place'].removeprefix(was)}")
+            if mine:
+                data["with"] = {ids.get(one, one): on for one, on in data["with"].items()}
+                db.execute("UPDATE OR REPLACE incidents SET id = ?, data = ? WHERE id = ?", (ids.get(name, name), json.dumps(data, ensure_ascii=False), name))
+        db.executemany("UPDATE OR REPLACE incident_facts SET id = ? WHERE id = ?", [(other, one) for one, other in ids.items()])
+
+    book.write(work)
 
 
 def together(book: ledger.Ledger, begin: date, end: date) -> dict[str, Row]:

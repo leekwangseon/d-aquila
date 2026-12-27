@@ -6,7 +6,7 @@ import json
 import unittest
 from datetime import timedelta
 
-from backend import gear, gear_days, inspection, ledger, report, report_mail
+from backend import alerts, gear, gear_days, incident, inspection, ledger, report, report_mail
 from tests.test_inspection import facts as all_is_well, problem, rows as lines_of, states
 from tests.test_report import BEGIN, END, NOW, SEOUL, T0, Case, device, of_a_device
 
@@ -76,6 +76,33 @@ class Days(Case):
         gear_days.rename(self.book, "gear:sw", "gear:leaf")
         gear_days.rename(self.book, "gear:old", "gear:leaf")  # One that was there under this name keeps its own.
         self.assertEqual((self.whole(), self.whole("leaf")["ok"], self.whole("old")["ok"]), (None, 1.0, 1.0))
+
+    def test_the_troubles_go_along_with_a_new_name(self):
+        """One that goes on while the switch gets its new name is one trouble and not two, and it ends when it is over."""
+        alarms, silent = alerts.ProblemBook(self.folder / "alerts.json"), lambda name: alerts.Problem("gear.down", name, f"{name} 응답 없음", "", server=f"gear:{name}")  # noqa: E731
+        cable = alerts.Problem("link.down", "sw:port 7", "sw 포트 7 연결 끊김", "", server="gear:sw")
+        reports = incident.Incidents(self.book, incident.Sources(alarms.history, alarms.stories, *[lambda *_: None] * 5))
+
+        def look(begin, end, bad=(), good=()):
+            for minute in range(begin, end):
+                alarms.update(alerts.Findings(list(bad), {one.key for one in good}), T0 + 60 * minute)
+                self.book.keep_troubles(alarms.history(), T0 + 60 * minute)
+
+        look(0, 60, [cable])
+        look(60, 90, [silent("sw")], [cable])
+        name = next(incident.id_of(row) for row in reports._fresh() if row["kind"] == "gear.down")
+        reports.save(name, {"texts": {"cause": {"text": "전원 케이블이 빠짐", "rev": 0}}, "add": [], "remove": [], "with": {}}, "alice", T0 + 5400)
+        alarms.rename("gear:sw", "gear:leaf")
+        gear_days.rename(self.book, "gear:sw", "gear:leaf")
+        look(90, 100, [silent("leaf")])
+        look(100, 110, good=[silent("leaf")])
+        reports.look(T0 + 6600)
+        made = [(row["kind"], row["place"], row["server"], row["since"] - T0, row["ended"] - T0) for row in report.troubles(self.book, T0, T0 + 86400, T0 + 86400)["rows"]]
+        self.assertEqual(made, [("link.down", "leaf:port 7", "gear:leaf", 0, 3600), ("gear.down", "leaf", "gear:leaf", 3600, 6000)])
+        shown = reports.overview(7, T0 + 6600)["rows"]
+        self.assertEqual([(row["place"], row["ended"] - T0, bool(row["report"])) for row in shown], [("leaf", 6000, True), ("leaf:port 7", 3600, False)])
+        written = reports.view(shown[0]["report"]["id"], T0 + 6600)
+        self.assertEqual((written["written"]["texts"]["cause"]["text"], written["rows"][0]["ended"] - T0), ("전원 케이블이 빠짐", 6000))
 
     def test_old_days_are_thrown_away_like_all_others(self):
         old, kept = (END - timedelta(days=ledger.KEEP_DAYS + more) for more in (9, -9))
@@ -161,6 +188,16 @@ class Chapter(Case):
         self.assertIsNone(self.make()["glance"]["cuts"]["value"])
         self.facts["gear"] = [device("a", "ups")]
         self.assertEqual(self.make()["glance"]["cuts"]["value"], 0)
+
+    def test_a_blackout_that_emptied_the_battery_of_the_clock_as_well(self):
+        """The server starts with a clock that is years behind. The power did not come back before it was gone."""
+        memory = gear.Memory()
+        gear.note_cuts({"source": "battery"}, memory, T0 + 3600)
+        memory.at = T0 + 3900
+        memory = gear.Memory(memory.as_data())
+        gear.note_cuts({"source": "normal"}, memory, T0 - 2000 * 86400)
+        self.facts["gear"] = [device("a", "ups", cuts=memory.cuts)]
+        self.assertEqual([one["seconds"] for one in self.make()["devices"]["cuts"]], [300])
 
     def test_the_troubles_of_each(self):
         trouble = lambda kind, server, at: {"kind": kind, "place": f"{server}:{at}", "server": server, "title": "", "detail": "", "since": T0 + at, "ended": T0 + at + 60}  # noqa: E731

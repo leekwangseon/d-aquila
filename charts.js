@@ -631,9 +631,17 @@ const Charts = (() => {
     power: ["#ebe5fa", "#d0c3f3", "#ad97e8", "#8968da", "#6843bf", "#472a8f"]
   };
 
+  // A picture of some hundred servers asks for ten thousands of colors, so each is worked out only once. Nobody can tell a thousand steps apart.
+  const SHADES = 1000;
+  const shades = Object.fromEntries(Object.keys(RAMPS).map((name) => [name, []]));
+
   function ramp(name, part) {
-    const colors = RAMPS[name];
-    const place = Math.min(Math.max(part, 0), 1) * (colors.length - 1);
+    const step = Math.round(Math.min(Math.max(part, 0), 1) * SHADES) || 0;
+    return (shades[name][step] ||= shade(RAMPS[name], step / SHADES));
+  }
+
+  function shade(colors, part) {
+    const place = part * (colors.length - 1);
     const index = Math.min(Math.floor(place), colors.length - 2);
     const mix = place - index;
     const [from, to] = [colors[index], colors[index + 1]].map((color) => parseInt(color.slice(1), 16));

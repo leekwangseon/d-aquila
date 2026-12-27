@@ -628,6 +628,7 @@ function start() {
   build();
   glow = new Glow(renderer, shared.time);
   glow.under(parts.sky);
+  glow.prepare(scene, camera);
   renderer.domElement.addEventListener("webglcontextlost", (event) => event.preventDefault());
   renderer.domElement.addEventListener("webglcontextrestored", () => {
     pace.renew();

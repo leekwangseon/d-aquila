@@ -2603,6 +2603,10 @@ input[type="checkbox"].switch:disabled {
   color: var(--warn);
 }
 
+#careOld {
+  margin-bottom: 10px;
+}
+
 #arrayForm .primary-action {
   margin-top: 14px;
 }
@@ -7178,6 +7182,7 @@ button.log-head:hover {
   cursor: grabbing;
 }
 
+/* Only when the picture takes longer than a moment is there something to say. */
 .rack-no3d {
   position: absolute;
   left: 22px;
@@ -7185,6 +7190,11 @@ button.log-head:hover {
   top: 45%;
   color: var(--soft);
   text-align: center;
+  animation: late 1s step-end;
+}
+
+@keyframes late {
+  from { visibility: hidden; }
 }
 
 .rack-signs {

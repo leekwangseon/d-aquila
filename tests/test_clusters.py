@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import http.client
 import json
 import os
@@ -22,7 +23,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from backend import alerts, clusters, d_aquila, language
+from backend import alerts, clusters, d_aquila, language, own_files
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -320,6 +321,36 @@ class Requests(WithABook):
         again = self.send(as_bytes())
         self.assertEqual((again.status_code, again.json()), (409, {"reason": "number", "number": 1}))
         self.assertEqual(self.send(b"{", number=2).status_code, 400)
+
+    def test_a_server_without_a_process_left_tells_the_centers_later(self):
+        """After one such moment the thread that tells them was gone, and every center called this cluster silent until D-aquila was restarted."""
+        rounds = []
+
+        def sleep(seconds):
+            rounds.append(seconds)
+            if len(rounds) == 3:
+                raise SystemExit
+
+        with mock.patch.object(d_aquila, "centers", return_value=[{"id": TWO}]), mock.patch.object(d_aquila, "CLUSTER_SENDER", clusters.Sender()), mock.patch.object(d_aquila, "time", SimpleNamespace(sleep=sleep)), \
+                mock.patch.object(threading.Thread, "start", side_effect=[RuntimeError("can't start new thread"), None]) as start, self.assertLogs(d_aquila.log), self.assertRaises(SystemExit):
+            d_aquila.tell_centers()
+        self.assertEqual(start.call_count, 2)
+
+    def test_what_cannot_be_saved_does_not_count(self):
+        """On a full disk the answer was "not saved". But the old code of the cluster had stopped working, and nobody had seen the new one."""
+        there = {"id": TWO, "key": KEY, "address": "http://192.0.2.99:8000", "added": 1.0}
+        d_aquila.RUNTIME_CONFIG["centers"] = [there]
+        before, page = json.dumps(d_aquila.RUNTIME_CONFIG, sort_keys=True), self.as_admin()
+        forms = {
+            "add": {"name": "Chemistry", "address": "http://192.0.2.10:8000"}, "code": {"id": ONE}, "change": {"id": ONE, "name": "Other"}, "remove": {"id": ONE},
+            "connect": {"code": clusters.make_code("http://192.0.2.50:8000", "c" * 16, KEY)}, "page": {"id": TWO, "page": "http://192.0.2.10:8000/"}, "disconnect": {"id": TWO},
+        }
+        with mock.patch.object(own_files, "save_settings", side_effect=OSError(errno.ENOSPC, "No space left on device")), mock.patch.object(d_aquila, "tell_center", return_value={"ok": True, "final": False, "detail": "", "name": ""}):
+            for path, form in forms.items():
+                with self.subTest(path):
+                    self.assertEqual(page.post(f"/api/clusters/{path}", json=form).status_code, 507)
+                    self.assertEqual(json.dumps(d_aquila.RUNTIME_CONFIG, sort_keys=True), before)
+        self.assertEqual(self.send(as_bytes()).status_code, 200)
 
     def test_nobody_learns_which_clusters_there_are(self):
         replies = [self.send(as_bytes(), key="2" * 64), self.send(as_bytes(), cluster=TWO), self.client.post(clusters.PATH, content=b"{}"), self.send(as_bytes(), **{clusters.NUMBER_HEADER: "2"})]

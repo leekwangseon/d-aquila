@@ -749,10 +749,6 @@ class Servers(disks.Sources):
     def reports(self) -> list[Report]:
         return [report for known in self._known.values() if known.answer for report in known.answer[1]]
 
-    def asked(self) -> dict[str, str]:
-        """How the last look at each of them ended. "" is one that nobody has looked at yet."""
-        return {disks.short(name): known.state for name, known in self._known.items()}
-
     def _read(self, known: disks.Known, until: float) -> list[Any]:
         bmc, looked, server = Bmc(self.ask, known, until), time.time(), disks.short(known.board.server)
         systems = [bmc.needed(place) for place in bmc.slowly(disks.SYSTEMS, bmc.systems)]
@@ -794,7 +790,7 @@ class Servers(disks.Sources):
                 report["storage"] = storage  # Whether a disk that disks.py knows is the reason, only with_storage() can say.
             else:
                 parts["other"] = [make_part(WHOLE, "warn", SOMEWHERE, quiet=True)]
-        self._read_logs(bmc, server, [system, manager, *boxes[:1]], looked, bool(report["clock"]))
+        self._read_logs(bmc, server, [system, manager, *boxes[:1]], looked, report["clock"] or 0)
         return [report]
 
     def _air_and_current(self, bmc: Bmc, box: dict[str, Any]) -> tuple[dict[str, list[Part]], dict[str, list[Part]], float | None]:
@@ -836,7 +832,7 @@ class Servers(disks.Sources):
             found["summed battery"] = [make_part(BATTERIES, level)]
         return found
 
-    def _read_logs(self, bmc: Bmc, server: str, homes: list[dict[str, Any]], looked: float, wrong_clock: bool) -> None:
+    def _read_logs(self, bmc: Bmc, server: str, homes: list[dict[str, Any]], looked: float, wrong_by: float) -> None:
         if bmc.tired:
             return
         for name, entries in bmc.sometimes("logs", DAY, lambda: bmc.logs(homes)) or []:
@@ -849,7 +845,7 @@ class Servers(disks.Sources):
                 continue
             if bmc.stumbled and bmc.patient(f"log {name}"):
                 continue  # What could not be read now would be left out for ever.
-            self.book.note(server, name, [entry for entry in (entry_of(one, name, self.zone) for one in found) if entry], newest, looked, wrong_clock)
+            self.book.note(server, name, [entry for entry in (entry_of(one, name, self.zone) for one in found) if entry], newest, looked, wrong_by)
 
 
 def gathered(groups: Iterable[Mapping[str, list[Part]] | None]) -> dict[str, list[Part]]:
@@ -1067,7 +1063,8 @@ class Book:
             there = self.marks.get(server, {}).get(name)
             return tuple(there["mark"]) if there else None
 
-    def note(self, server: str, name: str, entries: list[dict[str, Any]], mark: tuple[int, ...], looked: float, wrong_clock: bool) -> None:
+    def note(self, server: str, name: str, entries: list[dict[str, Any]], mark: tuple[int, ...], looked: float, wrong_by: float) -> None:
+        """What one of its logs says. wrong_by: the seconds that its clock is ahead, or behind when they are negative."""
         with self.lock:
             marks = self.marks.setdefault(server, {})
             first = name not in marks
@@ -1075,18 +1072,21 @@ class Book:
             grew = False
             known = [entry for entry in self.log if entry["server"] == server]
             # One whose time nobody knows got that of the look that found it.
-            what = lambda entry: (entry["log"], entry.get("id", ""), entry["text"], None if entry.get("doubt") in {"none", "seen"} else entry["time"])
+            what = lambda entry: (entry["log"], entry.get("id", ""), entry["text"], None if entry.get("doubt") in {"none", "seen"} else entry.get("told", entry["time"]))
             seen = set(map(what, known))
             for entry in entries:
                 if entry["time"] is not None and entry["time"] > looked + DAY:
                     entry.update(time=None, doubt="none")
+                elif entry["time"] is not None and wrong_by < -DAY and there["since"] <= entry["time"] - wrong_by <= looked + 60:
+                    # Written since the first look, by a clock that is months or years behind. As told it would be in no report, or go at once with what is too old.
+                    entry.update(told=entry["time"], time=entry["time"] - wrong_by)
                 if what(entry) in seen or self._twin(entry, known):
                     continue
                 seen.add(what(entry))
                 if entry["time"] is None and not first:
                     entry["time"] = looked  # Nobody knows when it was, but it came after the last look.
                     entry["doubt"] = "seen"
-                elif wrong_clock and not entry["doubt"]:
+                elif wrong_by and not entry["doubt"]:
                     entry["doubt"] = "clock"
                 row = {"server": server, **{key: value for key, value in entry.items() if value not in ("", False)}, "time": entry["time"], "seen": looked}
                 self.log.append(row)

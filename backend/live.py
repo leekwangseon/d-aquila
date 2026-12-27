@@ -246,6 +246,7 @@ class Live:
         self.name, self.recent, self.find, self.cards, self.counts = name, recent, find, cards, counts
         self._counts: Container[str] | None = None
         self._rows: deque[tuple[int, dict[str, float], dict[str, Server]]] = deque(maxlen=KEEP)
+        self.looks = 0  # How many seconds were written down. As long as this is the same, so is every line.
         self._lock = threading.Lock()
         self._wanted: dict[int, float] = {}  # When somebody last asked for this pace.
         self._exporters: dict[str, Exporter] = {}
@@ -338,6 +339,7 @@ class Live:
             nodes[self.name] = Server(values["server_cpu"], values["server_memory"], values["server_net_rx"] + values["server_net_tx"])
         with self._lock:
             self._rows.append((when, values, nodes))
+            self.looks += 1
 
     def _since(self, begin: float) -> list[tuple[int, dict[str, float], dict[str, Server]]]:
         with self._lock:

@@ -60,9 +60,13 @@ def _watch(root: str) -> None:
     while True:
         new = {f"{device} {folder}" for folder, device in outdated_autofs(_read(), root)} - tried
         if new:
+            try:
+                RECORD.write_text("\n".join(new | tried), encoding="utf-8")
+            except OSError:  # The disk is full. Without this note D-aquila could start again and again for the same folder, so it waits until there is room.
+                time.sleep(CHECK_SECONDS)
+                continue
             folders = ", ".join(sorted(line.split(" ", 1)[1].removeprefix(root) for line in new))
             log.warning("autofs was restarted on the server (%s). Restarting D-aquila to connect to it again.", folders)
-            RECORD.write_text("\n".join(new | tried), encoding="utf-8")
             os.kill(os.getpid(), signal.SIGTERM)  # Uvicorn finishes open requests first.
             return
         time.sleep(CHECK_SECONDS)
