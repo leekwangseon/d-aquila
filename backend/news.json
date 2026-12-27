@@ -1,10 +1,17 @@
 [
   {
+    "id": "2026-12-28-own-limit",
+    "day": "2026-12-28",
+    "go": "care:alarms",
+    "ko": {"title": "저장 공간마다 알림 기준을 따로 정할 수 있습니다", "text": "늘 거의 차 있는 저장 공간은 그 줄의 '알림 기준'을 눌러 더 높이거나 알리지 않게 하세요. 따로 정한 곳은 '장애 알림'에 모여 있습니다."},
+    "en": {"title": "Every storage can have an alert limit of its own", "text": "For storage that is always nearly full, press 'Alert limit' beside it to raise the limit or to get no alerts. What differs is listed under 'Problem alerts'."}
+  },
+  {
     "id": "2026-12-28-measure-again",
     "day": "2026-12-28",
     "go": "care:links",
-    "ko": {"title": "디스크, 메모리, 케이블의 이상 징후까지 보려면 서버에 측정 프로그램을 한 번 더 설치하세요", "text": "전에 설치한 서버는 이런 값을 보내지 않습니다. 이제 여러 대에 나란히 설치하고, 안 된 서버만 다시 할 수 있습니다. 명령은 README의 '노드에 exporter 설치'에 있습니다."},
-    "en": {"title": "Install the measuring program on the servers once more to see early signs of bad disks, memory and cables", "text": "Servers where it was installed before do not send these values. It now goes onto many servers side by side, and can be repeated only where it did not work. The commands are in the README under 'Installing the exporters on the nodes'."}
+    "ko": {"title": "디스크, 메모리, 케이블, GPU 드라이버의 이상 징후까지 보려면 서버에 측정 프로그램을 한 번 더 설치하세요", "text": "전에 설치한 서버는 이런 값과 SSD의 쓴 수명, RAID와 ZFS의 검사 결과를 보내지 않습니다. 이제 여러 대에 나란히 설치하고, 안 된 서버만 다시 할 수 있습니다. 예전 프로그램이 남은 서버와 그 서버에 실행할 명령은 '연결'에 나옵니다."},
+    "en": {"title": "Install the measuring program once more to see early signs on disks, memory, cables and GPU drivers", "text": "Servers where it was installed before do not send these values, nor how worn their SSDs are and what the checks of RAID and ZFS found. It now goes onto many servers side by side, and can be repeated only where it did not work. 'Connections' names the servers that still have the older program, with the command for them."}
   },
   {
     "id": "2026-12-28-copies",
@@ -54,5 +61,12 @@
     "go": "care:links",
     "ko": {"title": "Prometheus, Grafana, Zabbix가 D-aquila의 숫자를 읽을 수 있습니다", "text": "쓰려면 '연결'의 맨 아래에서 프로그램마다 키를 만드세요. 키를 만들기 전에는 닫혀 있습니다."},
     "en": {"title": "Prometheus, Grafana and Zabbix can read the numbers of D-aquila", "text": "To use it, make a key for each program at the end of 'Connections'. It is closed until there is a key."}
+  },
+  {
+    "id": "2026-12-28-ways-of-alerts",
+    "day": "2026-12-28",
+    "go": "care:alarms",
+    "ko": {"title": "저장소 장애는 저장소 담당자에게만 보내는 것처럼, 장애 종류마다 받는 곳을 나눌 수 있습니다", "text": "알림이 정말 나가는지도 하루에 한 번 확인하고, 마지막으로 보낸 때를 보여 줍니다. 서버가 꺼진 것처럼 꾸며 연습도 할 수 있습니다."},
+    "en": {"title": "Each kind of problem can go to different people, for example storage problems only to the storage team", "text": "Once a day it also checks whether alerts would get out, and shows when the last one did. A drill lets you practise with a made-up failure of a server."}
   }
 ]

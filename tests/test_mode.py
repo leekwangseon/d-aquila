@@ -318,7 +318,7 @@ class Watching(unittest.TestCase):
             answer["looked"], answer["limits"] = shown["looked"], shown["limits"]
         """, D_AQUILA_LOGIN="everyone")
         self.assertEqual(answer, {
-            "stranger": 401, "alice": ["node.down", "storage.down"], "root": ["node.down", "disk.failed", "gpu.failed", "storage.down"], "looked": None, "limits": {"gpu": 85, "storage": 90, "room": 32},
+            "stranger": 401, "alice": ["node.down", "storage.down"], "root": ["node.down", "disk.failed", "gpu.failed", "storage.down"], "looked": None, "limits": {"gpu": 85, "storage": 90, "room": 32, "places": {}},
         })
 
     def test_problems_are_taken_and_paused(self):

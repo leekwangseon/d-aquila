@@ -5,6 +5,7 @@ No server is behind these tests. A folder holds its files, and another one what 
 
 import ast
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -85,8 +86,14 @@ class ServerStates(unittest.TestCase):
         return labels["clean"], labels["why"]
 
     def test_a_server_that_is_well(self):
-        self.assertEqual((self.known(), self.services(), self.told("d_aquila_states_killed")), ({"services", "folders", "memory", "start"}, {}, []))
+        self.assertEqual((self.known(), self.services(), self.told("d_aquila_states_killed")), ({"services", "folders", "memory", "start", "driver"}, {}, []))
         self.assertEqual(self.told("d_aquila_states_start"), [({"boot": "0123abcd", "clean": "yes", "why": ""}, round(NOW - UPTIME - 0.5))])
+
+    def test_it_says_which_program_it_is(self):
+        """Also while the server has just started and it has nothing else to say."""
+        for uptime in (UPTIME, 60):
+            self.file("/proc/uptime", f"{uptime}.50 1.0")
+            self.assertEqual(self.told("d_aquila_states_program"), [({"print": hashlib.sha256(SCRIPT.read_bytes()).hexdigest()[:12]}, 1.0)])
 
     def test_services_that_failed_or_were_switched_off(self):
         self.answer("systemctl", "\n\n".join([
@@ -195,19 +202,70 @@ class ServerStates(unittest.TestCase):
             (self.answers / program).unlink()
         self.file("/proc/vmstat", "oom_kill 1")
         (self.root / "proc/1/mounts").unlink()
-        self.assertEqual((self.known(), self.start()), ({"start"}, ("unknown", "")))
+        self.assertEqual((self.known(), self.start()), ({"start", "driver"}, ("unknown", "")))
         remembered = {}
         self.look(remembered)
         (self.root / "memory").write_text(json.dumps(remembered), encoding="utf-8")
         self.assertEqual(states.recall(str(self.root / "memory")), remembered)  # Without systemd it does not ask again either.
         self.file("/proc/uptime", "100.0 1.0")
-        self.assertEqual(self.look(), [f"d_aquila_states_read_seconds {NOW}"])  # It has just started.
+        self.assertEqual([line for line in self.look() if "_program{" not in line], [f"d_aquila_states_read_seconds {NOW}"])  # It has just started.
+
+    def library(self, version, folder="/usr/lib/x86_64-linux-gnu", link=True):
+        self.file(f"{folder}/libnvidia-ml.so.{version}", "")
+        place = self.root / folder.lstrip("/") / "libnvidia-ml.so.1"
+        if link:
+            place.unlink(missing_ok=True)
+            place.symlink_to(f"libnvidia-ml.so.{version}")
+
+    def test_a_driver_that_was_changed_without_a_restart(self):
+        driver = lambda: ("driver" in self.known(), [labels for labels, _ in self.told("d_aquila_states_driver")])  # noqa: E731
+        self.assertEqual(driver(), (True, []))
+        self.library("570.86.15")
+        self.assertEqual(driver(), (False, []), "it is not loaded, so nobody can compare")
+        self.file("/sys/module/nvidia/version", "570.86.15\n")
+        self.assertEqual(driver(), (True, []))
+        self.library("570.133.07")
+        self.assertEqual(driver(), (True, [{"loaded": "570.86.15", "installed": "570.133.07"}]))
+        # What was left behind beside the link counts for nothing, and one that fits anywhere is enough.
+        self.library("580.65.06", link=False)
+        self.assertEqual(driver()[1][0]["installed"], "570.133.07")
+        self.library("570.86.15", "/usr/lib64")
+        self.assertEqual(driver(), (True, []))
+        (self.root / "sys/module/nvidia/version").unlink()
+        for words in ("NVRM version: NVIDIA UNIX x86_64 Kernel Module  535.104.05  Sat Aug 19 01:15:15 UTC 2023\nGCC version:  gcc version 11.4.1\n",
+                      "NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  535.104.05  Release Build  (dvs-builder@U22)\n"):
+            self.file("/proc/driver/nvidia/version", words)
+            self.assertEqual(driver()[1][0]["loaded"], "535.104.05")
+
+    def test_a_newer_kernel(self):
+        def kernels(runs, *installed, root="xfs", image="/boot/vmlinuz-{}"):
+            for name in ("boot", "lib"):
+                shutil.rmtree(self.root / name, ignore_errors=True)
+            self.file("/proc/1/mounts", f"rootfs / rootfs rw 0 0\n/dev/sda1 / {root} rw 0 0")
+            self.file("/proc/sys/kernel/osrelease", runs + "\n")
+            for version, days in installed:
+                self.file(image.format(version), "")
+                self.file(f"/lib/modules/{version}/modules.dep", "")
+                os.utime(self.root / "lib/modules" / version / "modules.dep", (NOW - days * DAY,) * 2)
+            return [labels["version"] for labels, _ in self.told("d_aquila_states_kernel")] if "kernel" in self.known() else None
+
+        old, new = "5.14.0-503.el9_5.x86_64", "5.14.0-570.12.1.el9_6.x86_64"
+        self.assertEqual(kernels(old, (old, 90), ("5.14.0-570.el9_6.x86_64", 1), (new, 1)), [new])
+        self.assertEqual(kernels("6.8.0-45-generic", ("6.8.0-45-generic", 90), ("6.8.0-101-generic", 1), ("6.8.0-200-lowlatency", 1)), ["6.8.0-101-generic"])
+        self.assertEqual(kernels(old, (old, 90), (new, 1), image="/lib/modules/{}/vmlinuz"), [new])
+        # It was there before the last start, so somebody chose the older one. And one without its image cannot start.
+        self.assertEqual(kernels(old, (old, 90), (new, 3)), [])
+        self.assertEqual(kernels(new, (new, 90), (old, 1), (new + "+debug", 1), ("0-rescue-0123456789abcdef", 1)), [])
+        self.assertEqual(kernels(old, (new, 1), image="/srv/{}"), [])
+        self.assertIsNone(kernels(old, (new, 1), root="tmpfs"))
+        self.file("/warewulf/config", "")
+        self.assertIsNone(kernels(old, (new, 1)))
 
     def test_a_program_that_hangs_holds_up_nobody(self):
         (self.answers / "systemctl").unlink()
         os.mkfifo(str(self.answers / "systemctl"))
         began = time.monotonic()
-        self.assertEqual(self.known(patience=0.3), {"folders", "memory", "start"})
+        self.assertEqual(self.known(patience=0.3), {"folders", "memory", "start", "driver"})
         self.assertLess(time.monotonic() - began, 10)
 
     def test_an_odd_answer_hides_only_its_own_part(self):
@@ -216,7 +274,7 @@ class ServerStates(unittest.TestCase):
         self.addCleanup(setattr, states, "folders", odd)
         said = io.StringIO()
         with contextlib.redirect_stderr(said):
-            self.assertEqual(self.known(), {"services", "memory", "start"})
+            self.assertEqual(self.known(), {"services", "memory", "start", "driver"})
         self.assertIn("no answer about folders", said.getvalue())
 
     def test_the_files(self):

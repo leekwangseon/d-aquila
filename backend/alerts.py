@@ -9,19 +9,23 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from backend import care, hears, language, mail_look, messages
+from backend import care, hears, language, mail_look, messages, ways
+
+if TYPE_CHECKING:
+    from backend.drill import Drill
 
 
 log = logging.getLogger("uvicorn.error")
@@ -84,6 +88,7 @@ HOTTER, NO_ROOM = 7, 98
 # What an administrator may choose. Below it everything would be a problem, above it nothing in time.
 LIMITS = {"gpu": (60, 100), "storage": (50, 99), "room": (20, 45)}
 
+CALM_AFTER = 600  # So long after a start nobody says that all is well. A problem that began while the server was off is known by then.
 # Who was told of an urgent problem hears of it once more at this hour of the morning, when it was at least so long before.
 REMIND_AT = 9
 REMIND_AFTER = 4 * 3600
@@ -92,6 +97,10 @@ WAY_FAILS_AFTER = 1800
 WAY_TRIED_WITHIN = 2 * 3600
 # So long a round waits for one way to take a message. A slower one goes on in its own thread, and the looks at the cluster go on as well.
 SLOW_WAY = 3
+# And for no more than so many slow ones. The others get their messages all the same, but the round does not wait for them.
+SLOW_WAYS = 3
+# When the turn of a way to be tried again is over for so long, it has nothing left to send.
+TURN_IS_OVER = 300
 # What no look has shown for so long may be over. Nobody says then that it goes on and that nobody took it.
 SEEN_LATELY = 900
 # What was told so short a time before the morning is not told once more by its reminder.
@@ -107,6 +116,16 @@ class Limits:
     gpu: int = HOT  # °C
     storage: int = FULL  # Percent
     room: int = ROOM_HOT  # °C of the air that goes into the servers
+    # What a storage has for itself, by the name that its problems have: "/scratch", "gpu01:/var", "share nas01:/home". 0: nobody wants to hear how full it is.
+    places: Mapping[str, int] = field(default_factory=dict)
+
+    def at(self, place: str) -> Limits:
+        """The limits of one storage. Whoever says whether one is too full asks here first, so that the alarms, the screens, the inspection and the reports agree."""
+        return replace(self, storage=self.places[place]) if place in self.places else self
+
+    def numbers(self) -> dict[str, int]:
+        """Those that count for everything."""
+        return {name: getattr(self, name) for name in LIMITS}
 
     @property
     def gpu_end(self) -> int:
@@ -200,11 +219,13 @@ class Findings:
     bad: list[Problem] = field(default_factory=list)
     good: set[str] = field(default_factory=set)
     gone: set[str] = field(default_factory=set)  # Over, because the server or the storage was taken out.
+    used: dict[str, float] = field(default_factory=dict)  # How full a storage was, in percent, by the key of what is told about that.
 
     def add(self, other: Findings) -> None:
         self.bad += other.bad
         self.good |= other.good
         self.gone |= other.gone
+        self.used |= other.used
 
 
 # ---------------------------------------------------------------------------
@@ -351,12 +372,29 @@ def judge_disks(disks: Iterable[dict[str, Any]], limits: Limits = Limits()) -> F
     return found
 
 
-def judge_space(disks: Iterable[dict[str, Any]], limits: Limits = Limits()) -> Findings:
+def full_keys(place: str) -> set[str]:
+    """All that is told about how full a storage is."""
+    return {f"disk.full:{place}{more}" for more in ("", " severe", " files", " files severe", " OST")}
+
+
+def over_by_limit(place: str, used: Mapping[str, float], was: Limits, now: Limits) -> set[str]:
+    """What ends because the limit of a storage was raised above what was measured there. Between a limit and the end of its problem nothing changes, and there it would stay for ever.
+
+    What nobody measured, and what another limit does not change, goes on in the ordinary way."""
+    limit_of = lambda key, limits: limits.storage_severe if key.endswith(" severe") else limits.storage  # noqa: E731
+    return {key for key in full_keys(place) & used.keys() if used[key] < limit_of(key, now) > limit_of(key, was)}
+
+
+def judge_space(disks: Iterable[dict[str, Any]], of_all: Limits = Limits()) -> Findings:
     """A disk of another server has a name for people beside its place, and the server that it belongs to."""
     found = Findings()
     for disk in disks:
         place, used, server = disk["mountpoint"], float(disk["usage_percent"]), disk.get("server") or ""
-        name = disk.get("called") or place
+        name, limits = disk.get("called") or place, of_all.at(place)
+        if not limits.storage:
+            found.gone |= full_keys(place)  # Not "solved": it is as full as before.
+            continue
+        found.used[f"disk.full:{place}"] = used
         if used >= limits.storage:
             found.bad.append(Problem("disk.full", place, f"{name} 저장 공간 {used:.0f}% 사용", f"{size_text(disk['free_bytes'])} 남았습니다.", server=server))
         elif used < limits.storage_end:
@@ -368,7 +406,10 @@ def judge_space(disks: Iterable[dict[str, Any]], limits: Limits = Limits()) -> F
 
 def judge_files(place: str, files: float, limits: Limits, name: str = "", server: str = "") -> Findings:
     """The number of files that a file system can hold has an end as well."""
-    found, name = Findings(), name or place
+    found, name, limits = Findings(), name or place, limits.at(place)
+    if not limits.storage:
+        return Findings(gone=full_keys(place))
+    found.used[f"disk.full:{place} files"] = files
     if files >= limits.storage:
         found.bad.append(Problem("disk.full", f"{place} files", f"{name} 파일 수 {files:.0f}% 사용", "만들 수 있는 파일 수가 얼마 남지 않았습니다.", server=server))
     elif files < limits.storage_end:
@@ -380,8 +421,8 @@ def judge_files(place: str, files: float, limits: Limits, name: str = "", server
 def judge_last_room(used: float, limits: Limits, problem: Problem) -> Findings:
     """What was told when it began to fill up is told once more, as something urgent, before nothing can be written any more."""
     if used >= limits.storage_severe:
-        return Findings([problem])
-    return Findings(good={problem.key} if used < limits.storage_severe - 1 else set())
+        return Findings([problem], used={problem.key: used})
+    return Findings(good={problem.key} if used < limits.storage_severe - 1 else set(), used={problem.key: used})
 
 
 def listed(names: list[str], most: int = 6) -> str:
@@ -409,15 +450,19 @@ def judge_storage(seen: dict[str, Any]) -> Findings:
     return found
 
 
-def judge_file_systems(filesystems: Iterable[dict[str, Any]], limits: Limits = Limits()) -> Findings:
+def judge_file_systems(filesystems: Iterable[dict[str, Any]], of_all: Limits = Limits()) -> Findings:
     """Look at how full Lustre is: as a whole, each of its data disks, and the number of files it can hold."""
     found = Findings()
     for item in filesystems:
         place = item["folder"] or item["name"]
+        limits = of_all.at(place)
         if not item["connected"] or not item.get("total_bytes"):
             continue
         found.add(judge_space([{"mountpoint": place, **item}], limits))
+        if not limits.storage:
+            continue
         disks = {disk["name"]: disk["usage_percent"] for disk in item["disks"] if disk["name"].startswith("OST") and "usage_percent" in disk}
+        found.used |= {f"disk.full:{place} OST": max(disks.values())} if disks else {}
         full = sorted((name for name in disks if disks[name] >= limits.storage), key=lambda name: -disks[name])
         if full and item["usage_percent"] < limits.storage:
             most_full = listed([f"{name} {disks[name]:.0f}%" for name in full])
@@ -426,6 +471,10 @@ def judge_file_systems(filesystems: Iterable[dict[str, Any]], limits: Limits = L
             found.good.add(f"disk.full:{place} OST")
         found.add(judge_files(place, item.get("files_percent", 0), limits))
     return found
+
+
+# What stands behind the bay of an SSD that is nearly worn out.
+WORN = " worn"
 
 
 def judge_bays(boxes: Iterable[dict[str, Any]], pools: dict[str, list[dict[str, Any]] | None] | None = None, known: dict[str, bool] | None = None) -> Findings:
@@ -439,9 +488,14 @@ def judge_bays(boxes: Iterable[dict[str, Any]], pools: dict[str, list[dict[str, 
         judge_together(box, found)
         for bay in box["slots"]:
             place, state = f"{box['id']}:{bay['slot']}", bay["state"]
-            weak = f"{place} weak"
-            if state in {"failed", "warn"}:
-                what = [bay["why"], bay["model"], f"일련번호 {bay['serial']}" if bay["serial"] else "", bay["group"]]
+            weak, worn, nearly = f"{place} weak", f"{place}{WORN} weak", bay.get("nearly_worn", "")
+            about = [bay["model"], f"일련번호 {bay['serial']}" if bay["serial"] else "", bay["group"]]
+            # That an SSD is nearly worn out stays so for months. It has a problem of its own, or nobody would hear of the next sign of the same disk.
+            if nearly in {"alone", "too"}:
+                title = f"{box['name']}의 {bay['called']} SSD 수명이 거의 다함" if bay.get("called") else f"{box['name']} {bay['slot']}번 SSD 수명이 거의 다함"
+                found.bad.append(Problem("disk.failed", worn, title, " · ".join(filter(None, [f"정해진 수명의 {bay['worn']}%를 씀", *about])), server=box.get("host") or ""))
+            if state == "failed" or state == "warn" and nearly != "alone":
+                what = [bay["why"], *about]
                 if bay.get("called"):  # Nobody knows the number of its bay.
                     title = f"{box['name']}의 {bay['called']} 디스크 고장" if state == "failed" else f"{box['name']}의 {bay['called']} 디스크 이상 징후"
                 else:
@@ -451,8 +505,11 @@ def judge_bays(boxes: Iterable[dict[str, Any]], pools: dict[str, list[dict[str, 
                 continue
             if state not in {"failed", "unknown"}:
                 found.good.add(f"disk.failed:{place}")
-                if state != "warn":
+                if state != "warn" or nearly == "alone":
                     found.good.add(f"disk.failed:{weak}")
+                # An SSD that does not say it (any more) may be as worn as before.
+                if f"disk.failed:{worn}" in known and not nearly and (state == "empty" or not bay.get("ssd") or bay.get("worn") is not None):
+                    found.good.add(f"disk.failed:{worn}")
     for server, its in pools.items():
         if its is not None:
             judge_pools(server, its, [box for box in boxes if box.get("host") == server], known, found)
@@ -490,6 +547,41 @@ def judge_pools(server: str, pools: list[dict[str, Any]], boxes: list[dict[str, 
         name = key.removeprefix(f"disk.failed:{server}:").removesuffix(" pool")
         if key == f"disk.failed:{server}:{name} pool" and not any(f"{name} ".startswith(f"{pool['pool']} ") for pool in pools):
             found.good.add(key)
+
+
+# What stands behind the name of a pool in the place of a problem that belongs to no single bay.
+DAMAGED, MENDED = " damaged", " mended"
+OF_NO_BAY = (":together", " pool", DAMAGED, MENDED)
+
+
+def judge_checks(checks: dict[str, dict[str, Any]], known: Iterable[str]) -> Findings:
+    """What the check of a pool found, see disks.checks_of(). Damaged data is the reason why files are lost, and nobody sees it before somebody reads them. What was repaired is only a sign, and nobody hears of it for longer than a week."""
+    found, known = Findings(), set(known)
+    for server, about in checks.items():
+        for pool in about["pools"]:
+            name, zfs = pool["name"], pool["pool"].startswith("zfs ")
+            damaged, mended = f"{server}:{pool['pool']}{DAMAGED}", f"{server}:{pool['pool']}{MENDED} weak"
+            if pool["damaged"]:
+                found.bad.append(Problem(
+                    "disk.failed", damaged, f"{server} 디스크 그룹에 손상된 데이터가 있음: {name}",
+                    f"ZFS가 고치지 못한 데이터 오류가 {pool['damaged']}개 있습니다. 그 서버에서 zpool status -v {name} 명령을 실행하면 어느 파일인지 나옵니다. 그 파일을 백업에서 다시 가져오세요. 그 뒤 검사(zpool scrub)가 한두 번 끝나면 이 알림도 끝납니다.", server=server))
+            elif pool["damaged"] == 0:
+                found.good.add(f"disk.failed:{damaged}")
+            if pool["damaged"]:  # That is news enough of one check.
+                continue
+            if pool["state"] == "repaired":
+                found.bad.append(Problem(
+                    "disk.failed", mended, f"{server} 디스크 그룹에서 잘못된 데이터를 고침: {name}",
+                    f"마지막 검사에서 데이터 {size_text(pool['much'])}가 잘못되어 있어서 ZFS가 고쳤습니다. 되풀이되면 디스크, 케이블, 메모리 가운데 하나가 나빠지고 있을 수 있습니다.", server=server))
+            elif pool["state"] == "differs":
+                found.bad.append(Problem(
+                    "disk.failed", mended, f"{server} 디스크 그룹에 서로 맞지 않는 데이터가 있음: {name}",
+                    "마지막 검사에서 데이터와 패리티가 맞지 않는 곳이 나왔습니다. 어느 쪽이 맞는지는 알 수 없습니다. 백업이 있는지 확인하고, 되풀이되면 디스크, 케이블, 메모리를 점검하세요.", server=server))
+            elif pool["mended"] == 0:
+                found.good.add(f"disk.failed:{mended}")
+            elif pool["mended"] and f"disk.failed:{mended}" in known:
+                found.gone.add(f"disk.failed:{mended}")  # A week later it is no news any more.
+    return found
 
 
 def judge_clusters(rows: Iterable[dict[str, Any]], known: dict[str, bool], when: Callable[[float], str], patience: float) -> Findings:
@@ -552,6 +644,10 @@ def is_urgent(key: str) -> bool:
     if kind == "cluster.problem":  # As urgent as it is there: behind the id of the cluster stands its own key.
         return is_urgent(place.partition(":")[2])
     return key == DISKS_SILENT.key or place.endswith(" severe") or (kind in URGENT and not place.endswith(" weak"))
+
+
+# Of these only the worst is urgent.
+CAN_BE_URGENT = URGENT | {"gpu.hot", "disk.full", "cluster.problem"}
 
 
 def happens_once(key: str) -> bool:
@@ -620,14 +716,32 @@ def span_text(seconds: float) -> str:
 class Retry:
     """Decides when to try again after a failure, and keeps the outcome for the settings screen."""
 
-    def __init__(self) -> None:
+    def __init__(self, path: Path | None = None) -> None:
+        """path: where it keeps what is known about each way, so that a restart forgets nothing of that."""
+        self.path = path
+        self.known: dict[str, dict[str, Any]] = ways.checked(_load(path)) if path else {}
+        self._knowing = threading.RLock()
         self._waits: dict[str, tuple[int, float]] = {}
         self.last: dict[str, dict[str, Any]] = {}
         self.failing: dict[str, float] = {}  # Since when nothing got out this way. Only for messages that are tried again until they do.
-        self.no_way: set[str] = set()  # Those whose last failure would have been the same for everybody.
+        self.no_way: dict[str, type[messages.NoWay]] = {}  # Those whose last failure would have been the same for everybody, and what it was.
         self.on_the_way: dict[str, threading.Thread] = {}  # What a way has not answered yet. Until then nothing else goes there, so that everything arrives once and in its order.
         self.changed: dict[str, int] = {}  # How often somebody changed the settings of a way.
         self._lock = threading.Condition()
+
+    def keep(self, name: str, **about: Any) -> None:
+        """What is known about a way from now on."""
+        with self._knowing:
+            if ways.is_way(name):
+                row = {**self.known.get(name, {}), **about}
+                self._know({**self.known, name: {key: value for key, value in row.items() if value is not None}})
+
+    def _know(self, known: dict[str, dict[str, Any]]) -> None:
+        with self._knowing:
+            if known != self.known:
+                self.known = known
+                if self.path:
+                    _save(self.path, {"ways": known})
 
     def leaves(self, name: str, thread: threading.Thread) -> bool:
         with self._lock:
@@ -650,13 +764,14 @@ class Retry:
         if not error:
             self.failing.pop(name, None)
             self._waits.pop(name, None)
+            self.keep(name, sent=now, look=None, raised=None)
 
     def ready(self, name: str, now: float) -> bool:
         return name not in self.on_the_way and now >= self._waits.get(name, (0, 0.0))[1]
 
     def note(self, name: str, now: float, error: str = "") -> None:
         self.record(name, now, error)
-        self.no_way.discard(name)
+        self.no_way.pop(name, None)
         if not error:
             self._waits.pop(name, None)
             return
@@ -666,31 +781,57 @@ class Retry:
         if not count:
             log.warning("Could not send a message (%s): %s", name, error)
 
+    def has_no_more(self, name: str, now: float) -> bool:
+        """Whether nothing is tried again on this way: what it had to tell is over, or was a drill."""
+        last = self.last.get(name)
+        # Without a turn of its own it is tried at once, see works().
+        turn = self._waits.get(name, (0, 0.0))[1] or (last["time"] + RETRY_AFTER[-1] if last else 0.0)
+        return name not in self.on_the_way and now >= turn + TURN_IS_OVER
+
+    def shows(self, name: str) -> bool:
+        """Whether a look without a message shows when it works again. What went wrong with an address of somebody it does not."""
+        return self.no_way.get(name, messages.NoSender) is not messages.NoSender
+
+    def is_back(self, names: Iterable[str]) -> None:
+        """Their server lets us in. What went wrong with that before is over."""
+        for name in [name for name in names if self.shows(name)]:
+            for about in (self.no_way, self.failing, self.last, self._waits):
+                about.pop(name, None)
+
     def partly(self, name: str, now: float, error: str) -> None:
         """Some of the addresses were refused. The others have it, so the way itself works."""
         self.works(name)
         self.record(name, now, error)
         self.last[name]["partly"] = True
+        self.keep(name, sent=now, look=None, raised=None)
 
     def start_over(self, changed: list[str]) -> None:
         """New settings are tried at once, and what went wrong with the old ones says nothing about them."""
         self._waits.clear()
         for name in changed:
-            self.last.pop(name, None)
-            self.failing.pop(name, None)
+            for about in (self.last, self.failing, self.no_way):
+                about.pop(name, None)
             self.changed[name] = self.changed.get(name, 0) + 1
             with self._lock:
                 self.on_the_way.pop(name, None)
                 self._lock.notify_all()
+        with self._knowing:
+            self._know({name: {"raised": True} if name in changed else row for name, row in self.known.items() if name not in changed or row.get("raised")})
 
     def set_back(self, now: float, by: float) -> None:
         """See ProblemBook.set_back."""
         self._waits = {name: (count, until - by) for name, (count, until) in list(self._waits.items())}
         self.failing = {name: since - by if since > now else since for name, since in list(self.failing.items())}
         self.last = {name: {**last, "time": min(last["time"], now)} for name, last in list(self.last.items())}
+        self._move(lambda value: value - by if value > now else value)
 
-    def go_on(self, by: float) -> None:
-        """See ProblemBook.go_on. All of this is from after the start."""
+    def _move(self, right: Callable[[float], float]) -> None:
+        with self._knowing:
+            self._know({name: ways.moved(row, right) for name, row in self.known.items()})
+
+    def go_on(self, after: float, by: float) -> None:
+        """See ProblemBook.go_on. All but what the file knew is from after the start."""
+        self._move(lambda value: value + by if value >= after else value)
         self.failing = {name: since + by for name, since in list(self.failing.items())}
         self.last = {name: {**last, "time": last["time"] + by} for name, last in list(self.last.items())}
 
@@ -786,6 +927,7 @@ class ProblemBook:
         self._looked = 0.0  # and for the last time.
         self._saved = ""
         self.clock: Callable[[], float] = time.time
+        self.called: Callable[[str], str] = lambda who: who  # What a person calls a place that somebody added, see ways.py. The story of a problem stays when the place is gone.
 
     def save(self) -> None:
         with self._saving:
@@ -962,7 +1104,7 @@ class ProblemBook:
     def _step(self, key: str, item: dict[str, Any], what: str, now: float, who: str = "", **more: Any) -> None:
         """What people did about a problem, and what they were told. It stays with the problem, for the report about it (incident.py)."""
         story = item.setdefault("story", [])
-        story.append({"time": now, "what": what, "who": who, **more})
+        story.append({"time": now, "what": what, "who": self.called(who), **more})
         del story[1:-care.LONGEST_STORY]
         if item.get("closed"):  # Told after the end. Read from the file, the two are not the same list.
             place = key.split(":", 1)[1]
@@ -1121,26 +1263,26 @@ class ProblemBook:
         for item in self._due(kinds, now, lambda item: None if item.get("again") or item.get("waited") else self._first_told(item) + after, after):
             item["waited"] = now
 
-    def for_next(self, kinds: Iterable[str], after: float, now: float) -> list[dict[str, Any]]:
-        """The same for the next person: so many seconds after the others were told once more, or should have been if no way worked."""
+    def for_next(self, kinds: Iterable[str], after: float, now: float, leave: Iterable[str] = ()) -> list[dict[str, Any]]:
+        """The same for the next person: so many seconds after the others were told once more, or should have been if no way worked. leave: the keys of those that are not for them now."""
         def when(item: dict[str, Any]) -> float | None:
             since = min((item.get("again") or {}).values(), default=item.get("waited"))
             return None if hears.NEXT in item["told"] or since is None else since + after
 
-        return self._due(kinds, now, when, after)
+        return self._due(kinds, now, when, after, leave)
 
     def _first_told(self, item: dict[str, Any]) -> float:
         """When the first of the usual ways heard of it, or could have if any worked."""
         return min((self._told_at(item, name) for name in item["told"] if name != hears.NEXT), default=max(item["opened"], item.get("back", 0)))
 
-    def _due(self, kinds: Iterable[str], now: float, when: Callable[[dict[str, Any]], float | None], after: float) -> list[dict[str, Any]]:
+    def _due(self, kinds: Iterable[str], now: float, when: Callable[[dict[str, Any]], float | None], after: float, leave: Iterable[str] = ()) -> list[dict[str, Any]]:
         with self._lock:
             quiet, due = self._quiet(now), []
             for key, item in without_milder((key, item) for key, item in self.items.items() if self._goes_on(item)):
                 # Right after a start nothing was looked at yet. It may have ended while this server was off.
                 if now - item["seen"] > SEEN_LATELY or item["seen"] < self._first:
                     continue
-                if item["kind"] in kinds and is_urgent(key) and not item.get("taken") and not quiet(item) and (at := when(item)) is not None:
+                if item["kind"] in kinds and key not in leave and is_urgent(key) and not item.get("taken") and not quiet(item) and (at := when(item)) is not None:
                     # Whoever let go of it may have done so for somebody else, who gets the same time.
                     due.append((max(at, item.get("freed", 0) + after), item))
         if not any(at <= now for at, _item in due):
@@ -1253,7 +1395,8 @@ class ProblemBook:
         """This channel does not work right now. If they are over before it does, they are told late, start and end together."""
         with self._lock:
             for item in items:
-                if channel not in item.get("held", ()):  # That is kept anyway, and has no end.
+                # What is held is kept anyway, and has no end. And a message for which nobody waited may have arrived in this moment.
+                if channel not in item["told"] and channel not in item.get("held", ()):
                     item["missed"] = sorted({*item.get("missed", ()), channel})
 
     def paused(self, now: float) -> int:
@@ -1480,6 +1623,20 @@ class Writer:
             say("그동안에 생긴 장애는 알려 드리지 못했습니다. 지금도 이어지는 장애가 있으면 몇 분 안에 따로 알려 드립니다."),
         ]
         return say(item["title"]), "\n".join(lines + ([] if short else [self.footer()]))
+
+    def calm(self, items: list[dict[str, Any]], servers: int | None, sent: int | None, every: str, short: bool = False, paused: int = 0) -> tuple[str, str]:
+        """What comes even when nothing is wrong. items: what goes on. servers, sent: None when nobody knows how many there are, or how many messages went this way."""
+        say = self.say
+        lines = [say(f"{self.place}의 D-aquila가 서버 {servers}대를 지켜보고 있습니다." if servers else f"{self.place}의 D-aquila가 지켜보고 있습니다."), say(f"지금 이어지는 장애가 {len(items)}건 있습니다." if items else "지금 이어지는 장애는 없습니다."), ""]
+        for item in items[:MOST_ON_A_PHONE]:
+            lines += [f"- {say(item['title'])}", f"  {say('시작')}: {self.when(item['since'])}", ""]
+        lines += self._more(len(items) - MOST_ON_A_PHONE if len(items) > MOST_ON_A_PHONE else 0)
+        if paused:
+            lines += [say(f"알림을 잠시 멈춘 장애가 {paused}건 있습니다.")]
+        if sent is not None:
+            lines += [say(f"지난 7일 동안 이 방법으로 보낸 알림은 {sent}건입니다." if sent else "지난 7일 동안 이 방법으로 보낸 알림은 없습니다.")]
+        lines += [say(f"이 알림은 {'매주 월요일' if every == 'week' else '매달 1일'} 아침에 옵니다. 오지 않으면 D-aquila가 멈췄거나 알림을 보내지 못하는 것이니 확인하세요.")]
+        return f"{say('정기 알림')}: {say(f'이어지는 장애 {len(items)}건' if items else '이상 없음')}", "\n".join(lines + ([] if short else [self.footer()]))
 
     def warranties(self, rows: list[dict[str, Any]], today: date, short: bool = False) -> tuple[str, str]:
         """rows: name, label, model, tag and until, the first one to end first."""
@@ -1901,6 +2058,12 @@ class LateNews:
 
 
 WAYS = {**messages.CHANNELS, "webhook": "다른 프로그램(Webhook)"}  # In a title it takes both words to find it on the settings page.
+
+
+def name_of(way: ways.Way) -> str:
+    return f"'{way.called}'" if way.called else WAYS[way.channel]
+
+
 JOB_MAILS = "mails about jobs"  # They share one wait while the mail server is away.
 
 
@@ -1923,11 +2086,13 @@ class Watcher:
         self.looks = looks
         self.settings = settings
         self.writer = writer
-        self.retry = Retry()
+        self.retry = Retry(folder / "alert-ways.json")
         self.job_queue: Callable[[], list[dict[str, Any]]] | None = None
         self.job_history: Callable[[str], list[dict[str, Any]] | None] = lambda _job: None
         self.job_exit: Callable[[str], str] = lambda _job: ""
         self.warranties: Warranties | None = None
+        self.drill: Drill | None = None
+        self.count_servers: Callable[[], int | None] = lambda: None  # How many servers there are, for the message that all is well.
         self.looked: float | None = None  # When it looked at the cluster for the last time.
         self.began = (0.0, 0.0)  # What the clock said at the first look, and when somebody had looked for the last time before that.
         self.behind = 0.0  # By how much the clock of the server is behind at least.
@@ -1935,9 +2100,11 @@ class Watcher:
         self._last = (0.0, 0.0, 0.0, False)  # The last look: what the clock said, how far it was behind, the seconds that nobody puts right, and whether this server had only just been started.
         self._ran = 0.0  # So many of them went by since the first look.
         self._entered = 0.0  # When the first look was, by the clock as it is now.
+        self._patience = math.inf  # So many seconds this round can still wait for its messages.
         self._moved = 0.0  # By how much the clock of the alarms was put right in all.
         self._moving = threading.RLock()  # Nobody writes down a time while that is done.
         self.problems.clock = self.time
+        self.problems.called = lambda who: next((way.called for way in ways.of(self.settings()) if way.id == who and way.called), who) if ways.PLACE.fullmatch(who) else who
 
     def step(self, now: float | None = None, wait: float = 20, passed: float | None = None) -> None:
         """passed: the seconds since the last look, however the clock was put right in between."""
@@ -1946,6 +2113,7 @@ class Watcher:
             now, passed = time.time(), ticks - ticks_then
         if self.looked is None:
             self.began, self._entered = (now, max(self.absence.last, self.problems.newest())), now
+        self._patience = SLOW_WAYS * SLOW_WAY
         first, before = self.began
         soon = now < started_at() + CLOCK_IS_RIGHT_AFTER
         self._ran += passed if passed is not None and self.looked is not None else 0.0
@@ -1960,13 +2128,13 @@ class Watcher:
         ahead = max(self.looked or 0.0, self.problems.newest()) - now
         with self._moving:
             if ahead > 0:  # The clock of the server was wrong, and somebody has put it right. Or nothing would be told until it has caught up.
-                for book in (self.problems, self.pauses, self.retry, self.pulse, self.late):
+                for book in (self.problems, self.pauses, self.retry, self.pulse, self.late, *([self.drill] if self.drill else [])):
                     book.set_back(now, ahead)
                 self._moved -= ahead
             elif late > INTERVAL and (left_out := now - self.looked - passed) > 0:  # After a power failure many servers are still starting. They have not been away for as long as the clock seems to say now.
-                for book in (self.problems, self.pauses, self.late, self.jobs):
+                for book in (self.problems, self.pauses, self.late, self.jobs, *([self.drill] if self.drill else [])):
                     book.go_on(max(first, before), left_out)
-                self.retry.go_on(left_out)
+                self.retry.go_on(max(first, before), left_out)
                 self.problems.nobody_watched(max(first, before), left_out)
                 self._moved += left_out
             elif now - (last := self.looked or before or now) > AWAY:
@@ -1999,7 +2167,10 @@ class Watcher:
         self.tell_taken(now)
         self.remind(now)
         self.problems.save()
+        if self.drill:
+            self.drill.step(self, now)
         self.tell_warranties(now)
+        self.tell_calm(now)
         self.pulse.step(str(self.settings().get("alive_url") or "").strip(), now)
         if self.jobs.items and self.job_queue:
             try:
@@ -2009,6 +2180,7 @@ class Watcher:
             self.tell_jobs(now)
             self.jobs.clean(now)
             self.jobs.save()
+        self.look_quietly(now)
 
     def time(self) -> float:
         """What time it is for the alarms. After a start with a clock that is years behind, theirs goes on from the last look."""
@@ -2028,42 +2200,121 @@ class Watcher:
             return
         writer = self.writer()
         writer.language = settings.get("language") or "ko"
-        channels = messages.channels_in_use(settings) if item["kind"] in (settings.get("enabled_events") or []) else []
-        for channel in channels:
-            if channel in item["told"] or not self.retry.ready(channel, now):
+        there = [way for way in ways.of(settings) if item["kind"] in way.kinds]
+        for way in there:
+            if way.id in item["told"] or not self.retry.ready(way.id, now):
                 continue
-            subject, text = writer.was_away(item, channel in messages.MESSENGERS)
-            self._send(channel, now, partial(messages.send, channel, settings, subject, text, "alert.away", {"problems": self._payload([item], writer)}), _at_any_time(item["told"].append, channel))
+            subject, text = writer.was_away(item, way.short)
+            self._send(way.id, now, partial(messages.send, way.channel, way.settings, subject, text, "alert.away", {"problems": self._payload([item], writer)}), _at_any_time(item["told"].append, way.id))
         # The way out may come back later than this server. After a day it is no news any more.
-        if set(channels) <= set(item["told"]) or now - item["ended"] > FORGET_AFTER:
+        if {way.id for way in there} <= set(item["told"]) or now - item["ended"] > FORGET_AFTER:
             self.absence.item = None
 
     def look_at_ways(self, now: float) -> Findings:
         """A way that is broken cannot say so itself. While nothing is tried, nobody knows whether it works again."""
-        found, in_use = Findings(), messages.channels_in_use(self.settings())
-        for name in messages.CHANNELS:
-            place, last, since = f"channel:{name}", self.retry.last.get(name), self.retry.failing.get(name)
-            if name not in in_use:
-                found.gone.add(f"aquila.trouble:{place}")
-            elif last and since is None and (last["ok"] or last.get("partly")):  # One address that is refused is no way that is broken.
-                found.good.add(f"aquila.trouble:{place}")
-            elif last and since is not None and now - since >= WAY_FAILS_AFTER and now - last["time"] < WAY_TRIED_WITHIN:
+        found, there = Findings(), ways.of(self.settings())
+        found.gone |= {f"aquila.trouble:channel:{name}" for name in messages.CHANNELS} | {key for key in list(self.problems.items) if key.startswith("aquila.trouble:channel:way:")}
+        found.gone -= {f"aquila.trouble:channel:{way.id}" for way in there}
+        broken: list[tuple[ways.Way, Problem, bool]] = []  # The last one: whether it is the server or the account.
+        for way in there:
+            name, asked = way.id, ways.looked_at(way, there)
+            last, since, known, row = self.retry.last.get(name), self.retry.failing.get(name), self.retry.known.get(name, {}), self.retry.known.get(asked, {})
+            look, key = row.get("look"), f"aquila.trouble:channel:{name}"
+            works = bool(last) and since is None and (last["ok"] or bool(last.get("partly")))  # One address that is refused is no way that is broken.
+            if since is None and ways.is_wrong(row) and not (works and last["time"] > look["time"]):
+                if last and not works:
+                    why = f"{look['detail']} 고친 뒤에 관리/설정의 '장애 알림'에서 시험 알림을 보내 보세요."
+                else:
+                    why = f"{look['detail']} 알림을 보내기 전에 미리 연결해 보고 알았습니다. 고친 뒤에 관리/설정의 '장애 알림'에서 시험 알림을 보내 보세요."
+                broken.append((way, Problem("aquila.trouble", f"channel:{name}", f"{name_of(way)} 알림이 나가지 않음", why, look["since"]), look["away"]))
+            elif works:
+                found.good.add(key)
+            # Once can be anything, and in a drill that somebody stops nothing is tried twice.
+            elif last and since is not None and now - since >= WAY_FAILS_AFTER and since < last["time"] and now - last["time"] < WAY_TRIED_WITHIN:
                 why = f"{last['detail']} 고친 뒤에 관리/설정의 '장애 알림'에서 시험 알림을 보내 보세요."
-                found.bad.append(Problem("aquila.trouble", place, f"{WAYS[name]} 알림이 나가지 않음", why, since))
+                broken.append((way, Problem("aquila.trouble", f"channel:{name}", f"{name_of(way)} 알림이 나가지 않음", why, since), name in self.retry.no_way))
+                # A look only tells whether the server lets us in. Where it did not, the next look may end this, but not the last one from before.
+                if self.retry.shows(name) and look and not look["wrong"]:
+                    self.retry.keep(asked, look=None)
+                self.retry.keep(name, raised=self.retry.shows(name) or None)
+            elif since is None and known.get("raised") and look and not look["wrong"]:  # What only a message has shown is over when the next one gets out.
+                found.good.add(key)
+        # When a server is away, that is one problem and not one for every place. It stays with the place that has it already.
+        for way, problem, away in broken:
+            same = [(one.id, other) for one, other, theirs in broken if theirs and one.channel == way.channel] if away else [(way.id, problem)]
+            has_it = [other for name, other in same if other.key in self.problems.items and (name in self.retry.no_way or self.retry.known.get(name, {}).get("raised"))]
+            if problem is (has_it[0] if has_it else same[0][1]):
+                found.bad.append(problem)
         return found
 
-    def not_through(self, channel: str) -> set[str]:
-        """Which broken ways this one does not tell: itself, and none at all when it did not work either until now. Then it was the network, and the others are tried right after it."""
-        return {f"aquila.trouble:channel:{name}" for name in messages.CHANNELS if name == channel or channel in self.retry.failing}
+    def look_quietly(self, now: float) -> None:
+        """Once a day, and without a message: would one get out?"""
+        there, zone = ways.of(self.settings()), self.writer().zone
+        for way in there:
+            self._nothing_left(way, there, now)
+        for way in there:
+            if way.channel not in messages.CAN_BE_ASKED or way.id != ways.looked_at(way, there):
+                continue
+            # Where messages fail already, every one of them that is tried again says more than this.
+            if way.id in self.retry.failing or any(one.id in self.retry.failing and one.id in self.retry.no_way for one in ways.alike(way, there)):
+                continue
+            if ways.is_due(self.retry.known.get(way.id, {}), now, zone):
+                self._beside(f"look at {way.id}", partial(self._look_at, way, now, self._moved), SLOW_WAY)
+
+    def _nothing_left(self, way: ways.Way, there: list[ways.Way], now: float) -> None:
+        """A message failed, and is not tried again: its problem is over, or it was a drill. Then nothing would ever show that the way works again. So the failure counts as a look that went wrong, and the next look finds out."""
+        name, asked = way.id, ways.looked_at(way, there)
+        last, since, row = self.retry.last.get(name), self.retry.failing.get(name), self.retry.known.get(asked, {})
+        if not last or since is None or not self.retry.has_no_more(name, now):
+            return
+        if self.retry.shows(name) and way.channel in messages.CAN_BE_ASKED:
+            before = row.get("look")
+            # What another place on this server or a look has found shortly before is the same failure, and not the second one.
+            if not before or before["time"] < since and (not before["wrong"] or last["time"] - before["time"] >= ways.LOOK_AGAIN):
+                look = ways.looked(row, last["time"], last["detail"], refused=self.retry.no_way[name] is messages.NoSignIn, away=True)
+                self._keep_look(asked, {**look, "since": min(look["since"], since)})
+        elif now - last["time"] < WAY_TRIED_WITHIN:  # No look can tell.
+            return
+        self.retry.failing.pop(name, None)
+
+    def _look_at(self, way: ways.Way, now: float, moved: float) -> bool:
+        name = way.id
+        changed, says, partly, refused, away = self.retry.changed.get(name), "", False, False, False
+        try:
+            messages.look(way.channel, way.settings)
+        except messages.SendError as exc:
+            says, partly, refused, away = str(exc), isinstance(exc, messages.PartlySent), isinstance(exc, messages.NoSignIn), isinstance(exc, messages.NoWay)
+        with self._moving:
+            when, known = now + self._moved - moved, self.retry.known.get(name, {})
+            if self.retry.changed.get(name) == changed and known.get("sent", 0.0) < when:  # A message that arrived meanwhile knows better.
+                self._keep_look(name, ways.looked(known, when, says, partly, refused, away))
+                if not away:
+                    self.retry.is_back(one.id for one in ways.alike(way, ways.of(self.settings())))
+        return True
+
+    def _keep_look(self, name: str, look: dict[str, Any]) -> None:
+        raises = look["wrong"] >= ways.WRONG_TWICE and f"aquila.trouble:channel:{name}" not in self.problems.items
+        self.retry.keep(name, look=look, raised=self.retry.known.get(name, {}).get("raised") or raises or None)
+
+    def _is_cut(self, way: ways.Way, there: list[ways.Way]) -> bool:
+        """Whether what is wrong with this way is its server or its account. After a restart only the file knows that."""
+        look = self.retry.known.get(ways.looked_at(way, there), {}).get("look")
+        return look["away"] if look and look["wrong"] else way.id in self.retry.no_way or bool(self.retry.known.get(way.id, {}).get("raised"))
+
+    def not_through(self, way: ways.Way, there: list[ways.Way]) -> set[str]:
+        """Which broken ways this one does not tell: itself, those on the same server when that is what is broken, and none at all when it did not work either until now. Then it was the network, and the others are tried right after it."""
+        about = {key for key in list(self.problems.items) if key.startswith("aquila.trouble:channel:")}
+        own = {f"aquila.trouble:channel:{one.id}" for one in ways.alike(way, there) if one.id == way.id or self._is_cut(one, there)}
+        return about if way.id in self.retry.failing else about & own
 
     def tell_problems(self, now: float) -> None:
         settings, writer = self.settings(), self.writer()
         writer.language = settings.get("language") or "ko"
-        channels = messages.channels_in_use(settings)
+        there = ways.of(settings)
         night = hears.is_quiet(settings, datetime.fromtimestamp(now, writer.zone))
-        for channel in channels:
-            short = channel in messages.MESSENGERS
-            started, ended = self.problems.news(channel, settings.get("enabled_events") or [], now, channel in (settings.get("urgent_only") or []), self.not_through(channel), night)
+        for way in there:
+            channel, short = way.id, way.short
+            started, ended = self.problems.news(channel, way.kinds, now, way.urgent, self.not_through(way, there), night)
             if not (started or ended):
                 continue
             if not self.retry.ready(channel, now):
@@ -2073,12 +2324,12 @@ class Watcher:
             started = left or started  # The others come in the next round.
             if started:
                 subject, text = writer.started(started, self.problems.going_on(channel, now, started)[0], short, plan)
-                message = partial(messages.send, channel, self._leads_to(started, settings), subject, text, "alert.started", {"problems": self._payload(started, writer)})
+                message = partial(messages.send, way.channel, self._leads_to(started, way.settings), subject, text, "alert.started", {"problems": self._payload(started, writer)})
                 if not self._send(channel, now, message, partial(self.problems.told, started, channel)):
                     self.problems.not_told(started, channel)
             if ended and self.retry.ready(channel, now):
-                self._tell_the_end(ended, channel, now, settings, writer, partial(messages.send, channel), short, channel in (settings.get("urgent_only") or []))
-        self.problems.clean([*channels, *([hears.NEXT] if hears.ways_to_next(settings) else [])], now)
+                self._tell_the_end(ended, channel, now, way.settings, writer, partial(messages.send, way.channel), short, way.urgent)
+        self.problems.clean([*(way.id for way in there), *([hears.NEXT] if hears.ways_to_next(settings) else [])], now)
 
     def _leads_to(self, items: list[dict[str, Any]], settings: dict[str, Any]) -> dict[str, Any]:
         """The settings for a message about these. About one problem it leads to its report, where people can take it, and otherwise to the first screen."""
@@ -2131,22 +2382,25 @@ class Watcher:
             return
         writer.language = settings.get("language") or "ko"
         self.problems.note_waited(settings.get("enabled_events") or [], after, now)
-        for channel in messages.channels_in_use(settings):
-            items = self.problems.unheeded(channel, settings.get("enabled_events") or [], after, now)
-            if items and self.retry.ready(channel, now):
-                subject, text = writer.unheeded(items, now, channel in messages.MESSENGERS)
-                message = partial(messages.send, channel, self._leads_to(items, settings), subject, text, "alert.again", {"problems": self._payload(items, writer)})
-                self._send(channel, now, message, partial(self.problems.told_again, items, channel))
+        for way in ways.of(settings):
+            items = self.problems.unheeded(way.id, way.kinds, after, now)
+            if items and self.retry.ready(way.id, now):
+                subject, text = writer.unheeded(items, now, way.short)
+                message = partial(messages.send, way.channel, self._leads_to(items, way.settings), subject, text, "alert.again", {"problems": self._payload(items, writer)})
+                self._send(way.id, now, message, partial(self.problems.told_again, items, way.id))
 
     def tell_next(self, now: float) -> None:
         """What nobody took after the second time either is told to one more person, and to them its end as well."""
         settings, writer = self.settings(), self.writer()
-        ways = hears.ways_to_next(settings)
-        if not ways:
+        theirs = hears.ways_to_next(settings)
+        if not theirs:
             return
         writer.language = settings.get("language") or "ko"
-        name, short, after = settings["next_name"], "mail" not in ways, hears.next_after(settings)
-        items = self.problems.for_next(settings.get("enabled_events") or [], after, now) if after and messages.channels_in_use(settings) else []
+        name, short, after = settings["next_name"], "mail" not in theirs, hears.next_after(settings)
+        there = ways.of(settings)
+        # That a server is broken cannot be told through it, and every try would be one more sign-in.
+        leave = {f"aquila.trouble:channel:{way.id}" for way in there if {way.channel} == {*theirs} and self._is_cut(way, there)}
+        items = self.problems.for_next(settings.get("enabled_events") or [], after, now, leave) if after and there else []
         if items and self.retry.ready(hears.NEXT, now):
             subject, text = writer.for_next(items, now, name, short)
             message = partial(hears.send_to_next, self._leads_to(items, settings), subject, text, "alert.next", {"problems": self._payload(items, writer)})
@@ -2160,9 +2414,9 @@ class Watcher:
         settings, writer = self.settings(), self.writer()
         writer.language = settings.get("language") or "ko"
         night = hears.is_quiet(settings, datetime.fromtimestamp(now, writer.zone))
-        ways = [(name, name, settings) for name in messages.channels_in_use(settings) if name in messages.MESSENGERS]
-        ways += [(hears.NEXT, name, theirs) for name, theirs in hears.ways_to_next(settings).items() if name in messages.MESSENGERS]
-        for channel, name, theirs in ways:
+        phones = [(way.id, way.channel, way.settings) for way in ways.of(settings) if way.short]
+        phones += [(hears.NEXT, name, theirs) for name, theirs in hears.ways_to_next(settings).items() if name in messages.MESSENGERS]
+        for channel, name, theirs in phones:
             news = [("alert.taken", by, items, writer.taken(items, by)) for by, items in self.problems.newly_taken(channel, now, night).items()]
             news += [("alert.freed", "", items, writer.freed(items, by)) for by, items in self.problems.newly_freed(channel, now, night).items()]
             for event, by, items, (subject, text) in news:
@@ -2179,10 +2433,11 @@ class Watcher:
             return
         today, morning = str(local.date()), local.replace(minute=0, second=0, microsecond=0).timestamp()
         writer.language = settings.get("language") or "ko"
-        for channel in messages.channels_in_use(settings):
+        for way in ways.of(settings):
+            channel = way.id
             if self.problems.reminded.get(channel) == today:
                 continue
-            items = self.problems.left(channel, settings.get("enabled_events") or [], morning, now) if settings.get("remind", True) else []
+            items = self.problems.left(channel, way.kinds, morning, now) if settings.get("remind", True) else []
             if items and not self.retry.ready(channel, now):
                 continue
             if not items:
@@ -2190,8 +2445,8 @@ class Watcher:
                 continue
             # Where it is told once more after a while, this was it.
             first = [item for item in items if channel not in item.get("again", {})] if hears.again_after(settings) else []
-            subject, text = writer.still(items, now, channel in messages.MESSENGERS)
-            self._send(channel, now, partial(messages.send, channel, self._leads_to(items, settings), subject, text, "alert.reminder", {"problems": self._payload(items, writer)}), partial(self._reminded, channel, today, first))
+            subject, text = writer.still(items, now, way.short)
+            self._send(channel, now, partial(messages.send, way.channel, self._leads_to(items, way.settings), subject, text, "alert.reminder", {"problems": self._payload(items, writer)}), partial(self._reminded, channel, today, first))
 
     def _reminded(self, channel: str, today: str, first: list[dict[str, Any]], when: float) -> None:
         if first:
@@ -2203,10 +2458,10 @@ class Watcher:
         settings, writer = self.settings(), self.writer()
         if not self.warranties or "warranty.ends" not in (settings.get("enabled_events") or []):
             return
-        channels = [name for name in messages.channels_in_use(settings) if name not in (settings.get("urgent_only") or [])]
+        there = [way for way in ways.of(settings) if "warranty.ends" in way.kinds and not way.urgent]
         local = datetime.fromtimestamp(now, writer.zone)
         # Nothing is ticked off while nobody can be told. Before a message that is late it looks again: somebody may have typed a new date since the morning.
-        waiting = [name for name in channels if self.retry.ready(name, now) and (self.warranties.day != str(local.date()) or self.warranties.news(name, now))]
+        waiting = [way for way in there if self.retry.ready(way.id, now) and (self.warranties.day != str(local.date()) or self.warranties.news(way.id, now))]
         if not waiting or not WARRANTY_HOURS[0] <= local.hour < WARRANTY_HOURS[1] or hears.is_quiet(settings, local):
             return
         writer.language = settings.get("language") or "ko"
@@ -2215,21 +2470,52 @@ class Watcher:
         except Exception as exc:  # noqa: BLE001 - The list of the servers comes from other programs. The next round tries again.
             log.debug("Could not look at the warranties: %s", exc)
             return
-        for channel in waiting:
-            rows = self.warranties.news(channel, now)
+        for way in waiting:
+            rows = self.warranties.news(way.id, now)
             if not rows:
                 continue
-            subject, text = writer.warranties(rows, local.date(), channel in messages.MESSENGERS)
+            subject, text = writer.warranties(rows, local.date(), way.short)
             payload = [{**{key: row[key] for key in ("name", "label", "model", "tag", "until")}, "days": (date.fromisoformat(row["until"]) - local.date()).days} for row in rows]
-            self._send(channel, now, partial(messages.send, channel, settings, subject, text, "alert.warranty", {"warranties": payload}), _at_any_time(self.warranties.told, channel, rows))
+            self._send(way.id, now, partial(messages.send, way.channel, way.settings, subject, text, "alert.warranty", {"warranties": payload}), _at_any_time(self.warranties.told, way.id, rows))
 
-    def _send(self, name: str, now: float, action: Callable[[], None], told: Callable[[float], None] = lambda _when: None, wait: bool = False) -> bool:
-        """Give a message to its way. told: writes down who has it since when, as soon as it is out. wait: however long that takes. False: it is not out, or nobody can say that yet."""
+    def tell_calm(self, now: float) -> None:
+        """Every week or every month: D-aquila is there, and so it goes. When this message does not come, something is broken."""
+        settings, writer = self.settings(), self.writer()
+        local = datetime.fromtimestamp(now, writer.zone)
+        there = [way for way in ways.of(settings) if way.channel != "webhook"]  # A program would not notice that it is missing.
+        day = ways.calm_day(settings, now, writer.zone)
+        for way in there:
+            if "counted" not in self.retry.known.get(way.id, {}):  # A new address gets its first one on the next Monday, and not in the middle of the week.
+                self.retry.keep(way.id, counted=str(local.date()), calm=day)
+        waiting = [way for way in there if day and self.retry.known.get(way.id, {}).get("calm") != day and self.retry.ready(way.id, now)]
+        # Right after a start nobody has seen for long enough what is wrong.
+        if not waiting or now - self._entered < CALM_AFTER or not ways.is_calm_hour(settings, local):
+            return
+        writer.language = settings.get("language") or "ko"
+        calling, servers = self.problems.calling(now), self.count_servers()
+        items = [row for row in self.problems.now(now) if row["key"] in calling]
+        cut = [one for one in there if self._is_cut(one, there)]
+        for way in waiting:
+            # When it arrives through a server that was away, that is over for the others there as well.
+            over = {way.id, *(one.id for one in ways.alike(way, cut))}
+            here = [row for row in items if row["key"] not in {f"aquila.trouble:channel:{name}" for name in over}]
+            subject, text = writer.calm(here, servers, ways.last_week(self.retry.known.get(way.id, {}), local.date()), settings["calm"], way.short, self.problems.paused(now))
+            message = partial(messages.send, way.channel, way.settings, subject, text, "alert.calm", {"problems": self._payload(here, writer)})
+            self._send(way.id, now, message, lambda _when, name=way.id: self.retry.keep(name, calm=day), counts=False)
+
+    def _send(self, name: str, now: float, action: Callable[[], None], told: Callable[[float], None] = lambda _when: None, wait: bool = False, counts: bool = True) -> bool:
+        """Give a message to its way. told: writes down who has it since when, as soon as it is out. wait: however long that takes. counts: whether it is one of those about which the message that all is well tells. False: it is not out, or nobody can say that yet."""
         moved = self._moved
-        return self._beside(name, lambda: self._deliver(name, now, moved, action, told), None if wait else SLOW_WAY)
+
+        def out(when: float) -> None:
+            told(when)
+            if counts:
+                self.retry.keep(name, **ways.counted(self.retry.known.get(name, {}), datetime.fromtimestamp(when, self.writer().zone).date()))
+
+        return self._beside(name, lambda: self._deliver(name, now, moved, action, out), None if wait else SLOW_WAY)
 
     def _beside(self, way: str, work: Callable[[], bool], wait: float | None) -> bool:
-        """Do this in a thread of its own, one at a time for each way. A mail server that takes the sign-in and then says nothing holds it for minutes, and the looks at the cluster have to go on. wait: None until it is done."""
+        """Do this in a thread of its own, one at a time for each way. Twenty places can take one mail server, so a round waits for a few slow ones only. A mail server that takes the sign-in and then says nothing holds it for minutes, and the looks at the cluster have to go on. wait: None until it is done."""
         done: list[Any] = []
         left = threading.Event()  # Nobody waits for the outcome any more.
 
@@ -2251,7 +2537,10 @@ class Watcher:
         except RuntimeError:  # No process is left for the moment. Better late looks than no message.
             run()
         else:
-            thread.join(wait)
+            begun = time.monotonic()
+            thread.join(None if wait is None else min(wait, max(self._patience, 0)))
+            if wait is not None:
+                self._patience -= time.monotonic() - begun
         if not done:
             left.set()
             return False
@@ -2261,7 +2550,7 @@ class Watcher:
 
     def _deliver(self, name: str, now: float, moved: float, action: Callable[[], None], told: Callable[[float], None]) -> bool:
         """now, moved: when that began by the clock of the alarms, and by how much it had been put right until then."""
-        begun, changed, says, away = time.monotonic(), self.retry.changed.get(name), "", False
+        begun, changed, says, away = time.monotonic(), self.retry.changed.get(name), "", None
         partly = out = False
         try:
             action()
@@ -2269,7 +2558,7 @@ class Watcher:
         except messages.PartlySent as exc:
             says, partly, out = str(exc), True, True
         except messages.SendError as exc:
-            says, away = str(exc), isinstance(exc, messages.NoWay)
+            says, away = str(exc), type(exc) if isinstance(exc, messages.NoWay) else None
         took = time.monotonic() - begun
         with self._moving:
             when = now + (took if took > SLOW_WAY else 0) + self._moved - moved  # The clock may have been put right meanwhile.
@@ -2281,7 +2570,7 @@ class Watcher:
                         self.retry.works(name)
                     self.retry.note(name, when, says)
                     if away:
-                        self.retry.no_way.add(name)
+                        self.retry.no_way[name] = away
             if out:
                 told(when)
         return out
@@ -2317,14 +2606,18 @@ class Watcher:
                 self.retry.note(JOB_MAILS, self.retry.last[address]["time"], self.retry.last[address]["detail"])
                 break
         # Nobody needs to see who gets mail about jobs.
-        for address in [name for name in list(self.retry.last) if name not in {*messages.CHANNELS, hears.NEXT}]:
+        for address in [name for name in list(self.retry.last) if not ways.is_way(name)]:
             self.retry.last.pop(address, None)
             self.retry.failing.pop(address, None)
-            self.retry.no_way.discard(address)
+            self.retry.no_way.pop(address, None)
         return True
 
     def status(self) -> dict[str, Any]:
-        return {"problems": self.problems.open_problems(), "last": {name: last for name, last in list(self.retry.last.items()) if name in messages.CHANNELS}, "next": self.retry.last.get(hears.NEXT), "alive": self.pulse.last, "watched_jobs": len(self.jobs.items)}
+        return {
+            "problems": self.problems.open_problems(), "last": {name: last for name, last in list(self.retry.last.items()) if ways.is_way(name) and name != hears.NEXT}, "next": self.retry.last.get(hears.NEXT),
+            "sent": {name: row["sent"] for name, row in self.retry.known.items() if "sent" in row},
+            "looks": {name: {key: row["look"][key] for key in ("time", "ok", "partly", "detail", "wrong")} for name, row in self.retry.known.items() if "look" in row}, "alive": self.pulse.last, "watched_jobs": len(self.jobs.items),
+        }
 
     def start(self) -> None:
         def work() -> None:

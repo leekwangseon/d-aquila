@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Mapping
 from email.header import Header
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
@@ -40,7 +41,7 @@ SETTINGS = {
 TELEGRAM = "https://api.telegram.org"
 TOKEN = re.compile(r"\d{3,20}:[A-Za-z0-9_-]{20,80}")
 # How a message looks where it can have a colour: when something breaks, when it works again, and when there is something to do one of these days.
-TONES = {"alert.started": "bad", "alert.ended": "good", "alert.warranty": "warn", "alert.reminder": "bad", "alert.again": "bad", "alert.next": "bad"}
+TONES = {"alert.started": "bad", "alert.ended": "good", "alert.warranty": "warn", "alert.reminder": "bad", "alert.again": "bad", "alert.next": "bad", "alert.calm": "good", "drill.started": "bad", "drill.ended": "good"}
 MARKS = {"bad": "🔴 ", "good": "🟢 ", "warn": "🟡 "}
 NO_ADDRESS = "주소가 올바르지 않습니다. 'https://'부터 끝까지 다시 복사하세요."
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
@@ -54,6 +55,14 @@ class NoWay(SendError):
     """It is the mail server or the way to it, and not the address. The next message would come no further."""
 
 
+class NoSignIn(NoWay):
+    """The mail server refused the account or its password. Whoever tries that too often may find the account locked."""
+
+
+class NoSender(NoWay):
+    """The mail server lets nothing out from this address. A look without a message does not notice that."""
+
+
 class PartlySent(SendError):
     """Some of the addresses were refused. Sending again would give the others the same mail twice."""
 
@@ -62,15 +71,15 @@ def valid_address(text: str) -> bool:
     return len(text) <= 254 and ADDRESS.fullmatch(text) is not None
 
 
-def recipients(settings: dict[str, Any]) -> list[str]:
+def recipients(settings: Mapping[str, Any]) -> list[str]:
     return [item.strip() for item in settings.get("email_recipients") or [] if item.strip()]
 
 
-def mail_ready(settings: dict[str, Any]) -> bool:
+def mail_ready(settings: Mapping[str, Any]) -> bool:
     return bool(str(settings.get("smtp_host") or "").strip())
 
 
-def is_ready(name: str, settings: dict[str, Any]) -> bool:
+def is_ready(name: str, settings: Mapping[str, Any]) -> bool:
     if name == "mail":
         return mail_ready(settings) and bool(recipients(settings))
     if name == "telegram":
@@ -78,12 +87,12 @@ def is_ready(name: str, settings: dict[str, Any]) -> bool:
     return bool(str(settings.get(URL_SETTINGS[name]) or "").strip())
 
 
-def channels_in_use(settings: dict[str, Any]) -> list[str]:
+def channels_in_use(settings: Mapping[str, Any]) -> list[str]:
     """Return the ways that are set up to tell the operators something."""
     return [name for name in CHANNELS if is_ready(name, settings)]
 
 
-def same_way(name: str, one: dict[str, Any], other: dict[str, Any]) -> bool:
+def same_way(name: str, one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     """Whether a message goes out in the same way with both settings, so that how it went for one tells about the other."""
     return all((one.get(key) or "") == (other.get(key) or "") for key in SETTINGS[name])
 
@@ -129,6 +138,11 @@ def explain_mail_error(exc: Exception, host: str, port: int) -> str:
 SAME_FOR_ALL = (smtplib.SMTPAuthenticationError, smtplib.SMTPConnectError, smtplib.SMTPHeloError, smtplib.SMTPNotSupportedError, smtplib.SMTPSenderRefused, smtplib.SMTPServerDisconnected)
 
 
+def _mail_server(settings: dict[str, Any]) -> tuple[str, int, str]:
+    """Its address, the port and the account."""
+    return str(settings.get("smtp_host") or "").strip(), int(settings.get("smtp_port") or 587), str(settings.get("smtp_username") or "").strip()
+
+
 def _connect(settings: dict[str, Any], host: str, port: int) -> smtplib.SMTP:
     context = ssl.create_default_context()
     if not settings.get("smtp_verify", True):
@@ -148,13 +162,12 @@ def _connect(settings: dict[str, Any], host: str, port: int) -> smtplib.SMTP:
 
 def send_mail(settings: dict[str, Any], to: list[str], subject: str, text: str, files: dict[str, bytes] | None = None, drawn: str = "") -> None:
     """files: what goes with the mail, by the name that the reader sees. drawn: the same words as a page (mail_look.py), for the programs that can show one."""
-    host, port = str(settings.get("smtp_host") or "").strip(), int(settings.get("smtp_port") or 587)
+    host, port, user = _mail_server(settings)
     if not host:
         raise SendError("메일 서버가 설정되지 않았습니다.")
     wrong = [item for item in to if not valid_address(item)]
     if wrong or not to:
         raise SendError(f"메일 주소가 올바르지 않습니다: {wrong[0]}" if wrong else "받는 사람이 없습니다.")
-    user = str(settings.get("smtp_username") or "").strip()
     sender = str(settings.get("smtp_from") or "").strip() or user or f"d-aquila@{socket.gethostname()}"
     name, address = parseaddr(sender)
     if not valid_address(address):
@@ -192,10 +205,51 @@ def send_mail(settings: dict[str, Any], to: list[str], subject: str, text: str, 
     except (OSError, smtplib.SMTPException, UnicodeError, ValueError) as exc:
         if refused is None:  # Otherwise the server has the mail, and only says goodbye in a way of its own.
             away = isinstance(exc, SAME_FOR_ALL) or isinstance(exc, OSError) and not isinstance(exc, smtplib.SMTPException)
-            raise (NoWay if away else SendError)(explain_mail_error(exc, host, port)) from exc
+            kind = {smtplib.SMTPAuthenticationError: NoSignIn, smtplib.SMTPSenderRefused: NoSender}.get(type(exc), NoWay if away else SendError)
+            raise kind(explain_mail_error(exc, host, port)) from exc
     if refused:
         names = ", ".join(refused)
         raise PartlySent(f"일부에게만 보냈습니다. 메일 서버가 거절한 주소: {names}")
+
+
+# --- a look without a message -------------------------------------------------
+
+# Only these can be asked. The address of a channel in Teams or Slack does nothing but take messages, so without one it would prove nothing.
+CAN_BE_ASKED = ("mail", "telegram")
+
+
+def look(name: str, settings: dict[str, Any]) -> None:
+    """Whether a message would find its way now, as far as that shows without one. Raises SendError when it would not, and NoWay when it is the server or the account."""
+    (_look_at_mail if name == "mail" else _look_at_telegram)(settings)
+
+
+def _look_at_mail(settings: dict[str, Any]) -> None:
+    host, port, user = _mail_server(settings)
+    try:
+        with _connect(settings, host, port) as smtp:
+            if user:
+                smtp.login(user, str(settings.get("smtp_password") or ""))
+            smtp.noop()
+    except (OSError, smtplib.SMTPException, UnicodeError, ValueError) as exc:
+        raise (NoSignIn if isinstance(exc, smtplib.SMTPAuthenticationError) else NoWay)(explain_mail_error(exc, host, port)) from exc
+
+
+def _look_at_telegram(settings: dict[str, Any]) -> None:
+    token, chats, gone = str(settings.get("telegram_token") or "").strip(), settings.get("telegram_chats") or [], []
+    try:
+        telegram(token, "getMe")
+        for chat in chats:
+            try:
+                telegram(token, "getChat", chat_id=chat["id"])
+            except Refused as exc:
+                if exc.wait is not None:
+                    raise  # It has no time now, and that says nothing about the chat.
+                if not exc.moved_to:  # A group that got another number still gets its messages.
+                    gone.append(f"{chat.get('name') or chat['id']}: {exc}")
+    except SendError as exc:
+        raise NoWay(str(exc)) from exc
+    if gone:
+        raise SendError(gone[0]) if len(gone) == len(chats) else PartlySent(f"알림이 가지 않는 대화방이 있습니다. {gone[0]}")
 
 
 def explain_web_error(exc: Exception, host: str) -> str:
@@ -291,12 +345,13 @@ def beat(url: str) -> None:
 
 
 class Refused(SendError):
-    """Telegram heard the question and said no. wait: after so many seconds it may say yes. None: it says no for good."""
+    """Telegram heard the question and said no. wait: after so many seconds it may say yes. None: it says no for good. for_all: to every chat, because it is the bot or Telegram itself."""
 
-    def __init__(self, reason: str, moved_to: Any = None, wait: float | None = None) -> None:
+    def __init__(self, reason: str, moved_to: Any = None, wait: float | None = None, for_all: bool = False) -> None:
         super().__init__(reason)
         self.moved_to = moved_to
         self.wait = wait
+        self.for_all = for_all
 
 
 def _telegram_says(code: int, words: str) -> str:
@@ -329,7 +384,7 @@ def telegram(token: str, method: str, **fields: Any) -> Any:
         more, wait = said.get("parameters") or {}, SOON if refusal.code >= 500 else None
         if refusal.code == 429:
             wait = max(more["retry_after"], 1) if isinstance(more.get("retry_after"), int) else SOON
-        raise Refused(_telegram_says(refusal.code, str(said.get("description") or "")), more.get("migrate_to_chat_id"), wait) from None
+        raise Refused(_telegram_says(refusal.code, str(said.get("description") or "")), more.get("migrate_to_chat_id"), wait, refusal.code in {401, 404} or refusal.code >= 500) from None
     return _object(answer).get("result")
 
 
@@ -387,7 +442,7 @@ def send_telegram(settings: dict[str, Any], words: str) -> None:
             sent += 1
         except SendError as exc:
             if not sent and not isinstance(exc, Refused):
-                raise  # Without a way to Telegram the others need not be tried.
+                raise NoWay(str(exc)) from exc  # Without a way to Telegram the others need not be tried.
             failed.append((chat, exc))
     # Once one chat has it, it counts as told and is not sent again. So a chat that was only out of reach for a moment gets its second chance here.
     again = [(chat, _opens(exc)) for chat, exc in failed if sent and _opens(exc)]
@@ -402,7 +457,9 @@ def send_telegram(settings: dict[str, Any], words: str) -> None:
     if failed:
         chat, exc = failed[0]
         wrong = f"{chat.get('name') or chat['id']}: {exc}"
-        raise PartlySent(f"일부 대화방에만 보냈습니다. {wrong}") if sent else SendError(wrong)
+        if sent:
+            raise PartlySent(f"일부 대화방에만 보냈습니다. {wrong}")
+        raise (NoWay if isinstance(exc, Refused) and exc.for_all else SendError)(wrong)
 
 
 # --- the same message in the form of each messenger --------------------------
@@ -426,6 +483,8 @@ def _short(text: str, most: int = 300) -> str:
 def tone_of(event: str, payload: dict[str, Any]) -> str:
     """One of mail_look.TONES. What only is not watched any more was not repaired, so its end is no good news."""
     rows = payload.get("problems") or []
+    if event == "alert.calm" and rows:
+        return "warn"
     return "plain" if event == "alert.ended" and rows and not any(row["solved"] for row in rows) else TONES.get(event, "plain")
 
 

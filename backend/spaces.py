@@ -189,12 +189,8 @@ def judge_writing(one: Mapping[str, Any], place: str, called: str, wrote: set[st
     elif place in wrote:
         found.bad.append(problem)
     else:
-        found.gone |= {problem.key, *full_keys(place)}
+        found.gone |= {problem.key, *alerts.full_keys(place)}
     return found
-
-
-def full_keys(place: str) -> set[str]:
-    return {f"disk.full:{place}{more}" for more in ("", " severe", " files", " files severe")}
 
 
 def judge(disks: Iterable[Space], shared: Iterable[Space], limits: alerts.Limits, answered: set[str], pairs: set[tuple[str, str]], servers: set[str], wrote: set[str] | None = None) -> alerts.Findings:
@@ -216,7 +212,7 @@ def judge(disks: Iterable[Space], shared: Iterable[Space], limits: alerts.Limits
     for share in shared:
         name, place, server = share["share"], SHARE + share["share"], share["from"] if share["from"] in servers else ""
         if share.get("told"):
-            found.gone |= full_keys(place)
+            found.gone |= alerts.full_keys(place)
         elif "percent" in share:
             found.add(alerts.judge_space([{"mountpoint": place, "called": name, "server": server, "usage_percent": share["percent"], "free_bytes": share["free"]}], limits))
             if "files_percent" in share:
@@ -390,10 +386,19 @@ def own_place_of(key: str) -> str:
     return re.sub(r"( files)?( severe)?$|( readonly)$", "", place) if kind in {"disk.full", "storage.down"} and place.startswith("/") and not place.endswith(" OST") else ""
 
 
-def for_the_page(disks: Iterable[Space], spaces: Iterable[Space]) -> dict[str, list[dict[str, Any]]]:
-    """Server -> its disks, the fullest first, and behind them the shares that it uses."""
+def lies_on(share: Space, disks: Iterable[Space]) -> str:
+    """The disk of the file server that a share is a part of, as its problems call it. "" when nobody can tell."""
+    its, path = [disk for disk in disks if disk["server"] == share["from"]], share["share"].partition(":")[2]
+    same = [disk["folder"] for disk in its if "percent" in share and all(near(disk[key], share[key], max(disk["total"], share["total"])) for key in ("total", "free"))]
+    above = [disk["folder"] for disk in its if disk["folder"] != "/" and within(path, disk["folder"])]
+    folder = same[0] if len(same) == 1 else max(above, key=len, default="")
+    return f"{share['from']}:{folder}" if folder else ""
+
+
+def for_the_page(disks: Iterable[Space], spaces: Iterable[Space], place: Callable[[Space], str] = lambda _one: "") -> dict[str, list[dict[str, Any]]]:
+    """Server -> its disks, the fullest first, and behind them the shares that it uses. place: what the problems call one, and by that its limit is known."""
     found: dict[str, list[dict[str, Any]]] = {}
     rows = [*disks, *(one for one in spaces if one["shared"] and "percent" in one)]
     for one in sorted(rows, key=lambda one: (one["shared"], -one["percent"], one["folder"])):
-        found.setdefault(one["server"], []).append({"folder": one["folder"], "percent": one["percent"], "free_bytes": round(one["free"]), "total_bytes": round(one["total"]), "shared": one["shared"]})
+        found.setdefault(one["server"], []).append({"folder": one["folder"], "place": place(one), "percent": one["percent"], "free_bytes": round(one["free"]), "total_bytes": round(one["total"]), "shared": one["shared"]})
     return {server: several[:MOST_ON_A_CARD] for server, several in found.items()}

@@ -30,7 +30,7 @@ PAGE = """
   const heard = {}, parts = {}, shown = {}, asked = [], opened = [];
   const element = (id) => (parts[id] ||= { id, addEventListener: (name, then) => { heard[`${id} ${name}`] = then; }, append: () => {}, value: "" });
   const put = (id, text) => { shown[id] = text; };
-  const careRow = ({ title, detail, tone, after = "" }) => `[${tone}|${title}|${detail}]${after}`, pausedRow = ({ id }) => `[pause ${id}]`, unwatchedRows = (rows) => rows.map(({ what }) => what).join();
+  const careRow = ({ title, detail, tone, after = "" }) => `[${tone}|${title}|${detail}]${after}`, pausedRow = ({ id }) => `[pause ${id}]`, unwatchedRows = (rows) => rows.map(({ what }) => what).join(), ownLimitRows = () => "";
   const isOpen = (row) => !row.paused && ["bad", "warn"].includes(row.level);
   let troubleLine = (row, place) => `<${place}${row.id}>`; const pressTrouble = () => opened.push("pressed"), openPause = (name) => opened.push(name);
   const REPORT_TROUBLES = { "node.down": "서버 꺼짐", "disk.full": "저장 공간 부족" }, INCIDENT_ROWS = 40, REPORT_KINDS = new Map([["incident", { host: {} }]]);

@@ -1136,7 +1136,7 @@ class Exporters(unittest.TestCase):
         said = self.run_mode("deploy", "oss1", "oss2", fails=True, LOCKED="oss1", CLOSED="oss2")
         self.assertEqual(self.results(), ["ssh oss1 FAILED", "node-exporter oss2 UNREACHABLE"])
         self.assertIn("ssh-copy-id root@oss1", said)
-        self.assertIn("[1/2] oss1 FAILED: Permission denied (publickey).", said)
+        self.assertRegex(said, r"\[[12]/2\] oss1 FAILED: Permission denied \(publickey\)\.")  # Both go side by side, and either may be first.
         self.assertNotIn("/etc/hosts", said)
         self.assertIn("gets no answer from: oss2:9100.", said)
         self.assertRegex(said, r"\[1/1\] oss2 UNREACHABLE\n")  # All went well on it. What it said last is no reason.
@@ -1208,6 +1208,23 @@ class Exporters(unittest.TestCase):
         self.assertLessEqual(max(at_once), 4)
         self.assertGreater(max(at_once), 1)
         self.assertEqual(self.results(), sorted(f"node-exporter n{number} OK" for number in range(1, 13)))
+
+    def test_a_result_that_comes_while_the_second_is_over_is_read_whole(self):
+        """Bash reads a pipe letter by letter. A server that went well was then listed as one that had failed."""
+        function = re.search(r"^one_is_done\(\) \{\n.*?^\}\n", (SCRIPTS / "setup-exporters.sh").read_text(encoding="utf-8"), re.S | re.M)[0]
+        for first, rest in (("n", "1=OK"), ("n1=", "OK"), ("n1", "=OK")):
+            done = subprocess.run(["bash", "-euo", "pipefail"], input=function + f"""
+                log() {{ :; }}
+                mkfifo {self.folder}/bell
+                exec {{BELL}}<>{self.folder}/bell
+                rm {self.folder}/bell
+                declare -A went=()
+                step=look seconds=5 total=1 running=1 over=0
+                {{ printf '{first}' >&"$BELL"; sleep 1.5; printf '{rest}\\n' >&"$BELL"; }} &
+                one_is_done
+                echo "${{!went[@]}}: ${{went[@]}}, $running"
+                """, capture_output=True, encoding="utf-8", timeout=30)
+            self.assertEqual((done.stdout, done.stderr), ("look n1: OK, 0\n", ""))
 
     def test_once_more_only_where_it_did_not_work(self):
         said = self.run_mode("deploy", "n[1-9]", "oss1", fails=True, LOCKED="n2 n3", BROKEN="n5", CLOSED="oss1")

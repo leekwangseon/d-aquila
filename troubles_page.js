@@ -26,11 +26,12 @@ function drawTroublesPage() {
     tone: { quiet: "off", unknown: "off" }[troubleSum.level] || troubleSum.level, title: troubleSum.count ? t`지금 있는 장애 ${troubleSum.count}건` : troubleSum.title, detail: troubleSum.detail, go: ["view:troubles", t("장애 보기")]
   }) : "");
   put("unwatchedRows", unwatchedRows(unwatched));
+  put("ownLimits", ownLimitRows());
   if (!onTroublesPage()) return;
   element("pauseAll").hidden = !mayCare() || pauses.some((pause) => !pause.server);
   if (!mayCare()) element("pauseForm").hidden = true;
   const planned = troubleRows().filter(({ id }) => id === "own planned");
-  put("pauseRows", pauses.filter(({ plan }) => !plan).map(pausedRow).join("") + planned.map(({ title, detail }) => careRow({ tone: "off", title, detail, go: canOpen("nodes") && ["view:nodes", t("노드에서 보기")] })).join(""));
+  put("pauseRows", (troubleAnswer?.drill ? drillRow(troubleAnswer.drill) : "") + pauses.filter(({ plan }) => !plan).map(pausedRow).join("") + planned.map(({ title, detail }) => careRow({ tone: "off", title, detail, go: canOpen("nodes") && ["view:nodes", t("노드에서 보기")] })).join(""));
   // What has just ended belongs into the list of what was at once. The rest of it changes seldom.
   const keys = problems.map(({ key }) => key).sort().join("\n");
   if (arrived && (keys !== troublesListed.keys || Date.now() - troublesListed.at > 60000)) {

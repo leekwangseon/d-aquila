@@ -1612,6 +1612,7 @@ class Told(Page):
         self.patch(gear, "time", self.clock)
         self.patch(alerts, "started_at", lambda: 0.0)
         self.patch(messages, "send", lambda channel, settings, subject, *_: self.mails.append(subject))
+        self.patch(messages, "look", lambda *_: None)
         d_aquila.WATCHER.settings = lambda: {"smtp_host": "mail", "email_recipients": ["ops@example.com"], "enabled_events": [*alerts.PROBLEMS], "remind": False}
 
     def look(self, later=0):

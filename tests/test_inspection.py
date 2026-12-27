@@ -44,7 +44,7 @@ def facts(**more):
         "spaces": [{"name": "/", "percent": 40.0, "silent": False}, {"name": "n2 /", "percent": 71.0, "silent": False}], "spaces_of": {"n1", "n2"}, "storage": [],
         "disks": [disk(), disk(place="b:2", server="n2")], "parts": [{"name": name, "label": name, "count": 10, "old": False, "bad": [], "warn": []} for name in ("n1", "n2")],
         "air": {"n1": 22.0, "n2": 24.0}, "watts": 1234.0, "programs": [{"name": "n1", "up": True, "answered": True}, {"name": "n2", "up": True, "answered": True}],
-        "ways": ["mail"], "ways_last": {"mail": {"time": NOW - 999, "ok": True, "detail": ""}}, "copies": [{"time": NOW - 3600}], "warranty": [{"label": "n1", "until": "2030-01-01", "days": 900}], **more,
+        "ways": ["mail"], "ways_last": {"mail": {"time": NOW - 999, "ok": True, "detail": ""}}, "ways_sent": {"mail": NOW - 999}, "copies": [{"time": NOW - 3600}], "warranty": [{"label": "n1", "until": "2030-01-01", "days": 900}], **more,
     })
 
 
@@ -169,6 +169,12 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(states(facts(servers=[eight, server("n2", gpu_total=8, on=False)]), "gpus"), ["ok", "unknown"])
         lost = facts(servers=[server("n1", gpu_total=8, gpus=7)], gpus={"n1": 8}, problems=[problem("gpu.failed:n1", server="n1")])
         self.assertEqual(states(lost, "gpus"), ["bad"])
+        # A driver that waits for a restart belongs to the GPUs, and says nothing about a card that nobody sees.
+        driver = facts(servers=[server("n1", gpu_total=8, gpus=7)], gpus={"n1": 8}, problems=[problem("gpu.failed:n1 driver weak", server="n1")])
+        self.assertEqual((states(driver, "gpus"), "inside" in {row["id"] for row in rows(driver) if row["wrong"]}), (["warn", "unknown"], False))
+        thing, group = ({"key": key, "area": "gpus", "of": ["n1"], "group": key.startswith("gpu.failed:*")} for key in ("gpu.failed:n1", "gpu.failed:* driver weak"))
+        self.assertFalse(inspection.same_on_several(thing, group))
+        self.assertTrue(inspection.same_on_several({**thing, "key": "gpu.failed:n1 driver weak"}, group))
 
     def test_disks(self):
         self.assertEqual(states(facts(disks=[disk("failed"), disk(place="b:2", server="n2")]), "disks"), ["bad"])
@@ -177,22 +183,82 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(states(facts(disks=[disk("unknown"), disk(place="b:2", server="n2")]), "disks"), ["ok", "unknown"])
         self.assertEqual(states(facts(disks=[disk("unknown", looked=NOW - 9000), disk(place="b:2", server="n2")]), "disks"), ["ok", "unknown"])
 
+    def test_pools_that_nobody_checks(self):
+        """That is no fault, only a line. The end of an alarm about a pool is told by the alarm, and not by its disks, which are all well."""
+        line, = [row for row in rows(facts(disks=[disk(), disk(place="b:2", server="n2")], unchecked=["n10 md0 / raid1", "n2 tank"])) if row["id"] == "disks"]
+        self.assertEqual((line["state"], line["says"][1:]), ("ok", ["60일 넘게 데이터를 검사하지 않은 디스크 그룹이 2개 있습니다: n2 tank, n10 md0 / raid1. 검사하지 않으면 데이터가 나빠져도 알 수 없습니다."]))
+        told = facts(disks=[disk(), disk(place="b:2", server="n2")], problems=[problem("disk.failed:n1:zfs tank damaged", server="n1"), problem("disk.failed:n1:md md0 mended weak", server="n1")])
+        self.assertEqual([(row["state"], row["count"]) for row in rows(told) if row["id"] == "disks"], [("bad", 2)])
+        # Volumes of a RAID card or of a storage system are no disks. The pool on them is there all the same.
+        lines = [row for row in rows(facts(disks=[], tells={"n1", "n2"}, unchecked=["n2 tank"])) if row["id"] == "disks"]
+        self.assertEqual([(row["state"], row["lost"], row["needs"]) for row in lines], [("unknown", False, "RAID와 ZFS의 정기 검사를 켜 두세요.")])
+        self.assertIn("디스크 그룹이 1개 있습니다: n2 tank.", lines[0]["says"][0])
+
+    def test_an_ssd_that_is_nearly_worn_out(self):
+        """It has an alarm of its own, so that the next sign of the same disk is news."""
+        worn = lambda alone: disk("warn", why="93%", nearly_worn="alone" if alone else "too")  # noqa: E731
+        its, other = problem("disk.failed:b:1 worn weak"), problem("disk.failed:b:1 weak")
+        for disks, problems, count in (([worn(True)], [], 1), ([worn(True)], [its], 1), ([worn(False)], [its], 2), ([worn(False)], [its, other], 2)):
+            line, = [row for row in rows(facts(disks=[*disks, disk(place="b:2", server="n2")], problems=problems)) if row["id"] == "disks"]
+            self.assertEqual((line["state"], line["count"]), ("warn", count), problems)
+        self.assertEqual(since(kept(disks=[worn(True)]), disks=[worn(True)], problems=[its]), {"still": ["something"]})
+        self.assertEqual(since(kept(disks=[worn(True)], problems=[its]), disks=[disk()]), {"solved": ["something"]})
+        self.assertEqual(since(kept(disks=[worn(True)], problems=[its]), disks=[disk("unknown")]), {"unsure": ["something"]})
+
+    def test_a_driver_where_nobody_sees_the_gpus(self):
+        """The server itself tells of its driver, and needs no exporter for GPUs to say that it is right again."""
+        for key, about in (("gpu.failed:n2 driver weak", {"server": "n2"}), ("gpu.failed:* driver weak", {"servers": ["n1", "n2"]})):
+            last = kept(problems=[problem(key, **about)], drivers={"n1", "n2"})
+            self.assertEqual(since(last, drivers={"n1", "n2"}), {"solved": ["something"]}, key)
+            self.assertEqual(since(last, drivers={"n1"}), {"unsure": ["something"]}, key)
+            told, again = inspection.since_last(last, book(drivers={"n1"}))
+            self.assertEqual([thing["key"] for thing in again["things"]], [inspection.thing_key(key)])
+        # That says nothing about the cards.
+        last = kept(problems=[problem("gpu.failed:n2", server="n2")], drivers={"n1", "n2"})
+        self.assertEqual(since(last, drivers={"n1", "n2"}), {"unsure": ["something"]})
+
     def test_space(self):
         full = [{"name": "/scratch", "percent": 97.0, "silent": False}, {"name": "/home", "percent": None, "silent": True}]
         self.assertEqual(states(facts(spaces=full), "space"), ["warn", "unknown"])
 
+    def test_a_storage_with_a_limit_of_its_own(self):
+        full = [{"name": "/scratch", "percent": 94.0, "silent": False}, {"name": "n2 /var", "place": "n2:/var", "percent": 99.0, "silent": False}]
+        about = lambda spaces, **places: next(row for row in rows(facts(spaces=spaces, limits=alerts.Limits(places=places))) if row["id"] == "space")  # noqa: E731
+        self.assertEqual([row["title"] for row in about(full)["wrong"]], ["/scratch 94% 사용", "n2 /var 99% 사용"])
+        told = about(full, **{"/scratch": 95, "n2:/var": 0})
+        self.assertEqual((told["state"], told["says"]), ("ok", ["저장 공간 1곳에 모두 여유가 있습니다.", "가장 많이 찬 곳: /scratch 94%", "얼마나 찼는지 알리지 않기로 한 저장 공간이 1곳 있습니다: n2 /var"]))
+        told = about(full[1:], **{"n2:/var": 0})  # Nobody looked at any other one.
+        self.assertEqual((told["state"], told["says"]), ("unknown", ["얼마나 찼는지 알리지 않기로 한 저장 공간이 1곳 있습니다: n2 /var"]))
+
     def test_nobody_hears_of_an_alarm(self):
         self.assertEqual(states(facts(ways=[]), "alarms"), ["warn"])
-        self.assertEqual(states(facts(ways_last={}), "alarms"), ["unknown"])
+        self.assertEqual(states(facts(ways_last={}, ways_sent={}), "alarms"), ["unknown"])
         self.assertEqual(states(facts(ways_last={"mail": {"time": NOW, "ok": False, "detail": "no"}}), "alarms"), ["warn"])
 
     def test_an_alarm_that_only_some_got(self):
         """Nobody writes that it did not go out when one of several addresses was refused, and a way that is really broken comes first."""
         some, none = {"time": NOW - 60, "ok": False, "partly": True, "detail": "gone@example.com"}, {"time": NOW - 90, "ok": False, "detail": "no"}
         for ways, title, last in (({"mail": some}, "마지막 알림이 일부에게만 나감", True), ({"mail": some, "slack": none}, "마지막 알림이 나가지 않음", True), ({"slack": none}, "마지막 알림이 나가지 않음", False)):
-            row = next(row for row in rows(facts(ways=list(ways), ways_last=ways)) if row["id"] == "alarms")
+            row = next(row for row in rows(facts(ways=list(ways), ways_last=ways, ways_sent={name: NOW - 60 for name in ways if name == "mail"})) if row["id"] == "alarms")
             self.assertEqual([one["title"] for one in row["wrong"]], [title])
             self.assertEqual("마지막으로 보낸 시각" in json.dumps(row, ensure_ascii=False), last)
+
+    def test_when_each_way_worked_for_the_last_time(self):
+        """Also when D-aquila was started again since then. A way that nobody has used for long comes first."""
+        said = lambda **more: next(row for row in rows(facts(ways_last={}, **more)) if row["id"] == "alarms")  # noqa: E731
+        one = said()
+        self.assertEqual((one["state"], one["says"]), ("ok", ["알림을 보내는 방법 1가지가 켜져 있습니다.", "마지막으로 보낸 시각: 2027-01-15 16:43"]))
+        several = said(ways=["mail", "teams", "slack"], ways_sent={"mail": NOW - 999, "slack": NOW - 12 * 86400, "telegram": NOW})
+        self.assertEqual([text.partition(":")[0] for text in several["says"][1:]], ["Slack 알림을 마지막으로 보낸 시각", "메일 알림을 마지막으로 보낸 시각", "아직 알림을 보낸 기록이 없는 방법"])
+        self.assertTrue(several["says"][-1].endswith(": Teams"))
+
+    def test_a_kind_of_which_nobody_hears(self):
+        said = lambda **more: next(row for row in rows(facts(**more)) if row["id"] == "alarms")  # noqa: E731
+        choice = said(unheard=["노드 점검 상태", "장비 보증이 곧 끝남"])
+        self.assertEqual((choice["state"], choice["says"][-1]), ("ok", "아무에게도 알리지 않는 장애 종류: 노드 점검 상태 · 장비 보증이 곧 끝남"))
+        bad = said(unheard=["노드 꺼짐", "노드 점검 상태"], lost=["노드 꺼짐"], ways=["way:storage1"], ways_named={"way:storage1": "'Kim'"}, ways_sent={"way:storage1": NOW})
+        self.assertEqual((bad["state"], [(row["title"], row["detail"]) for row in bad["wrong"]]), ("warn", [("급한 장애인데 아무에게도 알리지 않는 종류가 있음", "노드 꺼짐")]))
+        self.assertEqual(language.say(choice["says"][-1], "en"), "Kinds of problems of which nobody hears: Node drained · A warranty ends soon")
 
     def test_a_copy_that_is_old(self):
         self.assertEqual(states(facts(copies=[{"time": NOW - 5 * 86400}]), "copies"), ["warn"])
@@ -397,6 +463,13 @@ class SinceTheLastPaperTests(unittest.TestCase):
         self.assertEqual(since(kept(last, **gone), **gone), {})
         # But only while the list of the disks can be read.
         self.assertEqual(list(since(kept(last, disks=None), **gone)), ["unsure"])
+
+    def test_a_storage_that_nobody_wants_to_hear_of_is_not_solved(self):
+        full, quiet = [{"name": "/data", "percent": 97.0, "silent": False}], {"limits": alerts.Limits(places={"/data": 0})}
+        last = kept(spaces=full)
+        self.assertEqual(since(last, spaces=full, **quiet), {"unsure": ["/data 97% 사용"]})
+        self.assertEqual(since(kept(last, spaces=full, **quiet), spaces=full, **quiet), {})  # Told once.
+        self.assertEqual(since(last, spaces=full, limits=alerts.Limits(places={"/data": 98})), {"solved": ["/data 97% 사용"]})
 
     def test_a_server_that_started_again_is_not_solved(self):
         self.assertEqual(since(kept(problems=[problem("server.restarted:n1", server="n1")])), {})

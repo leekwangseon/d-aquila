@@ -288,23 +288,37 @@ class Handled(Case):
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class OnThePage(Case):
     def chapter(self, name, made):
-        page = (ROOT / "report.js").read_text(encoding="utf-8")
+        page = "".join((ROOT / name).read_text(encoding="utf-8") for name in ("report.js", "report_more.js"))
         pieces = [page[(begin := page.index(start)):page.index(end, begin) + len(end)] for start, end in (
             ("const reportPart = ", ";\n"), ("const reportPair = ", ";\n"), ("const reportSay = ", ";\n"), ("const reportFacts = ", ";\n"), ("function reportTable(", "\n}\n"),
-            ("function reportAvailability(", "\n}\n"), ("function reportTroubles(", "\n}\n"), ("function reportHandled(", "\n}\n"),
+            ("function reportAvailability(", "\n}\n"), ("function reportTroubles(", "\n}\n"), ("function reportHandled(", "\n}\n"), ("const reportWorn = ", ";\n"), ("const reportPools = ", ";\n"), ("function devicesDisks(", "\n}\n"),
         )]
         program = """
             const t = (text, ...values) => (Array.isArray(text) ? String.raw({ raw: text }, ...values) : text);
             const escapeHtml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;"), isKnown = (value) => value !== null && value !== undefined, fromServer = (text) => text;
             const REPORT_ROWS = 40, REPORT_TROUBLES = {}, Charts = { byName: { compare: () => 0 } };
             const reportLasted = (seconds) => `${seconds / 60} min`, reportNumber = String, reportPercent = String, reportTime = String, reportThen = () => "", reportServer = escapeHtml, reportGroup = (names) => names.join("+");
-            const hasGraphsOf = () => false, reportTurns = () => false, reportShortDay = String, reportStrip = () => "", reportStripKey = () => "";
+            const hasGraphsOf = () => false, reportTurns = () => false, reportShortDay = String, reportStrip = () => "", reportStripKey = () => "", at = Number, diskSize = String, reportSign = (sign) => sign, REPORT_POOLS = { unchecked: "UNCHECKED" }, REPORT_MISSING = { "no-disks": () => "NO DISKS" };
         """
         done = subprocess.run(["node", "-"], input=f"{program}{''.join(pieces)}console.log(JSON.stringify({name}({json.dumps(made)})));", capture_output=True, encoding="utf-8", timeout=30)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         found = json.loads(done.stdout)
         self.assertNotRegex(found, "null|undefined|NaN")
         return found
+
+    def test_the_life_of_the_ssds(self):
+        some = {"name": "n1", "slot": 0, "worn": 97, "model": "M", "serial": "S", "size": 1}
+        self.assertEqual(self.chapter("reportWorn", {"disks": {}}), "")
+        nobody = self.chapter("reportWorn", {"disks": {"worn": [], "worn_unknown": [some, some]}})
+        self.assertIn("<h3>SSD 수명</h3>", nobody)
+        self.assertIn("SSD 2개의 수명을 알 수 없습니다", nobody)
+        self.assertNotIn("<table>", nobody)
+        self.assertIn("수명을 알려 주지 않는 SSD가 1개 더 있습니다.", self.chapter("reportWorn", {"disks": {"worn": [some], "worn_unknown": [some]}}))
+
+    def test_a_pool_whose_disks_nobody_sees(self):
+        """A pool on volumes of a RAID card is in the report about the devices as well."""
+        found = self.chapter("devicesDisks", {"equipment": {"disks": []}, "missing": [], "storage": {"disks": {}, "pools": [{"server": "n1", "name": "tank", "last": None, "state": "unchecked"}]}})
+        self.assertRegex(found, "(?s)NO DISKS.*tank.*UNCHECKED")
 
     def test_planned_work_and_how_troubles_were_handled(self):
         rows = [{"kind": "server.down", "place": name, "server": name, "title": f"{name} 응답 없음", "detail": "", "since": T0 + hour * HOUR, "ended": T0 + (hour + 1) * HOUR} for hour, name in enumerate(("n1", "n2", "n3", "w1"), 1)]
@@ -387,6 +401,19 @@ class Numbers(Case):
         for back in range(30):
             self.book.keep_storage(END - timedelta(days=back), [{"place": "/home", "label": "home", "kind": "nfs", "total": 1000.0 if back > 9 else 5000.0, "used": 900.0 + 10 * (9 - back) if back <= 9 else 900.0}])
         self.assertEqual(self.make()["storage"]["places"][0]["per_day"], 10)
+
+    def test_a_storage_with_a_limit_of_its_own(self):
+        full = {"/scratch": 94.0, "/home": 94.0, "/old": 99.0}
+        self.book.keep_storage(END, [{"place": place, "label": "", "kind": "xfs", "total": 100.0, "used": used} for place, used in full.items()])
+        advice = lambda **more: [(row["code"], row["servers"]) for row in self.make(**more)["advice"] if row["code"].startswith("storage")]  # noqa: E731
+        columns = lambda **more: [heading for sheet in report.sheets_of(self.make(**more), "ko") if sheet.title == "저장 공간" for heading, _ in sheet.columns]  # noqa: E731
+        self.assertEqual(advice(), [("storage.full", ["/old"]), ("storage.full", ["/home"]), ("storage.full", ["/scratch"])])
+        self.assertNotIn("알림 기준", columns())
+        own = {"limits": alerts.Limits(places={"/scratch": 97, "/old": 0})}
+        self.assertEqual(advice(**own), [("storage.full", ["/home"]), ("storage.soon", ["/scratch"])])
+        self.assertIn("알림 기준", columns(**own))
+        rows = next(sheet.rows for sheet in report.sheets_of(self.make(**own), "ko") if sheet.title == "저장 공간")
+        self.assertEqual([(row[0], row[-1]) for row in rows], [("/old", "알리지 않음"), ("/home", "90%"), ("/scratch", "97%")])
 
 
 class WhatWasWrong(Case):
@@ -753,13 +780,14 @@ class Advice(Case):
             "tasks": [{"id": name, "name": name, "state": state} for name, state in (("backup", "late"), ("copy", "failed"), ("clean", "ok"), ("later", "new"))],
             "servers": [server("n1", condition="down"), server("n2", condition="warn"), server("n3"), server("oss01", kind="storage", condition="warn", state="part"), server("oss02", kind="storage", condition="warn", state="back")], "different": ["n3"], "alarms": False,
             "disks": [{"name": "oss01", "slots": [bay(1, "failed"), bay(2, "warn"), bay(3), bay(4, "empty")]}], "hidden": ["n3"],
+            "pools": [{"server": "n1", "name": state, "last": None, "damaged": None, "state": state} for state in ("damaged", "repaired", "differs", "unchecked", "ok", "unknown")],
             "hardware": {"health": [{"server": "n1", "part": "fan", "name": "Fan 1", "level": "bad", "why": ""}, {"server": "n1", "part": "disk", "name": "Disk 1", "level": "bad", "why": ""}, {"server": "n2", "part": "memory", "name": "B3", "level": "warn", "why": ""}]},
             "warranty": {"servers": [{"name": "n1", "label": "n1", "tag": "ABC1234", "until": "2026-10-01", "days": -40}, {"name": "n2", "label": "n2", "tag": "", "until": "2026-12-01", "days": 20}, {"name": "n3", "label": "n3", "tag": "", "until": "2028-12-01", "days": 800}], "others": []},
         }
         self.assertEqual(self.codes(), [
-            ("gear.down", "now", ["silent"]), ("gear.bad", "now", ["broken"]), ("disk.failed", "now", ["oss01 #1"]), ("part.bad", "now", ["n1 Fan 1"]), ("gpu.failed", "now", ["n1"]), ("memory.failed", "now", ["n6"]), ("node.down", "now", ["n1"]), ("folder.missing", "now", ["n5, n6, n7"]), ("service.down", "now", ["portal"]), ("task.bad", "now", ["backup", "copy"]), ("storage.part", "now", ["oss01"]), ("storage.full", "now", ["/full"]),
-            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("disk.hidden", "soon", ["n3"]), ("part.warn", "soon", ["n2 B3"]), ("memory.wrong", "soon", ["n7", "n8"]), ("node.often", "soon", ["n1"]), ("server.restarted", "soon", ["n4"]), ("service.failed", "soon", ["n4"]), ("memory.out", "soon", ["n4"]), ("node.drained", "soon", ["n2"]), ("storage.back", "soon", ["oss02"]), ("gpu.hot", "soon", ["n1"]), ("room.hot", "soon", []), ("ups.old", "soon", ["ups-old"]), ("ups.cuts", "soon", ["ups-cuts"]), ("ups.full", "soon", ["ups-full"]), ("pdu.full", "soon", ["pdu-full"]), ("gear.warn", "soon", ["sick"]), ("link.down", "soon", ["n2"]), ("link.errors", "soon", ["n8"]), ("link.errors", "soon", ["n5, n6, n7"]), ("service.certificate", "soon", ["wiki"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
-            ("warranty.ends", "plan", ["n2"]), ("gpu.idle", "plan", ["n1"]), ("versions.differ", "plan", ["n3"]),
+            ("gear.down", "now", ["silent"]), ("gear.bad", "now", ["broken"]), ("disk.failed", "now", ["oss01 #1"]), ("pool.damaged", "now", ["n1 damaged"]), ("part.bad", "now", ["n1 Fan 1"]), ("gpu.failed", "now", ["n1"]), ("memory.failed", "now", ["n6"]), ("node.down", "now", ["n1"]), ("folder.missing", "now", ["n5, n6, n7"]), ("service.down", "now", ["portal"]), ("task.bad", "now", ["backup", "copy"]), ("storage.part", "now", ["oss01"]), ("storage.full", "now", ["/full"]),
+            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("pool.mended", "soon", ["n1 differs", "n1 repaired"]), ("disk.hidden", "soon", ["n3"]), ("part.warn", "soon", ["n2 B3"]), ("memory.wrong", "soon", ["n7", "n8"]), ("node.often", "soon", ["n1"]), ("server.restarted", "soon", ["n4"]), ("service.failed", "soon", ["n4"]), ("memory.out", "soon", ["n4"]), ("node.drained", "soon", ["n2"]), ("storage.back", "soon", ["oss02"]), ("gpu.hot", "soon", ["n1"]), ("room.hot", "soon", []), ("ups.old", "soon", ["ups-old"]), ("ups.cuts", "soon", ["ups-cuts"]), ("ups.full", "soon", ["ups-full"]), ("pdu.full", "soon", ["pdu-full"]), ("gear.warn", "soon", ["sick"]), ("link.down", "soon", ["n2"]), ("link.errors", "soon", ["n8"]), ("link.errors", "soon", ["n5, n6, n7"]), ("service.certificate", "soon", ["wiki"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
+            ("warranty.ends", "plan", ["n2"]), ("pool.unchecked", "plan", ["n1 unchecked"]), ("gpu.idle", "plan", ["n1"]), ("versions.differ", "plan", ["n3"]),
         ])
         # With other limits for the alarms, the report speaks of these. The kept numbers stay the same.
         chosen = {"limits": alerts.Limits(gpu=95, storage=60)}
@@ -768,7 +796,8 @@ class Advice(Case):
         self.assertEqual((made["power"]["heat"]["limit"], made["power"]["heat"]["hot_hours"], made["storage"]["limit"]), (95, 0, 60))
         self.assertEqual(self.make(limits=alerts.Limits(gpu=50))["power"]["heat"]["hot_hours"], 72)
         made = self.make()
-        self.assertEqual({rule.code for rule in report.RULES}, {row["code"] for row in made["advice"]})
+        # Ten days are too few to say that something is short, see tests/test_capacity.py.
+        self.assertEqual({rule.code for rule in report.RULES} - {"room.short", "room.tight", "room.other"}, {row["code"] for row in made["advice"]})
         self.assertEqual((made["glance"]["light"], made["glance"]["because"][0], made["storage"]["disks"]["count"]), ("bad", "gear.down", 3))
         self.assertFalse([row for row in made["advice"] if "{" in row["what"] + row["why"]])
         # Months later nobody can say what was broken then, only what the numbers of that time say.
@@ -779,12 +808,28 @@ class Advice(Case):
         found = report.disks_now([{"name": "oss01", "slots": [bay(0), bay(1, "unknown"), bay(2, "unknown", model="", serial=""), bay(3, "empty")]}])
         self.assertEqual((found["count"], found["states"]["unknown"]), (2, 1))
 
+    def test_the_most_worn_ssd_comes_first(self):
+        ssd = lambda slot, worn, **more: {**bay(slot, "warn" if (worn or 0) >= 90 else "ok"), "ssd": True, "worn": worn, **more}  # noqa: E731
+        self.facts["disks"] = [{"name": "gpu02", "slots": [ssd(1, 40), ssd(2, 97), bay(3), ssd(4, None)]}, {"name": "gpu01", "slots": [ssd(0, 40, called="nvme0n1"), bay(5, "empty")]}]
+        made = self.make()
+        found = made["storage"]["disks"]
+        self.assertEqual(([(row["name"], row["slot"], row["worn"]) for row in found["worn"]], [(row["name"], row["slot"]) for row in found["worn_unknown"]]), ([("gpu02", 2, 97), ("gpu01", "nvme0n1", 40), ("gpu02", 1, 40)], [("gpu02", 4)]))
+        for which in ("whole", "devices"):
+            sheet, = [one for one in report.sheets_of(made, "ko", which) if one.title == "SSD 수명"]
+            self.assertEqual([row[:3] for row in sheet.rows], [["gpu02", "2", 97], ["gpu01", "nvme0n1", 40], ["gpu02", "1", 40], ["gpu02", "4", None]])
+
+    def test_ssds_of_which_nobody_knows_the_life(self):
+        """Otherwise it looks as if there were none, or as if all were well."""
+        self.facts["disks"] = [{"name": "n1", "slots": [{**bay(slot), "ssd": True} for slot in (0, 1)]}]
+        sheet, = [one for one in report.sheets_of(self.make(), "ko") if one.title == "SSD 수명"]
+        self.assertEqual([row[:3] for row in sheet.rows], [["n1", "0", None], ["n1", "1", None]])
+
     def test_a_report_about_long_ago_does_not_speak_of_today(self):
         self.days()
         self.facts |= {
             "disks": [{"name": "oss01", "slots": [bay(1, "failed")]}], "servers": [server("n1")],
             "hardware": {"events": [], "health": [{"server": "n1", "part": "fan", "name": "Fan 1", "level": "bad", "why": ""}], "inventory": []},
-            "warranty": {"servers": [{"name": "n1", "label": "n1", "tag": "", "until": "2026-10-01", "days": -40}], "others": []},
+            "warranty": {"servers": [{"name": "n1", "label": "n1", "tag": "", "until": "2026-10-01", "days": -40}], "others": []}, "pools": [{"server": "n1", "name": "tank", "last": None, "damaged": 1, "state": "damaged"}],
         }
         now, later = self.make(), self.make(now=NOW + 60 * 86400)
         seen = lambda made: (made["glance"]["parts_bad"]["value"], made["glance"]["warranties"]["value"], made["storage"]["disks"]["count"], made["hardware"]["events"], made["glance"]["light"])

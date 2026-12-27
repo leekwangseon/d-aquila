@@ -1,5 +1,5 @@
 """Judges what the servers say about themselves: services that stopped, folders that are missing, programs that the kernel killed for want
-of memory, and how each server came to its last start. scripts/server-states.py writes that down there.
+of memory, how each server came to its last start, and a GPU driver that was changed without a restart. scripts/server-states.py writes that down there.
 
 Nothing here asks anybody; d_aquila.py does that. Only what changed is news: a service that had failed already when D-aquila looked for
 the first time is shown and not told, and a folder can only be missing where it was there once. Several servers with the same
@@ -20,6 +20,8 @@ from backend.alerts import Findings, Problem, listed
 
 SERVICE, RESTARTED, MEMORY, FOLDER = "service.failed", "server.restarted", "memory.out", "storage.down"
 KINDS = {SERVICE, RESTARTED, MEMORY}
+# One of the troubles of GPUs, which devices.py finds. Its place tells it from them.
+DRIVER, OF_DRIVER = "gpu.failed", " driver weak"
 QUESTION = '{__name__=~"d_aquila_states_[a-z_]+"}'
 READ = "d_aquila_states_read_seconds"
 # The servers write once a minute. What is older says nothing about now.
@@ -79,6 +81,9 @@ class Inside:
     folders: dict[str, dict[str, Any]] = field(default_factory=dict)  # Folder -> there, kind, source.
     kills: list[dict[str, Any]] = field(default_factory=list)  # program, of, unit, limit, last
     start: dict[str, Any] = field(default_factory=dict)  # boot, clean, why, at
+    driver: dict[str, str] = field(default_factory=dict)  # loaded, installed. Empty where both are the same.
+    kernel: str = ""  # A newer one that was installed since the last start.
+    program: str = ""  # The fingerprint of the program that says all this. "" is one from before they had one.
 
 
 def read(rows: Iterable[Mapping[str, Any]], server_of: Callable[[Mapping[str, Any]], str]) -> dict[str, Inside]:
@@ -91,6 +96,12 @@ def read(rows: Iterable[Mapping[str, Any]], server_of: Callable[[Mapping[str, An
         match text.get("__name__", "").removeprefix("d_aquila_states_"):
             case "read_seconds":
                 one.read = max(one.read, value)
+            case "program":
+                one.program = text.get("print", "")
+            case "driver":
+                one.driver = {key: text.get(key, "") for key in ("loaded", "installed")}
+            case "kernel":
+                one.kernel = text.get("version", "")
             case "known":
                 one.parts.add(text.get("part", ""))
             case "service":
@@ -184,7 +195,7 @@ class Thing:
             return f"{FOLDER}:{server}{IN_FOLDER}{self.what}"  # Not like gpu01:/home, which is a folder that a node_exporter measured. See spaces.place_of().
         if self.kind == SERVICE:
             return f"{SERVICE}:{server}:{self.what}{'' if purpose(self.what) else ' weak'}"
-        return f"{self.kind}:{server}"
+        return f"{self.kind}:{server}{OF_DRIVER if self.kind == DRIVER else ''}"
 
 
 def thing_of(key: str) -> tuple[Thing, str] | None:
@@ -196,6 +207,8 @@ def thing_of(key: str) -> tuple[Thing, str] | None:
     if kind == SERVICE:
         server, _, unit = place.removesuffix(" weak").partition(":")
         return Thing(SERVICE, unit), server
+    if kind == DRIVER and place.endswith(OF_DRIVER):
+        return Thing(DRIVER), place.removesuffix(OF_DRIVER)
     return (Thing(kind), place) if kind in KINDS else None
 
 
@@ -203,7 +216,7 @@ def is_several(server: str) -> bool:
     return server.startswith(SEVERAL)
 
 
-PART_OF = {SERVICE: "services", FOLDER: "folders", MEMORY: "memory", RESTARTED: "start"}
+PART_OF = {SERVICE: "services", FOLDER: "folders", MEMORY: "memory", RESTARTED: "start", DRIVER: "driver"}
 
 
 @dataclass
@@ -258,6 +271,8 @@ def judge(servers: Mapping[str, Inside], memory: Memory, around: Around, now: fl
             killed_there(server, one, memory, around, seen, now)
         if "start" in one.parts:
             started_there(server, one, memory, around, seen, now)
+        if "driver" in one.parts and one.driver:  # Also when it was so at the first look: nobody finds it out before a job fails.
+            seen.wrong.setdefault(Thing(DRIVER), {})[server] = one.driver
     found, bad, groups = Findings(), set(), groups_in(memory)
     for thing, rows in seen.wrong.items():
         for problem, members in problems_of(thing, rows, around, groups, now):
@@ -407,6 +422,10 @@ def described(thing: Thing, rows: Mapping[str, dict[str, Any]], place: str, arou
         title = f"서버 {count}대에서 메모리가 모자라 프로그램이 종료됨" if several else f"{server} 메모리가 모자라 프로그램이 종료됨"
         programs = sorted({program for row in rows.values() for program in row["programs"]})
         parts = [f"Linux가 강제로 끝낸 프로그램: {listed(programs)}"]
+    elif thing.kind == DRIVER:
+        title = f"서버 {count}대에서 GPU 드라이버가 바뀌었는데 다시 켜지 않음" if several else f"{server} GPU 드라이버가 바뀌었는데 다시 켜지 않음"
+        same = all(row == one for row in rows.values())
+        parts = ["새로 시작하는 GPU 작업이 실패할 수 있습니다. 돌고 있는 작업이 끝나면 서버를 다시 켜세요.", f"돌고 있는 버전 {one['loaded']}, 설치된 버전 {one['installed']}" if same else ""]
     elif several:
         title, parts = f"서버 {count}대가 저절로 다시 켜짐", ["정상으로 끈 기록이 없습니다. 여러 대가 함께 꺼졌다면 정전이나 전원 장치를 의심하세요."]
     else:
@@ -429,7 +448,7 @@ WHY = {
 
 
 def for_the_page(servers: Mapping[str, Inside], memory: Memory, ignored: Callable[[str, str], bool], now: float) -> dict[str, dict[str, Any]]:
-    """Server -> what its card says. None stands for a part that nobody could look at. before: it was like that at the first look."""
+    """Server -> what its card says. None stands for a part that nobody could look at. before: it was like that at the first look. driver: whether it told of its GPU driver."""
     found = {}
     for server, one in servers.items():
         if now - one.read > OLD or not one.parts:
@@ -443,6 +462,8 @@ def for_the_page(servers: Mapping[str, Inside], memory: Memory, ignored: Callabl
                 {"folder": folder, "before": f"{server}:{folder}" not in memory["folder-there"], "ignored": ignored(server, folder)}
                 for folder, about in sorted(one.folders.items()) if not about["there"] and spaces.holds_data(about["kind"], folder)
             ] if "folders" in one.parts else None,
+            "kernel": one.kernel if "kernel" in one.parts else None,
+            "driver": "driver" in one.parts,
             "start": {key: one.start[key] for key in ("at", "clean", "why")} if one.start else None,
         }
     return found

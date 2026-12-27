@@ -13,7 +13,7 @@ from datetime import datetime, tzinfo
 from statistics import median
 from typing import Any
 
-from backend import alerts, care, gear, inside, language, services, signs, spaces, tasks, upkeep
+from backend import alerts, care, drill, equals, gear, inside, language, services, signs, spaces, tasks, upkeep
 from backend.hardware import natural
 
 
@@ -41,6 +41,7 @@ AREAS = {
     "storage": ("storage", "저장소 서버", "파일을 나누어 주는 서버가 답하는지"),
     "disks": ("storage", "디스크", "고장 났거나 이상 징후가 있는 디스크가 없는지"),
     "parts": ("room", "서버 부품", "팬, 전원 장치, 메모리 같은 부품에 고장이 없는지"),
+    "equals": ("room", "서버 구성", "같은 모델의 다른 서버보다 메모리, CPU, GPU가 적거나 네트워크가 느린 서버가 없는지"),
     "gear": ("room", "스위치와 전원 장치", "스위치, UPS, 랙 전원 장치가 답하고 고장이나 정전이 없는지"),
     "room": ("room", "서버실 온도와 전력", "서버에 들어가는 공기가 너무 덥지 않은지"),
     "warranty": ("room", "보증 기간", "보증이 끝났거나 곧 끝나는 장비가 없는지"),
@@ -77,7 +78,7 @@ class Facts:
     zone: tzinfo | None = None
     looked: float | None = None  # How many seconds ago the last round of the watching was. None: there was none since the start.
     problems: list[Row] | None = None  # alerts.ProblemBook.now()
-    servers: list[Row] | None = None  # name, label, on, asleep, planned, virtual, own, gpu_total, gpus (seen now), hottest
+    servers: list[Row] | None = None  # name, label, on, asleep, planned, virtual, own, gpu_total, gpus (seen now), hottest, and for equals.py: model, memory_mb, cores, cards, speeds
     noted: list[str] = field(default_factory=list)  # Servers that were there before, and that nobody names now.
     windows: bool = False
     prometheus: str = "none"  # "ok", "away" (it used to answer) or "none"
@@ -85,6 +86,7 @@ class Facts:
     slurm: str = "none"
     nodes: list[Row] | None = None  # name, condition, planned
     gpus: dict[str, int] = field(default_factory=dict)  # Server -> how many it used to have.
+    drivers: set[str] = field(default_factory=set)  # The servers that told just now whether their GPU driver was changed without a restart.
     links: int | None = None  # So many connections of servers that answer now.
     links_known: int = 0
     measured: set[str] | None = None  # The servers whose cables and clock somebody looked at just now.
@@ -94,9 +96,10 @@ class Facts:
     spaces: list[Row] | None = None  # name, percent, silent, place (what the alarms call it, where that is another name)
     spaces_of: set[str] = field(default_factory=set)  # The servers whose disks somebody measured just now.
     storage: list[Row] | None = None  # name, state
-    disks: list[Row] | None = None  # place, box, name, state, why, server, looked
+    disks: list[Row] | None = None  # place, box, name, state, why, nearly_worn (see disks.if_nearly_worn()), server, looked
     hidden: list[Row] = field(default_factory=list)  # servers (labels), card, todo. Disks behind a RAID card that nobody can see through.
     tells: set[str] = field(default_factory=set)  # The servers that say themselves whether they see all their disks. One of them that is neither above nor has any disk has none.
+    unchecked: list[str] = field(default_factory=list)  # The RAID and ZFS pools whose data nobody has checked for long.
     asking: bool = False  # The first round to the storage units and the boards is not over, so nobody knows yet what is missing.
     arrays: dict[str, str] = field(default_factory=dict)  # Storage units that never told of their disks since the start -> how the last look ended, "" while the first one is under way.
     arrays_locked: bool = False  # Whether the file with their accounts could not be read.
@@ -109,7 +112,12 @@ class Facts:
     limits: alerts.Limits = field(default_factory=alerts.Limits)
     programs: list[Row] | None = None  # name, server, up, answered, resting (silent because its node is in maintenance or asleep)
     ways: list[str] | None = None  # The ways in which somebody hears of a problem.
+    ways_named: dict[str, str] = field(default_factory=dict)  # What people call them.
+    drill: Row | None = None  # The last drill (drill.py). Nothing here counts it.
+    unheard: list[str] = field(default_factory=list)  # The kinds of problems of which nobody hears, whatever the reason.
+    lost: list[str] = field(default_factory=list)  # What is urgent among those and is not switched off.
     ways_last: dict[str, Row] = field(default_factory=dict)
+    ways_sent: dict[str, float] = field(default_factory=dict)  # When something arrived there for the last time, also before D-aquila was started again.
     copies: list[Row] | None = None  # The newest first.
     copy_trouble: str = ""
     copied_away: float = 0  # When the last one was brought to another place. 0: never, or nobody has set that up.
@@ -193,6 +201,7 @@ class Sheet:
         self.rows: list[Row] = []
         self.things: dict[str, Row] = {}
         self.known: dict[str, set[str]] = {}
+        self.waits: set[str] = set()  # See equals().
         self.on = {care.one_name(server["name"]) for server in facts.servers or [] if server["on"] is True}
 
     def hold(self, area: str, key: str, title: str, state: str = "warn", of: Iterable[str] = (), **more: Any) -> None:
@@ -224,13 +233,15 @@ class Sheet:
         return self.rows
 
     def there(self) -> set[str] | None:
-        """The names of everything that D-aquila has on its lists now, whether it answers or not. None: nobody can say, because one of the lists is missing."""
+        """The names of everything that D-aquila has on its lists now, whether it answers or not. None: nobody can say, because one of the lists is missing.
+
+        A storage that nobody wants to hear about is not among them: nobody will ever say that it is well again."""
         facts = self.facts
         if facts.asking or "away" in {facts.prometheus, facts.slurm} or None in (facts.servers, facts.spaces, facts.storage, facts.disks, facts.gear, facts.services, facts.warranty, facts.ways):
             return None
         servers = {care.one_name(name) for name in (*(server["name"] for server in facts.servers), *facts.noted, *(server["name"] for server in (*facts.storage, *(facts.parts or []))), *(device["server"] for device in facts.gear))}
         return {
-            *servers, *(f"{name} memory" for name in servers), *(disk["place"] for disk in facts.disks), *(place.get("place") or place["name"] for place in facts.spaces), *(row["id"] for row in facts.services),
+            *servers, *(f"{name}{part}" for name in servers for part in (" memory", " driver")), *self.waits, *(disk["place"] for disk in facts.disks), *(place.get("place") or place["name"] for place in facts.spaces if self.limit_of(place)), *(row["id"] for row in facts.services),
             *(server["label"] for server in facts.servers), *(row["label"] for row in facts.warranty), *facts.ways, *OF_ITSELF,
         }
 
@@ -300,7 +311,7 @@ class Sheet:
 
     def inside(self) -> None:
         facts = self.facts
-        wrong = self.told("inside", self.take(lambda problem: inside.thing_of(problem["key"]) is not None))
+        wrong = self.told("inside", self.take(lambda problem: problem["kind"] != inside.DRIVER and inside.thing_of(problem["key"]) is not None))
         heard = facts.inside or {}
         self.known["inside"] = self.on & {care.one_name(server["name"]) for server in facts.servers or [] if server["label"] in heard}
         stopped, missing = ([f"{server} {name}" for server, about in heard.items() for name in about[part]] for part in ("stopped", "missing"))
@@ -345,12 +356,14 @@ class Sheet:
     def gpus(self) -> None:
         facts = self.facts
         told = self.of("gpu.failed", "gpu.hot")
-        wrong, named = self.told("gpus", told), {problem["server"] for problem in told if problem["kind"] == "gpu.failed"}
+        # Of its driver the server tells itself, whether or not anybody sees its GPUs.
+        of = lambda problem: [f"{care.one_name(server)}{' driver' if inside.thing_of(problem['key']) else ''}" for server in problem.get("servers") or [problem["server"]] if server]
+        wrong, named = self.told("gpus", told, of), {problem["server"] for problem in told if problem["kind"] == "gpu.failed" and not inside.thing_of(problem["key"])}
         if facts.servers is None:
             if facts.gpus or wrong:
                 self.unseen("gpus", *NOT_READ, lost=True)
             return
-        seen, whole = 0, self.known.setdefault("gpus", set())
+        seen, whole = 0, self.known.setdefault("gpus", {f"{name} driver" for name in self.on & set(map(care.one_name, facts.drivers))})
         off, lost, never = {}, {}, {}  # Name of the server -> how many of its cards nobody sees.
         for server in facts.servers:
             usual = max(int(server["gpu_total"] or 0), int(facts.gpus.get(server["name"], 0)))
@@ -398,6 +411,10 @@ class Sheet:
 
     # --- storage ---
 
+    def limit_of(self, place: Mapping[str, Any]) -> int:
+        """From where on this storage is too full. 0: nobody wants to hear of it."""
+        return self.facts.limits.at(place.get("place") or place["name"]).storage
+
     def space(self) -> None:
         facts = self.facts
         told = self.of("disk.full")
@@ -409,10 +426,12 @@ class Sheet:
             return
         measured = [place for place in facts.spaces if not place["silent"] and place["percent"] is not None]
         silent = [place["name"] for place in facts.spaces if place["silent"]]
+        quiet, measured = [place["name"] for place in measured if not self.limit_of(place)], [place for place in measured if self.limit_of(place)]
+        told_so = f"얼마나 찼는지 알리지 않기로 한 저장 공간이 {len(quiet)}곳 있습니다: {in_order(quiet)}" if quiet else ""
         known = self.known["space"] = set()
         for place in measured:
             name = place.get("place") or place["name"]
-            if place["percent"] < facts.limits.storage:
+            if place["percent"] < self.limit_of(place):
                 known.add(name)
                 continue
             title = f"{place['name']} {place['percent']:.0f}% 사용"
@@ -421,7 +440,9 @@ class Sheet:
                 wrong.append(found_here(title))
         fullest = max(measured, key=lambda place: place["percent"], default=None)
         if measured or wrong:
-            self.judged("space", f"저장 공간 {len(measured)}곳에 모두 여유가 있습니다.", f"저장 공간 {len(measured)}곳을 확인했습니다.", wrong, [f"가장 많이 찬 곳: {fullest['name']} {fullest['percent']:.0f}%" if fullest else ""])
+            self.judged("space", f"저장 공간 {len(measured)}곳에 모두 여유가 있습니다.", f"저장 공간 {len(measured)}곳을 확인했습니다.", wrong, [f"가장 많이 찬 곳: {fullest['name']} {fullest['percent']:.0f}%" if fullest else "", told_so])
+        elif quiet:
+            self.unseen("space", told_so, "다시 알리려면 관리/설정의 '장애 알림'에서 바꾸세요.")
         if silent:
             self.unseen("space", f"답하지 않는 저장 공간이 {len(silent)}곳 있습니다: {in_order(silent)}", "그 저장 공간을 나누어 주는 서버와 네트워크를 확인하세요.", lost=True)
         blind = [server["label"] for server in facts.servers or [] if server["on"] is not False and not server["own"] and server["name"] not in facts.spaces_of]
@@ -462,7 +483,7 @@ class Sheet:
         facts = self.facts
         told = self.of("disk.failed")
         # One that fell with others, or that a pool misses, is no bay of its own: only the end of the alarm tells that it is well.
-        wrong = self.told("disks", told, lambda problem: [] if problem["key"].removesuffix(" weak").endswith((":together", " pool")) else [thing_key(problem["key"]).partition(":")[2]])
+        wrong = self.told("disks", told, lambda problem: [] if problem["key"].removesuffix(" weak").endswith(alerts.OF_NO_BAY) else [thing_key(problem["key"]).partition(":")[2].removesuffix(alerts.WORN)])
         if facts.disks is None:
             self.unseen("disks", *NOT_READ, lost=True)
             return
@@ -479,13 +500,17 @@ class Sheet:
         for disk in seen:
             if disk["state"] in {"failed", "warn"}:
                 bad = disk["state"] == "failed"
-                title = f"{disk['name']} 디스크 고장" if bad else f"{disk['name']} 디스크 이상 징후"
-                self.hold("disks", f"disk.failed:{disk['place']}", title, "bad" if bad else "warn", [disk["place"]])
-                if disk["place"] not in named:
+                worn = alerts.WORN if disk.get("nearly_worn") == "alone" else ""
+                title = f"{disk['name']} SSD 수명이 거의 다함" if worn else f"{disk['name']} 디스크 고장" if bad else f"{disk['name']} 디스크 이상 징후"
+                self.hold("disks", f"disk.failed:{disk['place']}{worn}", title, "bad" if bad else "warn", [disk["place"]])
+                if f"{disk['place']}{worn}" not in named:
                     wrong.append(found_here(title, disk["why"], "bad" if bad else "warn"))
         rebuilt = sum(disk["state"] == "rebuild" for disk in seen)
+        unchecked = f"60일 넘게 데이터를 검사하지 않은 디스크 그룹이 {len(facts.unchecked)}개 있습니다: {in_order(facts.unchecked)}. 검사하지 않으면 데이터가 나빠져도 알 수 없습니다." if facts.unchecked else ""
         if seen or wrong:
-            self.judged("disks", f"디스크 {len(seen)}개가 모두 정상입니다.", f"디스크 {len(seen)}개를 확인했습니다.", wrong, [f"자료를 다시 채우고 있는 디스크가 {rebuilt}개 있습니다. 끝날 때까지 다른 디스크를 빼지 마세요." if rebuilt else ""])
+            self.judged("disks", f"디스크 {len(seen)}개가 모두 정상입니다.", f"디스크 {len(seen)}개를 확인했습니다.", wrong, [f"자료를 다시 채우고 있는 디스크가 {rebuilt}개 있습니다. 끝날 때까지 다른 디스크를 빼지 마세요." if rebuilt else "", unchecked])
+        elif unchecked:  # Volumes of a RAID card or of a storage system are no disks, but there is data on them.
+            self.unseen("disks", unchecked, "RAID와 ZFS의 정기 검사를 켜 두세요.")
         if silent:
             self.unseen("disks", f"디스크 {len(silent)}개가 지금 어떤지 알 수 없습니다: {in_order(disk['box'] for disk in silent)}", "두 시간 넘게 응답이 없습니다. 그 장비가 켜져 있고 네트워크가 이어져 있는지 확인하세요.", lost=True)
         if mute:
@@ -545,6 +570,24 @@ class Sheet:
             self.unseen("parts", f"서버 {len(lost)}대의 부품이 지금 어떤지 알 수 없습니다: {in_order(lost)}", BOARD_SILENT, lost=True)
         if never:
             self.unseen("parts", f"서버 {len(never)}대의 부품에 고장이 있는지 볼 수 없습니다: {in_order(never)}", NEEDS_BOARD)
+
+    def equals(self) -> None:
+        """Not a word of it where no four servers are of the same model. What an alarm says of a server is not said twice."""
+        slower = {(server, "speed") for problem in self.facts.problems or [] if problem["kind"] == "link.down" for server in problem.get("servers") or [problem["server"]]}
+        shrunk = {(problem["server"], "memory") for problem in self.facts.problems or [] if problem["key"].endswith(":memory size weak")}
+        made, wrong = equals.compare(self.facts.servers or [], slower | shrunk), []
+        called = lambda server, what: f"{care.one_name(server)} {what} of its model"  # noqa: E731 - "n1 memory" are its errors, see parts().
+        self.known["equals"] = {called(*one) for one in made.fine}
+        # Of what nobody can see now, the next paper still speaks. When only the others are not equal any more, there is nothing to wait for.
+        self.waits = {called(*one) for one in made.unknown}
+        for one in made.less:
+            self.hold("equals", f"equals:{care.one_name(one['server'])}:{one['what']}", one["title"], of=[called(one["server"], one["what"])])
+            wrong.append(found_here(one["title"], one["detail"]))
+        judged = {*made.fine, *((one["server"], one["what"]) for one in made.less)}
+        if judged:
+            count, kinds = len({name for name, _ in judged}), {what.partition(" ")[0] for _, what in judged}
+            looked = f"비교한 것: {' · '.join(word for kind, word in equals.KINDS.items() if kind in kinds)}"
+            self.judged("equals", f"서버 {count}대를 같은 모델끼리 비교했고, 더 적거나 느린 서버가 없습니다.", f"서버 {count}대를 같은 모델끼리 비교했습니다.", wrong, [looked])
 
     def gear(self) -> None:
         """The switches, UPS and power units, with the ports of the switches."""
@@ -687,11 +730,22 @@ class Sheet:
         failed = min((row for row in tried if not row["ok"]), key=lambda row: bool(row.get("partly")), default=None)  # First the way on which nobody got anything.
         if failed and not wrong:
             wrong = [found_here("마지막 알림이 일부에게만 나감" if failed.get("partly") else "마지막 알림이 나가지 않음", str(failed.get("detail") or "")[:300], since=failed["time"])]
-        got_out = max((row["time"] for row in tried if row["ok"] or row.get("partly")), default=None)
-        if tried or wrong:
-            self.judged("alarms", f"알림을 보내는 방법 {len(facts.ways)}가지가 켜져 있고, 마지막 알림도 잘 나갔습니다.", f"알림을 보내는 방법 {len(facts.ways)}가지가 켜져 있습니다.", wrong, [f"마지막으로 보낸 시각: {moment(got_out, facts.zone)}" if got_out else ""])
+        if facts.lost:
+            nobody = found_here("급한 장애인데 아무에게도 알리지 않는 종류가 있음", " · ".join(facts.lost))
+            self.hold("alarms", "alarms:unheard", nobody["title"], of=["anybody"])
+            wrong = [nobody, *wrong]
+        quiet = " · ".join(kind for kind in facts.unheard if kind not in facts.lost)
+        named = lambda name: facts.ways_named.get(name) or alerts.WAYS.get(name, name)  # noqa: E731
+        sent = sorted((facts.ways_sent[name], named(name)) for name in facts.ways if name in facts.ways_sent)  # First the one of which nobody knows for the longest time whether it still works.
+        never = [named(name) for name in facts.ways if name not in facts.ways_sent]
+        if sent or wrong:
+            on = f"알림을 보내는 방법 {len(facts.ways)}가지가 켜져 있습니다."
+            when = [f"마지막으로 보낸 시각: {moment(sent[0][0], facts.zone)}"] if len(facts.ways) == 1 and sent else [f"{name} 알림을 마지막으로 보낸 시각: {moment(time, facts.zone)}" for time, name in sent]
+            tested = " · ".join([f"마지막 알림 훈련: {moment(facts.drill['begun'], facts.zone)}", drill.how_it_went(facts.drill, named=False)]) if facts.drill else ""
+            none = f"아직 알림을 보낸 기록이 없는 방법: {' · '.join(never)}" if never else ""
+            self.judged("alarms", f"알림을 보내는 방법 {len(facts.ways)}가지가 켜져 있고, 마지막 알림도 잘 나갔습니다." if tried else on, on, wrong, [*when, none, tested, f"아무에게도 알리지 않는 장애 종류: {quiet}" if quiet else ""])
         else:
-            self.unseen("alarms", "알림을 켰지만 정말 나가는지는 아직 모릅니다. D-aquila가 켜진 뒤로 보낸 알림이 없습니다.", "관리/설정의 '장애 알림'에서 시험 알림을 보내 보세요.")
+            self.unseen("alarms", "알림을 켰지만 정말 나가는지는 아직 모릅니다. 알림을 보낸 기록이 없습니다.", "관리/설정의 '장애 알림'에서 시험 알림을 보내 보세요.")
 
     def copies(self) -> None:
         facts = self.facts
@@ -799,7 +853,9 @@ def same_on_several(thing: Row, group: Row) -> bool:
     if not group.get("group") or not set(thing["of"]) & set(group["of"]) or thing["area"] != group["area"]:
         return False
     one, all_of_them = inside.thing_of(thing["key"]), inside.thing_of(group["key"])
-    return one[0] == all_of_them[0] if one and all_of_them else thing["key"].partition(":")[0] == group["key"].partition(":")[0]
+    if one or all_of_them:  # A broken GPU has nothing to do with the driver that several servers changed.
+        return bool(one and all_of_them) and one[0] == all_of_them[0]
+    return thing["key"].partition(":")[0] == group["key"].partition(":")[0]
 
 
 def compare(last: Row, book: Row, ends: Mapping[str, str]) -> tuple[Row, list[Row]]:

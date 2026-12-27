@@ -2042,6 +2042,20 @@ button.chart-legend-row:hover,
   margin-left: auto;
 }
 
+.led-press {
+  flex: none;
+  min-height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--ghost-line);
+  background: var(--ghost);
+  color: var(--ghost-ink);
+  font-size: 12px;
+}
+
+.led-press:hover {
+  background: var(--ghost-over);
+}
+
 .led-track {
   height: 10px;
   overflow: hidden;
@@ -3684,6 +3698,14 @@ fieldset[data-manage]:disabled .chip {
   background: var(--panel);
 }
 
+.place-add {
+  margin-top: 12px;
+}
+
+.place-add + .care-hint {
+  margin-top: 8px;
+}
+
 .way { --tone: var(--quiet); }
 .way[data-tone="ok"] { --tone: var(--good); }
 .way[data-tone="todo"] { --tone: var(--accent); }
@@ -4238,6 +4260,15 @@ fieldset[data-manage]:disabled .chip {
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 13px;
   margin: 10px 0 8px;
+}
+
+#ownLimits h5 {
+  margin: 12px 0 6px;
+  font-size: 13px;
+}
+
+#limitDialog :is(.pick-list, .dialog-actions) {
+  margin-top: 16px;
 }
 
 .limit-grid label {

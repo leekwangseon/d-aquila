@@ -102,6 +102,7 @@ function drawServerPage() {
   put("serverTroubles", rows.map((row) => troubleLine(isThisServer(row.server) && row.way?.[0] === SERVER_WAY ? { ...row, way: null } : row, "server ")).join(""));
   put("serverTroubleSaid", troubleSaid ? `<p class="form-error" role="alert">${escapeHtml(troubleSaid)}</p>` : "");
   Charts.stats(element("serverNow"), serverTilesNow(node, data));
+  drawServerSpaces(node?.spaces || []);
   put("serverAbout", data ? serverFacts(node, data).map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("") : "");
   element("serverAbout").hidden = !data;
   drawServerGraphs();
@@ -133,7 +134,7 @@ function serverTilesNow(node, data) {
   const share = (key, label, value, color) => ({ key, label, value: Number.isFinite(value) ? value : null, text: t("모름"), unit: "%", color, old });
   const cards = data?.gpus || [];
   const heat = Math.max(...cards.map((card) => measured(card.temp)).filter(Number.isFinite));
-  const full = (node.spaces || []).filter((space) => !space.shared).map((space) => ({ key: `space ${space.folder}`, label: t`디스크 ${space.folder}`, value: space.percent, unit: "%", color: fullTone(space.percent, TONE.disk), note: t`${formatBytes(space.free_bytes)} 남음`, old }));
+  const full = (node.spaces || []).filter((space) => !space.shared).map((space) => ({ key: `space ${space.folder}`, label: t`디스크 ${space.folder}`, value: space.percent, unit: "%", color: fullTone(space.percent, TONE.disk, limitAt(space.place)), note: t`${formatBytes(space.free_bytes)} 남음`, old }));
   return [
     share("cpu", t("CPU 사용률"), measured(node.cpu_usage_percent), TONE.cpu), share("memory", t("메모리 사용률"), measured(node.memory_usage_percent), TONE.memory),
     ...(Number(node.gpu_total || data?.gpu_total || 0) ? [share("gpu", t("GPU 사용률"), measured(node.gpu_usage_percent), TONE.gpu)] : []),
@@ -141,6 +142,15 @@ function serverTilesNow(node, data) {
     ...(data?.watts ? [{ key: "watts", label: t("전력"), value: data.watts, unit: "W", color: TONE.power, note: data.watts_from === "gpu" ? t("GPU만") : "" }] : []),
     ...full.slice(0, 3)
   ];
+}
+
+// Every disk of it, and what it shares with others. The numbers above have only the fullest ones.
+function drawServerSpaces(several) {
+  element("serverSpaces").hidden = !several.length;
+  Charts.bars(element("serverSpaceBars"), several.map(({ folder, place, percent, free_bytes: free, total_bytes: total, shared }) => {
+    const name = shared ? t`함께 쓰는 저장소 ${folder}` : folder;
+    return { name, note: `${formatBytes(total - free)} / ${formatBytes(total)}`, value: percent, ...limitLook(place, name, percent) };
+  }));
 }
 
 function serverFacts(node, data) {

@@ -29,8 +29,8 @@ PAGE = """
   let servers = [node], look = "fresh", rights = true, troubleSaid = "", troubleRowsNow = new Map(), currentView = "server", nodeShown = "";
   const allServers = () => servers, serverCalled = (name) => servers.find((one) => one.name === String(name).split(".")[0]), troubleLook = () => look, lookRow = (what) => (what === "fresh" ? null : { title: what });
   const stateText = (one) => one.state, uptimeText = () => "켜진 지 3일", rolesOf = () => "", conditionOf = (one) => ({ IDLE: "idle", DOWN: "down" }[one.state] || "unknown"), isTroubled = (one) => conditionOf(one) === "down", slurmMeans = () => "멈춤";
-  const isOpen = (row) => !row.paused, troubleLine = (row, place) => `<${place}${row.id}${row.way ? " way" : ""}>`, SERVER_WAY = "서버 보기", oldValue = () => null, fullTone = () => "", formatBytes = (value) => `${value} B`, formatWhen = (value) => `at ${value / 1000}`;
-  const Charts = { stats: (_, items) => { tiles.splice(0, Infinity, ...items); } }, drawLines = (host, options, series, _, source) => charts.push([host, options, series.map(({ key }) => key), source]);
+  const isOpen = (row) => !row.paused, troubleLine = (row, place) => `<${place}${row.id}${row.way ? " way" : ""}>`, SERVER_WAY = "서버 보기", oldValue = () => null, limitAt = (place) => (place === "gpu07:/scratch" ? 0 : 90), fullTone = (percent, tone, limit) => `${tone} ${limit}`, limitLook = (place) => ({ press: place }), formatBytes = (value) => `${value} B`, formatWhen = (value) => `at ${value / 1000}`;
+  const bars = [], Charts = { stats: (_, items) => { tiles.splice(0, Infinity, ...items); }, bars: (_, items) => { bars.splice(0, Infinity, ...items); } }, drawLines = (host, options, series, _, source) => charts.push([host, options, series.map(({ key }) => key), source]);
   const lackOf = ({ away }) => (away ? "빠진 기록" : ""), serverSeconds = () => 1000000, can = () => rights, canOpen = () => rights, insideRows = () => [["멈춘 서비스", "a.service"]];
   const shortName = (name) => name.split(".")[0], plainText = String, troubleDetail = (text) => text, reportLasted = (seconds) => `${seconds}초`, REPORT_CHANGED = { kernel: "커널" }, REPORT_PARTS = { power: "전원 장치", other: "그 밖의 부품" }, reportFile = (...words) => words.join(" "), latestSummary = { site: { name: "Demo" } };
   const clashRows = (id, clash) => `clash ${clash[0].now.text}/${clash[0].mine.text}`, pressTrouble = () => opened.push("pressed"), openPause = (name) => opened.push(`pause ${name}`), openIncident = (name) => opened.push(`report ${name}`), openPartServer = (name) => opened.push(`parts ${name}`), showInRacks = (name) => opened.push(`rack ${name}`), forgetLogChoice = ({ host }) => opened.push(`log ${host}`);
@@ -71,6 +71,15 @@ class ThePage(unittest.TestCase):
         self.assertEqual((charts[0], charts[2], charts[3]["series"]["cpu"]), ("#serverGraph-use", ["cpu"], [1, None, 3]))
         self.assertIn("/api/history/nodes?metric=gpu_temp&range=24h&server=gpu07", asked)
         self.assertEqual(note, "색칠한 자리는 문제가 있던 때입니다.")
+
+    def test_every_disk_with_its_own_limit(self):
+        none, tones, lines = self.run_page("""
+          showNode("gpu07"); await settle(); const none = parts.serverSpaces.hidden, space = { percent: 95, free_bytes: 1, total_bytes: 5 };
+          node.spaces = [{ ...space, folder: "/", place: "gpu07:/" }, { ...space, folder: "/scratch", place: "gpu07:/scratch" }, { ...space, folder: "/home", place: "share nfs1:/home", shared: true }];
+          drawServerPage(); tell([none, tiles.filter(({ key }) => key.startsWith("space")).map(({ color }) => color), bars.map(({ name, note, press }) => [name, note, press])]);
+        """)
+        self.assertEqual((none, tones), (True, ["disk 90", "disk 0"]))
+        self.assertEqual(lines, [["/", "4 B / 5 B", "gpu07:/"], ["/scratch", "4 B / 5 B", "gpu07:/scratch"], ["함께 쓰는 저장소 /home", "4 B / 5 B", "share nfs1:/home"]])
 
     def test_only_its_own_problems_and_no_way_to_where_one_is(self):
         lines, top, unknown, away = self.run_page("""

@@ -1072,6 +1072,15 @@
             <div id="serverTroubleSaid"></div>
             <div id="serverNow"></div>
             <dl class="panel part-facts" id="serverAbout"></dl>
+            <section class="panel" id="serverSpaces" hidden>
+              <div class="panel-header">
+                <div>
+                  <h2>저장 공간</h2>
+                  <p>이 서버의 디스크이고, 가장 많이 찬 것부터입니다.</p>
+                </div>
+              </div>
+              <div id="serverSpaceBars"></div>
+            </section>
             <section class="panel" id="serverNote" hidden>
               <div class="panel-header">
                 <div>
@@ -1625,6 +1634,9 @@
                         </div>
                       </details>
                     </div>
+                    <div class="ways" id="alarmPlaces" hidden></div>
+                    <button class="ghost-action place-add" type="button" id="placeAdd">받는 곳 더하기</button>
+                    <p class="care-hint">저장소 담당자에게는 저장소 장애만 보내는 것처럼, 받을 장애의 종류가 다른 곳을 따로 둘 수 있습니다.</p>
                   </section>
                   <section class="step">
                     <h3><i>2</i><span>무엇을 알릴까요?</span></h3>
@@ -1641,6 +1653,9 @@
                       <label>저장 공간<span class="with-unit"><input id="limitStorage" type="number" step="1" /><i>%</i></span><small></small></label>
                       <label>서버실 온도<span class="with-unit"><input id="limitRoom" type="number" step="1" /><i>°C</i></span><small></small></label>
                     </div>
+                    <p class="care-hint">저장 공간 한 곳만 다르게 하려면, 개요나 리소스, 서버 화면에 있는 그 저장 공간의 '알림 기준'을 누르세요.</p>
+                    <div id="ownLimits"></div>
+                    <p class="care-hint bad" id="ownLimitsSay" role="status"></p>
                     <label class="switch-row"><input class="switch" id="alarmRemind" type="checkbox" role="switch" /><span><strong>급한 장애가 남아 있으면 매일 아침 9시에 다시 알리기</strong><small>누가 맡았거나 알림을 멈춘 장애는 다시 알리지 않습니다.</small></span></label>
                     <label class="switch-row"><input class="switch" id="alarmQuiet" type="checkbox" role="switch" /><span><strong>급하지 않은 알림은 아침에 모아서 받기</strong><small>급한 장애는 밤에도 바로 알립니다. 아침까지 이어지지 않은 것은 알리지 않고 장애 목록에만 남깁니다.</small></span></label>
                     <div class="quiet-hours" id="quietHours" hidden>
@@ -1685,6 +1700,8 @@
                   <section class="step">
                     <h3><i>4</i><span>이 서버가 꺼졌을 때</span></h3>
                     <p class="care-hint">꺼진 서버는 스스로 알림을 보낼 수 없습니다. 그래서 다시 켜지면 언제부터 언제까지 꺼져 있었는지 바로 알려 드립니다.</p>
+                    <label class="care-field">이상이 없어도 알리기<select id="alarmCalm"><option value="">보내지 않음</option><option value="week">매주 월요일 아침 9시</option><option value="month">매달 1일 아침 9시</option></select></label>
+                    <p class="care-hint">서버가 몇 대인지, 이어지는 장애가 있는지 메일과 메신저로 알려 드립니다. 이 알림이 오지 않으면 D-aquila가 멈췄거나 알림을 보내지 못하는 것입니다.</p>
                     <details class="advanced-fields" id="aliveMore">
                       <summary>꺼진 동안에도 알고 싶다면</summary>
                       <p class="care-hint">다른 곳에 있는 감시 서비스가 대신 알려 줄 수 있습니다. D-aquila가 1분마다 살아 있다는 신호를 보내고, 신호가 끊기면 그 서비스가 알려 줍니다.</p>
@@ -1699,6 +1716,16 @@
                     <p class="care-hint">저장하기 전에도 지금 적은 내용으로 보내 볼 수 있습니다.</p>
                     <button class="ghost-action" type="button" id="alarmTest">시험 알림 보내기</button>
                     <div class="care-rows" id="alarmTestResult" role="status"></div>
+                    <div id="alarmDrill" hidden>
+                      <h4>실제처럼 시험하기</h4>
+                      <p class="care-hint">서버 한 대가 꺼진 것처럼 꾸며서, 실제 장애와 같은 길로 알립니다. 1~2분 뒤에 메시지가 가고, 누군가 '장애' 화면에서 '제가 볼게요'를 누르면 곧 끝납니다. 아무도 누르지 않으면 15분 뒤에 끝납니다.</p>
+                      <p class="care-hint">모든 메시지에 [훈련]이라고 적습니다. 장애 목록과 리포트에는 세지 않습니다.</p>
+                      <label class="care-field">어느 서버로 할까요?<select id="drillServer"></select></label>
+                      <div class="care-rows" id="drillTo"></div>
+                      <button class="ghost-action" type="button" id="drillStart"></button>
+                      <p class="form-error" id="drillSays" role="alert"></p>
+                      <div class="care-rows" id="drillState"></div>
+                    </div>
                   </section>
                 </form>
               </article>
@@ -2147,6 +2174,30 @@ date</textarea>
       </form>
     </dialog>
 
+    <dialog class="submit-dialog picker-dialog" id="limitDialog" aria-labelledby="limitTitle">
+      <form class="submit-form" id="limitForm" novalidate>
+        <div class="dialog-header">
+          <div>
+            <h2 id="limitTitle">얼마나 차면 알릴까요?</h2>
+            <p class="output-path" id="limitPlace"></p>
+          </div>
+          <button class="icon-button" type="button" data-close-dialog aria-label="닫기">×</button>
+        </div>
+        <div class="pick-list" role="radiogroup" aria-labelledby="limitTitle">
+          <label><input type="radio" name="limit-kind" value="all" checked /><span id="limitForAll"></span></label>
+          <label><input type="radio" name="limit-kind" value="own" />이곳만 다르게</label>
+          <label><input type="radio" name="limit-kind" value="never" />알리지 않기</label>
+        </div>
+        <label class="field" id="limitOwn" hidden>이만큼 차면 알리기<span class="with-unit"><input id="limitPercent" type="number" step="1" min="50" max="99" /><i>%</i></span></label>
+        <p class="form-note">화면의 색과 리포트, 점검도 여기에 맞춥니다. 저장 공간이 응답하지 않거나 쓸 수 없게 되면 무엇을 골라도 알립니다.</p>
+        <p class="form-error" id="limitSays" role="alert"></p>
+        <div class="dialog-actions">
+          <button class="ghost-action" type="button" data-close-dialog>닫기</button>
+          <button class="primary-action" type="submit" id="limitSave">저장</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog class="submit-dialog" id="editorDialog" aria-labelledby="editorTitle">
       <form class="submit-form" id="editorForm">
         <div class="dialog-header">
@@ -2226,8 +2277,10 @@ date</textarea>
     <script src="./settings.js?v=20261227-hidden"></script>
     <script src="./keep.js?v=20261227-hidden"></script>
     <script src="./pauses.js?v=20261227-hidden"></script>
+    <script src="./limits.js?v=20261227-hidden"></script>
     <script src="./plans.js?v=20261227-hidden"></script>
     <script src="./hears.js?v=20261227-hidden"></script>
+    <script src="./ways.js?v=20261227-hidden"></script>
     <script src="./news.js?v=20261227-hidden"></script>
     <script src="./services.js?v=20261227-hidden"></script>
     <script src="./readers.js?v=20261227-hidden"></script>

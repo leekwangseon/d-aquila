@@ -93,7 +93,7 @@ class ReadOnlyTests(unittest.TestCase):
 
     def test_an_image_is_no_trouble(self):
         found = self.look(set(), told("n1", "/dev/loop0", "ext4", "/opt/image", 100, files=100, readonly=1))
-        self.assertEqual((found.bad, found.gone), ([], {"storage.down:n1:/opt/image readonly", *spaces.full_keys("n1:/opt/image")}))
+        self.assertEqual((found.bad, found.gone), ([], {"storage.down:n1:/opt/image readonly", *alerts.full_keys("n1:/opt/image")}))
 
     def test_one_folder_that_can_be_written_to_is_enough(self):
         rows = [told("n1", "/dev/sda1", "xfs", "/usr", 20, readonly=1), told("n1", "/dev/sda1", "xfs", "/var", 20, readonly=0)]

@@ -184,6 +184,7 @@ const LOG_PROBLEMS = [
   [/번 GPU (메모리 )?고장$/, { icon: "card", means: t("GPU 카드가 고장을 알렸습니다. 그 GPU를 쓰는 작업은 실패할 수 있고, 다른 GPU는 계속 쓸 수 있습니다."), advice: t("그 서버에 작업이 더 들어가지 않게 하고, 돌고 있는 작업이 끝나면 서버를 다시 켜 보세요. 그대로면 서버 제조사에 오류 번호를 알려 주고 교체를 문의하세요.") }],
   [/번 GPU 이상 징후$/, { icon: "card", means: t("GPU 카드가 평소와 다른 상태를 알렸습니다. 아직 쓸 수 있지만, 되풀이되면 고장의 신호일 수 있습니다."), advice: t("급하지 않습니다. 작업이 없을 때 서버를 한 번 다시 켜고, 같은 알림이 또 오면 서버 제조사에 문의하세요.") }],
   [/ GPU \d+장 중 \d+장만 보임$/, { icon: "card", means: t("전에 있던 GPU 가운데 일부를 서버가 찾지 못합니다. GPU가 고장 났거나, 자리에서 빠졌거나, 전기가 들어가지 않을 때 생깁니다."), advice: t("작업이 끝나면 서버를 끄고 전원을 뺐다가 다시 켜 보세요. 그래도 보이지 않으면 서버 제조사에 점검을 문의하세요. 일부러 뺐다면 할 일이 없습니다.") }],
+  [/ GPU 드라이버가 바뀌었는데 다시 켜지 않음$/, { icon: "card", means: t("GPU 드라이버의 파일은 새 버전인데, 지금 돌고 있는 것은 이전 버전입니다. 대개 자동 업데이트 뒤에 생깁니다. 이미 돌고 있는 작업은 괜찮지만, 새로 시작하는 작업은 GPU를 쓰지 못할 수 있습니다."), advice: t("그 서버에 새 작업이 가지 않게 하고, 돌고 있는 작업이 끝나면 다시 켜세요. 자주 생기면 GPU 드라이버는 자동 업데이트에서 빼 두세요.") }],
   [/ GPU가 하나도 보이지 않음$/, { icon: "card", means: t("GPU 측정 프로그램이 GPU를 하나도 찾지 못합니다. GPU 자체보다 드라이버에 문제가 있거나, 서버가 켜질 때 그 프로그램이 드라이버보다 먼저 시작했을 때 많이 생깁니다."), advice: t("그 서버에서 GPU 드라이버의 명령(NVIDIA는 nvidia-smi)을 실행해 보세요. GPU가 나오면 GPU 측정 프로그램만 다시 시작하고, 나오지 않으면 드라이버를 확인하세요.") }],
   [/^서버실이 너무 더움/, { icon: "heat", means: t("여러 서버로 들어가는 공기가 함께 뜨거워졌습니다. 에어컨이 멈췄을 때 가장 많이 생기고, 그대로 두면 서버들이 스스로 느려지거나 꺼집니다."), advice: t("에어컨이 돌고 있는지 바로 확인하세요. 고치는 데 오래 걸리면 급하지 않은 서버부터 꺼서 열을 줄이세요.") }],
   // A single cable, of InfiniBand or of any other network.
@@ -203,7 +204,11 @@ const LOG_PROBLEMS = [
   [/디스크 \d+개에 한꺼번에 문제가 생김$/, { icon: "disk", means: t("한 디스크 상자나 한 서버의 디스크 여러 개가 한꺼번에 보이지 않거나 응답하지 않게 됐습니다. 디스크가 한꺼번에 고장 나는 일은 드물고, 대개 케이블이 빠졌거나 연결 모듈이나 전원에 문제가 있습니다."), advice: t("디스크를 빼지 말고, 디스크 상자의 전원과 서버로 가는 케이블, 연결 모듈부터 확인하세요. 다시 연결되면 ZFS나 RAID가 정상으로 돌아왔는지도 확인하세요.") }],
   [/디스크 \d+개가 한꺼번에 빠짐$/, { icon: "disk", means: t("아무 데도 쓰지 않던 디스크 여러 개가 한꺼번에 보이지 않게 됐습니다. 사람이 뺐을 때 가장 많이 생깁니다."), advice: t("일부러 뺐다면 할 일이 없고, 하루가 지나면 저절로 '해결됨'으로 바뀝니다. 아니라면 케이블과 전원을 확인하세요.") }],
   [/디스크 (그룹|묶음)에서 디스크가 빠져 있음: /, { icon: "disk", means: t("여러 디스크를 묶어 쓰는 RAID나 ZFS에 있어야 할 디스크가 하나 이상 없습니다. D-aquila가 살피기 전부터 없었거나 서버가 다시 시작되면서 기록이 지워져서, 어느 슬롯의 디스크인지는 알 수 없습니다. 하나가 더 고장 나면 파일을 잃을 수 있습니다."), advice: t("그 서버에서 zpool status, cat /proc/mdstat이나 RAID 컨트롤러의 프로그램으로 무엇이 없는지 확인하세요. 새 디스크를 넣고 그룹에 더하면 복구가 시작됩니다.") }],
+  [/디스크 그룹에 손상된 데이터가 있음: /, { icon: "disk", means: t("디스크에 적힌 데이터 일부가 망가졌고, ZFS가 다른 디스크의 것으로도 고치지 못했습니다. 그 파일은 읽을 때 오류가 나거나 열리지 않습니다. 디스크를 바꿔도 돌아오지 않습니다."), advice: t("그 서버에서 zpool status -v를 실행해 어느 파일인지 확인하고, 백업에서 다시 가져오세요. 그다음 디스크, 케이블, 메모리를 점검하세요. 백업에도 망가진 파일이 들어 있을 수 있으니 열어 보고 확인하세요.") }],
+  [/디스크 그룹에서 잘못된 데이터를 고침: /, { icon: "disk", means: t("정기 검사에서 데이터 일부가 잘못된 것을 ZFS가 찾아 고쳤습니다. 파일은 모두 괜찮습니다. 한 번이면 우연일 수 있지만, 되풀이되면 디스크나 케이블이나 메모리가 나빠지고 있을 수 있습니다."), advice: t("급하지 않습니다. 그 서버에서 zpool status를 실행해 오류가 어느 디스크에 쌓였는지 보고, 다음 검사에서도 나오면 그 디스크와 케이블을 점검하세요.") }],
+  [/디스크 그룹에 서로 맞지 않는 데이터가 있음: /, { icon: "disk", means: t("RAID는 디스크가 고장 나도 데이터를 되찾을 수 있게 패리티를 함께 적어 둡니다. 정기 검사에서 데이터와 패리티가 맞지 않는 곳이 나왔습니다. 지금은 파일을 읽을 수 있어도, 디스크를 바꾼 뒤에 틀린 데이터가 나올 수 있습니다."), advice: t("백업이 있는지 먼저 확인하세요. 서버가 갑자기 꺼진 적이 있으면 그때 생긴 것일 수 있습니다. 다음 검사에서도 나오면 디스크, 케이블, 메모리를 점검하세요.") }],
   [/디스크 이상 징후$/, { icon: "disk", means: DISK_WEAK, advice: CHANGE_DISK }],
+  [/SSD 수명이 거의 다함$/, { icon: "disk", means: t("SSD에 쓸 수 있는 양은 정해져 있고, 이 SSD는 제조사가 정한 양을 거의 다 썼습니다. 100%를 넘어도 한동안 잘 도는 SSD가 많지만, 언제 고장 날지는 알 수 없습니다."), advice: t("급하지 않습니다. 새 SSD를 미리 준비하고, 작업이 없을 때 바꾸세요. 같은 때 산 SSD도 비슷하게 닳았을 수 있으니 리포트의 'SSD 수명'을 함께 보세요.") }],
   // For some reasons LOG_PARTS has better words.
   [/부품 고장: /, {
     icon: "chip",
@@ -287,7 +292,7 @@ const LOG_PROBLEMS = [
   }],
   [/ 알림이 나가지 않(음|습니다)$/, {
     icon: "alarm",
-    means: t("장애 알림을 보내는 길 하나가 30분 넘게 막혀 있습니다. 그동안 그 길로만 알림을 받는 사람은 장애가 나도 모릅니다."),
+    means: t("장애 알림을 보내는 길 하나가 막혀 있습니다. 알림을 30분 넘게 보내지 못했거나, 하루에 한 번 하는 연결 확인이 두 번 잇달아 실패했습니다. 그 길로만 알림을 받는 사람은 장애가 나도 모릅니다."),
     advice: t("이유는 바로 위에 적혀 있습니다. 고친 뒤 '관리/설정'의 '장애 알림'에서 시험 알림을 보내 보세요."),
     later: t("지금은 다시 나갑니다. 막혀 있던 동안 알리지 못한 장애 가운데 남아 있는 것은 그 뒤에 보냈습니다.")
   }],
@@ -1639,14 +1644,15 @@ const AUDIT_NAMES = {
   "readers.add": t("다른 프로그램이 읽을 키 만들기"), "readers.remove": t("다른 프로그램이 읽을 키 없애기"),
   "plans.add": t("점검 일정 잡기"), "plans.change": t("점검 일정 바꾸기"), "plans.remove": t("점검 일정 지우기"),
   "plans.skip": t("점검 한 번 건너뛰기"), "plans.unskip": t("점검 건너뛰지 않기"), "plans.end": t("점검 일찍 끝내기"),
-  "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.test": t("시험 알림 보내기"),
+  "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.limit": t("저장 공간의 알림 기준 바꾸기"), "alerts.test": t("시험 알림 보내기"),
   "alerts.take": t("장애 맡기"), "alerts.release": t("장애 맡기 취소"), "alerts.pause": t("알림 잠시 멈추기"), "alerts.resume": t("알림 멈춤 풀기"),
+  "drill.start": t("알림 훈련 시작"), "drill.take": t("알림 훈련 맡기"), "drill.stop": t("알림 훈련 멈추기"),
   "alerts.ignore": t("서비스나 폴더를 지켜보지 않기"), "alerts.watch": t("서비스나 폴더를 다시 지켜보기"),
   "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기"),
   "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.incident": t("장애 보고서 쓰기"), "report.check": t("점검 보고서 보관하기"), "report.handover": t("인수인계서 보관하기"), "report.test": t("리포트를 시험으로 보내기"),
   "backup.make": t("사본 만들기"), "backup.download": t("사본 내려받기"), "backup.restore": t("사본으로 되살리기"), "support.make": t("문의용 파일 만들기")
 };
-const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage|backup)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters|gear)/, "server"], [/^(services|tasks)/, "network"], [/^access/, "key"], [/^alerts/, "alarm"]];
+const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage|backup)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters|gear)/, "server"], [/^(services|tasks)/, "network"], [/^access/, "key"], [/^(alerts|drill)/, "alarm"]];
 
 function takeLogChanges({ audit }) {
   const entries = audit.filter((entry) => Date.parse(entry.time)).map((entry) => ({ ...entry, key: JSON.stringify([entry.time, entry.user, entry.action, entry.status]) }));
@@ -1659,6 +1665,7 @@ function auditRow({ key, action, user, status, time, detail }) {
   // The server does not write down a name that it does not know, because people type their password there by mistake.
   // What the alarms are about has the words of the server, and "" is everything.
   const about = /^alerts\.(take|release|pause|resume)$/.test(action) ? [fromServer(String(detail?.name || "")) || (/(pause|resume)$/.test(action) ? t("모든 서버와 장비") : ""), detail?.until && t`${formatWhen(detail.until)}까지 멈춤`, detail?.why] :
+    action === "alerts.limit" ? [placeCalled(String(detail?.name || "")), detail && (detail.limit === null ? t("다른 곳과 같게") : limitSays(detail.limit))] :
     /^gear\./.test(action) ? [detail?.name || detail?.addresses, fromServer(String(detail?.part || ""))] : [detail?.name];
   const who = user === "(unknown)" ? t("모르는 이름") : user === "system" ? "D-aquila" : user;
   return {

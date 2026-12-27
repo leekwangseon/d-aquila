@@ -22,6 +22,7 @@ It has to run with Python 3.6 and needs nothing else.
 import argparse
 import collections
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -50,6 +51,7 @@ HEALTH_SPAN = 20
 # Whoever does not answer is taken at his last word for so many seconds.
 PATIENCE, RAID_PATIENCE = 300, 900
 DAY, WEEK = 86400, 7 * 86400
+CHECKS_KEPT = 90 * 86400  # How long the last check of a pool is remembered that is not here now.
 # A server that has just started has not found all of its disks yet.
 YOUNG = 180
 # Where it remembers which disk was in which bay.
@@ -97,6 +99,15 @@ def key_of(serial: str, wwn: str, name: str = "") -> str:
 
 def complain(text: str) -> None:
     print("disk-states: " + text, file=sys.stderr)
+
+
+def fingerprint() -> str:
+    """What tells this program from every other version of it. D-aquila compares it with the one that it would install today."""
+    try:
+        with open(__file__, "rb") as file:
+            return hashlib.sha256(file.read()).hexdigest()[:12]
+    except OSError:
+        return ""
 
 
 # ---------------------------------------------------------------------------
@@ -592,6 +603,7 @@ class Bay:
         self.percent = self.heat = None
         self.was = None  # What is remembered of a disk that is gone.
         self.many = False  # It fell together with many others.
+        self.worn, self.flash = None, False  # How much of its life an SSD has used, in percent, and whether it is an SSD.
 
     def state(self) -> tuple:
         return worst(self.said) if self.said else ("empty", "")
@@ -868,6 +880,9 @@ ERRORS = ("read error", "write error", "checksum error")
 PAIR, SPREAD = re.compile(r"(replacing|spare)-\d"), re.compile(r"draid\d+-\d+-\d+")
 PLAIN = {"OFFLINE": "taken offline", "CLOSED": "taken offline", "UNAVAIL": "unavailable", "CANT_OPEN": "unavailable"}
 SCAN = re.compile(r"resilver(?: \(([^)]*)\))? in progress since [^%]*?([\d.]+)% done")
+# What the last look over all data of a pool said, in the words of every version since 0.6.
+SCRUB = re.compile(r"scan: scrub repaired (\S+) in .*? with \d+ errors on (\w{3} \w{3} +\d+ [\d:]{8} \d{4})")
+DAMAGED = re.compile(r"^errors: (?:(No known data errors)|(\d+) data errors)", re.M)
 ROW = re.compile(r"\t( *)(\S.*?) {2,}([A-Z][A-Z_]+)(?: +([\d.]+[KMGTPEZ]?|-) +([\d.]+[KMGTPEZ]?|-) +([\d.]+[KMGTPEZ]?|-))?(?: +(\S.*))?")
 
 
@@ -923,14 +938,29 @@ def is_filled(marked: bool, above: list, spread: set) -> bool:
     return marked and (not above or above[0] not in spread or bool(PAIR.match(above[-1])))
 
 
+def scrubbed(running: bool, ended, repaired, damaged) -> dict:
+    """What a pool says of its check. `ended`: when, in seconds or as people write it, and None where the last thing was no finished check. `damaged`: how many errors in the data it could not repair."""
+    try:
+        when = float(ended) if re.fullmatch(r"[\d.]+", str(ended)) else time.mktime(time.strptime(str(ended), "%a %b %d %H:%M:%S %Y"))
+    except (ValueError, OverflowError):
+        when = None
+    found = {"running": running, "ended": when, "mended": amount(str(repaired).rstrip("B")) if when else 0}
+    return dict(found, damaged=int(damaged)) if str(damaged or 0).isdigit() and damaged is not None else found
+
+
 def of_json(said: dict):
     """From "zpool status -j". None when it does not tell enough, and then the text has to do.
 
     It looks every name up once more, and where it does not find one again, only the name is left. So it is asked without -P and -L,
     which change the names. And while a mirror or a dRAID is being rebuilt on its own, it does not say which of its disks gets the data."""
-    pools, members = {}, []
+    pools, members, checks = {}, [], {}
     for pool in said["pools"].values():
         pools["zfs " + pool["name"]] = None
+        scan = pool.get("scan_stats", {})
+        scrub, state = scan.get("function") == "SCRUB", scan.get("state")
+        paused = amount(scan.get("scrub_pause", scan.get("pass_scrub_pause"))) > 0
+        checks["zfs " + pool["name"]] = dict(scrubbed(
+            scrub and state == "SCANNING" and not paused, scan.get("end_time") if scrub and state == "FINISHED" else None, scan.get("processed"), pool.get("error_count")), name=pool["name"])
         parts = [("", vdev["vdevs"]) for vdev in pool["vdevs"].values()]
         parts += [(kind, pool.get("l2cache" if kind == "cache" else kind, {})) for kind in ("special", "dedup", "logs", "cache", "spares")]
         found = [(kind, leaf) for kind, vdevs in parts for leaf in leaves(vdevs, [])]
@@ -939,7 +969,7 @@ def of_json(said: dict):
             return None
         spread = {above[0] for _, (above, title, _) in found if SPREAD.fullmatch(title) and above}
         members += [of_leaf(pool, kind, above, vdev, spread) for kind, (above, _, vdev) in found if path_of(vdev) and vdev["state"] != AT_WORK]
-    return {"pools": pools, "members": members}
+    return {"pools": pools, "members": members, "checks": checks}
 
 
 def leaves(vdevs: dict, above: list):
@@ -974,11 +1004,14 @@ def of_leaf(pool: dict, kind: str, above: list, vdev: dict, spread: set) -> dict
 
 def of_text(text: str) -> dict:
     """From "zpool status -P"."""
-    pools, members = {}, []
+    pools, members, checks = {}, [], {}
     for part in re.split(r"^ *pool: ", text, flags=re.M)[1:]:
         pool = part.split("\n", 1)[0].strip()
         pools["zfs " + pool] = None
         before, _, table = part.partition("config:")
+        ended, broken = SCRUB.search(before), DAMAGED.search(table)
+        checks["zfs " + pool] = dict(scrubbed(
+            "scan: scrub in progress since" in before, ended and ended.group(2), ended and ended.group(1), broken and (broken.group(2) or 0)), name=pool)
         percents = {top: float(percent) for top, percent in SCAN.findall(before)}
         rows, kind = [], ""
         for line in table.split("\nerrors:")[0].split("\n"):
@@ -1010,7 +1043,7 @@ def of_text(text: str) -> dict:
                 "zfs " + pool, " / ".join([pool] + ([kind] if kind else above[:1])), path, state, why,
                 percents.get(above[0] if above else "", percents.get("")) if filling else None,
                 word in OPEN, word in LOST or reason in STRANGE or bool(was), row.group(2) if was else ""))
-    return {"pools": pools, "members": members}
+    return {"pools": pools, "members": members, "checks": checks}
 
 
 # An array that did not start, because it has too few disks. It cannot say which ones it misses, and not even which ones it has.
@@ -1019,7 +1052,7 @@ STUCK = "stuck"
 
 def md(server: Server) -> dict:
     """Linux RAID. Every array says whether it misses a disk, but not which one."""
-    pools, members, short = {}, [], {}
+    pools, members, short, checks = {}, [], {}, {}
     for name in server.names("/sys/block"):
         about = "/sys/block/" + name + "/md/"
         level, state = server.word(about + "level"), server.word(about + "array_state")
@@ -1031,6 +1064,12 @@ def md(server: Server) -> dict:
         pools["md " + name] = not server.number(about + "degraded") and state != "broken"
         if not pools["md " + name]:
             short["md " + name] = {"name": name + " / " + level, "missing": server.number(about + "degraded") or 1}
+        if server.there(about + "sync_action"):  # What has no second copy of anything cannot be checked.
+            last, differs = server.word(about + "last_sync_action"), server.number(about + "mismatch_cnt")
+            checks["md " + name] = {
+                "name": name + " / " + level, "running": server.word(about + "sync_action") in ("check", "repair"), "last": last,
+                # Two copies that differ are nothing special: Linux may write the same memory twice while it changes. And after a crash some always do.
+                "differs": differs or 0 if last in ("check", "repair") and level in ("raid4", "raid5", "raid6") else 0}
         done = re.fullmatch(r"(\d+) / (\d+)", server.word(about + "sync_completed"))
         percent = share(*done.groups()) if done else None
         for entry in server.names(about):
@@ -1049,7 +1088,7 @@ def md(server: Server) -> dict:
                 state, why = "doubt", "md says " + (",".join(words) or "nothing")
             members.append(member(
                 "md " + name, name + " / " + level, "/dev/" + entry[4:], state, why, percent if state == "rebuild" else None, state != "failed"))
-    return {"pools": pools, "members": members, "short": short}
+    return {"pools": pools, "members": members, "short": short, "checks": checks}
 
 
 def mounts(server: Server) -> dict:
@@ -1616,6 +1655,11 @@ NVME_BITS = (
 )
 
 
+def is_flash(server: Server, disk: Disk) -> bool:
+    """An SSD, as far as Linux knows it. What it knows of a volume of a RAID card says nothing about the disks behind it."""
+    return any(name.startswith("nvme") or server.word("/sys/block/" + name + "/queue/rotational") == "0" for name in disk.names)
+
+
 def health(server: Server, disks: dict, known: dict, now: float) -> None:
     """Ask the disks how they are, one after another and not often. `known` keeps what each of them said."""
     smartctl, nvme, until = server.program("smartctl"), server.program("nvme"), time.monotonic() + HEALTH_SPAN
@@ -1628,10 +1672,24 @@ def health(server: Server, disks: dict, known: dict, now: float) -> None:
         if name.startswith("nvme") and nvme:
             answer = of_nvme(server.ask([nvme, "smart-log", "-o", "json", "/dev/" + name], HEALTH))
         elif smartctl:  # It does not wake up a disk that sleeps.
-            answer = of_smartctl(server.ask([smartctl, "-n", "standby", "-j", "-H", "-A", "/dev/" + name], HEALTH))
+            # NVMe disks say with the rest how worn they are. The others have a page of its own for it.
+            page = ["-l", "ssd"] if is_flash(server, disk) and not name.startswith("nvme") else []
+            answer = of_smartctl(server.ask([smartctl, "-n", "standby", "-j", "-H", "-A"] + page + ["/dev/" + name], HEALTH))
         else:
             continue
         known[disk.key] = dict(last, asked=now, **answer)
+
+
+def used_up(*said) -> dict:
+    """How much of its life an SSD has used, in percent of what its maker promises. It may go on beyond 100, and 255 stands for everything above 254."""
+    known = [int(str(one)) for one in said if re.fullmatch(r"\d{1,3}", str(one)) and int(str(one)) < 256]
+    return {"worn": known[0]} if known else {}
+
+
+def in_the_statistics(said: dict):
+    """The same from the statistics of a SATA disk, as smartctl wrote it before it had a word for all kinds of disks."""
+    pages = said.get("ata_device_statistics", {}).get("pages", [])
+    return next((one.get("value") for page in pages for one in page.get("table", []) if one.get("name") == "Percentage Used Endurance Indicator"), None)
 
 
 def of_smartctl(text: str) -> dict:
@@ -1646,6 +1704,12 @@ def of_smartctl(text: str) -> dict:
         found["said"] = [("warn", "predicted failure")] if passed is False else [("warn", "one of its SMART values is below its limit")] if code & 16 else []
     if "nvme_smart_health_information_log" in said:
         found["said"] = found.get("said", []) + nvme_trouble(said["nvme_smart_health_information_log"])
+    try:
+        found.update(used_up(
+            said.get("nvme_smart_health_information_log", {}).get("percentage_used"), said.get("endurance_used", {}).get("current_percent"),
+            said.get("scsi_percentage_used_endurance_indicator"), in_the_statistics(said)))
+    except (TypeError, AttributeError):  # The next version says it in another way. The rest is worth more.
+        pass
     return found
 
 
@@ -1653,7 +1717,7 @@ def of_nvme(text: str) -> dict:
     """From "nvme smart-log -o json"."""
     try:
         said = json.loads(text)
-        return {"said": nvme_trouble(said), "heat": said["temperature"] - 273}
+        return {"said": nvme_trouble(said), "heat": said["temperature"] - 273, **used_up(said.get("percent_used"), said.get("percentage_used"))}
     except (ValueError, KeyError, TypeError, AttributeError):
         return {}
 
@@ -1994,10 +2058,13 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
     same_again(boxes, before)
 
     bays, owners, missed, mute = {bay.disk.key: bay for box in boxes for bay in box.bays.values() if bay.disk}, {}, {}, []
+    checks, quiet = {}, set()
     for name, who in (("zfs", "zpool"), ("md", "md"), ("mounts", "Linux")):
         answer, silent = words.of(name, found.get(name, False), now, PATIENCE)
         if answer:
             pools.update(answer["pools"])
+            checks.update(answer.get("checks", {}))
+            quiet.update([name] * bool(silent))
             short.update(as_said(answer.get("short") or not_at_work(answer["members"]), silent))
             owners.update(use(server, answer["members"], who, silent, called, bays, memory, missed))
             suspect(server, answer["members"], who, silent, maybe, bays)
@@ -2011,6 +2078,7 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
         bay.said += about.get("said", []) + [("doubt", why) for why in mute if idle and (disk.names or disk.volumes)]
         heats = [found.get("heats", {}).get(name) for name in disk.names + disk.devices] + [bay.heat, about.get("heat")]
         bay.heat = next((heat for heat in heats if heat is not None), None)
+        bay.worn, bay.flash = about.get("worn"), is_flash(server, disk)
 
     age = server.word("/proc/uptime").partition(".")[0]
     records = compare(boxes, memory, missed, pools, now, int(age or YOUNG) < YOUNG, not answered)
@@ -2038,7 +2106,45 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
         "boxes": dict({name: known[name] for name in records if name in known}, **about),
         "places": {place: number for place, number in places.items() if str(number) in records.get("inside", {})},
         "health": {key: one for key, one in asked["health"].items() if now - one["asked"] < WEEK}, "short": short, "hidden": hidden,
+        "checks": checked(memory.get("checks", {}), checks, quiet, now),
     }, notes
+
+
+def checked(before: dict, said: dict, silent: set, now: float) -> dict:
+    """What is known of the check of every pool, over the restarts of the server and over whatever ZFS did since then: of its last work only one line is left.
+
+    `since`: when somebody first looked at this pool. `last`: when a check of it ended, or was at work. `mended`: when one found something, and how much.
+    `slow`: one took so long that it was seen at work twice in a row, so nobody misses the next one. `silent`: the tools that say nothing now."""
+    found = {}
+    for pool, old in before.items():
+        # A pool that went to another server may come back.
+        if now - old["seen"] < CHECKS_KEPT:
+            found[pool] = dict(old, here=False)
+    for pool, one in said.items():
+        old = before.get(pool, {})
+        new = {"name": one["name"], "since": old.get("since", now), "seen": now, "here": True, "last": old.get("last"), "mended": old.get("mended"), "word": one.get("last", ""), "running": one["running"], "slow": old.get("slow", False)}
+        if pool.split(" ")[0] in silent:
+            found[pool] = dict(old or new, here=True, silent=True)
+            continue
+        new["damaged"] = one.get("damaged")
+        if one["running"]:
+            new.update(last=now, slow=new["slow"] or old.get("running", False))
+        elif pool.startswith("md "):
+            # Linux does not say when it was. A short one can begin and end between two looks.
+            if "word" in old and new["word"] in ("check", "repair") and new["word"] != old["word"]:
+                new["last"] = now
+            if one["differs"]:
+                if not new["mended"] or new["mended"]["when"] < (new["last"] or 0):
+                    new["mended"] = {"when": now, "how": "differs", "much": one["differs"]}
+            # Linux counts anew whenever a check begins or goes on, and a large array is checked in pieces, night by night. So a piece without a fault says nothing about the others.
+            # D-aquila speaks of it for a week. By then this is only forgotten.
+            elif new["mended"] and now - new["mended"]["when"] > 2 * WEEK:
+                new["mended"] = None
+        elif one["ended"]:
+            new["last"] = one["ended"]
+            new["mended"] = {"when": one["ended"], "how": "repaired", "much": one["mended"]} if one["mended"] else None
+        found[pool] = new
+    return found
 
 
 def not_at_work(members: list) -> dict:
@@ -2100,10 +2206,30 @@ def series(name: str, value, **labels) -> str:
     return "{}{{{}}} {}".format(name, ",".join('{}="{}"'.format(*pair) for pair in pairs), value)
 
 
-def metrics(boxes: list, now: float, short: dict, hidden: list) -> str:
-    """The file for node_exporter. `short`: the pools that miss a disk, and no bay says so. `hidden`: the cards whose disks nobody can see."""
+def is_brief(one: dict) -> bool:
+    """Whether Linux only says that there was a check, and nobody has ever seen one of this array at work for longer. A small one takes seconds."""
+    return one.get("word") in ("check", "repair") and not one.get("slow")
+
+
+def about_checks(checks: dict) -> list:
+    """What the pools of this server say of the check of their data. A pool without `mended` is one that says nothing now."""
+    here = [(pool, one) for pool, one in sorted(checks.items()) if one["here"]]
+    known = [(pool, one) for pool, one in here if not one.get("silent")]
+    return [
+        ("d_aquila_disk_pool_watched", "Since when somebody has looked at this pool. brief: nobody can say when its last check was, as they may be over between two looks.", [series("d_aquila_disk_pool_watched", "{:.0f}".format(one["since"]), pool=pool, called=one["name"], **({"brief": 1} if is_brief(one) else {})) for pool, one in here]),
+        ("d_aquila_disk_pool_checked", "When all data of this pool was read and compared for the last time.", [
+            series("d_aquila_disk_pool_checked", "{:.0f}".format(one["last"]), pool=pool) for pool, one in here if one["last"]]),
+        ("d_aquila_disk_pool_damaged", "How many errors in its data nobody could repair.", [
+            series("d_aquila_disk_pool_damaged", one["damaged"], pool=pool) for pool, one in known if one.get("damaged") is not None]),
+        ("d_aquila_disk_pool_mended", "When a check found something, or 0. how is repaired or differs, and much is how many bytes or sectors.", [
+            series("d_aquila_disk_pool_mended", "{:.0f}".format(one["when"]), pool=pool, how=one["how"], much="{:.0f}".format(one["much"]))
+            for pool, one in ((pool, one["mended"] or {"when": 0, "how": "", "much": 0}) for pool, one in known)])]
+
+
+def metrics(boxes: list, now: float, short: dict, hidden: list, checks: dict) -> str:
+    """The file for node_exporter. `short`: the pools that miss a disk, and no bay says so. `hidden`: the cards whose disks nobody can see. `checks`: see checked()."""
     names = {name for box in boxes for disk in box.disks() for name in disk.names}
-    disks, percents, heats, about = [], [], [], []
+    disks, percents, heats, worn, unknown, about = [], [], [], [], [], []
     for box, bays in in_order(boxes):
         for slot, bay in bays:
             state, why = bay.state()
@@ -2113,19 +2239,27 @@ def metrics(boxes: list, now: float, short: dict, hidden: list) -> str:
                 percents.append(series("d_aquila_disk_rebuilt_percent", "{:g}".format(bay.percent), box=box.id, slot=slot))
             if bay.heat is not None:
                 heats.append(series("d_aquila_disk_celsius", "{:g}".format(round(bay.heat, 1)), box=box.id, slot=slot))
+            if bay.disk and bay.worn is not None:
+                worn.append(series("d_aquila_disk_worn_percent", bay.worn, box=box.id, slot=slot))
+            elif bay.disk and bay.flash:
+                unknown.append(series("d_aquila_disk_worn_unknown", 1, box=box.id, slot=slot))
         about.append(series(
             "d_aquila_disk_box", 1, box=box.id, vendor=box.vendor, model=box.model, bays=box.count, inside=int(box.inside), whole=int(box.whole)))
     parts = [
         ("d_aquila_disk", "Every bay for a disk. state is ok, warn, failed, rebuild, spare, empty or unknown.", disks),
-        ("d_aquila_disk_rebuilt_percent", "", percents), ("d_aquila_disk_celsius", "", heats), ("d_aquila_disk_box", "", about),
+        ("d_aquila_disk_rebuilt_percent", "", percents), ("d_aquila_disk_celsius", "", heats),
+        ("d_aquila_disk_worn_percent", "How much of its life an SSD has used.", worn), ("d_aquila_disk_worn_unknown", "An SSD that does not say it.", unknown),
+        ("d_aquila_disk_box", "", about),
         ("d_aquila_disk_pool", "A pool that misses a disk, and nobody knows its bay. state is short or unknown.", [
             series("d_aquila_disk_pool", 1, pool=pool, called=one.get("name", ""), missing=one.get("missing", ""), state="short" if one else "unknown")
             for pool, one in sorted(short.items())]),
-        # The number is always there. Without it, this program is one from before anybody asked for such cards.
+        *about_checks(checks),
+        # The number is always there. 0 says that every disk of this server can be seen.
         ("d_aquila_disks_hidden", "How many cards have disks that nobody can see from this server.", ["d_aquila_disks_hidden {}".format(len(hidden))]),
         ("d_aquila_disks_hidden_by", "Such a card, and why. why is missing, silent or no tool.", [
             series("d_aquila_disks_hidden_by", 1, card=one["card"], called=one["name"], volumes=" ".join(one["volumes"]), tool=one["tool"], why=one["why"])
             for one in hidden]),
+        ("d_aquila_disks_program", "", [series("d_aquila_disks_program", 1, print=fingerprint())]),
         ("d_aquila_disks_read_seconds", "", ["d_aquila_disks_read_seconds {:.0f}".format(now)]),
     ]
     lines = []
@@ -2245,7 +2379,7 @@ def main() -> int:
         sys.stdout.buffer.write(table(boxes, notes).encode("utf-8"))
         return 0
     memory["hanging"] = server.hanging
-    written = [write(options.out, metrics(boxes, now, memory["short"], memory["hidden"]), 0o644)]
+    written = [write(options.out, metrics(boxes, now, memory["short"], memory["hidden"], memory["checks"]), 0o644)]
     if path:
         written.append(write(path, json.dumps(memory, sort_keys=True), 0o600, keep=True))
     return 0 if all(written) else 1

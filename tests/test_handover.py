@@ -302,7 +302,7 @@ class WhomNobodyHasHeard(unittest.TestCase):
         rows = lambda: [power.Board(name, "192.0.2.1", "monitor", "x", "") for name in ("me5-1", "me5-2")]  # noqa: E731
         patch = mock.patch.multiple(
             d_aquila, ARRAYS=self.units, BOARD_DISKS=none, ASKED_ARRAYS=d_aquila.asker(self.units, "/nowhere", disks.arrays_in, rows), ASKED_BOARDS=d_aquila.asker(none, "/nowhere", disks.arrays_in),
-            READ_WITHOUT={}, DISKS_KNOWN={}, DISKS_HIDDEN={"servers": {}, "old": []}, DISKS_PATH=Path(folder.name) / "disks.json", disks_of_servers=lambda last: [])
+            READ_WITHOUT={}, DISKS_KNOWN={}, DISKS_HIDDEN={"servers": {}}, DISKS_PATH=Path(folder.name) / "disks.json", disks_of_servers=lambda last: [])
         patch.start()
         self.addCleanup(patch.stop)
 

@@ -59,6 +59,7 @@ SENTENCES: tuple[tuple[re.Pattern[str], Callable[[re.Match[str]], str]], ...] = 
     (re.compile(r"(\S+) write errors?"), lambda said: f"쓰기 오류 {said[1]}번"),
     (re.compile(r"(\S+) checksum errors?"), lambda said: f"체크섬 오류 {said[1]}번"),
     (re.compile(r"(\S+) media errors?"), lambda said: f"미디어 오류 {said[1]}번"),
+    (re.compile(r"(\d+)% of its life is used"), lambda said: f"정해진 수명의 {said[1]}%를 씀"),
     (re.compile(r"was thrown out of (.+?): (.+)"), lambda said: f"{said[1]}에서 빠짐: {one(said[2])}"),
     (re.compile(r"(.+) is not here any more"), lambda said: f"{said[1]}: 지금 이 서버에 없음"),
     (re.compile(r"and it called this disk broken: (.+)"), lambda said: f"그때 이 디스크를 고장으로 봄: {one(said[1])}"),

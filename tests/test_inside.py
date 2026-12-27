@@ -27,6 +27,7 @@ class Host:
 
     def __init__(self, name, boot="0a0a0a0a", at=NOW - 9 * DAY):
         self.name, self.late, self.parts = name, 0, ["services", "folders", "memory", "start"]
+        self.driver, self.kernel = None, ""
         self.stopped, self.folders, self.kills, self.start = {}, {"/home": True}, [], (boot, "yes", "", at)
 
     def rows(self, now):
@@ -36,6 +37,8 @@ class Host:
         found += [row("service", since, unit=unit, state=state, about=f"About {unit}") for unit, (state, since) in self.stopped.items()]
         found += [row("folder", float(there), folder=folder, kind="nfs4" if folder != "/run/x" else "tmpfs", source=f"nas:{folder}") for folder, there in self.folders.items()]
         found += [row("killed", last, program=program, of=of, unit="", limit=limit) for program, of, limit, last in self.kills]
+        found += [row("driver", 1.0, loaded=self.driver[0], installed=self.driver[1])] if self.driver else []
+        found += [row("kernel", 1.0, version=self.kernel)] if self.kernel else []
         return [{**one, "metric": {**one["metric"], **labels}} for one in found]
 
 
@@ -53,7 +56,7 @@ class Judging(unittest.TestCase):
         self.now += later
         servers = inside.read((one for host in self.hosts.values() for one in host.rows(self.now)), lambda labels: labels["instance"].split(":")[0])
         memory = inside.remembered(self.book.seen)
-        known = {key: is_open for key, is_open in self.book.known({*inside.KINDS, inside.FOLDER}).items() if inside.thing_of(key)}
+        known = {key: is_open for key, is_open in self.book.known({*inside.KINDS, inside.FOLDER, inside.DRIVER}).items() if inside.thing_of(key)}
         around = inside.Around(
             own=self.own, nodes=self.nodes, known=known, open=lambda key: key in self.book.items, expected=lambda _server, _at: self.expected, away=lambda _kind, _source: self.away,
             ignored=lambda server, what: (server, what) in self.ignored, when=lambda seconds: f"@{seconds:.0f}",
@@ -72,9 +75,47 @@ class Judging(unittest.TestCase):
     def opened(self):
         return [item["title"] for item in self.book.open_problems()]
 
+    def test_a_driver_that_was_changed_without_a_restart(self):
+        for host in self.hosts.values():
+            host.parts.append("driver")
+        self.hosts["gpu01"].driver = ("570.86.15", "570.133.07")
+        self.watch(8)
+        item, = self.book.open_problems()
+        self.assertEqual((item["key"], item["title"], item["detail"]), ("gpu.failed:gpu01 driver weak", "gpu01 GPU 드라이버가 바뀌었는데 다시 켜지 않음", "새로 시작하는 GPU 작업이 실패할 수 있습니다. 돌고 있는 작업이 끝나면 서버를 다시 켜세요. · 돌고 있는 버전 570.86.15, 설치된 버전 570.133.07"))
+        self.assertFalse(alerts.is_urgent(item["key"]))
+        # A server that nobody can ask about it is not well again.
+        self.hosts["gpu01"].driver = None
+        self.hosts["gpu01"].parts.remove("driver")
+        self.watch(20)
+        self.assertEqual(len(self.opened()), 1)
+        self.hosts["gpu01"].parts.append("driver")
+        self.watch(20)
+        self.assertEqual(self.opened(), [])
+
+    def test_a_driver_that_was_changed_everywhere_in_one_night(self):
+        for name in ("gpu01", "gpu02", "gpu03"):
+            self.hosts[name].parts.append("driver")
+            self.hosts[name].driver = ("570.86.15", "570.133.07")
+        self.watch(8)
+        item, = self.book.open_problems()
+        self.assertEqual((item["key"], item["title"], item["detail"].split(" · ")[0]), ("gpu.failed:* driver weak", "서버 3대에서 GPU 드라이버가 바뀌었는데 다시 켜지 않음", "gpu01, gpu02, gpu03"))
+        self.assertEqual(inside.thing_of(item["key"]), (inside.Thing(inside.DRIVER), "*"))
+        self.assertIsNone(inside.thing_of("gpu.failed:gpu01 weak"))
+        for name in ("gpu01", "gpu02", "gpu03"):
+            self.hosts[name].driver = None
+        self.watch(20)
+        self.assertEqual(self.opened(), [])
+
+    def test_a_newer_kernel_is_only_shown(self):
+        self.hosts["gpu01"].parts.append("kernel")
+        self.hosts["gpu02"].parts.append("kernel")
+        self.hosts["gpu01"].kernel = "5.14.0-570.el9_6.x86_64"
+        self.watch(8)
+        self.assertEqual((self.opened(), [self.shown[name]["kernel"] for name in ("gpu01", "gpu02", "gpu03")]), ([], ["5.14.0-570.el9_6.x86_64", "", None]))
+
     def test_a_cluster_that_is_well(self):
         found = self.look(MINUTE)
-        self.assertEqual((found.bad, self.shown["gpu01"]), ([], {"stopped": [], "missing": [], "start": {"at": NOW - 9 * DAY, "clean": "yes", "why": ""}}))
+        self.assertEqual((found.bad, self.shown["gpu01"]), ([], {"stopped": [], "missing": [], "kernel": None, "driver": False, "start": {"at": NOW - 9 * DAY, "clean": "yes", "why": ""}}))
 
     def test_what_had_stopped_before_is_shown_and_not_told(self):
         self.hosts["old01"] = Host("old01")
@@ -375,7 +416,7 @@ class Looking(unittest.TestCase):
             ("IS_WINDOWS", False), ("prometheus", self.prometheus), ("hardware_names", lambda: {f"{name}:9100": name for name in self.hosts}), ("own_numbers", lambda _file: self.here),
             ("storage_view", lambda: {"filesystems": [], "servers": []}), ("RUNTIME_CONFIG", self.config), ("save_runtime_config", lambda: None), ("audit", mock.Mock()),
             ("LOOKED", {**d_aquila.LOOKED, "nodes": [{"name": "n-one", "hostname": "gpu01", "addr": "gpu01", "state": "IDLE"}], "reached": {}, "servers": {}, "quiet": set()}),
-            ("DEVICES", {**d_aquila.DEVICES, "nodes": [], "there": None}), ("INSIDE", {**d_aquila.INSIDE, "at": -math.inf, "rested": {}, "servers": {}, "heard": None}),
+            ("DEVICES", {**d_aquila.DEVICES, "nodes": [], "there": None}), ("INSIDE", {**d_aquila.INSIDE, "at": -math.inf, "rested": {}, "servers": {}, "programs": {}}),
             ("message_writer", lambda: alerts.Writer("Demo")), ("server_file", lambda _path: ""),
         ):
             patch = mock.patch.object(d_aquila, name, value)
@@ -431,6 +472,17 @@ class Looking(unittest.TestCase):
         self.hosts["login01"].stopped = {"sssd.service": ("failed", self.now + 2 * HOUR)}
         self.watch(8)
         self.assertEqual((self.titles(), d_aquila.INSIDE["servers"]["login01"]["stopped"][0]["since"]), (["login01 sssd 서비스 멈춤"], NOW))
+
+    def test_which_program_says_it(self):
+        """One that is silent for long is not known any more. One from before says nothing of itself."""
+        rows = self.hosts["gpu01"].rows
+        self.hosts["gpu01"].rows = lambda now: [*rows(now), {"metric": {"__name__": "d_aquila_states_program", "instance": "gpu01:9100", "print": "0123456789ab"}, "value": 1}]
+        self.look()
+        self.assertEqual(d_aquila.INSIDE["programs"], {"n-one": "0123456789ab", "login01": ""})
+        self.ahead = {"login01": 0}
+        self.hosts["login01"].rows = lambda now: Host("login01").rows(now - HOUR)
+        self.look()
+        self.assertEqual(set(d_aquila.INSIDE["programs"]), {"n-one"})
 
     def test_this_server_needs_no_prometheus(self):
         self.here = Host("mgmt").rows(self.now)

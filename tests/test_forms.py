@@ -123,7 +123,7 @@ class Forms(FormTest):
     def alarms(self):
         view = self.get("/api/alert-channels")
         fields = d_aquila.AlertChannelsRequest.model_fields
-        return {**{key: value for key, value in view["alert_channels"].items() if key in fields or key == "marks"}, "limits": d_aquila.asdict(d_aquila.alert_limits())}
+        return {**{key: value for key, value in view["alert_channels"].items() if key in fields or key == "marks"}, "limits": d_aquila.alert_limits().numbers()}
 
     def test_the_alarms(self):
         was = self.alarms()

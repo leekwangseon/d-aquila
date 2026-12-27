@@ -442,7 +442,10 @@ function renderNodeCards(nodes) {
   // The fullest disks of a storage server. One can hold dozens of them.
   const disks = ({ storage }) => {
     const known = (storage?.disks || []).slice().sort((a, b) => (b.usage_percent ?? -1) - (a.usage_percent ?? -1));
-    return known.slice(0, 3).map((disk) => (disk.usage_percent === undefined ? "" : bar(escapeHtml(disk.name), Charts.format(disk.usage_percent, "%"), disk.usage_percent, fullTone(disk.usage_percent, TONE.disk)))).join("")
+    // "scratch-OST0000" counts by the limit of the file system that it is a part of.
+    const whole = (disk) => (latestStorage.filesystems || []).find(({ name }) => name === disk.name.replace(/-[^-]*$/, ""));
+    const tone = (disk) => fullTone(disk.usage_percent, TONE.disk, limitAt(folderOf(whole(disk) || {})));
+    return known.slice(0, 3).map((disk) => (disk.usage_percent === undefined ? "" : bar(escapeHtml(disk.name), Charts.format(disk.usage_percent, "%"), disk.usage_percent, tone(disk)))).join("")
       + (known.length > 3 ? `<small>${t`디스크 ${known.length - 3}개 더`}</small>` : "");
   };
   // The disks in every other server. What it only shares with others stands behind the name.
@@ -451,7 +454,7 @@ function renderNodeCards(nodes) {
     if (!own.length) return "";
     const line = (space) => t`${space.folder} ${Math.round(space.percent)}% 사용, ${formatBytes(space.free_bytes)} 남음`;
     const title = [...own.map(line), ...several.filter((space) => space.shared).map((space) => t`함께 쓰는 저장소 ${line(space)}`)].join("\n");
-    return bar(t`디스크 ${escapeHtml(own[0].folder)}`, Charts.format(own[0].percent, "%"), own[0].percent, fullTone(own[0].percent, TONE.disk)).replace("<div ", () => `<div title="${escapeHtml(title)}" `);
+    return bar(t`디스크 ${escapeHtml(own[0].folder)}`, Charts.format(own[0].percent, "%"), own[0].percent, fullTone(own[0].percent, TONE.disk, limitAt(own[0].place))).replace("<div ", () => `<div title="${escapeHtml(title)}" `);
   };
   const footer = (node) => {
     const partitions = String(node.partitions || "").split(",").filter(Boolean);

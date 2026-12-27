@@ -58,6 +58,7 @@ SETTINGS: dict[str, tuple[str, Callable[[Any], str]] | None] = {
     "site": None,
     "storage_arrays": ("더한 저장소 장비", count),
     "unwatched": ("지켜보지 않는 서버", count),
+    "storage_limits": ("알림 기준이 따로 있는 저장 공간", count),
     "gear": ("더한 스위치와 전원 장치", count),
     "services": ("지켜보는 서비스", count),
     "tasks": ("지켜보는 정기 작업", count),
@@ -71,8 +72,8 @@ SETTINGS: dict[str, tuple[str, Callable[[Any], str]] | None] = {
     "restored": ("사본으로 되살린 설정", lambda value: "있음" if value else "없음"),
 }
 # Here people type nothing but names and places of servers, or choose from a list.
-NO_SECRET = {"admin_lifecycle", "facility_layout", "job_policy", "prometheus", "restored", "unwatched"}
-CHOSEN = {"enabled_events", "known_problems", "urgent_only", "language", "permissions", "when", "id", "kind", "maker", "model", "partition", "memory", "time", "begin", "end", "last", "repeat"}
+NO_SECRET = {"admin_lifecycle", "facility_layout", "job_policy", "prometheus", "restored", "storage_limits", "unwatched"}
+CHOSEN = {"enabled_events", "known_problems", "urgent_only", "language", "permissions", "when", "id", "kind", "maker", "model", "partition", "memory", "time", "begin", "end", "last", "repeat", "calm", "way", "groups"}
 
 
 def settings(config: Mapping[str, Any]) -> list[Line]:

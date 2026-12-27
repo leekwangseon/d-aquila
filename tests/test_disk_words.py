@@ -46,6 +46,7 @@ class Words(unittest.TestCase):
             ("gone since 12-24 14:31", "12-24 14:31부터 보이지 않음", "gone since 12-24 14:31"),
             ("the whole box is gone since 14:31", "상자 전체가 14:31부터 보이지 않음", "the whole box is gone since 14:31"),
             ("3 read errors", "읽기 오류 3번", "3 read errors"),
+            ("3 media errors, 93% of its life is used", "미디어 오류 3번 · 정해진 수명의 93%를 씀", "3 media errors · 93% of its expected life is used"),
             ("1 media error", "미디어 오류 1번", "1 media error"),
             ("storcli64 has not answered since 09:10", "09:10부터 storcli64 응답 없음", "storcli64 has not answered since 09:10"),
             ("the tool of the RAID controller has not answered since 09:10", "09:10부터 RAID 컨트롤러의 프로그램 응답 없음", "the tool of the RAID controller has not answered since 09:10"),

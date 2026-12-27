@@ -44,7 +44,7 @@ FULL = {
     "services": [{"id": "1", "name": "portal", "address": "https://x/y?token=1", "kind": "web"}], "tasks": [{"id": "2", "name": "backup", "key": "k"}],
     "report": {**d_aquila.default_report(), "recipients": ["a"], "customer": "c"}, "site": {"name": "s", "facility": "f"}, "ondemand_url": "https://x", "prometheus_read_url": "http://u:p@x:9090",
     "clusters": [{"id": "3", "name": "c", "key": "k", "page": "p"}], "centers": [{"id": "4", "name": "c", "key": "k", "address": "a"}], "job_templates": [{"id": "t", "name": "n", "script": "s"}],
-    "approvals": [{"id": "a", "username": "u", "job_name": "j"}], "installation": "i", "restored": {}, "unwatched": ["n"], "facility_layout": {"racks": [{"name": "r"}]}, "admin_lifecycle": {}, "job_policy": {"enabled": True},
+    "approvals": [{"id": "a", "username": "u", "job_name": "j"}], "installation": "i", "restored": {}, "unwatched": ["n"], "storage_limits": {"n1:/var": 95}, "facility_layout": {"racks": [{"name": "r"}]}, "admin_lifecycle": {}, "job_policy": {"enabled": True},
     "prometheus": {"url": "http://x:9090"}, "planned_work": [{"id": "5", "name": "firmware", "servers": ["n1"], "by": "kim", "repeat": ""}], "server_notes": {"n1": {"text": "call kim", "by": "kim", "time": 1}}, "readers": [{"id": "6", "name": "zabbix", "made": 1, "key": "k"}],
 }
 

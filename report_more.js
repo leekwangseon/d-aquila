@@ -11,9 +11,9 @@ const PICKED = {
     name: t("사용량"), about: () => (usesSlurm() ? t("누가 얼마나 썼는지") : t("무엇을 얼마나 썼는지")), title: t("사용량"), spans: true,
     icon: '<path d="M4 4v16h16M8 16v-4M12 16V8M16 16v-6"/>',
     chapters: {
-      short: [t("한눈에 보기"), usageShort], use: [t("사용률"), (data) => reportUse(data)], jobs: [t("작업"), (data) => reportJobs(data)],
+      short: [t("한눈에 보기"), usageShort], use: [t("사용률"), (data) => reportUse(data)], jobs: [t("작업"), (data) => reportJobs(data)], capacity: [t("늘릴 때가 되었나"), (data) => reportCapacity(data)],
       // The disks themselves belong to the equipment.
-      storage: [t("저장 공간"), (data) => reportStorage({ storage: { ...data.storage, disks: { ...data.storage.disks, count: 0 }, events: [] } })]
+      storage: [t("저장 공간"), (data) => reportStorage({ storage: { ...data.storage, disks: { ...data.storage.disks, count: 0, worn: [], worn_unknown: [] }, events: [], pools: [] } })]
     }
   }
 };
@@ -48,7 +48,8 @@ function devicesByModel({ equipment, devices }) {
 function devicesDisks({ equipment, storage, missing }) {
   const disks = equipment.disks || [];
   const gaps = missing.filter((row) => ["no-disks", "hidden-disks"].includes(row.code)).map((row) => `<p class="report-gap">${escapeHtml(REPORT_MISSING[row.code](row))}</p>`).join("");
-  if (!disks.length) return gaps || `<p class="report-gap">${REPORT_MISSING["no-disks"]()}</p>`;
+  // A pool can lie on volumes of a RAID card, whose disks nobody sees.
+  if (!disks.length) return (gaps || `<p class="report-gap">${REPORT_MISSING["no-disks"]()}</p>`) + reportPools(storage);
   return `
     ${reportSay(t`디스크는 모두 ${sumOf(disks, "number")}개입니다.`)}
     ${reportTable([
@@ -58,6 +59,8 @@ function devicesDisks({ equipment, storage, missing }) {
     ${reportPart(t("확인할 디스크"), reportTable([
     [t("장비"), (row) => escapeHtml(row.name)], [t("슬롯", "bay"), (row) => escapeHtml(row.slot), "number"], [t("상태"), (row) => reportSign(REPORT_DISKS[row.state] || ["off", row.state])], [t("이유"), (row) => escapeHtml(fromServer(row.why)), "wide"], [t("일련번호"), (row) => escapeHtml(row.serial)]
   ], storage.disks.rows || []))}
+    ${reportWorn(storage)}
+    ${reportPools(storage)}
     ${gaps}`;
 }
 
@@ -113,7 +116,10 @@ function drawPicked(key, wide) {
 
 function drawPickedBar(key) {
   const my = PICKED[key];
-  my.host.querySelectorAll("[data-picked-span]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.pickedSpan === my.span)));
+  my.host.querySelectorAll("[data-picked-span]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.pickedSpan === my.span));
+    button.hidden = !hasReportSpan(button.dataset.pickedSpan);
+  });
   const own = my.host.querySelector(".report-own");
   if (own) own.hidden = my.span !== "own";
   my.host.querySelector("[data-picked-print]").disabled = !my.data;
@@ -209,7 +215,7 @@ Object.entries(PICKED).forEach(([key, my]) => {
       Object.assign(my, start, { turn: my.turn + 1 });
       if (my.host) my.host.innerHTML = "";
     },
-    file: () => (my.data ? reportFile(my.title, my.spans ? (isWholeMonth(my.data.range) ? my.data.range.begin.slice(0, 7) : `${my.data.range.begin} ~ ${my.data.range.end}`) : my.data.range.end, my.data.cluster) : ""),
+    file: () => (my.data ? reportFile(my.title, my.spans ? reportSpanName(my.data.range) : my.data.range.end, my.data.cluster) : ""),
     foot: () => (my.data ? [my.data.cluster, my.title, my.spans ? reportSpanText(my.data.range) : reportDate(my.data.range.end)].filter(Boolean).join(" · ") : ""),
     draw: (wide) => { if (my.data && (wide ?? my.host.querySelector(".report-paper").clientWidth >= 600) !== my.wide) drawPicked(key, wide); }
   });

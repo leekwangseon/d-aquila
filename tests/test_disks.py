@@ -25,7 +25,7 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from backend import disks, power  # noqa: E402
+from backend import alerts, disks, power  # noqa: E402
 
 
 NOW = 1798070400.0  # 2026-12-24 00:00 in Greenwich
@@ -197,7 +197,7 @@ class AnArray(unittest.TestCase):
             "shape": {"groups": [[14, 14, 14], [14, 14, 14]], "order": "row", "upright": False, "sure": True}, "source": "array", "looked": NOW,
         })
         self.assertEqual(box["slots"][7], {
-            "slot": 7, "state": "ok", "size": 7681501126656, "model": "MZILG7T6HBLAAD3", "serial": "S0DUMMY0X000007", "heat": 31.0, "why": "", "percent": None, "device": "0.7", "group": "A / dgA01",
+            "slot": 7, "state": "ok", "size": 7681501126656, "model": "MZILG7T6HBLAAD3", "serial": "S0DUMMY0X000007", "heat": 31.0, "why": "", "percent": None, "device": "0.7", "group": "A / dgA01", "ssd": True, "worn": 0,
         })
         self.assertEqual(box["slots"][28], {"slot": 28, "state": "empty", "size": None, "model": "", "serial": "", "heat": None, "why": "", "percent": None, "device": "", "group": ""})
 
@@ -1820,6 +1820,71 @@ class Servers(unittest.TestCase):
             box, = disks.together(of_servers(*series, now=now), {}, UTC)
             self.assertEqual([one.get("lost") for one in box["slots"]], marks)
 
+    def test_the_life_of_an_ssd(self):
+        """From 90 % on it is a sign, whatever else is wrong with it. A disk that is broken stays broken, and nobody guesses where the number is missing."""
+        series = [*a_shelf(bays=6), *(disk_row(slot) for slot in (0, 1, 2)), disk_row(3, state="warn", why="3 media errors"), disk_row(4, state="failed", why="faulted"), disk_row(5),
+                  *(row("d_aquila_disk_worn_percent", used, box=JBOD, slot=str(slot)) for slot, used in ((0, 89), (1, 104), (3, 90), (4, 99))), row("d_aquila_disk_worn_unknown", box=JBOD, slot="2")]
+        box, = disks.together(of_servers(*series), {}, UTC)
+        self.assertEqual([(bay["state"], bay["why"], bay.get("ssd", False), bay.get("worn"), bay.get("nearly_worn")) for bay in box["slots"]], [
+            ("ok", "", True, 89, None), ("warn", "104% of its life is used", True, 104, "alone"), ("ok", "", True, None, None), ("warn", "3 media errors, 90% of its life is used", True, 90, "too"),
+            ("failed", "faulted", True, 99, "said"), ("ok", "", False, None, None)])
+        # Of a silent server the number stays true, and that is no word about the disk.
+        box, = disks.together(of_servers(*series, now=NOW + 3600), {}, UTC)
+        self.assertEqual((box["slots"][1]["state"], box["slots"][1]["worn"], box["slots"][1].get("nearly_worn")), ("unknown", 104, None))
+        self.assertNotIn("before that", box["slots"][1]["why"])
+        # The rebuild goes on, and an array that calls its SSD worn out has said it already.
+        for state, why, wanted in (("rebuild", "", ("rebuild", "", "too")), ("spare", "", ("warn", "91% of its life is used", "alone")), ("warn", "the SSD is nearly worn out", ("warn", "the SSD is nearly worn out, 91% of its life is used", "said"))):
+            bay = disks.if_nearly_worn(disks.make_bay(1, state, why, worn=91, ssd=True))
+            self.assertEqual((bay["state"], bay["why"], bay["nearly_worn"]), wanted)
+
+    def test_a_worn_ssd_does_not_speak_for_its_silent_server(self):
+        """Only the server knows that its pool gave the disk up. That the board tells how worn it is ends nothing."""
+        about = {"model": "SSD", "serial": "SN000000001"}
+        mine = lambda now: of_servers(*a_shelf(box="inside", bays=2, inside="1"), disk_row(0, "inside", state="failed", why="too many errors", **about), now=now)  # noqa: E731
+        for worn in (50, 95):
+            board = disks.make_box("oss01/bmc/0", "bmc", NOW, [disks.make_bay(0, "ok", ssd=True, worn=worn, **about), disks.make_bay(1, "empty")], disks.shape_of("", "", 2), vendor="", model="", host="oss01", inside=True)
+            memory = {}
+            for now, state in ((NOW, "failed"), (NOW + 3600, "unknown")):
+                box, = disks.together([*mine(now), {**board, "looked": now}], memory, UTC)
+                bay = box["slots"][0]
+                self.assertEqual((bay["state"], bay["worn"]), (state, worn))
+                self.assertIn("too many errors", bay["why"])
+                found = alerts.judge_bays([box], {}, {f"disk.failed:{box['id']}:0": True})
+                self.assertFalse([one for one in found.good if one.endswith(":0")], (worn, state))
+
+    def test_what_boards_and_arrays_say_of_the_life_of_an_ssd(self):
+        """What is left, and 0 where they do not know it. A hard disk is full of such zeros."""
+        fine = {"Status": {"Health": "OK", "State": "Enabled"}, "SerialNumber": "A1"}
+        for drive, wanted in (({"MediaType": "SSD", "PredictedMediaLifeLeftPercent": 7}, ("ok", 93)), ({"MediaType": "SSD", "PredictedMediaLifeLeftPercent": 100}, ("ok", 0)), ({"MediaType": "SSD", "PredictedMediaLifeLeftPercent": 0}, ("ok", None)),
+                              ({"MediaType": "SSD"}, ("ok", None)), ({"MediaType": "HDD", "PredictedMediaLifeLeftPercent": 0}, ("ok", None)), ({"MediaType": "HDD", "PredictedMediaLifeLeftPercent": 5}, ("ok", None))):
+            bay = disks.disk_of({**fine, **drive}, "c").bay
+            self.assertEqual((bay["state"], bay.get("worn"), bay.get("ssd", False)), (*wanted, drive["MediaType"] == "SSD"), drive)
+        for left, kind, wanted in ((4, "SSD", ("ok", 96)), (255, "HDD", ("ok", None)), (255, "SSD", ("ok", None)), (0, "SSD", ("ok", None))):
+            bay = disks.bay_of_an_array(0, {**DRIVE, "ssd-life-left-numeric": left, "architecture": kind}, {}, False)
+            self.assertEqual((bay["state"], bay.get("worn")), wanted, (left, kind))
+
+    def test_the_checks_of_pools(self):
+        day = 86400
+        def pool(name, server="oss01", watched=NOW - 90 * day, how="", **more):
+            about = {"mended": 0, **more, "watched": watched}
+            return [row(f"d_aquila_disk_pool_{what}", value, server, pool=name, **({"called": name.split(" ")[1]} if what == "watched" else {"how": how, "much": "4096"} if what == "mended" else {})) for what, value in about.items() if value is not None]
+
+        well = {"checked": NOW - 9 * day, "damaged": 0}
+        series = [*a_shelf(bays=1), *pool("zfs a", **well), *pool("zfs b", **{**well, "damaged": 2, "mended": NOW - day}, how="repaired"), *pool("zfs c", **{**well, "mended": NOW - 6 * day}, how="repaired"),
+                  *pool("zfs d", **{**well, "mended": NOW - 8 * day}, how="repaired"), *pool("md md0", checked=NOW - 61 * day), *pool("md md1"), *pool("md md2", watched=NOW - day), *pool("md md3", checked=NOW - day, mended=NOW - day, how="differs"),
+                  row("d_aquila_disk_pool", 1.0, pool="zfs", state="unknown"), row("d_aquila_disks_read_seconds", NOW - 900, "oss02"), *pool("zfs z", "oss02", **{**well, "damaged": 2}), row("d_aquila_disks_read_seconds", NOW, "oss03")]
+        found = disks.checks_of(series, NOW)
+        self.assertEqual({one["name"]: one["state"] for one in found["oss01"]["pools"]}, {
+            "a": "ok", "b": "damaged", "c": "repaired", "d": "ok", "md0": "unchecked", "md1": "unchecked", "md2": "unknown", "md3": "differs"})
+        # Its checks are over between two looks, so nobody knows when the last one was. What was seen not long ago still counts.
+        brief = lambda **more: [{**one, "metric": {**one["metric"], "brief": "1"}} for one in pool("md md0", **more)]  # noqa: E731
+        for days, wanted in ((61, (None, "unknown")), (5, (NOW - 5 * day, "ok"))):
+            one, = disks.checks_of([*a_shelf(bays=1), *brief(checked=NOW - days * day)], NOW)["oss01"]["pools"]
+            self.assertEqual((one["last"], one["state"]), wanted, days)
+        self.assertEqual((found["oss01"]["fresh"], found["oss01"]["unsure"], found["oss03"]), (True, ["zfs"], {"fresh": True, "pools": [], "unsure": []}))
+        old, = found["oss02"]["pools"]
+        self.assertEqual((found["oss02"]["fresh"], old["damaged"], old["last"], old["state"]), (False, None, NOW - 9 * day, "unknown"), "it is silent, and only the day of the check stays true")
+
     def test_pools_that_miss_a_disk(self):
         """A server with an older program says nothing of them, and one that is silent is not the same as one that misses nothing."""
         pool = lambda name, state="short", called="", server="oss01": row("d_aquila_disk_pool", server=server, pool=name, called=called, missing="1", state=state)  # noqa: E731
@@ -1944,7 +2009,7 @@ class Together(unittest.TestCase):
         self.assertEqual(len({box["id"] for box in found}), len(found))
         for box in found:
             self.assertFalse([name for name in box if name.startswith("_")])
-            self.assertEqual({tuple(sorted(one.keys() - {"called"})) for one in box["slots"]}, {tuple(sorted(disks.make_bay(0, "ok")))})
+            self.assertEqual({tuple(sorted(one.keys() - {"called", "ssd", "worn", "nearly_worn"})) for one in box["slots"]}, {tuple(sorted(disks.make_bay(0, "ok")))})
             numbers = [one["slot"] for one in box["slots"]]
             self.assertEqual(numbers, sorted(set(numbers)) if box["id"].endswith("/inside") else list(range(numbers[0], numbers[0] + len(numbers))))
             self.assertGreaterEqual(sum(map(sum, box["shape"]["groups"])), len(box["slots"]))

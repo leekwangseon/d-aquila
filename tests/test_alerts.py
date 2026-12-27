@@ -407,6 +407,44 @@ class JudgeTests(unittest.TestCase):
             self.assertEqual(key in judged(pools, "ok", known={key: True})[1], over, pools)
         self.assertNotIn(key, alerts.judge_bays([], {}, {key: True}).good, "an older program on the server says nothing of pools")
 
+    def test_a_worn_ssd_hides_no_other_sign(self):
+        """It stays worn for months. What else is wrong with it is news all the same, and people hear of each only once."""
+        key, now = "disk.failed:oss01/box:0", 1e9
+        worn = lambda percent, why="", state="warn", more="alone": {"state": state, "why": why, "ssd": True, "worn": percent, "nearly_worn": more, "serial": "A1"}  # noqa: E731
+        fine = {"state": "ok", "ssd": True, "worn": 0}
+        with tempfile.TemporaryDirectory() as folder:
+            book = alerts.ProblemBook(Path(folder) / "book.json")
+            for bay, wanted in (
+                    (worn(91), [f"{key} worn weak"]), (worn(92, "predicted failure", more="too"), [f"{key} worn weak", f"{key} weak"]), (worn(92), [f"{key} worn weak"]),
+                    # Nobody says how worn it is, or an array has its own word for it: that is no end.
+                    ({"state": "ok", "ssd": True, "worn": None}, [f"{key} worn weak"]), (worn(95, "the SSD is nearly worn out", more="said"), [f"{key} worn weak", f"{key} weak"]),
+                    (worn(95, state="rebuild", more="too"), [f"{key} worn weak"]), ({"state": "unknown", "ssd": True, "worn": 95}, [f"{key} worn weak"]), (fine, [])):
+                for _ in range(40):
+                    now += 60
+                    book.update(alerts.judge_bays([self.box(bay)], {}, book.known({"disk.failed"})), now)
+                self.assertEqual(sorted(name for name, item in book.items.items() if not item.get("closed")), sorted(wanted), bay)
+        one, = alerts.judge_bays([self.box(worn(104, "정해진 수명의 104%를 씀"))]).bad
+        self.assertEqual((one.title, one.detail, one.server, alerts.is_urgent(one.key)), ("ME484 0번 SSD 수명이 거의 다함", "정해진 수명의 104%를 씀 · 일련번호 A1 · tank / raidz2-0", "oss01", False))
+        self.assertEqual(alerts.judge_bays([self.box({**worn(93), "called": "nvme0n1"})]).bad[0].title, "ME484의 nvme0n1 SSD 수명이 거의 다함")
+        # A hard disk came in its place.
+        self.assertIn(f"{key} worn weak", alerts.judge_bays([self.box("ok")], {}, {f"{key} worn weak": True}).good)
+
+    def test_what_the_check_of_a_pool_found(self):
+        damaged, mended = "disk.failed:oss01:zfs tank damaged", "disk.failed:oss01:zfs tank mended weak"
+        said = lambda **more: {"oss01": {"fresh": True, "unsure": [], "pools": [{"pool": "zfs tank", "name": "tank", "last": 1e9, "damaged": 0, "mended": 0, "how": "", "much": 0, "state": "ok", **more}]}}  # noqa: E731
+        for about, bad, good, gone in (
+                ({}, [], {damaged, mended}, set()), ({"damaged": 3, "state": "damaged"}, [damaged], set(), set()), ({"mended": 1e9, "how": "repaired", "much": 131072, "state": "repaired"}, [mended], {damaged}, set()),
+                # What was repaired and what is left were found by the same check, and that is one message.
+                ({"damaged": 3, "mended": 1e9, "how": "repaired", "much": 9, "state": "damaged"}, [damaged], set(), set()),
+                ({"mended": 1e9, "how": "differs", "state": "differs", "damaged": None}, [mended], set(), set()), ({"mended": 9e8, "how": "repaired"}, [], {damaged}, {mended}), ({"damaged": None, "mended": None, "state": "unknown"}, [], set(), set())):
+            found = alerts.judge_checks(said(**about), {mended})
+            self.assertEqual(([one.key for one in found.bad], found.good, found.gone), (bad, good, gone), about)
+        one, = alerts.judge_checks(said(damaged=3, state="damaged"), ()).bad
+        self.assertEqual((one.title, one.server, alerts.is_urgent(one.key)), ("oss01 디스크 그룹에 손상된 데이터가 있음: tank", "oss01", True))
+        one, = alerts.judge_checks(said(mended=1e9, how="repaired", much=131072, state="repaired"), ()).bad
+        self.assertIn("데이터 128 KB가", one.detail)
+        self.assertFalse(alerts.is_urgent(one.key))
+
     def test_a_server_that_forgets_its_dead_disk(self):
         """It starts over the network and remembers nothing. The bay looks empty, but the pool still misses the disk: the alarm goes on, and there is no second one."""
         short, bay = [{"pool": "zfs tank", "name": "tank", "short": True}], "disk.failed:oss01/box:1"
@@ -591,7 +629,7 @@ class WatchTests(WithMailServer):
         with mock.patch.object(alerts.os, "fsync", side_effect=lambda _: done.append("written")), mock.patch.object(alerts.os, "replace", side_effect=lambda *_: done.append("exchanged")):
             self.run_for(0, 30, [NODE("n1")])
             self.assertTrue(alerts._save(self.folder / "one.json", {}))
-        self.assertEqual(done, ["written", "exchanged"] * 2)
+        self.assertEqual(done, ["written", "exchanged"] * 3)  # The problems, the ways and the one here.
 
     def test_a_restart_while_the_next_way_hangs_does_not_tell_twice(self):
         """Somebody restarts D-aquila because of the mail that has just come, while it still tries to reach Slack."""

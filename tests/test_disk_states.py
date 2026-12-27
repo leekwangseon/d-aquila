@@ -28,6 +28,7 @@ _spec = importlib.util.spec_from_file_location("disk_states", str(SCRIPT))
 states = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(states)
 
+PRINT = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()[:12]
 NOW = 1798070400  # 2026-12-24 00:00 in UTC
 MINUTE, HOUR, DAY = 60, 3600, 86400
 # Thousands of small files are made much faster in memory. A container often has only little of it.
@@ -264,7 +265,11 @@ class Tree:
             raise AssertionError("this is in the log: " + log.getvalue())
         self.memory = json.loads(json.dumps(memory, sort_keys=True))  # It lies in a file until the next run.
         self.short, self.hidden = memory["short"], memory["hidden"]  # Most tests are about the bays, and these have tests of their own.
-        return readable(states.metrics(self.boxes, now, {}, []))
+        self.checks = "".join(line + "\n" for name, _, found in states.about_checks(memory["checks"]) for line in found)
+        readable(self.checks or "nothing 0\n")
+        lines = readable(states.metrics(self.boxes, now, {}, [], {})).splitlines(True)
+        self.worn = "".join(line for line in lines if line.startswith("d_aquila_disk_worn_"))
+        return "".join(line for line in lines if "d_aquila_disk_worn_" not in line)
 
     def run(self, now=NOW):
         """The bays of the only box after one run."""
@@ -289,6 +294,7 @@ class Pool:
 
     def __init__(self, name, vdevs, spares=(), special=None, logs=None, cache=()):
         self.name, self.leaves, self.filled, self.rebuilt, self.new = name, {}, None, {}, False
+        self.mended, self.damaged, self.scrubbed = 0, 0, NOW - 10 * DAY  # What the last check repaired, how many errors are left, and when it ended.
         self.vdevs, self.special, self.logs = (
             [(title, [self.leaf(path) for path in paths]) for title, paths in (some or {}).items()] for some in (vdevs, special, logs))
         self.cache = [self.leaf(path) for path in cache]
@@ -329,14 +335,15 @@ class Pool:
             for depth, name, state, errors, note in group:
                 numbers = "" if title == "spares" else " {:>5} {:>5} {:>5}".format(*errors)
                 lines.append("\t{}{}  {:<8}{}{}".format(" " * depth, name.ljust(wide - depth), state, numbers, note))
-        scans = ["scrub repaired 0B in 10:12:13 with 0 errors on Sun Dec 13 10:36:14 2026"]
+        scans = ["scrub repaired {} in 10:12:13 with {} errors on {}".format("{}K".format(self.mended // 1024) if self.mended else "0B", self.damaged, time.ctime(self.scrubbed))]
         if self.filled is not None or self.rebuilt:
             busy = ("resilver{} in progress since Wed Dec 23 21:12:01 2026\n\t61.2T / 612T scanned at 5.80G/s, 21.4T / 612T issued at 2.03G/s\n"
                     "\t1.05T resilvered, {:.2f}% done, 3 days 09:14:42 to go")
             scans = [busy.format("", self.filled)] if self.filled is not None else []
             scans += [busy.format(" ({})".format(top), percent) for top, percent in self.rebuilt.items()]
-        return "  pool: {}\n state: {}\n{}config:\n\n{}\n\nerrors: No known data errors\n".format(
-            self.name, self.health(self.vdevs), "" if self.new else "  scan: {}\n".format("\n  scan: ".join(scans)), "\n".join(lines))
+        left = "{} data errors, use '-v' for a list".format(self.damaged) if self.damaged else "No known data errors"
+        return "  pool: {}\n state: {}\n{}config:\n\n{}\n\nerrors: {}\n".format(
+            self.name, self.health(self.vdevs), "" if self.new else "  scan: {}\n".format("\n  scan: ".join(scans)), "\n".join(lines), left)
 
     def health(self, nodes):
         words = [self.health(node[1]) if isinstance(node, tuple) else node["state"] for node in nodes]
@@ -359,8 +366,9 @@ class Pool:
     # JSON
 
     def json(self):
-        about = {"name": self.name, "state": self.health(self.vdevs), "pool_guid": 1234567890123456789, "error_count": 0}
-        about["scan_stats"] = {"function": "SCRUB", "state": "FINISHED", "to_examine": 1000, "examined": 1000, "skipped": 0, "issued": 1000, "processed": 0}
+        about = {"name": self.name, "state": self.health(self.vdevs), "pool_guid": 1234567890123456789, "error_count": self.damaged}
+        about["scan_stats"] = {"function": "SCRUB", "state": "FINISHED", "to_examine": 1000, "examined": 1000, "skipped": 0, "issued": 1000, "processed": self.mended,
+                               "end_time": int(self.scrubbed), "errors": self.damaged}
         if self.new:
             del about["scan_stats"]
         if self.filled is not None:
@@ -405,7 +413,7 @@ def zpool(tree, *pools, version="2.1.15-1"):
     data = json.dumps({
         "output_version": {"command": "zpool status", "vers_major": 0, "vers_minor": 1}, "pools": {pool.name: pool.json() for pool in pools}})
     one, other = [
-        found and (found["pools"], [dict(member, guid="") for member in found["members"]]) for found in (states.of_text(text), states.of_json(json.loads(data)))]
+        found and (found["pools"], found["checks"], [dict(member, guid="") for member in found["members"]]) for found in (states.of_text(text), states.of_json(json.loads(data)))]
     if other != (None if any(pool.rebuilt for pool in pools) else one):
         raise AssertionError("not the same:\n{}\n{}".format(one, other))
     tree.file("/sys/module/zfs/version", version)
@@ -432,6 +440,7 @@ def document(bays, boxes, now=NOW, percents=(), heats=()):
         text += "# TYPE d_aquila_disk_box gauge\n"
         text += "".join('d_aquila_disk_box{{box="{}",vendor="{}",model="{}",bays="{}",inside="{}",whole="{}"}} 1\n'.format(*box) for box in boxes)
     text += "# HELP d_aquila_disks_hidden How many cards have disks that nobody can see from this server.\n# TYPE d_aquila_disks_hidden gauge\nd_aquila_disks_hidden 0\n"
+    text += "# TYPE d_aquila_disks_program gauge\nd_aquila_disks_program{{print=\"{}\"}} 1\n".format(PRINT)
     return text + "# TYPE d_aquila_disks_read_seconds gauge\nd_aquila_disks_read_seconds {}\n".format(now)
 
 
@@ -1126,7 +1135,7 @@ class AShelf(Shelf):
             self.assertSame(tree.look(), self.expected(), function)
         pool.leaves[self.path(5)]["filling"], pool.filled = False, None
         zpool(tree, pool)
-        text = pool.text().replace("scrub repaired 0B in 10:12:13 with 0 errors on Sun Dec 13 10:36:14 2026", (
+        text = pool.text().replace("scrub repaired 0B in 10:12:13 with 0 errors on " + time.ctime(pool.scrubbed), (
             "scrub in progress since Sun Dec 20 00:24:01 2026\n\t612T scanned at 5.80G/s, 65.5T issued at 2.03G/s, 612T total\n"
             "\t1.50M repaired, 10.71% done, 3 days 01:12:01 to go"))
         text, marked = re.subn(r"(A5-part1 .*)", r"\1  (repairing)", text)
@@ -1737,7 +1746,7 @@ class RaidControllers(Compared):
         tree.shelf(tree.card(5, "mpt3sas", "0000:af:00.0"), "5:0:9:0", "0x500093d012345678", "DELL", "MD1400", {0: "Slot 0"})
         wanted = self.expected().splitlines(True)
         wanted.insert(14, line("0x500093d012345678", 0, "Slot 0", state="empty"))
-        wanted.insert(-5, document([], [("0x500093d012345678", "DELL", "MD1400", 1, 0, 1)]).splitlines(True)[1])
+        wanted.insert(-7, document([], [("0x500093d012345678", "DELL", "MD1400", 1, 0, 1)]).splitlines(True)[1])
         self.assertSame(tree.look(), "".join(wanted))
 
     def second_card(self, tree, driver, pci, **about):
@@ -2545,7 +2554,7 @@ class HiddenDisks(Compared):
             "# TYPE d_aquila_disks_hidden gauge\nd_aquila_disks_hidden 1\n"
             "# HELP d_aquila_disks_hidden_by Such a card, and why. why is missing, silent or no tool.\n# TYPE d_aquila_disks_hidden_by gauge\n"
             'd_aquila_disks_hidden_by{card="0000:01:00.0",called="PERC H965i Front",volumes="sda sdb",tool="perccli2",why="missing"} 1\n',
-            readable(states.metrics(tree.boxes, NOW, tree.short, tree.hidden)))
+            readable(states.metrics(tree.boxes, NOW, tree.short, tree.hidden, {})))
         self.assertEqual(states.table(tree.boxes, tree.notes), (
             "Linux only shows sda, sdb of PERC H965i Front, and this program cannot see the disks behind it. Install its tool perccli2. "
             "Unless D-aquila has the account of the board management (BMC) of this server, nobody will notice when one of them breaks.\n"))
@@ -2633,7 +2642,7 @@ class HiddenDisks(Compared):
         self.assertTrue(tree.notes[-1].startswith("Linux does not show any volume of PERC H755 Front any more, and this program cannot see the disks behind it. "))
         self.assertIn(
             'd_aquila_disks_hidden_by{card="0000:3b:00.0",called="PERC H755 Front",volumes="",tool="perccli",why="missing"} 1\n',
-            readable(states.metrics(tree.boxes, NOW, tree.short, tree.hidden)))
+            readable(states.metrics(tree.boxes, NOW, tree.short, tree.hidden, {})))
         for days, count in ((1, 1), (29, 1), (31, 0), (32, 0)):  # Whoever does not make a new one for a month does not need the card.
             tree.look(NOW + days * DAY)
             self.assertEqual(len(tree.hidden), count, days)
@@ -2898,7 +2907,7 @@ class PlainServers(Compared):
             zpool(tree, pool, version=version)
             tree.look()
             self.assertEqual(tree.short, {"md md0": {"name": "md0 / raid1", "missing": 1}, "zfs tank": {"name": "tank", "missing": 1}}, version)
-        text = states.metrics([], NOW, tree.short, [])
+        text = states.metrics([], NOW, tree.short, [], {})
         self.assertIn('\nd_aquila_disk_pool{pool="md md0",called="md0 / raid1",missing="1",state="short"} 1\n', text)
         self.assertNotIn("slot=", text, "an older D-aquila passes over it")
         # A new disk is being filled: its bay says so. Then both are whole again.
@@ -2937,7 +2946,127 @@ class PlainServers(Compared):
         tree.memory = {}
         tree.look(NOW + 10 * MINUTE)
         self.assertEqual(tree.short, {"zfs": {}})
-        self.assertIn('d_aquila_disk_pool{pool="zfs",called="",missing="",state="unknown"} 1\n', states.metrics([], NOW, tree.short, []))
+        self.assertIn('d_aquila_disk_pool{pool="zfs",called="",missing="",state="unknown"} 1\n', states.metrics([], NOW, tree.short, [], {}))
+
+    def said(self, tree, now=NOW):
+        """What the pools say of their check: pool -> name of the number -> it, and how much was found."""
+        tree.look(now)
+        found = {}
+        for name, labels, value in re.findall(r"d_aquila_disk_pool_(\w+)\{(.*)\} (\S+)", tree.checks):
+            labels = dict(re.findall(r'(\w+)="([^"]*)"', labels))
+            found.setdefault(labels["pool"], {})[name] = (labels["how"], labels["much"], float(value)) if name == "mended" else float(value)
+        return found
+
+    def test_what_the_check_of_a_zfs_pool_found(self):
+        for version in ("2.1.15-1", "2.3.0-1"):
+            tree, pool, nothing = Tree(self), Pool("tank", {"mirror-0": ["/dev/sda1", "/dev/sdb1"]}), ("", "0", 0)
+            zpool(tree, pool, version=version)
+            well = {"watched": NOW, "checked": pool.scrubbed, "damaged": 0, "mended": nothing}
+            self.assertEqual(self.said(tree), {"zfs tank": well}, version)
+            self.assertIn('d_aquila_disk_pool_watched{pool="zfs tank",called="tank"} ', tree.checks)
+            pool.mended, pool.damaged, pool.scrubbed = 128 * 1024, 3, NOW + DAY
+            zpool(tree, pool, version=version)
+            found = {**well, "checked": NOW + DAY, "damaged": 3, "mended": ("repaired", "131072", NOW + DAY)}
+            self.assertEqual(self.said(tree, NOW + 2 * DAY), {"zfs tank": found}, version)
+            # Of the last work of ZFS only one line is left. What the check found is remembered.
+            pool.filled = 10
+            zpool(tree, pool, version=version)
+            self.assertEqual(self.said(tree, NOW + 3 * DAY), {"zfs tank": found}, version)
+            pool.filled, pool.mended, pool.damaged, pool.scrubbed = None, 0, 0, NOW + 4 * DAY
+            zpool(tree, pool, version=version)
+            self.assertEqual(self.said(tree, NOW + 5 * DAY), {"zfs tank": {**well, "checked": NOW + 4 * DAY}}, version)
+            # It goes to another server, and comes back without a word about its check.
+            zpool(tree, version=version)
+            self.assertEqual(self.said(tree, NOW + 6 * DAY), {}, version)
+            pool.new = True
+            zpool(tree, pool, version=version)
+            self.assertEqual(self.said(tree, NOW + 7 * DAY), {"zfs tank": {**well, "checked": NOW + 4 * DAY}}, version)
+
+    def test_other_words_about_a_check(self):
+        """From many versions of ZFS. A check that is at work counts as one, and one that somebody stopped does not."""
+        when = time.mktime((2026, 12, 6, 0, 24, 1, 0, 0, -1))
+        for words, wanted in (
+                ("scrub repaired 0 in 0h0m with 0 errors on Sun Dec  6 00:24:01 2026", (False, when, 0)),
+                ("scrub repaired 1.50M in 1 days 02:03:04 with 0 errors on Sun Dec  6 00:24:01 2026", (False, when, 1.5 * 1024 ** 2)),
+                ("scrub repaired 512B in 00:00:09 with 2 errors on Sun Dec  6 00:24:01 2026", (False, when, 512)),
+                ("scrub in progress since Sun Dec  6 00:24:01 2026\n\t1T scanned, 128K repaired, 9% done", (True, None, 0)),
+                ("scrub paused since Sun Dec  6 00:24:01 2026\n\tscrub started on Sat Dec  5 00:24:01 2026", (False, None, 0)),
+                ("scrub canceled on Sun Dec  6 00:24:01 2026", (False, None, 0)), ("none requested", (False, None, 0)),
+                ("resilvered 9.55G in 00:01:20 with 0 errors on Sun Dec  6 00:24:01 2026", (False, None, 0)),
+                ("scrub repaired 0B in 00:00:09 with 0 errors on So Dez  6 00:24:01 2026", (False, None, 0))):
+            text = "  pool: tank\n state: ONLINE\n  scan: {}\nconfig:\n\n\tNAME  STATE\n\nerrors: List of errors unavailable: permission denied\n".format(words)
+            one = states.of_text(text)["checks"]["zfs tank"]
+            self.assertEqual((one["running"], one["ended"], one["mended"]), wanted, words)
+            self.assertNotIn("damaged", one, "nobody may look")
+
+    def test_what_the_check_of_linux_raid_found(self):
+        tree, checks = self.with_md(), {}
+        tree.array("md2", "raid0", {"sdh1": ("in_sync", 0)})
+        os.unlink(str(tree.root / "sys/block/md2/md/sync_action"))
+
+        def said(now, **changes):
+            for name, value in changes.items():
+                for array in ("md0", "md1"):
+                    tree.file("/sys/block/{}/md/{}".format(array, name), str(value))
+            return self.said(tree, now)
+
+        nothing = ("", "0", 0)
+        new = {"watched": NOW, "mended": nothing}
+        self.assertEqual(said(NOW, last_sync_action="none", mismatch_cnt=0), {"md md0": new, "md md1": new})
+        # After a crash Linux makes both sides the same again. That is no check, whatever it finds.
+        self.assertEqual(said(NOW + MINUTE, last_sync_action="resync", mismatch_cnt=8), {"md md0": new, "md md1": new})
+        at = NOW + DAY
+        self.assertEqual(said(at, sync_action="check", last_sync_action="check", mismatch_cnt=16)["md md1"], {**new, "checked": at})
+        checked = {"watched": NOW, "checked": at}
+        found = {"md md0": {**checked, "mended": nothing}, "md md1": {**checked, "mended": ("differs", "16", at + MINUTE)}}
+        self.assertEqual(said(at + MINUTE, sync_action="idle"), found, "a mirror may differ and is well")
+        self.assertEqual(said(at + DAY), found)
+        # The server starts again and has forgotten it all.
+        self.assertEqual(said(at + 2 * DAY, last_sync_action="none", mismatch_cnt=0), found)
+        # A short check that nobody saw at work. Linux counts anew each time that one starts or goes on, so a clean one takes nothing back: it may have been the other half.
+        short = {"watched": NOW, "checked": at + 3 * DAY, "mended": found["md md1"]["mended"]}
+        self.assertEqual(said(at + 3 * DAY, last_sync_action="check")["md md1"], short)
+        self.assertEqual(said(at + 4 * DAY)["md md1"], short)
+        self.assertEqual(said(at + 20 * DAY)["md md1"], {**short, "mended": nothing}, "nobody speaks of it any more by then")
+
+    def test_a_check_of_linux_raid_that_comes_in_pieces(self):
+        """Ubuntu checks a large array six hours each night. The first night finds something, and the second one nothing."""
+        tree = self.with_md()
+        md1 = lambda now, **values: (tree.files("/sys/block/md1/md", **values), self.said(tree, now)["md md1"]["mended"])[1]  # noqa: E731
+        md1(NOW, sync_action="idle", last_sync_action="none", mismatch_cnt=0)
+        first = NOW + DAY
+        self.assertEqual(md1(first, sync_action="check", last_sync_action="check", mismatch_cnt=128), ("", "0", 0), "it is not over")
+        self.assertEqual(md1(first + MINUTE, sync_action="idle"), ("differs", "128", first + MINUTE))
+        for later, values in ((DAY, {"sync_action": "check", "mismatch_cnt": 0}), (DAY + MINUTE, {"sync_action": "idle"}), (6 * DAY, {})):
+            self.assertEqual(md1(first + later, **values), ("differs", "128", first + MINUTE), later)
+        again = first + 7 * DAY
+        md1(again, sync_action="check")
+        self.assertEqual(md1(again + MINUTE, sync_action="idle", mismatch_cnt=8), ("differs", "8", again + MINUTE))
+
+    def test_a_check_that_is_over_between_two_looks(self):
+        """Linux only keeps that the last thing it did was a check. Of an array that takes long somebody would have seen the next one, and of a small one nobody can tell."""
+        tree = self.with_md()
+        brief = lambda now, **values: (tree.files("/sys/block/md1/md", **values), self.said(tree, now), "brief=\"1\"" in "".join(row for row in tree.checks.splitlines() if "md md1" in row))[2]  # noqa: E731
+        self.assertFalse(brief(NOW, sync_action="idle", last_sync_action="none", mismatch_cnt=0), "there was none")
+        self.assertTrue(brief(NOW + DAY, last_sync_action="check"))
+        self.assertTrue(brief(NOW + 8 * DAY, sync_action="check"), "seen once by chance")
+        self.assertTrue(brief(NOW + 8 * DAY + MINUTE, sync_action="idle"))
+        for minute in range(2):
+            brief(NOW + 15 * DAY + minute * MINUTE, sync_action="check")
+        self.assertFalse(brief(NOW + 90 * DAY, sync_action="idle"))
+        self.assertFalse(brief(NOW + 91 * DAY, last_sync_action="none"), "the server started again")
+
+    def test_a_check_while_zpool_is_silent(self):
+        """What it said long ago is not how it is. When the last check was stays true."""
+        self.addCleanup(setattr, states, "ZPOOL", states.ZPOOL)
+        states.ZPOOL = 0.5
+        tree, pool = Tree(self), Pool("tank", {"mirror-0": ["/dev/sda1", "/dev/sdb1"]})
+        pool.damaged = 3
+        zpool(tree, pool)
+        self.said(tree)
+        tree.hang("zpool status -P")
+        self.assertEqual(self.said(tree, NOW + 2 * MINUTE)["zfs tank"]["damaged"], 3)
+        self.assertEqual(self.said(tree, NOW + 9 * MINUTE), {"zfs tank": {"watched": NOW, "checked": pool.scrubbed}})
 
     def with_md(self):
         """Two disks for the system, and five for data with one that waits."""
@@ -4309,6 +4438,7 @@ inside  no name (inside this server), 2 bays
         for later in (MINUTE, 6 * DAY, 8 * DAY):
             tree.look(NOW + later)
         _, fresh, _ = states.look(states.Server(str(tree.root), str(tree.answers)), {}, NOW + 8 * DAY)
+        self.assertEqual((tree.memory.pop("checks")["zfs tank"]["since"], fresh.pop("checks")["zfs tank"]["since"]), (NOW, NOW + 8 * DAY), "the pool is still here")
         self.assertEqual(tree.memory, json.loads(json.dumps(fresh)))
         self.assertEqual((set(fresh["health"]), fresh["places"], set(fresh["boxes"])), ({"ZL2T0000", "ZL2T0002"}, {}, {"0x500093d012345678"}))
         # The pool moves to another server, and this one gets other disks.
@@ -4556,6 +4686,34 @@ class Health(Compared):
     def test_healthy(self):
         self.assertEqual(self.said(self.server()), ({}, {0: 31, 1: 31, 2: 31, 3: 35}))
 
+    def test_how_much_of_its_life_an_ssd_has_used(self):
+        """A hard disk has no such number, and nobody asks it. An SSD that does not tell it says so."""
+        tree = self.server()
+        for name, turns in (("sda", 0), ("sdb", 0), ("sdc", 1)):
+            tree.file("/sys/block/{}/queue/rotational".format(name), str(turns))
+        old = {"ata_device_statistics": {"pages": [{"number": 1, "table": [{"name": "Lifetime Power-On Resets", "value": 9}]}, {"number": 7, "table": [
+            {"offset": 8, "name": "Percentage Used Endurance Indicator", "size": 1, "value": 93}]}]}}
+        for said, wanted in ((old, 93), ({"endurance_used": {"current_percent": 12}}, 12), ({"scsi_percentage_used_endurance_indicator": 0}, 0), ({"endurance_used": []}, None), ({"ata_device_statistics": {"pages": [{"table": [None]}]}}, None)):
+            tree.memory = {}
+            tree.answer("smartctl -n standby -j -H -A -l ssd /dev/sda", json.dumps(dict(self.SMART, **said)))
+            tree.answer("smartctl -n standby -j -H -A -l ssd /dev/sdb", json.dumps(self.SMART))
+            self.nvme(tree, percent_used="104")
+            tree.look()
+            lines = ['d_aquila_disk_worn_percent{box="inside",slot="0"} ' + str(wanted)] * (wanted is not None) + ['d_aquila_disk_worn_percent{box="inside",slot="3"} 104']
+            lines += ['d_aquila_disk_worn_unknown{box="inside",slot="0"} 1'] * (wanted is None) + ['d_aquila_disk_worn_unknown{box="inside",slot="1"} 1']
+            self.assertEqual(tree.worn.splitlines(), lines, said)
+            self.assertEqual([bay.state() for bay in tree.boxes[0].bays.values()], [("ok", "")] * 4, "D-aquila says from when on that is too much")
+        # smartctl knows NVMe disks as well. What it said counts until it says something else.
+        tree.forget("nvme smart-log -o json /dev/nvme0")
+        tree.answer("smartctl -n standby -j -H -A /dev/nvme0", json.dumps(dict(self.SMART, nvme_smart_health_information_log={"percentage_used": 255, "critical_warning": 0})))
+        tree.look(NOW + HOUR)
+        self.assertIn('{box="inside",slot="3"} 255', tree.worn)
+        tree.answer("smartctl -n standby -j -H -A /dev/nvme0", "{}")
+        tree.look(NOW + 2 * HOUR)
+        self.assertIn('{box="inside",slot="3"} 255', tree.worn)
+        for odd in ({"percent_used": "a lot"}, {"percent_used": 256}, {"percent_used": None}, {"percent_used": -1}):
+            self.assertEqual(states.used_up(*odd.values()), {}, odd)
+
     def test_nobody_asks_a_dead_disk(self):
         tree = self.server()
         tree.file("/sys/block/sda/device/state", "offline")
@@ -4725,6 +4883,7 @@ finally:
     def test_every_command_only_reads(self):
         """This list is complete. Whoever adds a command has to look at it twice: none of them may change a disk, a pool or a light."""
         tree, asked = self.storage(), []
+        tree.file("/sys/block/sdc/queue/rotational", "0")
 
         class Listening(states.Server):
             def run(self, what, command, seconds):
@@ -4749,7 +4908,7 @@ finally:
             "storcli64 /call show all J nolog", "storcli64 /call/eall/sall show all J nolog",
             "storcli64 /call/eall/sall show rebuild J nolog", "storcli64 /call/eall/sall show copyback J nolog",
             "perccli2 /call show J", "perccli2 /call/eall/sall show all J", "perccli2 /call/eall/sall show rebuild J", "perccli2 /call/eall/sall show copyback J",
-            "smartctl -n standby -j -H -A /dev/sda", "smartctl -n standby -j -H -A /dev/sdb", "smartctl -n standby -j -H -A /dev/sdc",
+            "smartctl -n standby -j -H -A /dev/sda", "smartctl -n standby -j -H -A /dev/sdb", "smartctl -n standby -j -H -A -l ssd /dev/sdc",
             "nvme smart-log -o json /dev/nvme0"]))
 
     def test_two_runs_at_the_same_time(self):

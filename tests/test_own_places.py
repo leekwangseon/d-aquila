@@ -222,7 +222,7 @@ class AlarmTests(Case):
                 self.assertIn("/raid/my data", [disk["mountpoint"] for disk in d_aquila.every_disk()])
             self.files["/etc/fstab"] = "LABEL=data /raid/my\\040data ext4 ro 0 2\n"  # Somebody wants it so from now on.
             found = self.look()
-            self.assertEqual((self.keys(found), found.gone), ([], {"storage.down:/raid/my data readonly", *spaces.full_keys("/raid/my data")}))
+            self.assertEqual((self.keys(found), found.gone), ([], {"storage.down:/raid/my data readonly", *alerts.full_keys("/raid/my data")}))
         self.assertNotIn("wrote:/raid/my data", self.book.seen)
 
     def test_a_full_disk_that_is_gone_is_forgotten_after_a_while(self):

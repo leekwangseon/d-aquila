@@ -36,6 +36,9 @@ function learnServerClock(time) {
 
 const serverSeconds = () => Date.now() / 1000 + serverAhead;
 const storageLimit = () => Number(troubleAnswer?.limits?.storage) || 90;
+// Everything on the page that judges how full a storage is asks this. 0: nobody wants to hear of it. The settings of it are in limits.js.
+const ownLimit = (place) => troubleAnswer?.limits?.places?.[place];
+const limitAt = (place) => ownLimit(place) ?? storageLimit();
 
 function resetTroubles() {
   troubleTurn += 1;
@@ -153,11 +156,11 @@ function troubleNext({ kind, title, place, detail, server }) {
     "node.drain": t("점검이 끝났으면 Slurm에서 다시 작업을 받게 하세요."),
     "slurm.down": t("Slurm을 관리하는 서버에서 slurmctld 서비스가 돌고 있는지 확인하세요."),
     "disk.full": place === "?" ? t("저장소 서버의 전원과 네트워크부터 확인하세요.") : /파일 수/.test(title) ? t("작은 파일이 아주 많은 폴더를 찾아 묶거나 정리하세요.") : t("오래된 큰 파일을 옮기거나 저장 공간을 늘리세요."),
-    "disk.failed": /( pool|:together( weak)?)$/.test(place) ? "" : /부터 보이지 않음/.test(detail) ? t("디스크를 다시 꽂거나 새것으로 바꾸세요. 일부러 뺐다면 랙 그림에서 그 슬롯을 누르세요. '이 슬롯은 비워 두기'가 나오면 그것을 누르세요.") : place.endsWith(" weak") ? t("고장 나기 전에 새 디스크를 준비하세요.") : t("디스크를 새것으로 바꾸세요."),
+    "disk.failed": /( pool| damaged| mended weak|:together( weak)?)$/.test(place) ? "" : /부터 보이지 않음/.test(detail) ? t("디스크를 다시 꽂거나 새것으로 바꾸세요. 일부러 뺐다면 랙 그림에서 그 슬롯을 누르세요. '이 슬롯은 비워 두기'가 나오면 그것을 누르세요.") : place.endsWith(" weak") ? t("고장 나기 전에 새 디스크를 준비하세요.") : t("디스크를 새것으로 바꾸세요."),
     "part.failed": /^[^:]*:power/.test(place) ? t("전원 케이블과 콘센트부터 확인하세요.") : /^[^:]*:temperature/.test(place) ? cooler : t("서버 제조사에 점검이나 교체를 문의하세요."),
     "gpu.hot": cooler,
     "room.hot": cooler,
-    "gpu.failed": t("서버 제조사에 점검이나 교체를 문의하세요."),
+    "gpu.failed": place.endsWith(" driver weak") ? "" : t("서버 제조사에 점검이나 교체를 문의하세요."),
     "link.down": isGearName(server) ? t("케이블 양쪽이 잘 꽂혀 있는지, 맞은편 장비가 켜져 있는지 확인하세요.") : t("케이블과 스위치 쪽 연결을 확인하세요."),
     "ups.power": /배터리로 동작 중$/.test(title) ? t("정전인지, 차단기가 내려갔는지 바로 확인하세요. 전기가 곧 돌아오지 않으면 서버를 안전하게 끄세요.") : /과부하$|부하가 높음$|한계에 가까움$/.test(title) ? t("서버 몇 대의 전원선을 여유가 있는 다른 전원으로 옮기세요.") : t("UPS 화면에서 이유를 확인하고, 그대로면 제조사에 문의하세요."),
     "gear.failed": /온도/.test(title) ? cooler : t("장비를 확인하고, 그대로면 제조사에 점검이나 교체를 문의하세요."),
@@ -331,10 +334,10 @@ function troubleStorage(add, isTold) {
 
 // Storage that comes near the limit of the alarms.
 function troubleSpace(add, isTold) {
-  const limit = storageLimit();
   storagePlaces().forEach((item) => {
     const { folder, files_percent: files } = item;
-    const full = measured(item.usage_percent);
+    const [full, limit] = [measured(item.usage_percent), limitAt(folder)];
+    if (!limit) return;
     const osts = (item.disks || []).filter((disk) => String(disk.name).startsWith("OST") && disk.usage_percent >= limit);
     const disks = osts.sort((a, b) => b.usage_percent - a.usage_percent);
     if (full >= limit - 10 && !isTold(`disk.full:${folder}`)) {

@@ -268,7 +268,7 @@ class HiddenDisks(WithWatcher):
         self.boards, self.states = [], {}
         rows = {"hpc": self.told("PERC H965i Front", "perccli2", "missing"), "n1": self.told("PERC H965i Front", "perccli2", "missing"), "n2": self.told(), "n3": self.told("Dell BOSS-N1", "", "no tool"), "n4": self.told()[:1]}
         self.replace(d_aquila, "DISKS_KNOWN", {"servers": {server: [{**one, "metric": {**one["metric"], "server": server}} for one in its] for server, its in rows.items()}})
-        self.replace(d_aquila, "DISKS_HIDDEN", {"servers": {}, "old": []})
+        self.replace(d_aquila, "DISKS_HIDDEN", {"servers": {}})
         self.replace(d_aquila, "DISKS_PATH", self.folder / "disks.json")
         self.replace(d_aquila, "rack_layout", lambda: ([], [], [], {"n1.example.org": "Login"}))
         self.replace(d_aquila, "ARRAYS", mock.Mock(boxes=list, never_answered=set, trouble=lambda: {"silent": [], "refused": [], "without": []}))
@@ -298,11 +298,23 @@ class HiddenDisks(WithWatcher):
         self.assertEqual(boot["todo"], "서버 관리 보드(BMC: iDRAC, iLO 등)의 계정을 D-aquila 서버의 /etc/d-aquila/bmc.conf 파일에 적으세요. 몇 분 뒤에 저절로 나옵니다.")
         self.assertEqual(d_aquila.with_hidden_disks(), ["hpc", "Login", "n3"])
         self.assertEqual((d_aquila.disks_in_short()["hidden"], d_aquila.disk_sources()["hidden"]), (3, d_aquila.hidden_disks()))
-        self.assertEqual(d_aquila.disk_sources()["old"], ["n4"], "its program does not know yet that it has to look for such cards")
-        with mock.patch.dict(d_aquila.INSIDE, heard={"hpc", "n2", "n3"}):
-            self.assertEqual(d_aquila.disk_sources()["old"], ["n1", "n4"], "nor does the one of n1 look at the services")
         for text in (big["why"], big["todo"], boot["todo"]):
             self.assertIsNone(d_aquila.language.KOREAN.search(d_aquila.language.say(text, "en")), text)
+
+    def test_servers_with_an_older_program(self):
+        """Only where it was seen. One that says nothing any more, or never did, is no such server."""
+        newest, rows = d_aquila.NEWEST, d_aquila.DISKS_KNOWN["servers"]
+        for server, program in (("hpc", newest["disk-states.py"]), ("n1", "0123456789ab"), ("n2", newest["disk-states.py"])):
+            rows[server].append({"metric": {"__name__": "d_aquila_disks_program", "print": program, "server": server}, "value": 1.0})
+        rows["n3"][0]["value"] -= 3600
+        now = {"at": time.monotonic(), "programs": {"hpc": newest["server-states.py"], "n2": "", "n5": "0123456789ab"}}
+        self.replace(d_aquila, "called_in_lists", lambda: {"n1": "gpu-one"})
+        with mock.patch.dict(d_aquila.INSIDE, now):
+            self.assertEqual(d_aquila.disk_sources()["old"], ["gpu-one", "n2", "n4", "n5"])
+            with mock.patch.dict(d_aquila.NEWEST, {"disk-states.py": "", "server-states.py": ""}):
+                self.assertEqual(d_aquila.disk_sources()["old"], [], "without its own programs D-aquila cannot compare")
+        with mock.patch.dict(d_aquila.INSIDE, {**now, "at": time.monotonic() - 3600}):
+            self.assertEqual(d_aquila.disk_sources()["old"], ["gpu-one", "n4"], "what the second program said an hour ago says nothing about now")
 
     def test_the_board_helps(self):
         """Somebody writes down its account. It is asked, and then it tells about the disks, or it does not."""

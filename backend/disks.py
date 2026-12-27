@@ -216,6 +216,39 @@ def make_bay(slot: int, state: str, why: str = "", **more: Any) -> Bay:
     return {"slot": slot, "state": state, "size": None, "model": "", "serial": "", "heat": None, "why": why, "percent": None, "device": "", "group": "", **more}
 
 
+NEARLY_WORN = 90  # Percent of the life that the maker of an SSD promises. Then there is time to order another one.
+
+
+def with_its_life(bay: Bay, used: float | None) -> Bay:
+    """An SSD with how much of its life is used. It says nothing about how the disk is: whoever tells it may not know what another source has seen."""
+    return bay | {"ssd": True, "worn": round(used)} if used is not None and 0 <= used < 256 else bay
+
+
+def if_nearly_worn(bay: Bay) -> Bay:
+    """Once everybody was heard. Many SSDs live far beyond 100 %, so it is only a sign, whatever the number is.
+
+    "nearly_worn" says whether that is "alone" the reason for the state, or there is something else "too", or it is "said" already: by a storage array in its own words, or because the disk is broken."""
+    state, why, used = bay["state"], bay["why"], bay.get("worn")
+    if used is None or used < NEARLY_WORN or state in {"unknown", "empty"}:
+        return bay
+    about = {"nearly_worn": "alone" if state in {"ok", "spare"} else "said" if state == "failed" or "worn out" in why else "too"}
+    if state in {"ok", "spare", "warn"}:
+        about |= {"state": "warn", "why": ", ".join(filter(None, [why, f"{used}% of its life is used"]))}
+    return bay | about
+
+
+def life_used(left: Any) -> float | None:
+    """The same from what is left. 0 is what boards and arrays also say of a disk that does not tell it, and one that is used up has other words for that."""
+    left = number(left)
+    return 100 - left if left is not None and 0 < left <= 100 else None
+
+
+def of_both(first: Bay, second: Bay) -> dict[str, Any]:
+    """What two sources know about the life of the same SSD."""
+    known = [bay["worn"] for bay in (first, second) if bay.get("worn") is not None]
+    return {**({"ssd": True} if first.get("ssd") or second.get("ssd") else {}), **({"worn": max(known)} if known else {})}
+
+
 def make_box(
     key: str, source: str, looked: float, bays: list[Bay], shape: dict[str, Any],
     *, vendor: str, model: str, name: str = "", host: str = "", inside: bool = False, gaps: str = "unknown", small: bool | None = None,
@@ -361,6 +394,9 @@ def of_servers(series: Iterable[Mapping[str, Any]], now: float, zone: tzinfo | N
         labels, there = about.get(box, {}), bays.get(box, {})
         for slot, bay in there.items():
             bay["heat"], bay["percent"] = values.get(("d_aquila_disk_celsius", box, slot)), values.get(("d_aquila_disk_rebuilt_percent", box, slot))
+            if ("d_aquila_disk_worn_unknown", box, slot) in values:
+                bay["ssd"] = True
+            there[slot] = with_its_life(bay, values.get(("d_aquila_disk_worn_percent", box, slot)))
         vendor, model, count = words(labels.get("vendor")), words(labels.get("model")), whole(labels.get("bays")) or 0
         inside = labels.get("inside") == "1" if labels else name == "inside"
         # A RAID controller lists only disks. Then a gap is an empty bay as well. The numbers of the disks without any enclosure are made up.
@@ -400,6 +436,60 @@ def pools_of(series: Iterable[Mapping[str, Any]], now: float) -> dict[str, list[
         elif labels.get("__name__") == "d_aquila_disk_pool" and words(labels.get("pool")):
             found.setdefault(server, []).append({"pool": words(labels["pool"]), "name": words(labels.get("called")) or words(labels["pool"]), "short": labels.get("state") == "short"})
     return {server: found.get(server, []) if now - looked <= NEWS_FOR else None for server, looked in read.items()}
+
+
+UNCHECKED = 60 * DAY  # Linux and ZFS come with a check once a month or once a week.
+MENDED = 7 * DAY  # So long people hear of what a check has repaired.
+
+
+def checks_of(series: Iterable[Mapping[str, Any]], now: float) -> dict[str, dict[str, Any]]:
+    """What is known of the check of every pool, by server: {"fresh": does the server say something now, "pools": [rows], "unsure": beginnings of the names of pools that nobody can speak for now}.
+
+    A row: pool, name, last (when all its data was read and compared, None: nobody knows), damaged (errors in the data that are still there, None: nobody can tell), mended (when a check found
+    something, 0: it did not, None: nobody can tell), how, much, and its state."""
+    read: dict[str, float] = {}
+    pools: dict[str, dict[str, dict[str, Any]]] = {}
+    unsure: dict[str, list[str]] = {}
+    for row in series:
+        labels, server, value = row["metric"], short(row["metric"].get("server", "")), number(row["value"])
+        kind, pool = labels.get("__name__", "").removeprefix("d_aquila_disk"), words(labels.get("pool"))
+        if kind == "s_read_seconds":
+            read[server] = max(value or 0.0, read.get(server, 0.0))
+        elif kind == "_pool" and labels.get("state") != "short":
+            unsure.setdefault(server, []).append(pool)
+        elif kind in {"_pool_watched", "_pool_checked", "_pool_damaged", "_pool_mended"} and pool and value is not None:
+            one = pools.setdefault(server, {}).setdefault(pool, {})
+            one[kind.removeprefix("_pool_")] = value
+            one |= {key: words(labels[key]) for key in ("called", "how", "much", "brief") if key in labels}
+    found = {}
+    for server, looked in read.items():
+        fresh, rows = now - looked <= NEWS_FOR, []
+        for pool, one in sorted(pools.get(server, {}).items(), key=lambda item: hardware.natural(item[0])):
+            if "watched" not in one:
+                continue
+            last, damaged, mended = one.get("checked"), one.get("damaged") if fresh else None, one.get("mended") if fresh else None
+            old = now - (last or one["watched"]) >= UNCHECKED
+            if old and one.get("brief"):  # Its checks are over between two looks. There were some, and nobody knows when.
+                last = None
+            state = (
+                "damaged" if damaged else one.get("how") or "repaired" if mended and now - mended < MENDED else "unchecked" if old and not one.get("brief")
+                else "ok" if last and mended is not None and (damaged is not None or pool.startswith("md ")) else "unknown")
+            rows.append({"pool": pool, "name": one.get("called") or pool, "last": last, "damaged": None if damaged is None else int(damaged), "mended": mended, "how": one.get("how", ""), "much": whole(one.get("much")) or 0, "state": state})
+        found[server] = {"fresh": fresh, "pools": rows, "unsure": unsure.get(server, [])}
+    return found
+
+
+def programs_of(series: Iterable[Mapping[str, Any]], now: float) -> dict[str, str]:
+    """Which scripts/disk-states.py runs on each server, by its fingerprint. "" is one from before they had one. Only servers that say something now: of the others nobody knows why they are silent."""
+    read: dict[str, float] = {}
+    found: dict[str, str] = {}
+    for row in series:
+        labels, server = row["metric"], short(row["metric"].get("server", ""))
+        if labels.get("__name__") == "d_aquila_disks_read_seconds":
+            read[server] = max(number(row["value"]) or 0.0, read.get(server, 0.0))
+        elif labels.get("__name__") == "d_aquila_disks_program":
+            found[server] = words(labels.get("print"))
+    return {server: found.get(server, "") for server, looked in read.items() if now - looked <= NEWS_FOR}
 
 
 # The words of scripts/disk-states.py for a disk that only the tool of a RAID controller has told about, long ago: the tool does not answer, or somebody has removed it.
@@ -782,12 +872,13 @@ def bay_of_an_array(slot: int, drive: dict[str, Any], place: dict[str, Any], fil
     state, why = state_in_an_array(drive, status, filling)
     about = {**place, **{name: value for name, value in drive.items() if value not in ("", None)}}
     heat, pool = number(drive.get("temperature-numeric")), (words(drive.get("storage-pool-name")), words(drive.get("disk-group")))
-    return make_bay(
-        slot, state, why,
+    is_ssd = words(about.get("architecture")).upper() == "SSD"
+    return with_its_life(make_bay(
+        slot, state, why, **({"ssd": True} if is_ssd else {}),
         size=(whole(about.get("size-numeric")) or 0) * (whole(about.get("blocksize")) or 512) or None,  # It counts blocks.
         model=words(about.get("model")), serial=words(about.get("serial-number")), device=words(about.get("location")), group=" / ".join(dict.fromkeys(filter(None, pool))),
         heat=heat if heat and heat > 0 else None, percent=number(drive.get("current-job-completion")) if state == "rebuild" else None,
-    )
+    ), life_used(drive.get("ssd-life-left-numeric")) if is_ssd else None)
 
 
 def shape_of_an_enclosure(vendor: str, model: str, about: dict[str, Any], bays: int) -> dict[str, Any]:
@@ -1115,6 +1206,9 @@ def disk_of(drive: dict[str, Any], controller: str) -> Disk:
             heat=number(part(drive, "Oem", "Hpe").get("CurrentTemperatureCelsius")) or number(drive.get("CurrentTemperatureCelsius")) or None,
             percent=percent, group=f"volume {volume}" if volume.isdigit() else volume,
         )
+        if plain(drive.get("MediaType")) == "ssd":
+            bay["ssd"] = True
+            bay = with_its_life(bay, life_used(drive.get("PredictedMediaLifeLeftPercent")))
     form = words(part(drive, "Oem", "Dell", "DellPhysicalDisk").get("DriveFormFactor")) or words(drive.get("FormFactor"))
     small = bool(re.search(r"2[._]5|edsff", form, re.I)) if form else None
     return Disk(cage, inside, slot, controller, words(drive.get("Id")) or words(drive.get("Name")), link(part(drive, "Links", "Chassis")), small, bay)
@@ -1138,7 +1232,7 @@ def one_disk(one: Disk, other: Disk) -> Disk:
     """Two entries about the same disk as one. Whoever knows the bay says where it is, and the worse word about it counts."""
     place, twin = sorted((one, other), key=lambda disk: (disk.slot is None, disk.controller))
     worse, better = sorted((place.bay, twin.bay), key=lambda bay: WORST_FIRST.index(bay["state"]))
-    about = {name: worse[name] or better[name] for name in (*DESCRIBES, "heat")}
+    about = {name: worse[name] or better[name] for name in (*DESCRIBES, "heat")} | of_both(worse, better)
     return place._replace(small=twin.small if place.small is None else place.small, bay={**worse, **about})
 
 
@@ -1792,7 +1886,7 @@ def one_bay(mine: Bay, its: Bay) -> Bay:
         worst, other = {**other, "_seen": seen, "_looked": max(worst["_looked"], other["_looked"]) if seen else other["_looked"]}, worst
     if worst["state"] == "empty":
         return {**worst, "slot": mine["slot"]}
-    same, about = worst["state"] == other["state"], {name: first[name] or second[name] for name in (*DESCRIBES, "heat")}
+    same, about = worst["state"] == other["state"], {name: first[name] or second[name] for name in (*DESCRIBES, "heat")} | of_both(first, second)
     why, percent = worst["why"] or (other["why"] if same else ""), other["percent"] if same and worst["percent"] is None else worst["percent"]
     return {**worst, **about, "slot": mine["slot"], "why": why, "percent": percent}
 
@@ -2009,7 +2103,7 @@ def finished(box: Box) -> Box:
     bays = []
     for bay in filled(box)["slots"]:
         why = f"{bay['why']}, before that: {bay['_before']}" if bay.get("_before") else bay["why"]
-        bays.append({**{name: value for name, value in bay.items() if not name.startswith("_")}, "why": why})
+        bays.append(if_nearly_worn({**{name: value for name, value in bay.items() if not name.startswith("_")}, "why": why}))
         if is_plain(box):  # Nobody may look for "bay 3" when that is no number of a bay.
             bays[-1]["called"] = bay["device"] or bay["serial"] or f"{bay['slot']}"
     about = {name: value for name, value in box.items() if not name.startswith("_")}

@@ -27,7 +27,6 @@ from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import asdict
 from datetime import date, datetime, timedelta, tzinfo
 from functools import partial
 from pathlib import Path
@@ -45,7 +44,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from backend import accounts, alerts, care, certificates, clusters, copy_away, devices, disk_words, disks, exchanged, file_transfer, filling, forms, gear, gear_days, gpu_makers, handover, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, kept, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, news, one_server, own_files, papers, parts, patience, planned, power, reach, readers, report, report_mail, request_origin, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, support, tasks, upkeep, version, watched
+from backend import accounts, alerts, care, certificates, clusters, copy_away, devices, disk_words, disks, drill, exchanged, file_transfer, filling, forms, gear, gear_days, gpu_makers, handover, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, kept, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, news, one_server, own_files, papers, parts, patience, planned, power, reach, readers, report, report_mail, request_origin, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, support, tasks, upkeep, version, watched, ways
 from backend.language import Language
 from backend.mode import MODE, web_address
 from backend.own_files import keep_private, write_whole
@@ -397,6 +396,18 @@ class AlertLimits(BaseModel):
     room: int
 
 
+class PlaceRequest(BaseModel):
+    """One more place that hears of problems, or only of some kinds of them. See ways.py."""
+
+    name: str = Field(default="", max_length=40)
+    way: Literal[ways.PLACES]
+    mails: list[str] = Field(default_factory=list, max_length=20)
+    url: str = Field(default="", max_length=2000)
+    chats: list[TelegramChat] = Field(default_factory=list, max_length=20)
+    groups: list[Literal[tuple(ways.GROUPS)]] = Field(default_factory=list)
+    urgent: bool = False
+
+
 class AlertChannelsRequest(BaseModel):
     webhook_url: str = Field(default="", max_length=2000)
     slack_webhook_url: str = Field(default="", max_length=2000)
@@ -434,12 +445,20 @@ class AlertChannelsRequest(BaseModel):
     quiet_from: int | None = Field(default=None, ge=0, le=23)
     quiet_to: int | None = Field(default=None, ge=0, le=23)
     quiet_weekend: bool | None = None
+    # How often it says that all is well. "": never.
+    calm: Literal[("", *ways.CALM)] | None = None
+    places: dict[Annotated[str, Field(pattern=f"^{ways.PLACE.pattern}$")], PlaceRequest] | None = Field(default=None, max_length=ways.MOST_PLACES)
     before: dict[str, Any] | None = None
 
 
 class TakeRequest(BaseModel):
     key: str = Field(min_length=1, max_length=1000)
     on: bool
+
+
+class DrillRequest(BaseModel):
+    server: str = Field(max_length=255)
+    to: list[dict[str, str]] = Field(max_length=100)  # Who gets a message, as the page said.
 
 
 class PauseRequest(BaseModel):
@@ -456,6 +475,12 @@ class IgnoreRequest(BaseModel):
 class WatchRequest(BaseModel):
     server: str = Field(max_length=255)  # "" is every server.
     what: str = Field(max_length=300)
+
+
+class StorageLimitRequest(BaseModel):
+    place: str = Field(min_length=1, max_length=1100)
+    limit: int | None  # None: the same as for all. 0: nobody wants to hear how full it is.
+    before: dict[str, Any] | None = None
 
 
 class ResumeRequest(BaseModel):
@@ -676,7 +701,7 @@ def default_alert_channels() -> dict[str, Any]:
         "enabled_events": [*alerts.PROBLEMS, "approval.request"],
         "known_problems": sorted(alerts.PROBLEMS),
         "urgent_only": list(messages.MESSENGERS),
-        "limits": asdict(alerts.Limits()),
+        "limits": alerts.Limits().numbers(),
         "remind": True,
         "again": 30,
         "next_name": "",
@@ -687,6 +712,8 @@ def default_alert_channels() -> dict[str, Any]:
         "quiet_from": 22,
         "quiet_to": 8,
         "quiet_weekend": False,
+        "calm": "",
+        "places": {},
         "page_url": "",
         "alive_url": "",
         "language": "ko",
@@ -753,6 +780,7 @@ def load_runtime_config() -> dict[str, Any]:
             "site": {},
             "storage_arrays": [],
             "unwatched": [],
+            "storage_limits": {},
             "server_notes": {},
             "gear": [],
             "services": [],
@@ -790,6 +818,7 @@ def complete_settings(data: dict[str, Any]) -> dict[str, Any]:
         "site": data.get("site") or {},
         "storage_arrays": data.get("storage_arrays") or [],
         "unwatched": data.get("unwatched") or [],
+        "storage_limits": dict(data.get("storage_limits") or {}),
         "server_notes": dict(data.get("server_notes") or {}),
         "gear": data.get("gear") or [],
         "services": data.get("services") or [],
@@ -3407,12 +3436,15 @@ def look_at_disks() -> alerts.Findings:
     lustre_here = storage_view()["filesystems"]
     found = alerts.judge_file_systems(lustre_here, limits)
     disks = read_filesystems()
+    here = {disk["mountpoint"] for disk in disks}
     if not disks:
         path = os.getenv("D_AQUILA_DISK_PATH") or "/"
         usage = psutil.disk_usage(path)
         disks = [{"mountpoint": path, "usage_percent": usage.percent, "free_bytes": usage.free}]
     if IS_WINDOWS:
         found.add(alerts.judge_disks(disks, limits))
+        if here:
+            HOW_FULL["here"] = {"at": time.monotonic(), "used": dict(found.used), "places": here}
         here = {disk["mountpoint"] for disk in disks}
         found.gone |= DRIVES_LEFT.gone([key for key in WATCHER.problems.known({"disk.full"}) if key.removeprefix("disk.full:").removesuffix(" severe") not in here], time.monotonic())
         return found
@@ -3421,6 +3453,8 @@ def look_at_disks() -> alerts.Findings:
     found.good.add(alerts.DISKS_SILENT.key)
     wrote = {place for place in written_once() if place.startswith("/")} - on_purpose
     found.add(spaces.judge_here(disks, sorted(missing), limits, wrote))
+    if here:
+        HOW_FULL["here"] = {"at": time.monotonic(), "used": dict(found.used), "places": here | {item["folder"] or item["name"] for item in lustre_here}}
     WATCHER.problems.seen.difference_update(WROTE + place for place in on_purpose)
     WATCHER.problems.seen.update(WROTE + place for place in wrote)
     found.gone |= gone_from_here({*missing, *(disk["mountpoint"] for disk in disks), *(item["folder"] or item["name"] for item in lustre_here)})
@@ -3475,6 +3509,10 @@ SPACES: dict[str, Any] = {"at": -math.inf, "servers": {}, "shares": set(), "call
 SPACES_SECONDS = 55  # Disks do not fill up in seconds, and on a large cluster this is the longest answer of Prometheus.
 MISSING = spaces.Missing()
 SHARE_NOTE = "share:"
+JUST_MEASURED = 2 * SPACES_SECONDS + 10  # So long the last numbers count: one look at the disks may be left out.
+# For the limits of single storages: what the last look at the disks of this server showed, and the one at everything else. used: how full each was, without those that
+# could not be read. places: all that the alarms can speak of. moved: a share that goes by the disk of its file server since that is measured -> that disk.
+HOW_FULL: dict[str, dict[str, Any]] = {"here": {"at": -math.inf, "used": {}, "places": set()}, "afar": {"at": -math.inf, "used": {}, "places": set(), "moved": {}}}
 
 
 def name_of_host(names: dict[str, str]) -> Callable[[str], str]:
@@ -3501,7 +3539,8 @@ def look_at_spaces() -> alerts.Findings:
     disks_here = [disk for disk in spaces.own_disks(found) if disk["server"] != own or disk["folder"] not in LOOKED["own_places"]]
     answered = {word.removeprefix(SHARE_NOTE) for word in list(book.seen) if word.startswith(SHARE_NOTE)}
     problems = book.known({"disk.full", "storage.down"})
-    shared = spaces.shares(found, answered | {spaces.place_of(key).removeprefix(spaces.SHARE) for key in problems if spaces.place_of(key).startswith(spaces.SHARE)})
+    named = {spaces.place_of(key) for key in problems} | set(alert_limits().places)
+    shared = spaces.shares(found, answered | {place.removeprefix(spaces.SHARE) for place in named if place.startswith(spaces.SHARE)})
     # What this server itself mounts at a place that look_at_disks measures, and how that calls it.
     mounts = [line.split() for line in server_file("/proc/1/mounts").splitlines()]
     told_here = {spaces.share_of(kind, device, folder, name_of)[0]: LOOKED["own_places"][folder] for device, folder, kind, *_ in (line for line in mounts if len(line) > 2) if kind in spaces.SHARED and folder in LOOKED["own_places"]}
@@ -3509,7 +3548,7 @@ def look_at_spaces() -> alerts.Findings:
     for share in shared:
         mine = [told_here[name] for name in share["names"] if name in told_here]
         silent_here = any(key in book.items for key in (alerts.DISKS_SILENT.key, *(f"storage.down:{place}" for place in mine)))
-        share.update(told=bool(mine) or share["from"] in measured, expected=share["from"] in off or bool(mine) and silent_here, open=problems.get(f"storage.down:{spaces.SHARE}{share['share']}"))
+        share.update(told=bool(mine) or share["from"] in measured, on=mine[0] if mine else "", expected=share["from"] in off or bool(mine) and silent_here, open=problems.get(f"storage.down:{spaces.SHARE}{share['share']}"))
     wrote = {place for place in written_once() if not place.startswith("/")}
     result = spaces.judge(disks_here, shared, alert_limits(), answered, SPACES["shares"], set(names.values()), wrote)
     book.seen.update(WROTE + place for place in wrote)
@@ -3526,7 +3565,12 @@ def look_at_spaces() -> alerts.Findings:
     SPACES["shares"] |= {(one["server"], one["share"]) for one in found if one["shared"] and "percent" in one}
     shown = [disk for disk in spaces.own_disks(found) if not is_image(disk, f"{disk['server']}:{disk['folder']}")]
     whole = {name: "" if share["told"] else spaces.SHARE + share["share"] for share in shared for name in share["names"]}
-    SPACES.update(at=time.monotonic(), servers=spaces.for_the_page(shown, found), called={(one["server"], one["folder"]): whole[one["share"]] for one in found if one["shared"] and one["share"] in whole})
+    # A share that is measured where it comes from has the limit of the disk there.
+    lies = {name: whole[name] or share["on"] or spaces.lies_on(share, disks_here) for share in shared for name in share["names"]}
+    place_of = lambda one: lies.get(one["share"], "") if one["shared"] else LOOKED["own_places"][one["folder"]] if one["server"] == own and one["folder"] in LOOKED["own_places"] else f"{one['server']}:{one['folder']}"  # noqa: E731
+    moved = {spaces.SHARE + share["share"]: lies[share["names"][0]] or share["from"] for share in shared if share["told"]}
+    HOW_FULL["afar"] = {"at": time.monotonic(), "used": dict(result.used), "places": set(there) - moved.keys(), "moved": moved}
+    SPACES.update(at=time.monotonic(), servers=spaces.for_the_page(shown, found, place_of), called={(one["server"], one["folder"]): whole[one["share"]] for one in found if one["shared"] and one["share"] in whole})
     return result
 
 
@@ -3537,7 +3581,9 @@ def look_at_bays() -> alerts.Findings:
     labels, pools = rack_layout()[3], disk_pools()
     boxes = [{**box, "name": name_of_box(box, labels)} for box in disks_view() or []]
     found = alerts.judge_bays(boxes, pools, WATCHER.problems.known({"disk.failed"}))
-    found.gone |= BAYS_LEFT.gone(disks_that_left(boxes, set(pools)), time.monotonic())
+    checks = pool_checks()
+    found.add(alerts.judge_checks(checks, WATCHER.problems.known({"disk.failed"})))
+    found.gone |= BAYS_LEFT.gone(disks_that_left(boxes, set(pools), checks), time.monotonic())
     return found
 
 
@@ -3546,7 +3592,7 @@ def files_were_read(*asked: InTime) -> bool:
     return all(one.last["state"] in {"ok", "none"} for one in asked)
 
 
-def disks_that_left(boxes: list[disks.Box], with_pools: Iterable[str] = ()) -> set[str]:
+def disks_that_left(boxes: list[disks.Box], with_pools: Iterable[str] = (), checks: dict[str, dict[str, Any]] | None = None) -> set[str]:
     """The problems of disks that nobody lists any more: somebody took the storage array or the account of the board out of the settings, or the bay is gone. The same for a whole box, and for the pools of a server that left."""
     if not DISKS.last or not files_were_read(ASKED_ARRAYS, ASKED_BOARDS):
         return set()
@@ -3556,9 +3602,13 @@ def disks_that_left(boxes: list[disks.Box], with_pools: Iterable[str] = ()) -> s
     silent = tuple(f"{one}/" for source in (ARRAYS, BOARD_DISKS) for name in source.never_answered() for one in (name, disks.short(name)))
     without_prometheus = "target.down:prometheus" in book.known({"target.down"})
     for key in book.known({"disk.failed"}):
-        place = key.split(":", 1)[1].removesuffix(" weak")
+        place = key.split(":", 1)[1].removesuffix(" weak").removesuffix(alerts.WORN)
         if place.endswith(" pool"):
             left = not without_prometheus and place.partition(":")[0] not in with_pools
+        elif place.endswith((alerts.DAMAGED, alerts.MENDED)):
+            server, _, pool = place.rpartition(" ")[0].partition(":")
+            about = (checks or {}).get(server)
+            left = not without_prometheus and (about is None or about["fresh"] and not any(f"{pool} ".startswith(f"{one} ") for one in (*(row["pool"] for row in about["pools"]), *about["unsure"])))
         else:
             left = bool(re.search(r":(\d+|together)$", place)) and place not in there and not place.startswith(silent)
         if left:
@@ -3737,8 +3787,8 @@ def judge_signs(seen: signs.Seen, now: float) -> alerts.Findings:
     return found
 
 
-# What goes on inside the servers, for the screens and until the next look (inside.py). heard: those that ever said it, None before the first answer. rested: server -> when somebody worked on it, or Slurm let it sleep, for the last time. said: server -> its last word, however long ago.
-INSIDE: dict[str, Any] = {"at": -math.inf, "found": alerts.Findings(), "servers": {}, "heard": None, "rested": {}, "said": {}}
+# What goes on inside the servers, for the screens and until the next look (inside.py). rested: server -> when somebody worked on it, or Slurm let it sleep, for the last time. said: server -> its last word, however long ago. programs: server -> the fingerprint of the program that tells all this.
+INSIDE: dict[str, Any] = {"at": -math.inf, "found": alerts.Findings(), "servers": {}, "rested": {}, "said": {}, "programs": {}}
 INSIDE_SECONDS = 55  # The servers write it down once a minute.
 
 
@@ -3763,8 +3813,6 @@ def look_at_inside() -> alerts.Findings:
         if rows is None and not here:
             return alerts.Findings()  # Everything stays as it was.
         INSIDE.update(found=judge_inside(rows or [], here or [], time.time()), at=time.monotonic())
-        if rows is not None:
-            INSIDE["heard"] = set(inside.remembered(list(WATCHER.problems.seen))["looked-into"])
     return INSIDE["found"]
 
 
@@ -3797,13 +3845,13 @@ def judge_inside(rows: list[dict[str, Any]], here: list[dict[str, Any]], now: fl
     def goes_on(key: str) -> bool:
         return key in book.items and not book.items[key].get("ended")
 
-    known = {key: is_open for key, is_open in book.known({*inside.KINDS, inside.FOLDER}).items() if inside.thing_of(key)}
+    known = {key: is_open for key, is_open in book.known({*inside.KINDS, inside.FOLDER, inside.DRIVER}).items() if inside.thing_of(key)}
     found = inside.judge(servers, memory, inside.Around(
         own=own, nodes={name for node in nodes_here for name in names_of(node)} if nodes_here or "slurm" not in book.seen else None, open=goes_on, known=known, expected=expected,
         away=lambda kind, source: spaces.share_of(kind, source, "", name_of)[1] in off, ignored=is_unwatched, when=message_writer().when,
     ), now)
     INSIDE["said"].update({server: one.read for server, one in servers.items() if "start" in one.parts})  # While it starts, it has nothing to say yet.
-    INSIDE.update(servers=inside.for_the_page(servers, memory, is_unwatched, now))
+    INSIDE.update(servers=inside.for_the_page(servers, memory, is_unwatched, now), programs={server: one.program for server, one in servers.items() if now - one.read <= inside.OLD})
     there = DEVICES.get("there")
     if there:  # Only when it is certain which servers there are.
         inside.forget_others(memory, there | {own})
@@ -3995,6 +4043,8 @@ WATCHER = alerts.Watcher(
     lambda: told_here(),
     message_writer,
 )
+WATCHER.count_servers = lambda: (measured_lately(5).get("servers") or {}).get("all")
+WATCHER.drill = drill.Drill(GENERATED_DIR / "alert-drill.json")
 WATCHER.plans = lambda now: planned.pauses(RUNTIME_CONFIG.get("planned_work"), now, SERVER_ZONE)
 NAMING.recall(WATCHER.problems.seen)
 recall_resting()
@@ -5466,8 +5516,7 @@ DISKS_SAVED = {"at": -math.inf, "states": "[]"}
 DISKS_SAVED_SECONDS = 600
 DISKS_FORGOTTEN = 7 * 86400  # A server that said nothing for so long was taken away.
 # What the last look heard of cards that hide their disks, by server, without those that the board management knows. See disks.hidden_of().
-# "old" are the servers whose program is from before anybody asked for that. They may have such cards, and do not say so.
-DISKS_HIDDEN: dict[str, Any] = {"servers": {}, "old": []}
+DISKS_HIDDEN: dict[str, Any] = {"servers": {}}
 SERVER_ZONE = None if IS_WINDOWS else alerts.server_zone(accounts.host_root())
 
 
@@ -5608,7 +5657,6 @@ def read_disks() -> list[disks.Box]:
     told = disks.told_by_boards(disks.known_to_boards(boards, DISKS_KNOWN["boxes"], BOARD_DISKS.asked()), servers, one_name)
     tell = {one_name(server): cards for server, cards in disks.hidden_of(row for rows in DISKS_KNOWN["servers"].values() for row in rows).items()}
     DISKS_HIDDEN["servers"] = {server: disks.still_hidden(cards, told.get(server, ())) for server, cards in tell.items()}
-    DISKS_HIDDEN["old"] = [server for server in DISKS_KNOWN["servers"] if one_name(server) not in tell]
     for box, bay in ((box, bay) for box in boxes for bay in box["slots"]):
         if bay["state"] == "failed" and missing_disks(DISKS_KNOWN["boxes"].get("disks") or {}, box["id"], bay["slot"], disks.serial_of(bay)):
             bay["gone"] = True  # Somebody may have taken it out for good, and can say so.
@@ -5653,6 +5701,17 @@ def disk_pools() -> dict[str, list[dict[str, Any]] | None]:
     return {} if IS_WINDOWS else disks.pools_of([row for rows in list(DISKS_KNOWN.get("servers", {}).values()) for row in rows], time.time())
 
 
+def pool_checks() -> dict[str, dict[str, Any]]:
+    """What the servers know of the check of their RAID and ZFS pools, see disks.checks_of()."""
+    return {} if IS_WINDOWS else disks.checks_of([row for rows in list(DISKS_KNOWN.get("servers", {}).values()) for row in rows], time.time())
+
+
+def checked_pools() -> list[dict[str, Any]]:
+    """The same as rows, for the report and the inspection."""
+    labels = labels_by_one_name()
+    return sorted(({**row, "server": labels.get(one_name(server)) or server} for server, about in pool_checks().items() for row in about["pools"]), key=lambda row: hardware.natural(f"{row['server']} {row['name']}"))
+
+
 def one_name(server: str) -> str:
     """The one name of a server that has two: some write down that of Slurm, and its own programs tell the other."""
     return disks.short(NAMING.in_lists(disks.short(server)))
@@ -5691,6 +5750,25 @@ def silent_disks(servers: Iterable[dict[str, Any]]) -> dict[str, int]:
     return found
 
 
+def fingerprint_of(program: str) -> str:
+    """As the program itself makes it. "" when it is not here, and then nobody can compare."""
+    try:
+        return hashlib.sha256((ROOT / "scripts" / program).read_bytes()).hexdigest()[:12]
+    except OSError:
+        return ""
+
+
+NEWEST = {program: fingerprint_of(program) for program in ("disk-states.py", "server-states.py")}
+
+
+def with_older_programs() -> list[str]:
+    """The servers on which another version of the two small programs runs than the one that this D-aquila brings along. One where they do not run at all, or that is silent, is not among them."""
+    called = called_in_lists()
+    rows = [row for rows in list(DISKS_KNOWN.get("servers", {}).values()) for row in rows]
+    running = {"disk-states.py": disks.programs_of(rows, time.time()), "server-states.py": INSIDE["programs"] if time.monotonic() - INSIDE["at"] < inside.OLD else {}}
+    return sorted({called.get(server, server) for program, servers in running.items() if NEWEST[program] for server, its in servers.items() if its != NEWEST[program]}, key=hardware.natural)
+
+
 def disk_sources() -> dict[str, Any]:
     """The ways in which the disks are read, and what is wrong with them, for the screen of an administrator."""
     found: dict[str, set[str]] = {source: set() for source in ("array", "bmc", "server")}
@@ -5698,14 +5776,11 @@ def disk_sources() -> dict[str, Any]:
         found[box["source"]].add(box["host"] or box["name"])
     # The program that reads the disks is newer than the exporters of some installations. A server that has it says so, also when it has no disk.
     heard = {*DISKS_KNOWN.get("servers", {}), *found["bmc"]}
-    # The one that tells of the services came later still.
-    called, told = called_in_lists(), INSIDE["heard"]
-    dated = {*DISKS_HIDDEN["old"]} - found["bmc"] | ({name for name in DISKS_KNOWN.get("servers", {}) if called.get(name, name) not in told} if told is not None else set())
     return {
         "arrays": {**ASKED_ARRAYS.take(0), **ARRAYS.trouble()}, "boards": {**ASKED_BOARDS.take(0), **BOARD_DISKS.trouble()},
         "found": {source: sorted(names, key=hardware.natural) for source, names in found.items()},
         "unread": [server["name"] for server in storage_view()["servers"] if server["name"] not in heard] if MODE.collects and not IS_WINDOWS else [],
-        "hidden": hidden_disks(), "old": sorted(dated, key=hardware.natural),
+        "hidden": hidden_disks(), "old": [] if IS_WINDOWS else with_older_programs(),
         "typed": [{key: row[key] for key in ("name", "address", "username")} for row in typed_arrays()],  # The password goes in, but never out again.
     }
 
@@ -5788,7 +5863,7 @@ def disks_in_short(servers: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
     # What concerns no single disk: many that fell at once, and pools that miss one nobody has seen.
     more = [
         {"title": one.title, "detail": one.detail, "state": "failed" if alerts.is_urgent(one.key) else "warn"}
-        for one in look_at_bays().bad if one.place.endswith((":together", ":together weak", " pool"))]
+        for one in look_at_bays().bad if one.place.removesuffix(" weak").endswith(alerts.OF_NO_BAY)]
     # Not one of them can be judged now. A few that never say how they are are another matter.
     unseen, silent = count > 0 and all(bay["state"] in {"empty", "unknown"} for box in disks_view() or [] for bay in box["slots"]), silent_disks(servers)
     return {
@@ -6504,7 +6579,11 @@ def alert_limits() -> alerts.Limits:
     chosen = (RUNTIME_CONFIG.get("alert_channels") or {}).get("limits")
     chosen = chosen if isinstance(chosen, dict) else {}
     # Somebody may have written into the file. A limit that nothing reaches would silence the alarms.
-    return alerts.Limits(**{name: int(chosen[name]) for name, (least, most) in alerts.LIMITS.items() if isinstance(chosen.get(name), (int, float)) and least <= chosen[name] <= most})
+    given = {name: int(chosen[name]) for name, (least, most) in alerts.LIMITS.items() if isinstance(chosen.get(name), (int, float)) and least <= chosen[name] <= most}
+    (least, most), own = alerts.LIMITS["storage"], RUNTIME_CONFIG.get("storage_limits")
+    # False would count as 0, and that silences the alarm.
+    places = {place: int(value) for place, value in own.items() if type(value) in {int, float} and (value == 0 or least <= value <= most)} if isinstance(own, dict) else {}
+    return alerts.Limits(**given, places=places)
 
 
 def alert_problems() -> list[str]:
@@ -6513,17 +6592,31 @@ def alert_problems() -> list[str]:
 
 def alarms_in_use() -> list[str]:
     """The ways in which somebody hears of a problem."""
-    channels = RUNTIME_CONFIG.get("alert_channels") or {}
-    return messages.channels_in_use(channels) if set(channels.get("enabled_events") or []) & set(alert_problems()) else []
+    here = set(alert_problems())
+    return [way.id for way in ways.of(RUNTIME_CONFIG.get("alert_channels") or {}) if here & set(way.kinds)]
+
+
+def names_of_ways() -> dict[str, str]:
+    return {way.id: alerts.name_of(way) for way in ways.of(RUNTIME_CONFIG.get("alert_channels") or {})}
+
+
+def unheard_problems() -> list[str]:
+    """The kinds of problems of which nobody hears, whatever the reason."""
+    return ways.unheard(RUNTIME_CONFIG.get("alert_channels") or {}, alert_problems(), alerts.CAN_BE_URGENT)
+
+
+def lost_problems() -> list[str]:
+    """Those among them that somebody wants to hear of, because they are switched on."""
+    wanted = set((RUNTIME_CONFIG.get("alert_channels") or {}).get("enabled_events") or [])
+    return [kind for kind in unheard_problems() if kind in wanted]
 
 
 def ways_in_use() -> dict[str, str]:
     """What every way that is set up is used for: "all" or "urgent" problems, "events" when it only hears of what people do, or "" for nothing."""
     channels = RUNTIME_CONFIG.get("alert_channels") or {}
-    urgent, wanted = channels.get("urgent_only") or [], set(channels.get("enabled_events") or []) & set(alert_events())
-    problems = bool(wanted & set(alert_problems()))
-    # What people do is never urgent.
-    return {name: ("urgent" if name in urgent else "all") if problems else "events" if wanted and name not in urgent else "" for name in messages.channels_in_use(channels)}
+    problems, events = set(alert_problems()), set(alert_events())
+    # What people do is never urgent, and only the usual ways tell it.
+    return {way.id: ("urgent" if way.urgent else "all") if problems & set(way.kinds) else "events" if events & set(way.kinds) and not way.urgent and not way.called else "" for way in ways.of(channels)}
 
 
 def alert_settings(user: str | None) -> dict[str, Any]:
@@ -6536,13 +6629,16 @@ def alert_settings(user: str | None) -> dict[str, Any]:
     if not has_permission(user, "alerts.manage"):
         for key in ("webhook_url", "slack_webhook_url", "teams_webhook_url", "smtp_username", "alive_url"):
             channels[key] = ""
-        channels.update(telegram_chats=[], next_name="", next_mails=[], next_chats=[])
-        status = {**status, "next": None}  # It says which address was refused.
+        channels.update(telegram_chats=[], next_name="", next_mails=[], next_chats=[], places={})
+        status = {**status, "next": None, "looks": {}}  # They say which address or chat was refused.
     channels["enabled_events"] = [event for event in channels.get("enabled_events") or [] if event in alert_events()]
     return {
         "alert_channels": channels, "in_use": alarms_in_use(), "ways": ways_in_use(), "events": alert_events(), "problem_events": alert_problems(),
-        "urgent_events": [kind for kind in alert_problems() if kind in alerts.URGENT], "status": status,
-        "limits": {name: {"value": getattr(alert_limits(), name), "usual": usual, "least": alerts.LIMITS[name][0], "most": alerts.LIMITS[name][1]} for name, usual in asdict(alerts.Limits()).items()},
+        "urgent_events": [kind for kind in alert_problems() if kind in alerts.URGENT], "status": status, "lost": lost_problems(),
+        "warranty_ways": [way.id for way in ways.of(RUNTIME_CONFIG.get("alert_channels") or {}) if "warranty.ends" in way.kinds and not way.urgent],
+        "groups": [{"id": name, "name": label, "kinds": here} for name, (label, kinds) in ways.GROUPS.items() if (here := [kind for kind in kinds if kind in alert_problems()])],
+        "drill": {"to": drill.receivers(told_here()), "now": WATCHER.drill.shown(), "last": WATCHER.drill.before(), "next": bool(hears.ways_to_next(told_here()))} if WATCHER.drill and has_permission(user, "alerts.manage") and set(drill.KINDS) & set(alert_problems()) else None,
+        "limits": {name: {"value": getattr(alert_limits(), name), "usual": usual, "least": alerts.LIMITS[name][0], "most": alerts.LIMITS[name][1]} for name, usual in alerts.Limits().numbers().items()},
     }
 
 
@@ -6565,9 +6661,12 @@ def shown_problems(user: str | None) -> dict[str, Any]:
     works = [plan for plan in plans if plan["now"] and now < plan["now"]["end"]]
     # Which service or folder it is about: somebody can say that nobody has to watch it.
     rows = [{**row, "thing": thing[0].what} if (thing := inside.thing_of(row["key"])) and thing[0].what else row for row in rows]
+    limits = alert_limits()
     return {
-        "looked": WATCHER.looked, "problems": rows, "limits": asdict(alert_limits()), "pauses": pauses, "may": mine and has_permission(user, "alerts.care"),
+        "looked": WATCHER.looked, "problems": rows, "limits": {**limits.numbers(), "places": limits.places},
+        "own_limits": own_limits(limits) if limits.places and has_permission(user, "alerts.manage") else [], "pauses": pauses, "may": mine and has_permission(user, "alerts.care"),
         "unwatched": [{"server": row["server"], "what": row["what"]} for row in unwatched()] if mine else [],
+        "drill": WATCHER.drill.shown() if mine and WATCHER.drill else None,  # No row among the problems, so that nothing counts it.
         "plans": plans if mine else [], "zone": time_zone_name(),
         # Everybody may know that somebody works on the servers, so that nobody wonders why one is away.
         "work": {"until": max(plan["now"]["end"] for plan in works), "all": any(not plan["servers"] for plan in works)} if works else None,
@@ -6590,6 +6689,43 @@ def take_problem(request: TakeRequest, username: str = Cookie(default=None, alia
     if not WATCHER.problems.take(request.key, (user or "D-aquila") if request.on else None, WATCHER.time()):
         raise HTTPException(status_code=404, detail="이미 끝난 장애입니다.")
     audit("alerts.take" if request.on else "alerts.release", user, {"name": title, "key": request.key}, "ok")
+    return shown_problems(user)
+
+
+@app.post("/api/drill")
+def start_drill(request: DrillRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """A made-up failure of this server, told on the real ways. Who gets a message stood on the page, and has not changed since then."""
+    user = session_user(username)
+    require_permission(user, "alerts.manage")
+    everything, wanted, now = nodes(), care.one_name(request.server), WATCHER.time()
+    server = next((row["name"] for row in everything["nodes"] + (everything.get("others") or []) if wanted in map(care.one_name, names_of(row))), "") if wanted else ""
+    if not server:
+        raise HTTPException(status_code=404, detail="지금은 이 서버를 찾을 수 없습니다. 잠시 뒤에 다시 시도하세요.")
+    to = drill.receivers(told_here())
+    try:
+        drill.can_begin(server, WATCHER.problems.hushed(now)(server), {row["server"] for row in WATCHER.problems.now(now)}, to, request.to)
+        WATCHER.drill.start(server, f"{server} 서버 응답 없음", user or "D-aquila", to, now)
+    except drill.Refused as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    audit("drill.start", user, {"name": server, "channels": [row["name"] or row["id"] for row in to]}, "ok")
+    return alert_settings(user)
+
+
+@app.post("/api/drill/take")
+def take_drill(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = carer(username)
+    if not WATCHER.drill.take(user or "D-aquila", WATCHER.time()):
+        raise HTTPException(status_code=404, detail="이미 끝난 훈련입니다.")
+    audit("drill.take", user, {"name": (WATCHER.drill.now or WATCHER.drill.last or {}).get("server", "")}, "ok")
+    return shown_problems(user)
+
+
+@app.post("/api/drill/stop")
+def stop_drill(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user, server = carer(username), (WATCHER.drill.now or {}).get("server", "")
+    if not WATCHER.drill.stop():
+        raise HTTPException(status_code=404, detail="이미 끝난 훈련입니다.")
+    audit("drill.stop", user, {"name": server}, "ok")
     return shown_problems(user)
 
 
@@ -6770,6 +6906,53 @@ def watch_thing(request: WatchRequest, username: str = Cookie(default=None, alia
     return shown_problems(user)
 
 
+def is_storage(place: str) -> bool:
+    """Whether D-aquila sees it, by the name that its problems have. Before the first look at the disks it asks for those of this server."""
+    if any(place in look["places"] for look in HOW_FULL.values()):
+        return True
+    return place in {disk["mountpoint"] for disk in every_disk(and_silent=True)} | {item["folder"] or item["name"] for item in storage_view()["filesystems"]}
+
+
+def own_limits(limits: alerts.Limits) -> list[dict[str, Any]]:
+    """For the list where an administrator takes them back. gone: D-aquila does not see that storage any more. now: whose limit counts for it since its file server is measured.
+
+    The page waits for this, so it goes by the last looks and asks no disk. Before the first one nobody can tell.
+    """
+    rows, moved = [], HOW_FULL["afar"]["moved"]
+    for place, limit in sorted(limits.places.items(), key=lambda row: hardware.natural(row[0])):
+        look = HOW_FULL["afar" if spaces.place_of(f"disk.full:{place}") else "here"]
+        rows.append({"place": place, "limit": limit, "gone": look["at"] > -math.inf and place not in look["places"] and place not in moved, "now": moved.get(place, "")})
+    return rows
+
+
+@app.post("/api/storage/limit")
+def set_storage_limit(request: StorageLimitRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """From where on one storage is too full, where it is not the same as for all others."""
+    user, (least, most) = session_user(username), alerts.LIMITS["storage"]
+    require_permission(user, "alerts.manage")
+    if request.limit and not least <= request.limit <= most:
+        raise HTTPException(status_code=400, detail=f"저장 공간: {least}%부터 {most}%까지 적을 수 있습니다.")
+    place = request.place
+    there = place in alert_limits().places or is_storage(place)
+    with changing_settings("storage_limits"):
+        was = alert_limits()
+        own = was.places
+        if place not in own and not there:
+            raise HTTPException(status_code=404, detail="지금은 이 저장 공간을 찾을 수 없습니다. 잠시 뒤에 다시 시도하세요.")
+        now = {"limit": own.get(place)}
+        request = after_others(request, now, lambda: now)
+        RUNTIME_CONFIG["storage_limits"] = {**{name: value for name, value in own.items() if name != place}, **({} if request.limit is None else {place: request.limit})}
+        save_runtime_config()
+    # Whoever raises a limit above what was just measured does not wait for the next look. Everything else that is known stays until that look, which may not be able to tell.
+    limits, used = alert_limits(), {key: value for look in HOW_FULL.values() if time.monotonic() - look["at"] < JUST_MEASURED for key, value in look["used"].items()}
+    over = alerts.Findings(good=alerts.over_by_limit(place, used, was.at(place), limits.at(place))) if limits.at(place).storage else alerts.Findings(gone=alerts.full_keys(place))
+    WATCHER.problems.update(over, WATCHER.time())
+    SPACES["at"] = min(SPACES["at"], time.monotonic() - SPACES_SECONDS)  # Its numbers still count, but the next round asks again.
+    REPORTS.forget()  # The limits are in every report.
+    audit("alerts.limit", user, {"name": place, "limit": request.limit}, "ok")
+    return shown_problems(user)
+
+
 ALARM_ADDRESSES = {"teams_webhook_url": "Teams", "slack_webhook_url": "Slack", "webhook_url": "다른 프로그램", "page_url": "D-aquila", "alive_url": "살아 있다는 신호"}
 
 
@@ -6781,7 +6964,7 @@ def read_limits(wanted: AlertLimits | None) -> dict[str, int]:
         (least, most), (label, unit) = alerts.LIMITS[name], LIMIT_NAMES[name]
         if not least <= value <= most:
             raise HTTPException(status_code=400, detail=f"{label}: {least}{unit}부터 {most}{unit}까지 적을 수 있습니다.")
-    return wanted.model_dump() if wanted else asdict(alert_limits())
+    return wanted.model_dump() if wanted else alert_limits().numbers()
 
 
 # So that the page can tell whether somebody saved another password or token, without learning anything about it. Another key after every start.
@@ -6802,7 +6985,7 @@ def alert_form_after_others(request: AlertChannelsRequest, user: str | None) -> 
     if request.before is None:
         return request
     stored, was = RUNTIME_CONFIG.get("alert_channels") or {}, request.before.get("marks")
-    mine, now = request.model_dump(exclude_unset=True, exclude={"before"}), {**alert_settings(user)["alert_channels"], "limits": asdict(alert_limits())}
+    mine, now = request.model_dump(exclude_unset=True, exclude={"before"}), {**alert_settings(user)["alert_channels"], "limits": alert_limits().numbers()}
     before, typed = dict(request.before), {name: mine.get(name) for name in SECRETS}
     for name, mark in secret_marks(stored).items():
         seen = str(was.get(name) or "") if isinstance(was, dict) else ""
@@ -6816,9 +6999,15 @@ def alert_form_after_others(request: AlertChannelsRequest, user: str | None) -> 
             form["smtp_from"] = form.get("smtp_from") or form["smtp_username"]
     bot = [("telegram_token", "telegram_chats")] if now["telegram_token"] or mine.get("telegram_token", "") != "" else []
     join = forms.Join()
+    places = [form.pop("places", None) for form in (mine, before, now)]
     values = join.fields(mine, before, now, together=[MAIL_ACCOUNT, *bot])
+    if places[0] is not None:
+        seen = {name: row for name, row in places[1].items() if isinstance(row, dict)} if isinstance(places[1], dict) else {}
+        values["places"] = join.rows(places[0], seen, places[2] or {}, ("places",), whole=True)
     if join.clashes:
         for clash in join.clashes:
+            if clash["at"]:  # The address of a place is no secret for whoever sees this form.
+                continue
             clash["now"].update({name: "" for name in SECRETS if name in clash["now"]})
             clash["mine"].update({name: "typed" for name in SECRETS if clash["mine"].get(name)})
         raise forms.Clash(join.clashes, {key: value for key, value in values.items() if key not in SECRETS}, lambda: alert_settings(user))
@@ -6840,9 +7029,11 @@ def read_alert_form(request: AlertChannelsRequest) -> dict[str, Any]:
     channels["telegram_chats"] = list({chat["id"]: chat for chat in channels["telegram_chats"]}.values())
     channels["email_recipients"] = sorted(set(item.strip() for item in channels["email_recipients"] if item.strip()))
     channels["limits"] = read_limits(request.limits)
-    for name in ("remind", "again", "next_name", "next_mails", "next_chats", "next_after", "quiet", "quiet_from", "quiet_to", "quiet_weekend"):
+    for name in ("remind", "again", "next_name", "next_mails", "next_chats", "next_after", "quiet", "quiet_from", "quiet_to", "quiet_weekend", "calm", "places"):
         if channels[name] is None:
             channels[name] = complete_alert_channels(stored)[name]
+    # The first one comes on the next Monday, and not at once.
+    channels["calm_from"] = stored.get("calm_from", 0) if channels["calm"] == stored.get("calm") else WATCHER.time() if channels["calm"] else 0
     if channels["quiet"] and channels["quiet_from"] == channels["quiet_to"]:
         raise HTTPException(status_code=400, detail="아침까지 기다리는 시간의 시작과 끝이 같습니다. 서로 다른 시각을 고르세요.")
     channels["next_mails"] = sorted({item.strip() for item in channels["next_mails"] if item.strip()})
@@ -6860,7 +7051,37 @@ def read_alert_form(request: AlertChannelsRequest) -> dict[str, Any]:
     same_account = all(channels[key] == (stored.get(key) or "") for key in ("smtp_host", "smtp_username"))
     if channels["smtp_username"] and not channels["smtp_password"] and same_account:
         channels["smtp_password"] = stored.get("smtp_password") or ""
+    channels["places"] = {name: read_place(row, channels) for name, row in channels["places"].items()}
+    names = [row["name"].lower() for row in channels["places"].values()]
+    twice = next((row["name"] for row in channels["places"].values() if names.count(row["name"].lower()) > 1), None)
+    if twice:
+        raise HTTPException(status_code=400, detail=f"받는 곳 두 군데의 이름이 '{twice}'로 같습니다. 다른 이름을 적으세요.")
     return channels
+
+
+def read_place(row: dict[str, Any], channels: dict[str, Any]) -> dict[str, Any]:
+    """A place as it is kept. What belongs to another way than the chosen one is left out."""
+    way, name = row["way"], " ".join(row["name"].split())
+    wrong = lambda why: HTTPException(status_code=400, detail=why)  # noqa: E731
+    if not name:
+        raise wrong("더한 받는 곳의 이름을 적으세요. 필요 없으면 빼세요.")
+    mails = sorted({item.strip() for item in row["mails"] if item.strip()}) if way == "mail" else []
+    url = row["url"].strip() if way in messages.URL_SETTINGS else ""
+    chats = list({chat["id"]: chat for chat in row["chats"]}.values()) if way == "telegram" else []
+    if way == "mail" and not messages.mail_ready(channels):
+        raise wrong(f"{name}: 메일로 알리려면 먼저 위의 '메일'에서 보내는 메일을 정하세요.")
+    if way == "telegram" and not channels["telegram_token"]:
+        raise wrong(f"{name}: 텔레그램으로 알리려면 먼저 위의 '텔레그램'에 봇 토큰을 적으세요.")
+    if refused := next((item for item in mails if not messages.valid_address(item)), None):
+        raise wrong(f"메일 주소가 올바르지 않습니다: {refused}")
+    if way in messages.URL_SETTINGS and url and not messages.is_web_address(url):
+        raise wrong(f"'{name}': {messages.NO_ADDRESS}")
+    if not (mails or url or chats):
+        raise wrong(f"'{name}'에 보낼 주소나 대화방이 없습니다. 하나를 정하거나 이 받는 곳을 빼세요.")
+    groups = [group for group in ways.GROUPS if group in row["groups"]]
+    if not groups:
+        raise wrong(f"'{name}'에서 받을 장애의 종류를 하나 이상 켜세요.")
+    return {"name": name, "way": way, "mails": mails, "url": url, "chats": chats, "groups": groups, "urgent": row["urgent"]}
 
 
 @app.get("/api/alert-channels")
@@ -6877,11 +7098,10 @@ def set_alert_channels(request: AlertChannelsRequest, username: str = Cookie(def
         RUNTIME_CONFIG["alert_channels"] = channels
         save_runtime_config()
     REPORTS.forget()  # The limits are in every report.
-    changed = [name for name in messages.CHANNELS if not messages.same_way(name, before, channels)]
-    WATCHER.retry.start_over([*changed, *([] if hears.same_next(before, channels) else [hears.NEXT])])
+    WATCHER.retry.start_over([*ways.another_way(before, channels), *([] if hears.same_next(before, channels) else [hears.NEXT])])
     if hears.another_next(before, channels):
         WATCHER.problems.another_next()
-    audit("alerts.update", user, {"enabled_events": channels["enabled_events"], "channels": messages.channels_in_use(channels), "urgent_only": channels["urgent_only"], "smtp": messages.mail_ready(channels), "alive": bool(channels["alive_url"])}, "ok")
+    audit("alerts.update", user, {"enabled_events": channels["enabled_events"], "channels": [way.called or way.id for way in ways.of(channels)], "urgent_only": channels["urgent_only"], "smtp": messages.mail_ready(channels), "alive": bool(channels["alive_url"])}, "ok")
     return alert_settings(user)
 
 
@@ -6962,13 +7182,16 @@ def test_message(writer: alerts.Writer, reader: str, user: str | None, says: str
 
 
 @app.post("/api/alert-channels/test")
-def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
-    """Send a test with what is in the form, saved or not, and say for every channel how it went."""
+def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE), only: str = "") -> dict[str, Any]:
+    """Send a test with what is in the form, saved or not, and say for every way how it went. only: to this one alone."""
     user = session_user(username)
     require_permission(user, "alerts.manage")
     channels = read_alert_form(request)
-    names = messages.channels_in_use(channels)
-    if not names and not channels["alive_url"]:
+    there = [way for way in ways.of(channels) if only in {"", way.id}]
+    saved = {way.id: way for way in ways.of(RUNTIME_CONFIG.get("alert_channels") or {})}
+    if only and not there:
+        raise HTTPException(status_code=404, detail="목록에 없는 받는 곳입니다. 화면을 새로 고치세요.")
+    if not there and not channels["alive_url"]:
         if messages.mail_ready(channels):
             raise HTTPException(status_code=400, detail="메일을 받을 사람이 없습니다. 메일 주소를 하나 이상 적으세요.")
         if channels["telegram_token"]:
@@ -6977,24 +7200,25 @@ def test_alert_channels(request: AlertChannelsRequest, username: str = Cookie(de
     writer = message_writer()
     subject, text = test_message(writer, channels["language"], user, f"{writer.place}의 D-aquila가 보낸 시험 알림입니다. 이 알림이 보이면 장애가 났을 때도 여기로 옵니다.")
     results = []
-    for name in names:
+    for way in there:
         error, partly = "", False
         try:
-            messages.send(name, channels, subject, text, "alert.test", {"message": "D-aquila alert channel test", "user": user})
+            messages.send(way.channel, way.settings, subject, text, "alert.test", {"message": "D-aquila alert channel test", "user": user})
         except messages.SendError as exc:
             error, partly = str(exc), isinstance(exc, messages.PartlySent)
-        if messages.same_way(name, channels, RUNTIME_CONFIG.get("alert_channels") or {}):
-            (WATCHER.retry.partly if partly else WATCHER.retry.record)(name, time.time(), error)
-        target = ", ".join(channels["email_recipients"] if name == "mail" else [chat["name"] for chat in channels["telegram_chats"]] if name == "telegram" else [])
-        results.append({"channel": name, "label": messages.CHANNELS[name], "ok": not error, "partly": partly, "detail": error or target})
-    if channels["alive_url"]:
+        # Under the same name another way may be saved: a place that changed from mail to Slack.
+        if way.id in saved and saved[way.id].channel == way.channel and messages.same_way(way.channel, way.settings, saved[way.id].settings):
+            (WATCHER.retry.partly if partly else WATCHER.retry.record)(way.id, time.time(), error)
+        target = ", ".join(way.settings["email_recipients"] if way.channel == "mail" else [chat["name"] for chat in way.settings["telegram_chats"]] if way.channel == "telegram" else [])
+        results.append({"channel": way.id, "way": way.channel, "label": way.called or messages.CHANNELS[way.channel], "ok": not error, "partly": partly, "detail": error or target})
+    if channels["alive_url"] and not only:
         try:
             messages.beat(channels["alive_url"])
             results.append({"channel": "alive", "label": "살아 있다는 신호", "ok": True, "detail": ""})
         except messages.SendError as exc:
             results.append({"channel": "alive", "label": "살아 있다는 신호", "ok": False, "detail": str(exc)})
     failed = [item["label"] for item in results if not item["ok"] and not item.get("partly")]
-    audit("alerts.test", user, {"channels": names, "failed": failed}, "error" if failed else "ok")
+    audit("alerts.test", user, {"channels": [way.called or way.id for way in there], "failed": failed}, "error" if failed else "ok")
     return {"sent": not failed, "results": results}
 
 
@@ -7535,12 +7759,15 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
         return upkeep.check(name, upkeep.is_on(rules, name), looked_at, wrong, **more)
 
     in_use, channels = alarms_in_use(), RUNTIME_CONFIG.get("alert_channels") or {}
-    failed = {name: last for name, last in WATCHER.status()["last"].items() if name in in_use and not last["ok"]}
+    alarms = WATCHER.status()
+    failed = {name: last for name, last in alarms["last"].items() if name in in_use and not last["ok"]}
+    cut = [name for name, look in alarms["looks"].items() if name in in_use and look["wrong"] >= ways.WRONG_TWICE]  # Nothing was lost there yet, but the next message would be.
+    lost = [alerts.PROBLEMS[kind] for kind in lost_problems() if kind in alerts.URGENT] if in_use else []
     dated = upkeep.ending(warranty)
     last = read_audit(1)
     found = [
         check("warranty-valid", len(dated), [row["label"] for row in dated if row["days"] <= upkeep.SOON], next=dated[0]["until"] if dated else ""),
-        check("alerts-ready", len(in_use), list(failed), people=len(messages.recipients(channels)) if "mail" in in_use else 0, partly=bool(failed) and all(last.get("partly") for last in failed.values())),
+        check("alerts-ready", len(in_use), sorted({*failed, *cut}) or lost, cut=bool(cut) and all(last.get("partly") for last in failed.values()), lost=lost, people=len(messages.recipients(channels)) if "mail" in in_use else 0, partly=bool(failed) and not cut and all(last.get("partly") for last in failed.values())),
         # A new installation has no entry yet, and nothing is wrong with that. A disk that became read-only is.
         check("audit-enabled", 1, [] if not AUDIT.trouble and os.access(AUDIT_LOG_PATH if AUDIT_LOG_PATH.exists() else AUDIT_LOG_PATH.parent, os.W_OK) else [AUDIT_LOG_PATH.name], last=last[0].get("time") if last else ""),
     ]
@@ -7604,6 +7831,11 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
     return sorted(found, key=lambda row: order[row["id"]])
 
 
+def newer_kernels(servers: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Who has a newer kernel installed than the one that runs. It is only shown: many stay on theirs on purpose, for a storage or for the GPUs."""
+    return [{"label": server["label"], "version": about["kernel"]} for server in servers if (about := inside_of(server)) and about.get("kernel")]
+
+
 @app.get("/api/admin")
 def upkeep_view(fresh: bool = False) -> dict[str, Any]:
     if fresh:
@@ -7612,7 +7844,7 @@ def upkeep_view(fresh: bool = False) -> dict[str, Any]:
     settings = upkeep_settings()
     versions = [] if IS_WINDOWS else upkeep.compare(servers, settings["firmware_baseline"])
     warranty = upkeep.warranties(with_devices(servers), settings["warranty_inventory"], server_day())
-    return {"checks": upkeep_checks(servers, versions, warranty), "versions": versions, "warranty": {**warranty, "soon": upkeep.SOON}, "site": written_site(), "version": version.shown(OWN_VERSION)}
+    return {"checks": upkeep_checks(servers, versions, warranty), "versions": versions, "warranty": {**warranty, "soon": upkeep.SOON}, "kernels": newer_kernels(servers), "site": written_site(), "version": version.shown(OWN_VERSION)}
 
 
 def names_people_use() -> list[str]:
@@ -7995,7 +8227,7 @@ def report_facts(begin: float, end: float) -> dict[str, Any]:
     places = {device["name"]: device.get("place") or "" for device in devices}
     return {
         "cluster": message_writer().place, "servers": servers, "warranty": view["warranty"], "different": upkeep.different(view["versions"]),
-        "disks": ledger_disks(), "hidden": with_hidden_disks(), "alarms": bool(alarms_in_use()), "audit": AUDIT_LOG_PATH, "price": report_settings()["price"], "hardware": hardware_for_report(begin, end),
+        "disks": ledger_disks(), "hidden": with_hidden_disks(), "pools": checked_pools(), "alarms": bool(alarms_in_use()), "audit": AUDIT_LOG_PATH, "price": report_settings()["price"], "hardware": hardware_for_report(begin, end),
         "gear": [{**row, "rack": places.get(row["id"], "")} for row in gear_view()], "services": SERVICES.rows(time.time()), "tasks": TASKS.rows(time.time()),
     }
 
@@ -8415,7 +8647,7 @@ def bays_to_inspect() -> list[dict[str, Any]] | None:
     if boxes is None:
         return None
     return [
-        {"place": f"{box['id']}:{bay['slot']}", "box": name_of_box(box, labels), "name": f"{name_of_box(box, labels)} {disks.name_of(bay)}", "state": bay["state"], "why": bay["why"], "server": one_name(box["host"]) if box["host"] else "", "looked": box["looked"]}
+        {"place": f"{box['id']}:{bay['slot']}", "box": name_of_box(box, labels), "name": f"{name_of_box(box, labels)} {disks.name_of(bay)}", "state": bay["state"], "why": bay["why"], "nearly_worn": bay.get("nearly_worn", ""), "server": one_name(box["host"]) if box["host"] else "", "looked": box["looked"]}
         for box in boxes for bay in box["slots"]
     ]
 
@@ -8491,6 +8723,7 @@ def inspection_facts() -> inspection.Facts:
                 "name": server["name"], "label": server["label"], "on": server["on"], "own": server["name"].split(".")[0] == own, "virtual": server["virtual"], "gpu_total": server["gpu_total"], "gpus": len(server["gpus"]),
                 "asleep": bool(ASLEEP.search(server["state"])), "planned": alerts.is_planned(server["state"]) or planned_away(server["name"]),
                 "hottest": max((card["temp"] for card in server["gpus"] if card["temp"] is not None), default=None),
+                "model": f"{server['vendor']} {server['model']}" if server["model"] else "", **(server.get("measured_size") or {}), "cards": 0 if server.get("gpu_slices") else server["gpu_total"],
             }
             for server in servers
         ]
@@ -8512,10 +8745,16 @@ def inspection_facts() -> inspection.Facts:
                 label: {part: [row[name] for row in about[part] if row["before"] and not row["ignored"]] for part, name in (("stopped", "unit"), ("missing", "folder"))}
                 for label, about in told if about and about["stopped"] is not None and about["missing"] is not None
             }
+            facts.drivers = {server["name"] for server in servers if (about := inside_of(server)) and about["driver"]}
     memory = devices.remembered(list(seen))
     facts.gpus = {server: int(count) for server, (count,) in memory["gpus"].items()}
     facts.links_known = len(memory["link"])
-    if facts.prometheus == "ok" and time.monotonic() - DEVICES["at"] < inspection.OLD_LOOK:
+    fresh = facts.prometheus == "ok" and time.monotonic() - DEVICES["at"] < inspection.OLD_LOOK
+    for server in facts.servers or []:
+        ports = DEVICES.get("ports", {}).get(server["name"]) if fresh else None
+        # The cards that were seen. Only where nobody measures them, how many Slurm was told to be there.
+        server |= {"cards": max(server["gpus"], facts.gpus.get(server["name"], 0)) or server["cards"], "speeds": {name: port.speed for name, port in (ports or {}).items() if port.active}}
+    if fresh:
         facts.clocks, facts.measured = len(DEVICES["measured"]), set(DEVICES["measured"])
         facts.links = sum(place.rpartition(":")[0] in DEVICES["measured"] for place in memory["link"])
     if facts.prometheus == "ok" and time.monotonic() - SIGNS["at"] < signs.EVERY + inspection.OLD_LOOK:
@@ -8529,6 +8768,7 @@ def inspection_facts() -> inspection.Facts:
         facts.arrays_locked = ASKED_ARRAYS.last["state"] in {"open", "lost"}
     facts.hidden = asked("hidden disks", hidden_disks) or []
     facts.tells = set(DISKS_HIDDEN["servers"])
+    facts.unchecked = asked("checks of pools", lambda: [f"{row['server']} {row['name']}" for row in checked_pools() if row["state"] == "unchecked"]) or []
     facts.parts = asked("parts", parts_to_inspect)
     facts.gear = asked("devices", gear_to_inspect)
     facts.services = asked("services", services_to_inspect)
@@ -8536,7 +8776,10 @@ def inspection_facts() -> inspection.Facts:
     recent = asked("power", lambda: HISTORY.rows(now - 120))
     facts.watts = recent[-1][1].get("power") if recent else None
     facts.ways = asked("alarms", alarms_in_use)
-    facts.ways_last = {name: last for name, last in WATCHER.status()["last"].items() if name in (facts.ways or [])}
+    told = WATCHER.status()
+    facts.ways_last, facts.ways_sent, facts.ways_named = told["last"], told["sent"], names_of_ways()
+    facts.drill = WATCHER.drill.last if WATCHER.drill else None
+    facts.unheard, facts.lost = ([alerts.PROBLEMS[kind] for kind in kinds] for kinds in (unheard_problems(), [kind for kind in lost_problems() if kind in alerts.URGENT]))
     facts.copies, facts.copy_trouble = asked("copies", lambda: keeping.copies(GENERATED_DIR)), BACKUPS.trouble
     facts.copied_away = (copy_away.read(GENERATED_DIR) or {}).get("last") or 0
     return facts
@@ -8789,7 +9032,7 @@ def support_looks() -> list[support.Line]:
 def support_text(reader: str) -> str:
     questions: dict[str, Callable[[], list[support.Line]]] = {
         "D-aquila": support_self, "점검 결과": lambda: support.inspected(inspect(1)), "연결": support_links, "마지막으로 확인한 때": support_looks, "자료": support_files,
-        "설정": lambda: [("장애 알림을 보내는 길", ", ".join(alarms_in_use()) or "없음"), *support.settings({key: value for key, value in RUNTIME_CONFIG.items() if not (MODE.monitor and key in {"job_policy", "job_templates"})})],
+        "설정": lambda: [("장애 알림을 보내는 길", ", ".join(sorted({way.channel for way in ways.of(RUNTIME_CONFIG.get("alert_channels") or {}) if way.id in alarms_in_use()})) or "없음"), *support.settings({key: value for key, value in RUNTIME_CONFIG.items() if not (MODE.monitor and key in {"job_policy", "job_templates"})})],
         "D-aquila가 켜진 뒤의 경고와 오류": lambda: support.HEARD.lines(lambda moment: inspection.moment(moment, SERVER_ZONE)) or [("", "없음")],
     }
     answers = SUPPORT(questions)
@@ -8885,6 +9128,7 @@ def measured_summary() -> dict[str, Any]:
     heat = max((LOOKED["heat"] if fresh and (alone or hardware_names() is not None) else {}).items(), key=lambda item: item[1], default=None)
     disks_here = disks_in_short()
     broken = {state: sum(len(trouble["slots"]) for trouble in disks_here["troubles"] if trouble["state"] == state) for state in ("failed", "warn")}
+    limits = alert_limits()
     return {
         "nodes": {"all": len(rows), "usable": conditions.count("idle") + conditions.count("busy"), "busy": conditions.count("busy"), "idle": conditions.count("idle"),
                   "drained": conditions.count("warn"), "down": conditions.count("down")} if rows else None,
@@ -8894,7 +9138,7 @@ def measured_summary() -> dict[str, Any]:
         "memory": {"percent": share("memory"), "total_bytes": (total("mem_total_mb", measured) or 0) * 1024**2 or None},
         "hottest": {"server": heat[0], "celsius": round(heat[1], 1)} if heat else None,
         "jobs": {"running": now.get("jobs_running"), "waiting": now.get("jobs_pending")},
-        "storage": [{"name": disk["mountpoint"], "percent": disk["usage_percent"], "total_bytes": disk["total_bytes"]} for disk in sorted(every_disk(), key=lambda disk: -disk["usage_percent"])[:clusters.MOST_STORAGE]],
+        "storage": [{"name": disk["mountpoint"], "percent": disk["usage_percent"], "total_bytes": disk["total_bytes"], "limit": limits.at(disk["mountpoint"]).storage} for disk in sorted(every_disk(), key=lambda disk: -disk["usage_percent"])[:clusters.MOST_STORAGE]],
         "watts": now.get("power"),
         "disks": {"all": disks_here["count"], **broken} if disks_here["count"] else None,
         "parts": count_parts(),
@@ -9307,7 +9551,7 @@ def disconnect_center(request: ClusterRequest, username: str = Cookie(default=No
     return cluster_settings()
 
 
-PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "handover.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "keep.js", "lang.js", "logs.js", "names.js", "news.js", "papers.js", "parts.js", "pauses.js", "plans.js", "racks.js", "ranges.js", "readers.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "server.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "together.js", "troubles.js", "troubles_page.js", "wall.js"}
+PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "handover.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "keep.js", "lang.js", "limits.js", "logs.js", "names.js", "news.js", "papers.js", "parts.js", "pauses.js", "plans.js", "racks.js", "ranges.js", "readers.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "server.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "together.js", "troubles.js", "troubles_page.js", "wall.js", "ways.js"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -9465,12 +9709,12 @@ WATCHING = {
     "POST": {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
         "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/alert-channels/test-next", "/api/backups/make", "/api/clusters/add", "/api/clusters/change", "/api/clusters/code",
-        "/api/clusters/connect", "/api/clusters/disconnect", "/api/clusters/news", "/api/clusters/page", "/api/clusters/remove", "/api/gear", "/api/gear/accept", "/api/gear/remove", "/api/gear/search", "/api/hardware/layout",
+        "/api/clusters/connect", "/api/clusters/disconnect", "/api/clusters/news", "/api/clusters/page", "/api/clusters/remove", "/api/drill", "/api/drill/stop", "/api/drill/take", "/api/gear", "/api/gear/accept", "/api/gear/remove", "/api/gear/search", "/api/hardware/layout",
         "/api/incidents/{name}", "/api/news", "/api/ondemand", "/api/papers/check", "/api/papers/handover", "/api/problems/ignore", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/problems/watch",
         "/api/programs/forget", "/api/prometheus/address", "/api/readers", "/api/readers/remove", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/servers/note", "/api/site",
         "/api/plans", "/api/plans/end", "/api/plans/remove", "/api/plans/skip",
         "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/services", "/api/services/remove", "/api/services/try", "/api/tasks", "/api/tasks/key", "/api/tasks/remove",
-        "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/empty", "/api/storage/forget",
+        "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/empty", "/api/storage/forget", "/api/storage/limit",
     },
 }
 COLLECTING = {

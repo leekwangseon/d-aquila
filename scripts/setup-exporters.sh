@@ -695,14 +695,16 @@ wait_for_one() {
     "$NO_ADDRESS") result="NAMELESS" ;;
     *) result="FAILED" ;;
   esac
-  echo "$node $result" >&"$BELL"
+  echo "$node=$result" >&"$BELL"
 }
 
 # One of those that side_by_side started has ended.
 one_is_done() {
-  local node result quiet=0
+  local node result line="" piece="" quiet=0
   # Counted and not read from the clock: on a new server that is often put right just now, and then all of them would seem lost.
-  until read -r -t 1 -u "$BELL" node result; do
+  # The second can end in the middle of a line. What came of it until then belongs to the rest: "n1=OK" must not become "1=OK".
+  until read -r -t 1 -u "$BELL" piece; do
+    line+="$piece"
     quiet=$((quiet + 1))
     # None of them can still run after so long. The server had no process left for one of them.
     if [ "$quiet" -gt $((seconds + 60)) ]; then
@@ -710,6 +712,8 @@ one_is_done() {
       return 0
     fi
   done
+  line+="$piece"
+  node="${line%=*}" result="${line##*=}"
   running=$((running - 1)) over=$((over + 1))
   went["$step $node"]="$result"
   if [ "$step" != "look" ] || [ "$result" != "OK" ]; then

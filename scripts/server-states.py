@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """What goes on inside this server: services that stopped, folders that are not connected, programs that the kernel killed
-for want of memory, and how the server came to its last start.
+for want of memory, how the server came to its last start, and what was installed since then and waits for the next one.
 
 D-aquila copies this script to its servers together with disk-states.py, and the same timer starts both once a minute as
 root. It writes a small file that node_exporter passes on, so nothing here listens on the network:
@@ -16,6 +16,7 @@ whoever does that waits while the storage server is away. It has to run with Pyt
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -58,6 +59,13 @@ TOO_HOT = re.compile(r"critical temperature|thermal shutdown|temperature above t
 GOODBYE = re.compile(r"Journal stopped|Shutting down\.|Reached target .*(?:Reboot|Power.?Off|Halt|Shutdown)", re.I)
 
 
+# Where the libraries of the NVIDIA driver lie on Rocky, on Ubuntu and Debian, and what its own installer writes. The link with the 1 decides, as older ones are often left behind.
+LIBRARIES = ("/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib")
+NVIDIA = "/libnvidia-ml.so.1"
+# The system of such a server comes over the network or out of an image, so what lies in it says nothing about its next start.
+NO_DISK = {"rootfs", "tmpfs", "ramfs", "overlay", "squashfs", "nfs", "nfs4"}
+
+
 def clean(text: str) -> str:
     """One line without strange signs."""
     return " ".join("".join(sign if sign.isprintable() else " " for sign in text).split())
@@ -65,6 +73,15 @@ def clean(text: str) -> str:
 
 def complain(text: str) -> None:
     print("server-states: " + text, file=sys.stderr)
+
+
+def fingerprint() -> str:
+    """What tells this program from every other version of it. D-aquila compares it with the one that it would install today."""
+    try:
+        with open(__file__, "rb") as file:
+            return hashlib.sha256(file.read()).hexdigest()[:12]
+    except OSError:
+        return ""
 
 
 class Server:
@@ -95,6 +112,11 @@ class Server:
             return os.stat(self.root + place).st_mtime
         except OSError:
             return 0.0
+
+    def target(self, place: str) -> str:
+        """The name of the file that a link ends at. "" when nothing is there."""
+        path = os.path.realpath(self.root + place)
+        return os.path.basename(path) if os.path.exists(path) else ""
 
     def ask(self, *command):
         """What a program prints. None when it is not here, failed without a word, or did not come to an end in time."""
@@ -285,6 +307,36 @@ def last_start(server: Server, booted: float) -> dict:
     return found
 
 
+def driver(server: Server):
+    """The NVIDIA driver that runs and the one that is installed, where they differ: until the next start no new program can use a GPU."""
+    said = re.search(r"Kernel Module.*?\s(\d+(?:\.\d+)+)", server.read("/proc/driver/nvidia/version"))
+    loaded = server.read("/sys/module/nvidia/version").strip() or (said.group(1) if said else "")
+    found = [re.search(r"\.so\.(\d+(?:\.\d+)+)$", server.target(folder + NVIDIA)) for folder in LIBRARIES]
+    installed = [match.group(1) for match in found if match]
+    if not loaded and not installed:
+        return []
+    if not loaded or not installed:  # The driver can come out of a container, and after a start it may not have been loaded yet.
+        return None
+    return [] if loaded in installed else [series("d_aquila_states_driver", 1, loaded=loaded, installed=installed[0])]
+
+
+def by_number(kernel: str) -> list:
+    """5.14.0-570.12.1.el9_6.x86_64 comes after 5.14.0-570.el9_6.x86_64, and 6.8.0-101-generic after 6.8.0-45-generic."""
+    return [int(number) for number in re.findall(r"\d+", re.split(r"[A-Za-z]", kernel)[0])]
+
+
+def kernel(server: Server, booted: float):
+    """The newest kernel that was installed since the last start. Somebody may stay on an older one on purpose, so this is no fault."""
+    runs, words = server.read("/proc/sys/kernel/osrelease").strip(), [line.split(" ") for line in server.read("/proc/1/mounts").splitlines()]
+    root = [row[2] for row in words if len(row) > 2 and row[1] == "/"][-1:]
+    if not runs or not root or root[0] in NO_DISK or server.names("/warewulf"):
+        return None
+    kind = lambda version: set(re.findall(r"[a-z]{2,}", version))  # A kernel for finding errors, or for real time, is another one.
+    newer = [version for version in server.names("/lib/modules") if by_number(version) > by_number(runs) and kind(version) == kind(runs) and server.changed("/lib/modules/" + version + "/modules.dep") > booted]
+    ready = [version for version in newer if server.changed("/boot/vmlinuz-" + version) or server.changed("/lib/modules/" + version + "/vmlinuz")]
+    return [series("d_aquila_states_kernel", 1, version=max(ready, key=by_number))] if ready else []
+
+
 # ---------------------------------------------------------------------------
 # What is written
 # ---------------------------------------------------------------------------
@@ -297,7 +349,8 @@ def series(name: str, value, **labels) -> str:
 
 def look(server: Server, remembered: dict, now: float) -> tuple:
     """The lines for node_exporter, and what the next run may know. One part in trouble does not harm the others."""
-    lines, uptime = ["d_aquila_states_read_seconds {:.0f}".format(now)], server.read("/proc/uptime").split()
+    lines = ["d_aquila_states_read_seconds {:.0f}".format(now), series("d_aquila_states_program", 1, print=fingerprint())]
+    uptime = server.read("/proc/uptime").split()
     boot = server.read("/proc/sys/kernel/random/boot_id").strip()
     if not uptime or not boot or float(uptime[0]) < YOUNG:
         return lines, remembered
@@ -311,7 +364,7 @@ def look(server: Server, remembered: dict, now: float) -> tuple:
 
     parts = {
         "services": lambda: services(server, booted, set(wanted), remembered), "folders": lambda: folders(server, wanted),
-        "memory": lambda: memory(server, booted, now), "start": start,
+        "memory": lambda: memory(server, booted, now), "start": start, "driver": lambda: driver(server), "kernel": lambda: kernel(server, booted),
     }
     for name, part in parts.items():
         try:

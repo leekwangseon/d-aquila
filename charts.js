@@ -944,7 +944,7 @@ const Charts = (() => {
     change(picture, "aria-label", `${label} ${text.textContent}`);
   }
 
-  // Bars from left to right, each with a name, a note and its value above it. "more" is a sentence below it.
+  // Bars from left to right, each with a name, a note and its value above it. "more" is a sentence below it. press: a button for that line, { text, title, data }.
   function bars(host, items, empty = "") {
     host.classList.add("led-list");
     if (!items.length) {
@@ -957,7 +957,7 @@ const Charts = (() => {
       if (!row || !row.classList.contains("led")) {
         const fresh = element("div", "led");
         const head = element("div", "led-head");
-        head.append(element("span"), element("small"), element("b"));
+        head.append(element("span"), element("small"), element("b"), Object.assign(element("button", "led-press screen-only"), { type: "button" }));
         const track = element("div", "led-track");
         track.append(element("i"));
         fresh.append(head, track, element("p", "led-more"));
@@ -965,7 +965,13 @@ const Charts = (() => {
         else host.append(fresh);
         row = fresh;
       }
-      const [name, note, value] = row.firstChild.children;
+      const [name, note, value, press] = row.firstChild.children;
+      press.hidden = !item.press;
+      if (item.press) {
+        write(press, item.press.text);
+        press.title = item.press.title;
+        Object.assign(press.dataset, item.press.data);
+      }
       write(name, item.name);
       name.title = item.name;
       write(note, item.note || "");

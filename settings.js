@@ -332,7 +332,7 @@ const CHECKS = {
   "alerts-ready": {
     name: t("장애 알림"), go: ["care:alarms", t("알림 설정")], needs: "alerts.manage",
     ok: ({ people }) => (people ? t`장애가 나면 ${people}명에게 메일을 보냅니다.` : t("장애가 나면 알려 줍니다.")),
-    warn: ({ partly }) => (partly ? t("마지막 알림이 일부에게만 갔습니다.") : t("마지막 알림을 보내지 못했습니다.")),
+    warn: ({ partly, cut, lost, wrong }) => (lost.length && wrong[0] === lost[0] ? t`급한 장애인데 아무에게도 알리지 않는 종류가 있습니다: ${lost.map(fromServer).join(", ")}` : cut ? t("알림이 나가지 않는 상태입니다. 연결 확인이 두 번 실패했습니다.") : partly ? t("마지막 알림이 일부에게만 갔습니다.") : t("마지막 알림을 보내지 못했습니다.")),
     todo: () => t("장애가 나도 아직 아무에게도 알리지 않습니다.")
   },
   "login-private": {
@@ -372,8 +372,13 @@ function drawChecks() {
       tone: check.state === "unknown" ? "off" : check.state, title: name, detail, go: !check.on || (needs && !can(needs)) ? null : away ? ["care:links", t("연결 보기")] : typeof go === "function" ? go(check) : go,
       after: `<input class="switch" type="checkbox" role="switch" id="check-${check.id}" data-check="${check.id}" aria-label="${escapeHtml(t`${name} 점검하기`)}" ${check.on ? "checked" : ""} ${can("admin.manage") ? "" : "disabled"} />`
     });
-  }).join(""));
+  }).join("") + newKernels(careData.admin.kernels || []));
 }
+
+// Not one of the checks: many stay on their kernel on purpose, so it is only good to know.
+const newKernels = (rows) => (rows.length ? careRow({
+  tone: "off", title: t("새 커널"), detail: t`지금보다 새로운 커널이 설치된 서버가 ${rows.length}대 있습니다: ${manyNames(rows.map(({ label }) => label))}. 서버를 다시 켜면 바뀔 수 있습니다. 일부러 지금 커널을 쓰고 있으면 그대로 두어도 됩니다.`, go: ["care:versions", t("버전 비교")]
+}) : "");
 
 async function changeAtOnce(control, before, path, payload) {
   control.disabled = true;
@@ -415,8 +420,10 @@ function versionCard(row, index) {
   const others = othersOf(row).length;
   const known = row.versions.map((found) => found.version);
   const note = [groupOf(row), others ? t`${others}대가 다릅니다` : known.length > 1 ? t`서버 ${total}대, 버전 ${known.length}가지. 하는 일이 다른 서버라서 괜찮습니다.` : total > 1 ? t`${total}대가 모두 같습니다` : t`서버 ${total}대`].filter(Boolean).join(" · ");
+  const here = row.kind === "kernel" ? (careData.admin.kernels || []).filter(({ label }) => row.versions.some(({ servers }) => servers.includes(label))) : [];
+  const waits = [...new Set(here.map(({ version }) => version))].map((version) => `<p class="care-hint">${escapeHtml(t`새 커널 ${version} 설치됨. 다시 켜면 바뀔 수 있습니다: ${manyNames(here.filter((one) => one.version === version).map(({ label }) => label))}`)}</p>`).join("");
   const name = `${careMark(others ? "warn" : "ok")}<div><strong>${escapeHtml(VERSION_NAMES[row.kind])}</strong><small>${escapeHtml(note)}</small></div>`;
-  if (known.length === 1 && !row.chosen) return `<section class="version-card"><header>${name}<b>${escapeHtml(known[0])}</b></header></section>`;
+  if (known.length === 1 && !row.chosen) return `<section class="version-card"><header>${name}<b>${escapeHtml(known[0])}</b></header>${waits}</section>`;
   const options = [["", t("가장 많은 버전 (자동)")], ...(known.includes(row.chosen) || !row.chosen ? known : [row.chosen, ...known]).map((version) => [version, version])];
   const lines = row.versions.map(({ version, servers, wrong }) => {
     const right = !wrong.length;
@@ -434,6 +441,7 @@ function versionCard(row, index) {
       </header>
       <ul>${lines}</ul>
       ${known.includes(row.right) ? "" : `<p class="care-hint">${escapeHtml(t`아직 ${row.right} 버전인 서버가 없습니다.`)}</p>`}
+      ${waits}
     </section>`;
 }
 
@@ -500,11 +508,11 @@ function warrantyGroups(rows, open) {
 
 // Whether somebody hears of it before a warranty ends.
 function drawWarrantyNews() {
-  const { alert_channels: channels, in_use: used } = careData.alarms || {};
+  const { alert_channels: channels, in_use: used, warranty_ways: ways } = careData.alarms || {};
   if (!channels) return put("warrantyNews", "");
-  const names = (list) => list.map((name) => CHANNEL_NAMES[name]).join(", ");
+  const names = (list) => list.map((name) => wayName(name)).join(", ");
   const on = channels.enabled_events.includes("warranty.ends");
-  const ways = on ? used.filter((name) => !channels.urgent_only.includes(name)) : [];
+
   const broken = brokenAlarms(careData.alarms);
   const fine = ways.filter((name) => !broken.includes(name));
   const mine = can("alerts.manage"), go = mine && ["care:alarms", t("장애 알림 열기")];
@@ -682,13 +690,17 @@ function drawDiskLink() {
   if (boards.refused.length) rows.push(careRow({ tone: "off", title: t("서버의 관리 보드 (iDRAC, iLO 등)"), detail: t`디스크를 읽으려면 계정에 웹 로그인 권한이 더 필요합니다: ${manyNames(boards.refused)}` }));
   if (boards.silent.length) rows.push(careRow({ tone: "off", title: t("서버의 관리 보드 (iDRAC, iLO 등)"), detail: t`답하지 않습니다. 관리 보드의 주소와 네트워크를 확인하세요: ${manyNames(boards.silent)}` }));
   rows.push(...[arrays, boards].filter((asked) => asked.state === "open").map(({ file }) => careRow({ tone: "bad", title: file, detail: t("다른 사람도 읽을 수 있는 파일이라 비밀번호를 읽지 않았습니다. 파일 권한을 600으로 바꾸세요.") })));
-  // An exporter from before D-aquila looked at disks, or from before it told of those that it cannot see. Those that have none at all stand below, at the servers that are watched.
+  // An exporter from before D-aquila looked at disks. Those that have none at all stand below, at the servers that are watched.
   const without = new Set(serversToEquip());
-  const dated = [...unread.filter((name) => !without.has(name)), ...old];
-  if (dated.length) rows.push(careRow({
-    tone: "todo", title: t`디스크와 서비스를 읽는 프로그램을 새로 설치할 서버 ${dated.length}대`,
-    detail: t`${manyNames(dated, 8)}. 이 프로그램이 없거나 예전 것이면 고장 난 디스크, RAID 컨트롤러 뒤에 가려진 디스크, 멈춘 서비스를 알려 드리지 못합니다. D-aquila가 설치된 서버에서 다음 명령을 한 번 더 실행하세요.`
-  }) + deployCommand(dated));
+  const bare = unread.filter((name) => !without.has(name) && !old.includes(name));
+  if (bare.length) rows.push(careRow({
+    tone: "todo", title: t`디스크와 서비스를 읽는 프로그램을 새로 설치할 서버 ${bare.length}대`,
+    detail: t`${manyNames(bare, 8)}. 이 프로그램이 없으면 고장 난 디스크, RAID 컨트롤러 뒤에 가려진 디스크, 멈춘 서비스를 알려 드리지 못합니다. D-aquila가 설치된 서버에서 다음 명령을 한 번 더 실행하세요.`
+  }) + deployCommand(bare));
+  if (old.length) rows.push(careRow({
+    tone: "todo", title: t`디스크와 서비스를 읽는 프로그램이 예전 것인 서버 ${old.length}대`,
+    detail: t`${manyNames(old, 8)}. 전처럼 지켜보고 있지만, 새로 알아보게 된 고장과 이상 징후는 이 서버에서는 알려 드리지 못합니다. D-aquila가 설치된 서버에서 다음 명령을 실행하면 새것으로 바뀝니다.`
+  }) + deployCommand(old) + deployNote());
   put("diskLink", careRow(diskLink()) + rows.join(""));
 }
 
@@ -776,11 +788,12 @@ const serversToEquip = () => [...new Set(missingTargets().filter((target) => !/i
 // This takes a login to each of the servers, which a page must not have. So it is one line for the terminal.
 const deployCommand = (names) => `
   <div class="command"><code>cd /opt/d-aquila && sudo bash scripts/setup-exporters.sh deploy ${escapeHtml(foldServers(names))}</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>`;
+const deployNote = () => `
+  <p class="care-hint">${t("이 서버에서 그 서버들로 비밀번호 없이 SSH 접속이 되어야 합니다. 디스크 없이 이미지로 부팅하는 노드는 이미지에도 넣어야 다시 켠 뒤에 남아 있습니다.")}</p>`;
 const howToEquip = (names) => careRow({
   tone: "todo", title: t`측정 프로그램이 아직 없는 서버 ${names.length}대`,
   detail: t`${manyNames(names, 8)}. D-aquila가 설치된 서버에서 다음 명령을 실행하면 설치되고, 1분 안에 그래프에 나옵니다.`
-}) + deployCommand(names) + `
-  <p class="care-hint">${t("이 서버에서 그 서버들로 비밀번호 없이 SSH 접속이 되어야 합니다. 디스크 없이 이미지로 부팅하는 노드는 이미지에도 넣어야 다시 켠 뒤에 남아 있습니다.")}</p>`;
+}) + deployCommand(names) + deployNote();
 
 // Without https a page may not use the clipboard by itself. What is selected can always be copied.
 function copyBeside(button) {
@@ -994,7 +1007,7 @@ const PROBLEM_NOTES = {
   "service.failed": t("돌고 있던 서비스가 오류로 멈추거나 꺼졌을 때. 로그인, Slurm, 저장소에 필요한 서비스만 급한 장애로 알립니다."),
   "server.restarted": t("서버가 정상으로 끈 기록 없이 다시 켜졌을 때. 사람이 끄거나 다시 켠 것은 알리지 않습니다."),
   "memory.out": t("메모리가 바닥나 Linux가 프로그램을 강제로 끝냈을 때. 정한 메모리보다 많이 써서 끝난 작업은 알리지 않습니다."),
-  "gpu.failed": t("GPU가 하드웨어 오류를 알리거나, 있던 GPU가 보이지 않을 때"),
+  "gpu.failed": t("GPU가 하드웨어 오류를 알리거나, 있던 GPU가 보이지 않거나, 드라이버를 바꾼 뒤 서버를 다시 켜지 않았을 때"),
   "gpu.hot": t("냉각이나 먼지를 의심할 만큼 뜨거울 때"),
   "room.hot": t("서버로 들어가는 공기가 여러 서버에서 뜨거울 때. 에어컨을 확인해야 합니다."),
   "disk.full": t("서버의 디스크나 함께 쓰는 저장소가 거의 찼을 때"),
@@ -1093,6 +1106,7 @@ function fillAlarms({ alert_channels: channels, ways, events, problem_events: pr
   });
   element("alarmRemind").checked = channels.remind;
   fillHears(channels);
+  fillWays(channels);
   if (channels.alive_url) element("aliveMore").open = true;
   telegramChats = channels.telegram_chats.map((chat) => ({ ...chat, on: true }));
   telegramForgotten = false;
@@ -1118,11 +1132,12 @@ function filledIn(name, form) {
 function wayState(name, form) {
   const { ways, status } = careData.alarms;
   const [filled, on] = [filledIn(name, form), name in ways];
-  if (filled === "part") return ["warn", t("다 채우지 않음")];
+  if (filled === "part") return usedByPlaces(name, form) ? ["ok", t("아래에 더한 곳에만 보냄")] : ["warn", t("다 채우지 않음")];
   if (filled === "nothing") return on ? ["warn", t("저장하면 꺼짐")] : ["off", t("쓰지 않음")];
   if (!on) return ["todo", t("저장하면 켜짐")];
   if (!ways[name]) return ["warn", t("받을 알림이 꺼져 있음")];
   if (status.last[name] && !status.last[name].ok) return [status.last[name].partly ? "warn" : "bad", status.last[name].partly ? t("일부에게만 보냄") : t("보내지 못함"), fromServer(status.last[name].detail)];
+  if (wrongLook(name)) return wrongLook(name);
   if (ways[name] === "events") return ["ok", t("켜짐: 작업과 승인만")];
   return ["ok", t`켜짐: ${form.urgent_only.includes(name) ? t("급한 장애만") : t("모든 장애")}`];
 }
@@ -1138,6 +1153,9 @@ function drawWays() {
     way.querySelector(".way-body > .care-hint.bad").textContent = why;
   });
   element("alarmTeamsOld").hidden = !isOldTeams(form.teams_webhook_url);
+  drawPlaces();
+  drawDrill();
+  drawArrivals();
   drawHears();
 }
 
@@ -1202,6 +1220,7 @@ function readAlarms() {
     limits: Object.fromEntries(Object.entries(ALARM_LIMITS).map(([name, [id]]) => [name, Math.round(Number(value(id)) || Number(element(id).placeholder))])),
     remind: element("alarmRemind").checked,
     ...readHears(),
+    ...readWays(),
     // Kinds that this screen does not list stay as they were.
     enabled_events: [...boxes.filter((box) => box.checked).map((box) => box.value), ...(careData.alarms?.alert_channels.enabled_events || []).filter((name) => !shown.includes(name))]
   };
@@ -1209,10 +1228,12 @@ function readAlarms() {
 
 // ways: what each way that is set up is used for: "all" or "urgent" problems, "events" for jobs and approvals alone, "" for nothing.
 const failedAlarms = ({ ways, status }) => Object.keys(ways).filter((name) => ways[name] && status.last[name] && !status.last[name].ok);
+// Nothing went wrong with a message yet, but the quiet look says that the next one will not get out.
+const cutAlarms = ({ ways, status }) => Object.keys(ways).filter((name) => ways[name] && status.looks?.[name]?.wrong > 1);
 const brokenAlarms = (alarms) => failedAlarms(alarms).filter((name) => !alarms.status.last[name].partly);
 
 function quietVerdict(ways) {
-  const events = Object.keys(ways).filter((name) => ways[name]).map((name) => CHANNEL_NAMES[name]).join(", ");
+  const events = Object.keys(ways).filter((name) => ways[name]).map((name) => wayName(name)).join(", ");
   if (events) return careVerdict("todo", t("작업과 승인만 알리고 있습니다"), t`${events}. 장애가 나도 아무에게도 알리지 않습니다. 장애도 받으려면 아래 2번에서 켜세요.`);
   return careVerdict("todo", t("아직 아무에게도 알리지 않습니다"), Object.keys(ways).length ? t("받을 곳은 있지만 받을 알림이 모두 꺼져 있습니다. 아래 2번에서 켜세요.") : t("아래 1번부터 차례로 채우고 저장하면 켜집니다."));
 }
@@ -1224,13 +1245,15 @@ function drawAlarms() {
     return;
   }
   const counted = { mail: () => t`메일 ${channels.email_recipients.length}명`, telegram: () => t`텔레그램 ${channels.telegram_chats.length}곳` };
-  const ways = used.map((name) => `${counted[name]?.() || CHANNEL_NAMES[name]}${channels.urgent_only.includes(name) ? ` (${t("급한 장애만")})` : ""}`).join(" · ");
+  const ways = used.map((name) => `${counted[name]?.() || wayName(name)}${careData.alarms.ways[name] === "urgent" ? ` (${t("급한 장애만")})` : ""}`).join(" · ");
   const broken = brokenAlarms(careData.alarms);
   const [partly] = failedAlarms(careData.alarms); // One address of several was refused, and the others have it.
-  const verdict = broken.length ? careVerdict("bad", t`${broken.map((name) => CHANNEL_NAMES[name]).join(", ")} 알림을 보내지 못했습니다`, fromServer(status.last[broken[0]].detail))
-    : partly ? careVerdict("warn", t`${CHANNEL_NAMES[partly]} 알림이 일부에게만 갔습니다`, fromServer(status.last[partly].detail))
+  const [cut] = cutAlarms(careData.alarms);
+  const verdict = broken.length ? careVerdict("bad", t`${broken.map((name) => wayName(name)).join(", ")} 알림을 보내지 못했습니다`, fromServer(status.last[broken[0]].detail))
+    : cut ? careVerdict("bad", t`${wayName(cut)} 알림이 나가지 않는 상태입니다`, fromServer(status.looks[cut].detail))
+    : partly ? careVerdict("warn", t`${wayName(partly)} 알림이 일부에게만 갔습니다`, fromServer(status.last[partly].detail))
     : !used.length ? quietVerdict(careData.alarms.ways) : careVerdict("ok", t("장애 알림이 켜져 있습니다"), ways);
-  put("alarmVerdict", verdict);
+  put("alarmVerdict", verdict + lostAlarms());
   const { alive } = status;
   put("aliveState", !alive || !channels.alive_url ? "" : careRow(alive.ok ? { tone: "ok", title: t("신호를 보내고 있습니다"), detail: t`마지막 신호: ${formatWhen(alive.time * 1000)}` }
     : { tone: "bad", title: t("신호를 보내지 못했습니다"), detail: fromServer(alive.detail) }));
@@ -1313,9 +1336,9 @@ element("alarmTest").addEventListener("click", async ({ currentTarget: button })
   try {
     const { results } = await apiPost("/api/alert-channels/test", readAlarms());
     put("alarmTestResult", results.map((item) => careRow(item.ok
-      ? { tone: "ok", title: t`${CHANNEL_NAMES[item.channel]} 보냄`, detail: `${item.detail ? `${item.detail}: ` : ""}${ARRIVED[item.channel]}` }
-      : item.partly ? { tone: "warn", title: t`${CHANNEL_NAMES[item.channel]}: 일부에게만 보냄`, detail: fromServer(item.detail) }
-      : { tone: "bad", title: t`${CHANNEL_NAMES[item.channel]} 보내지 못함`, detail: fromServer(item.detail) })).join(""));
+      ? { tone: "ok", title: t`${wayName(item.channel, item.label)} 보냄`, detail: `${item.detail ? `${item.detail}: ` : ""}${ARRIVED[item.way || item.channel]}` }
+      : item.partly ? { tone: "warn", title: t`${wayName(item.channel, item.label)}: 일부에게만 보냄`, detail: fromServer(item.detail) }
+      : { tone: "bad", title: t`${wayName(item.channel, item.label)} 보내지 못함`, detail: fromServer(item.detail) })).join(""));
   } catch (error) {
     put("alarmTestResult", careRow({ tone: "bad", title: t("시험 알림을 보내지 못했습니다"), detail: error.message }));
   }
@@ -1325,7 +1348,7 @@ element("alarmTest").addEventListener("click", async ({ currentTarget: button })
 });
 
 careForm("alarmForm", "alarms", {
-  from: "alarms", data: () => (careData.alarms?.alert_channels ? { ...careData.alarms, status: null } : undefined), fill: fillAlarms, read: readAlarms,
+  from: "alarms", data: () => (careData.alarms?.alert_channels ? { ...careData.alarms, status: null, drill: null } : undefined), fill: fillAlarms, read: readAlarms,
   path: "/api/alert-channels", take: (answer) => { careData.alarms = answer; },
   // marks: they tell the server whether somebody else saved another password meanwhile. The address of the page may only be a proposal that nobody saved.
   before: (values, { alert_channels: { marks, page_url } }) => ({ ...values, marks, page_url }),
@@ -1881,7 +1904,7 @@ function careStates() {
     const wrong = allLinks().filter((link) => ["warn", "bad"].includes(link.tone));
     states.links = wrong.length ? [wrong.some((link) => link.tone === "bad") ? "bad" : "warn", t`${wrong[0].title} 확인`] : links.disks.hidden.length ? ["todo", t`${t("디스크")} 확인`] : ["ok", t("모두 연결됨")];
   }
-  if (alarms?.in_use) states.alarms = brokenAlarms(alarms).length ? ["bad", t("보내지 못함")] : failedAlarms(alarms).length ? ["warn", t("일부에게만 보냄")] : !alarms.in_use.length ? ["todo", Object.values(alarms.ways).includes("events") ? t("작업과 승인만") : t("꺼져 있음")] : ["ok", t`켜짐: ${alarms.in_use.map((name) => CHANNEL_NAMES[name]).join(", ")}`];
+  if (alarms?.in_use) states.alarms = brokenAlarms(alarms).length ? ["bad", t("보내지 못함")] : cutAlarms(alarms).length ? ["bad", t("연결되지 않음")] : failedAlarms(alarms).length ? ["warn", t("일부에게만 보냄")] : !alarms.in_use.length ? ["todo", Object.values(alarms.ways).includes("events") ? t("작업과 승인만") : t("꺼져 있음")] : ["ok", t`켜짐: ${alarms.in_use.map((name) => wayName(name)).join(", ")}`];
   if (access?.access_model) {
     const { access_model: model } = access;
     const users = new Set([...model.installed_admins.users, ...Object.keys(ROLES).flatMap((role) => model[`${role}_users`])]).size;

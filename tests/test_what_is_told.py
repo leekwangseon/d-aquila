@@ -38,7 +38,7 @@ class Story(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder, self.now, self.settings = Path(folder.name), 1_770_000_000, {**MAIL, **PHONE}
         self.away, self.sent, self.beats, self.found = set(), [], [], Findings()
-        for name, value in (("send", self.send), ("beat", lambda url: self.beats.append(self.now))):
+        for name, value in (("send", self.send), ("beat", lambda url: self.beats.append(self.now)), ("look", self.look)):
             patch = mock.patch.object(messages, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -51,9 +51,12 @@ class Story(unittest.TestCase):
         self.watcher = alerts.Watcher(self.folder, [alerts.Look(lambda: self.found)], lambda: self.settings, lambda: alerts.Writer("Demo"))
         self.book = self.watcher.problems
 
-    def send(self, channel, settings, subject, text, event, payload):
+    def look(self, channel, _settings):
         if channel in self.away:
             raise messages.NoWay("no answer")
+
+    def send(self, channel, settings, subject, text, event, payload):
+        self.look(channel, settings)
         self.sent.append((channel, subject, text, payload))
 
     def run_for(self, seconds, found, every=30):
@@ -429,7 +432,10 @@ class OutOfReach(WithMailServer):
         self.server.refuse = {"a@example.com"}
         self.assertEqual((reason(), reason(smtp_host="no-such-host.invalid"), reason(smtp_tls=True)), (messages.SendError, messages.NoWay, messages.NoWay))
         self.server.login = True
-        self.assertEqual(reason(smtp_username="me", smtp_password="x"), messages.NoWay)
+        self.assertEqual(reason(smtp_username="me", smtp_password="x"), messages.NoSignIn)
+        with mock.patch.object(messages.smtplib.SMTP, "send_message", side_effect=messages.smtplib.SMTPSenderRefused(553, b"no", "d-aquila@example.com")):
+            self.assertEqual(reason(), messages.NoSender)
+        self.assertTrue(issubclass(messages.NoSignIn, messages.NoWay) and issubclass(messages.NoSender, messages.NoWay))
 
     def test_an_address_that_leads_elsewhere(self):
         web = WebServer()
@@ -525,11 +531,12 @@ class TakenOut(unittest.TestCase):
 
     def test_disks(self):
         here, sold, bay_gone = "disk.failed:arr1/0:3", "disk.failed:arr2/0:3 weak", "disk.failed:arr1/0:9"
-        self.open(here, sold, bay_gone)
+        worn, worn_sold, worn_gone = (f"disk.failed:{place} worn weak" for place in ("arr1/0:3", "arr2/0:3", "arr1/0:9"))
+        self.open(here, sold, bay_gone, worn, worn_sold, worn_gone)
         boxes = [{"id": "arr1/0", "slots": [{"slot": 3}]}]
-        self.assertEqual(d_aquila.disks_that_left(boxes), {sold, bay_gone})
+        self.assertEqual(d_aquila.disks_that_left(boxes), {sold, bay_gone, worn_sold, worn_gone})
         self.silent = {"arr2"}
-        self.assertEqual(d_aquila.disks_that_left(boxes), {bay_gone})
+        self.assertEqual(d_aquila.disks_that_left(boxes), {bay_gone, worn_gone})
         self.state["state"] = "open"
         self.assertEqual(d_aquila.disks_that_left(boxes), set())
 
@@ -541,6 +548,15 @@ class TakenOut(unittest.TestCase):
         self.assertEqual(d_aquila.disks_that_left(boxes, {"n1"}), {box_sold, pool_left})
         self.open("target.down:prometheus")  # Then nobody can say whether that server is still there.
         self.assertEqual(d_aquila.disks_that_left(boxes, {"n1"}), {box_sold})
+
+    def test_the_checks_of_pools(self):
+        """A pool that somebody destroyed. One of a server that is silent, or that cannot ask zpool, stays as it was."""
+        here, left, silent, unsure, sold = (f"disk.failed:{server}:{pool} damaged" for server, pool in (("n1", "zfs tank"), ("n1", "zfs old"), ("n2", "zfs tank"), ("n3", "zfs tank"), ("n4", "zfs tank")))
+        self.open(here, left, silent, unsure, sold, "disk.failed:n1:md md0 mended weak")
+        checks = {"n1": {"fresh": True, "pools": [{"pool": "zfs tank"}], "unsure": []}, "n2": {"fresh": False, "pools": [], "unsure": []}, "n3": {"fresh": True, "pools": [], "unsure": ["zfs"]}}
+        self.assertEqual(d_aquila.disks_that_left([], set(checks), checks), {left, sold, "disk.failed:n1:md md0 mended weak"})
+        self.open("target.down:prometheus")
+        self.assertEqual(d_aquila.disks_that_left([], set(checks), checks), set())
 
     def test_parts(self):
         fan, server, account = "part.failed:n1:fan:Fan 9 weak", "part.failed:n2:fan:Fan 1", "part.failed:n3:fan:Fan 1"

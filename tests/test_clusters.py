@@ -34,7 +34,7 @@ SUMMARY = {
     "nodes": {"all": 4, "usable": 3, "busy": 2, "idle": 1, "drained": 0, "down": 1}, "servers": {"all": 6, "up": 5, "unknown": 0},
     "cpu": {"percent": 41.5, "all": 256, "used": 128}, "gpu": {"percent": 70, "all": 16, "used": 12}, "memory": {"percent": 33, "total_bytes": 2**40},
     "hottest": {"server": "gpu01", "celsius": 71}, "jobs": {"running": 9, "waiting": 2}, "watts": 4200,
-    "storage": [{"name": "/home", "percent": 61.2, "total_bytes": 10**14}],
+    "storage": [{"name": "/home", "percent": 61.2, "total_bytes": 10**14, "limit": 95}, {"name": "/old", "percent": 99.0, "total_bytes": 10**14, "limit": 0}, {"name": "/from an older one", "percent": 3.0, "total_bytes": 1}],
     "problems": [{"kind": "node.down", "key": "node.down:gpu02", "title": "gpu02 꺼짐", "detail": "Slurm 상태 DOWN", "since": 400.0}], "problems_all": 1,
 }
 
@@ -96,7 +96,7 @@ class Summaries(unittest.TestCase):
         checked = clusters.checked({
             "form": "1", "name": ["x"], "time": float("nan"), "page": "javascript:alert(1)", "secret": 1,
             "nodes": {"all": -1, "busy": "4", "down": True, "other": 3, "idle": 2.0}, "servers": [1], "cpu": {"percent": 101}, "gpu": None, "memory": {"percent": float("inf"), "total_bytes": 10**400},
-            "hottest": {"server": "a", "celsius": "hot"}, "watts": -5, "storage": [{"name": "/a"}, {"percent": 3}, 7, {"name": "/b", "percent": 3, "extra": "x"}], "problems": {"a": 1}, "problems_all": 10**30,
+            "hottest": {"server": "a", "celsius": "hot"}, "watts": -5, "storage": [{"name": "/a"}, {"percent": 3}, 7, {"name": "/b", "percent": 3, "extra": "x", "limit": "95"}], "problems": {"a": 1}, "problems_all": 10**30,
         })
         self.assertEqual(checked, {"form": 0, "nodes": {"idle": 2}, "storage": [{"name": "/b", "percent": 3.0, "total_bytes": None}], "problems": [], "problems_all": 0})
         for strange in (None, [], "text", 5):
@@ -526,6 +526,7 @@ class Measuring(unittest.TestCase):
         self.assertEqual((found["servers"], found["cpu"], found["gpu"]), ({"all": 4, "up": 2, "unknown": 1}, {"percent": 40.0, "all": 192, "used": 96}, {"all": 8, "used": 0}))
         self.assertEqual((found["memory"], found["hottest"], found["jobs"], found["disks"]), ({"total_bytes": 3 * 2**30}, {"server": "gpu01", "celsius": 71.0}, {"running": 4, "waiting": 0}, {"all": 9, "failed": 1, "warn": 2}))
         self.assertEqual(found["parts"], {"all": 5, "failed": 1, "warn": 1})
+        self.assertEqual(found["storage"], [{"name": "/home", "percent": 50.0, "total_bytes": 7, "limit": d_aquila.alert_limits().storage}])
 
     def test_one_server_alone_speaks_for_itself(self):
         own = {"name": socket.gethostname(), "on": True, "cpu_total": 16, "gpu_total": 2, "mem_total_mb": 1024}

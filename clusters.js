@@ -207,8 +207,10 @@ const heardText = (row) => (row.heard === null ? "" : `<span data-cluster-heard=
 const clusterBar = (name, percent, tone, about = "") => `
   <div class="cluster-bar" ${about ? `title="${escapeHtml(about)}"` : ""}><span>${escapeHtml(name)}</span><i style="--part:${Number(percent)}%;--tone:${tone}"></i><b>${Charts.share(percent)}</b></div>`;
 
-const fullestFirst = (storage = []) => storage.slice().sort((a, b) => b.percent - a.percent);
-const storageText = ({ name, percent, total_bytes: size }) => [name, Charts.share(percent), size && t`전체 ${formatBytes(size)}`].filter(Boolean).join(" · ");
+// limit: from where on it is too full there, when that cluster tells it. Of a place with 0 nobody wants to hear, so it comes last.
+const fullestFirst = (storage = []) => storage.slice().sort((a, b) => (a.limit === 0) - (b.limit === 0) || b.percent - a.percent);
+const storageText = ({ name, percent, total_bytes: size, limit }) => [name, Charts.share(percent), size && t`전체 ${formatBytes(size)}`, limit === 0 && t("가득 차도 알리지 않습니다")].filter(Boolean).join(" · ");
+const storageBar = (disk, storage) => clusterBar(disk.name, disk.percent, fullTone(disk.percent, TONE.plain, disk.limit), storage.map(storageText).join("\n"));
 
 function clusterBars({ cpu, gpu, memory, storage }, most = 2) {
   const used = (group, text) => (group.used === undefined || !group.all ? "" : text(Charts.format(group.used, "count"), Charts.format(group.all, "count")));
@@ -218,7 +220,7 @@ function clusterBars({ cpu, gpu, memory, storage }, most = 2) {
     known(cpu) && clusterBar("CPU", cpu.percent, TONE.cpu, used(cpu, (part, all) => t`코어 ${all}개 중 ${part}개를 작업에 할당`)),
     known(gpu) && clusterBar("GPU", gpu.percent, TONE.gpu, used(gpu, (part, all) => t`GPU ${all}장 중 ${part}장을 작업에 할당`)),
     known(memory) && clusterBar(t("메모리"), memory.percent, TONE.memory, memory.total_bytes ? t`전체 ${formatBytes(memory.total_bytes)}` : ""),
-    ...disks.slice(0, most).map((disk) => clusterBar(disk.name, disk.percent, fullTone(disk.percent, TONE.plain), disks.map(storageText).join("\n")))
+    ...disks.slice(0, most).map((disk) => storageBar(disk, disks))
   ].filter(Boolean).join("");
 }
 
@@ -335,7 +337,7 @@ function drawClusterLine(item, row) {
     ${cell("CPU", bar(cpu, TONE.cpu))}
     ${cell("GPU", bar(gpu, TONE.gpu))}
     ${cell(t("메모리"), bar(memory, TONE.memory))}
-    ${cell(t("저장소"), fullest && clusterBar(fullest.name, fullest.percent, fullTone(fullest.percent, TONE.plain), fullestFirst(storage).map(storageText).join("\n")))}
+    ${cell(t("저장소"), fullest && storageBar(fullest, fullestFirst(storage)))}
     ${cell(t("작업"), jobs && `${Charts.format(jobs.running || 0, "count")}${jobs.waiting ? `<small> +${Charts.format(jobs.waiting, "count")}</small>` : ""}`)}
     ${cell(t("전력"), watts !== undefined && escapeHtml(Charts.format(watts, "W")))}
     ${cell(t("마지막 소식"), row.here ? t("방금") : heardText(row))}

@@ -3,7 +3,7 @@
 // Loaded before app.js, like racks.js.
 
 const REPORT_ROWS = 30; // More rows of a table stay behind a button, and out of the print.
-const REPORT_SPANS = { last: t("지난달"), now: t("이번 달"), week: t("지난 7일", "span"), quarter: t("지난 3개월"), own: t("직접 고르기") };
+const REPORT_SPANS = { last: t("지난달"), now: t("이번 달"), week: t("지난 7일", "span"), quarter: t("지난 3개월"), year: t("올해"), lastyear: t("지난해"), own: t("직접 고르기") };
 const REPORT_STEPS = { waiting: t("차례를 기다리고 있습니다"), servers: t("서버의 기록을 읽고 있습니다"), before: t("앞 기간의 기록을 읽고 있습니다"), jobs: t("작업을 세고 있습니다"), now: t("장비를 살펴보고 있습니다"), done: t("거의 다 되었습니다") };
 const REPORT_LIGHTS = {
   good: ["ok", t("클러스터가 문제없이 돌아갔습니다."), t("급히 할 일은 없습니다.")],
@@ -12,7 +12,7 @@ const REPORT_LIGHTS = {
 };
 const REPORT_REASONS = {
   "disk.failed": t("고장 난 디스크", "reason"), "part.bad": t("고장 난 부품"), "node.down": t("꺼져 있는 서버"), "storage.full": t("거의 다 찬 저장 공간"), "storage.soon": t("많이 찬 저장 공간"), "storage.grows": t("빨리 차는 저장 공간"), "storage.part": t("일부가 끊긴 저장소"), "storage.back": t("연결을 되찾고 있는 저장소"),
-  "disk.warn": t("이상 징후가 있는 디스크"), "disk.hidden": t("볼 수 없는 디스크", "reason"), "part.warn": t("주의가 필요한 부품"), "node.often": t("자주 멈추는 서버"), "node.drained": t("점검 상태로 남은 노드"), "gpu.hot": t("뜨거워지는 GPU"), "gpu.failed": t("고장 난 GPU"), "room.hot": t("더웠던 서버실"), "link.down": t("끊긴 네트워크 연결"),
+  "disk.warn": t("이상 징후가 있는 디스크"), "disk.hidden": t("볼 수 없는 디스크", "reason"), "pool.damaged": t("손상된 데이터가 있는 디스크 그룹"), "pool.mended": t("잘못된 데이터가 나온 디스크 그룹"), "part.warn": t("주의가 필요한 부품"), "node.often": t("자주 멈추는 서버"), "node.drained": t("점검 상태로 남은 노드"), "gpu.hot": t("뜨거워지는 GPU"), "gpu.failed": t("고장 난 GPU"), "room.hot": t("더웠던 서버실"), "link.down": t("끊긴 네트워크 연결"),
   "memory.failed": t("고장 난 메모리"), "memory.wrong": t("이상 징후가 있는 메모리"), "link.errors": t("오류가 나는 네트워크 연결"),
   "gear.down": t("응답이 없는 스위치·전원 장치"), "gear.bad": t("고장을 알린 스위치·전원 장치"), "gear.warn": t("주의가 필요한 스위치·전원 장치"), "ups.old": t("교체할 때가 된 UPS 배터리"), "ups.cuts": t("잦은 정전"), "ups.full": t("부하가 높은 UPS"), "pdu.full": t("한계에 가까운 랙 전원"),
   "folder.missing": t("빠진 폴더"), "server.restarted": t("저절로 다시 켜지는 서버"), "service.failed": t("멈춘 서비스"), "memory.out": t("메모리가 모자라는 서버"),
@@ -33,8 +33,13 @@ const REPORT_DISKS = {
   failed: ["bad", t("고장")], "failed-already": ["bad", t("처음 볼 때 이미 고장")], warn: ["warn", t("이상 징후")], "warn-already": ["warn", t("처음 볼 때 이미 이상 징후")],
   replaced: ["ok", t("교체됨")], "taken-out": ["off", t("빼냄")], well: ["ok", t("다시 정상")], rebuild: ["warn", t("복구 중")]
 };
+const REPORT_POOLS = {
+  damaged: ["bad", t("손상된 데이터 있음")], repaired: ["warn", t("잘못된 데이터를 고침")], differs: ["warn", t("맞지 않는 데이터 있음")],
+  unchecked: ["off", t("60일 넘게 검사 안 함")], ok: ["ok", t("정상")], unknown: ["off", t("모름")]
+};
 const REPORT_SERVICES = { ok: ["ok", t("정상")], bad: ["bad", t("문제 있음")], late: ["bad", t("늦음")], failed: ["bad", t("실패")], new: ["off", t("모름")] };
 const REPORT_DEVICES = { bad: ["bad", t("문제 있음")], warn: ["warn", t("주의")], ok: ["ok", t("정상")], note: ["ok", t("정상")] };
+const REPORT_ROOM = { enough: ["ok", t("넉넉함")], tight: ["warn", t("빠듯함")], short: ["bad", t("모자람")], unknown: ["off", t("모름")] };
 const REPORT_LEVELS = { bad: ["bad", t("고장")], warn: ["warn", t("주의")], info: ["off", t("정보")] };
 const REPORT_PARTS = {
   fan: t("팬", "one"), power: t("전원 장치", "one"), memory: t("메모리"), processor: "CPU", disk: t("디스크"), temperature: t("온도"), battery: t("배터리", "one"), network: t("네트워크"), card: t("확장 카드"), other: t("그 밖의 부품")
@@ -64,6 +69,7 @@ const REPORT_MISSING = {
   "no-watts": () => t("전력을 잰 기록이 없습니다. 서버의 관리 보드(BMC)나 전력계가 있어야 잴 수 있습니다."),
   "only-gpus": () => t("서버 전체의 전력을 알 수 없어서 GPU의 전력만 더했습니다. 실제로는 더 많이 씁니다."),
   "some-meters": ({ known, of }) => t`전력을 재는 서버는 ${of}대 가운데 ${known}대뿐입니다. 실제로는 더 많이 씁니다.`,
+  "meters-later": () => t("서버의 전력을 모두 재지 못한 달에는, 모든 GPU가 쓴 전력이 더 많은 시간에 대신 GPU의 전력을 더했습니다. 그달에는 실제로 더 많이 썼습니다."),
   "some-meters-gpus": ({ known, of }) => t`전력을 재는 서버는 ${of}대 가운데 ${known}대뿐이라서, 모든 GPU가 쓴 전력이 그보다 많은 시간에는 대신 GPU의 전력을 더했습니다. 실제로는 더 많이 씁니다.`,
   "some-hours": ({ known, of }) => t`${of}시간 가운데 ${known}시간만 전력을 쟀습니다. 재지 못한 시간은 더하지 않았습니다.`,
   "services-later": ({ since }) => t`서비스와 정기 작업의 기록은 ${reportDate(since)}부터 있습니다.`,
@@ -160,7 +166,9 @@ const reportGroup = (names) => `${escapeHtml(reportNames(names))}${names.length 
 
 const reportSign = ([tone, word]) => `<span class="report-sign ${tone}"><i></i>${escapeHtml(word)}</span>`;
 const isWholeMonth = ({ begin, end }) => begin.slice(8) === "01" && dayPlus(end, 1).slice(8) === "01" && begin.slice(0, 7) === end.slice(0, 7);
-const reportSpanText = (range) => (isWholeMonth(range) ? reportSays(range.begin, { year: "numeric", month: "long" }) : range.begin === range.end ? reportDate(range.begin) : `${reportDate(range.begin)} ~ ${reportDate(range.end)}`);
+const isWholeYear = ({ begin, end }) => begin.slice(4) === "-01-01" && end === `${begin.slice(0, 4)}-12-31`;
+const reportSpanName = (range) => (isWholeMonth(range) ? range.begin.slice(0, 7) : isWholeYear(range) ? range.begin.slice(0, 4) : `${range.begin} ~ ${range.end}`); // In the name of a file.
+const reportSpanText = (range) => (isWholeMonth(range) ? reportSays(range.begin, { year: "numeric", month: "long" }) : isWholeYear(range) ? reportSays(range.begin, { year: "numeric" }) : range.begin === range.end ? reportDate(range.begin) : `${reportDate(range.begin)} ~ ${reportDate(range.end)}`);
 
 // --- pieces of the document -----------------------------------------------------------------------
 
@@ -359,19 +367,19 @@ function reportSpread(title, rows, say) {
 // --- the chapters ---------------------------------------------------------------------------------
 
 const REPORT_CHAPTERS = {
-  glance: [t("한눈에 보기"), reportGlance], note: [t("담당자 의견"), reportOpinion], advice: [t("할 일"), reportAdvice], availability: [t("가동률"), reportAvailability],
-  troubles: [t("장애"), reportTroubles], use: [t("사용률"), reportUse], jobs: [t("작업"), reportJobs], storage: [t("저장 공간과 디스크"), reportStorage], power: [t("전력과 온도"), reportPower],
+  glance: [t("한눈에 보기"), reportGlance], months: [t("달마다"), reportMonths], note: [t("담당자 의견"), reportOpinion], advice: [t("할 일"), reportAdvice], availability: [t("가동률"), reportAvailability],
+  troubles: [t("장애"), reportTroubles], use: [t("사용률"), reportUse], jobs: [t("작업"), reportJobs], capacity: [t("늘릴 때가 되었나"), reportCapacity], storage: [t("저장 공간과 디스크"), reportStorage], power: [t("전력과 온도"), reportPower],
   hardware: [t("하드웨어 상태"), reportHardware], devices: [t("스위치와 전원 장치"), reportDevices], services: [t("서비스와 정기 작업"), reportServices], equipment: [t("장비 목록"), reportEquipment], changes: [t("바뀐 것"), reportChanges], measured: [t("어떻게 쟀는지"), reportMeasured]
 };
 
 function reportCover({ range, cover, made, cluster }) {
-  const whole = isWholeMonth(range);
+  const title = isWholeMonth(range) ? t("월간 운영 리포트") : isWholeYear(range) ? t("연간 운영 리포트") : t("운영 리포트");
   const row = (name, value) => (value ? `<div><dt>${name}</dt><dd>${escapeHtml(value)}</dd></div>` : "");
   return `
     <header class="report-cover">
       <div class="report-cover-name">
         <p>${escapeHtml(cover.customer || cluster)}</p>
-        <h1>${whole ? t("월간 운영 리포트") : t("운영 리포트")}</h1>
+        <h1>${title}</h1>
         <p class="report-cover-time">${reportSpanText(range)}</p>
       </div>
       <dl>
@@ -423,6 +431,26 @@ function reportGlance({ glance, range, power }) {
     ${range.over ? "" : `<p class="report-gap">${t("아직 끝나지 않은 기간입니다. 작업 수나 전력량처럼 더해 가는 값은 앞 기간과 비교하지 않습니다.")}</p>`}
     <div class="report-tiles">${tiles.map(([name, title_, say, how, note]) => `<div><span>${title_}</span><strong>${say(glance[name].value)}</strong>${reportChange(glance[name], { say, ...how })}${note ? `<small>${note}</small>` : ""}</div>`).join("")}</div>
     <p class="report-note">${t`앞 기간은 ${reportDate(range.before.begin)}부터 ${reportDate(range.before.end)}까지입니다.`}</p>`;
+}
+
+// A long time month by month. Only what somebody measured has a column.
+function reportMonths({ months, power }) {
+  if (!months) return "";
+  const { rows, busiest, worst } = months;
+  const named = (month) => (reportTurns() ? reportSays(`${month}-01`, { year: "numeric", month: "long" }) : reportMonth(month));
+  const cards = rows.some((row) => row.gpu_hours);
+  const columns = [
+    ["availability", t("가동률"), (value) => reportPercent(value, 2)], ["troubles", t("장애", "count"), (value) => reportNumber(value)], ["cpu", t("평균 CPU"), (value) => reportPercent(value)], ["gpu", t("평균 GPU"), (value) => reportPercent(value)], ["jobs", t("끝난 작업"), (value) => reportNumber(value)],
+    [cards ? "gpu_hours" : "cpu_hours", cards ? t("GPU 시간") : t("CPU 시간"), (value) => reportNumber(value)], ["kwh", power.from === "gpu" ? t("GPU 전력량") : t("전력량"), (value) => `${reportNumber(value)} kWh`], ["storage", t("저장 공간"), (value) => reportPercent(value)], ["replaced", t("교체한 디스크"), (value) => reportNumber(value)]
+  ].filter(([name]) => rows.some((row) => isKnown(row[name])));
+  const busy = busiest && named(busiest);
+  const bad = worst && named(worst);
+  const both = () => (busy === bad ? t`가장 바빴던 달도, 장애가 가장 많던 달도 ${busy}입니다.` : t`가장 바빴던 달은 ${busy}, 장애가 가장 많던 달은 ${bad}입니다.`);
+  const say = busy && bad ? both() : busy ? t`가장 바빴던 달은 ${busy}입니다.` : bad ? t`장애가 가장 많던 달은 ${bad}입니다.` : "";
+  return `
+    ${say ? reportSay(say) : ""}
+    ${reportTable([[t("달"), (row) => `${named(row.month)}${row.part ? ` <small>${t("일부만 기록됨")}</small>` : ""}`], ...columns.map(([name, title, cell]) => [title, (row) => (isKnown(row[name]) ? cell(row[name]) : "–"), "number"])], rows)}
+    <p class="report-note">${t("저장 공간은 그달의 마지막 날의 것입니다. 여러 달에 걸친 장애는 달마다 셉니다.")}${power.from === "mixed" ? ` ${REPORT_MISSING["meters-later"]()}` : ""}</p>`;
 }
 
 function reportOpinion({ note }) {
@@ -569,6 +597,17 @@ function reportJobs({ jobs }) {
     <p class="report-note">${t("노드 시간은 노드 한 대, CPU 시간은 코어 하나, GPU 시간은 GPU 한 장(MIG로 나눈 GPU는 조각 하나)이 한 시간 일한 것을 1로 셉니다.")}</p>`;
 }
 
+// Whether it is time to add more. backend/capacity.py judges, and what costs nothing comes first.
+function reportCapacity({ capacity: { rows, first, notes } }) {
+  if (!rows.length) return notes.map((text) => `<p class="report-gap">${escapeHtml(fromServer(text))}</p>`).join("");
+  return `
+    ${reportPart(t("사기 전에 먼저 해 볼 것"), first.length ? `<ul class="report-list">${first.map((text) => `<li>${escapeHtml(capital(fromServer(text)))}</li>`).join("")}</ul>` : "")}
+    ${reportTable([
+    [t("항목"), (row) => escapeHtml(fromServer(row.thing))], [t("판단"), (row) => reportSign(REPORT_ROOM[row.word])], [t("근거"), (row) => row.numbers.map((text) => escapeHtml(capital(fromServer(text)))).join("<br />") || "–"], [t("설명"), (row) => escapeHtml(capital(fromServer(row.why))), "wide"]
+  ], rows)}
+    ${notes.map((text) => `<p class="report-note">${escapeHtml(fromServer(text))}</p>`).join("")}`;
+}
+
 function reportStorage({ storage }) {
   const { places, disks, events } = storage;
   // A box looks the same for the most and the least urgent. One line for each, the fullest ones drawn.
@@ -582,16 +621,21 @@ function reportStorage({ storage }) {
   });
   const there = places.filter((row) => !row.gone);
   const fullest = there[0] || places[0];
-  const soon = there.filter((row) => isKnown(row.full_in)).sort((a, b) => a.full_in - b.full_in)[0];
+  // 0: nobody wants to hear how full it is.
+  const limitOf = (row) => row.limit ?? storage.limit;
+  const filling = there.filter((row) => isKnown(row.full_in)).sort((a, b) => a.full_in - b.full_in);
+  const soon = filling.find(limitOf);
+  const others = places.filter((row) => limitOf(row) !== storage.limit).map((row) => `${escapeHtml(row.place)} (${limitOf(row) ? `${limitOf(row)}%` : t("알리지 않음", "limit")})`);
+  const level = (row) => (!limitOf(row) ? "" : row.percent >= limitOf(row) ? "bad" : row.percent >= limitOf(row) - 5 ? "warn" : "");
   const states = disks.states || {};
   const watch = (states.warn || 0) + (states.rebuild || 0);
   const space = places.length ? `
-    ${reportSay(t`가장 많이 찬 곳은 ${escapeHtml(fullest.place)} (${reportPercent(fullest.percent, 0)})입니다.`, soon ? t`이 속도로 늘면 ${escapeHtml(soon.place)} 공간이 가장 먼저, ${reportDate(soon.full_day)}쯤 가득 찹니다.` : fullest.percent < storage.limit && there.some((row) => isKnown(row.per_day)) ? t("지금 속도로는 3년 안에 가득 차는 곳이 없습니다.") : "")}
+    ${reportSay(t`가장 많이 찬 곳은 ${escapeHtml(fullest.place)} (${reportPercent(fullest.percent, 0)})입니다.`, soon ? t`이 속도로 늘면 ${escapeHtml(soon.place)} 공간이 가장 먼저, ${reportDate(soon.full_day)}쯤 가득 찹니다.` : !filling.length && fullest.percent < (limitOf(fullest) || 100) && there.some((row) => isKnown(row.per_day)) ? t("지금 속도로는 3년 안에 가득 차는 곳이 없습니다.") : "")}
     ${reportPart(t("저장 공간"), reportTable([
     [t("위치"), (row) => `${escapeHtml(row.place)}${row.label && row.label !== row.place ? `<small>${escapeHtml(fromServer(row.label))}</small>` : ""}`, "wide"], [t("전체"), (row) => reportBytes(row.total), "number"],
-    [t("기간의 처음"), (row) => reportPercent(row.begin_percent), "number"], [t("기간의 끝"), (row) => `${reportPercent(row.percent)}${row.gone ? `<small>${t`${reportShortDay(row.last_day)}까지 있었음`}</small>` : ""}`, "number"], ["", (row) => `<span class="report-level ${row.percent >= storage.limit ? "bad" : row.percent >= storage.limit - 5 ? "warn" : ""}"><b style="width: ${at(Math.min(100, row.percent))}%"></b></span>`, "level"],
+    [t("기간의 처음"), (row) => reportPercent(row.begin_percent), "number"], [t("기간의 끝"), (row) => `${reportPercent(row.percent)}${row.gone ? `<small>${t`${reportShortDay(row.last_day)}까지 있었음`}</small>` : ""}`, "number"], ["", (row) => `<span class="report-level ${level(row)}"><b style="width: ${at(Math.min(100, row.percent))}%"></b></span>`, "level"],
     [t("늘어난 양"), (row) => reportBytes(row.growth), "number"], [t("하루에"), (row) => reportBytes(row.per_day), "number"], [t("가득 차는 날"), (row) => (row.full_day && !row.gone ? reportSays(row.full_day, { year: "numeric", month: "short", day: "numeric" }) : ""), "number"]
-  ], places), t`장애 알림에 정한 한계는 ${storage.limit}%입니다.`)}
+  ], places), [t`장애 알림에 정한 한계는 ${storage.limit}%입니다.`, others.length && t`따로 정한 곳: ${others.join(", ")}`].filter(Boolean).join(" "))}
     ${reportPart(places.length > 4 ? t("얼마나 찼는지: 가장 많이 찬 네 곳") : t("얼마나 찼는지"), days.length > 1 ? reportLines(days, drawn, { top: 100 }) : "")}` : "";
   const list = disks.count || events.length ? `
     ${reportPart(t("디스크", "count"), disks.count && `${reportFacts([[t("전체"), t`${reportNumber(disks.count)}개`], [t("고장"), t`${states.failed || 0}개`], [t("지켜볼 것"), t`${watch}개`], ...(isKnown(reportData.glance.disks_replaced.value) ? [[t("이 기간에 교체"), t`${reportData.glance.disks_replaced.value}개`]] : [])])}
@@ -602,8 +646,19 @@ function reportStorage({ storage }) {
     [t("시각"), (row) => reportTime(row.time)], [t("장비"), (row) => escapeHtml(row.name)], [t("슬롯", "bay"), (row) => escapeHtml(row.slot), "number"], [t("무슨 일"), (row) => reportSign(REPORT_DISKS[row.what] || ["off", row.what])],
     [t("자세히"), (row) => escapeHtml(row.what === "replaced" && row.before ? t`${row.before} 대신 ${row.serial}` : [fromServer(row.why), row.serial].filter(Boolean).join(" · ")), "wide"]
   ], events))}` : "";
-  return space + list;
+  return space + list + reportWorn(storage) + reportPools(storage);
 }
+
+// The most worn first: whoever buys new ones wants to know that long before one of them breaks. "slot" is a number or the name of the disk.
+const reportWorn = ({ disks: { worn = [], worn_unknown: unknown = [] } }) => reportPart(t("SSD 수명"), worn.length ? reportTable([
+  [t("장비"), (row) => escapeHtml(row.name)], [t("슬롯", "bay"), (row) => escapeHtml(row.slot)], [t("쓴 수명"), (row) => reportPercent(row.worn, 0), "number"], ["", (row) => `<span class="report-level ${row.worn >= 90 ? "warn" : ""}"><b style="width: ${at(Math.min(100, row.worn))}%"></b></span>`, "level"],
+  [t("모델"), (row) => escapeHtml(row.model), "wide"], [t("크기"), (row) => (row.size ? diskSize(row.size) : t("모름")), "number"], [t("일련번호"), (row) => escapeHtml(row.serial)]
+], worn, { most: 10 }) : unknown.length && `<p class="report-gap">${t`SSD ${unknown.length}개의 수명을 알 수 없습니다. 서버에 smartmontools나 nvme-cli를 설치하면 대개 나옵니다.`}</p>`, worn.length ? [t("제조사가 정한 쓰기 수명 가운데 이미 쓴 만큼입니다. 100%를 넘어도 바로 고장 나는 것은 아니지만, 90%부터는 새 디스크를 준비하세요."), unknown.length ? t`수명을 알려 주지 않는 SSD가 ${unknown.length}개 더 있습니다.` : ""].filter(Boolean).join(" ") : "");
+
+// What the regular check of the RAID and ZFS pools found. Their disks may all be fine while the data on them is not.
+const reportPools = ({ pools = [] }) => reportPart(t("RAID와 ZFS 검사"), reportTable([
+  [t("서버"), (row) => reportServer(row.server)], [t("디스크 그룹"), (row) => escapeHtml(row.name), "wide"], [t("마지막 검사"), (row) => (row.last ? reportTime(row.last) : t("모름"))], [t("상태"), (row) => reportSign(REPORT_POOLS[row.state])]
+], pools), t("RAID와 ZFS는 정기 검사 때 모든 데이터를 읽고 잘못된 곳을 찾습니다. 리포트를 만든 시점의 상태입니다."));
 
 function reportPower({ power, use }) {
   const { heat } = power;
@@ -813,7 +868,7 @@ function drawReport(wide = element("reportPaper").clientWidth >= 600) {
       body = `<p class="report-gap">${t("이 장은 만들지 못했습니다.")}</p>`;
     }
     const gaps = name === "measured" ? "" : reportGaps(name);
-    const nothing = (name === "note" && !can("admin.manage") && !body) || (name === "jobs" && !reportData.slurm) || (name === "devices" && !reportData.devices.rows.length) || (name === "services" && !reportData.services.services.length && !reportData.services.tasks.length);
+    const nothing = (name === "months" && !reportData.months) || (name === "note" && !can("admin.manage") && !body) || (name === "jobs" && !reportData.slurm) || (name === "devices" && !reportData.devices.rows.length) || (name === "services" && !reportData.services.services.length && !reportData.services.tasks.length);
     // An opinion that nobody wrote is only there for the one who can write it.
     const quiet = name === "note" && !(reportDrafts.get(reportDays.join()) ?? reportData.note?.text ?? "").trim();
     return nothing ? "" : `<section class="report-chapter${quiet ? " screen-only" : ""}" id="report-${name}" data-chapter="${name}"><h2>${title}</h2>${body}${gaps || (body.trim() ? "" : `<p class="report-gap">${t("이 기간의 기록이 없습니다.")}</p>`)}</section>`;
@@ -837,7 +892,7 @@ function chooseReportChapters() {
 }
 
 function drawReportBar() {
-  put("reportSpans", Object.entries(REPORT_SPANS).map(([name, word]) => `<button type="button" data-span="${name}" aria-pressed="${name === reportSpan}">${word}</button>`).join(""));
+  put("reportSpans", Object.entries(REPORT_SPANS).filter(([name]) => hasReportSpan(name)).map(([name, word]) => `<button type="button" data-span="${name}" aria-pressed="${name === reportSpan}">${word}</button>`).join(""));
   element("reportOwn").hidden = reportSpan !== "own";
   const ready = Boolean(reportData);
   element("reportPrint").disabled = !ready;
@@ -864,10 +919,14 @@ function drawReportTrouble(title, detail) {
 // Of the month before D-aquila came there is nothing to tell. Its first reports are about this month.
 const reportFirstSpan = ({ first_day: first, months }) => (first && first > months.last[1] ? "now" : "last");
 
+// Last year is only there where somebody looked at a day of it.
+const hasReportSpan = (name) => name !== "lastyear" || Boolean(reportSettings?.first_day && reportSettings.first_day <= reportSpanDays(name)[1]);
+
 function reportSpanDays(name) {
   const { last, today } = reportSettings.months;
+  const year = Number(today.slice(0, 4));
   const early = new Date(Date.UTC(Number(last[0].slice(0, 4)), Number(last[0].slice(5, 7)) - 3, 1)).toISOString().slice(0, 10);
-  return { last, now: [`${today.slice(0, 8)}01`, today], week: [dayPlus(today, -7), dayPlus(today, -1)], quarter: [early, last[1]] }[name];
+  return { last, now: [`${today.slice(0, 8)}01`, today], week: [dayPlus(today, -7), dayPlus(today, -1)], quarter: [early, last[1]], year: [`${year}-01-01`, today], lastyear: [`${year - 1}-01-01`, `${year - 1}-12-31`] }[name];
 }
 
 async function loadReport(fresh = false) {
@@ -1254,7 +1313,7 @@ addReportKind("whole", {
   name: t("종합 리포트"), about: t("한 기간에 있었던 일 모두"),
   icon: '<path d="M6 3h9l4 4v14H6zM15 3v4h4M9 12h7M9 16h7M9 8h3"/>',
   open: openReport, reset: resetReport,
-  file: () => (reportData ? reportFile(t("리포트"), isWholeMonth(reportData.range) ? reportData.range.begin.slice(0, 7) : `${reportData.range.begin} ~ ${reportData.range.end}`, reportData.cluster) : ""),
+  file: () => (reportData ? reportFile(t("리포트"), reportSpanName(reportData.range), reportData.cluster) : ""),
   foot: () => (reportData ? [reportData.cluster, reportSpanText(reportData.range)].filter(Boolean).join(" · ") : ""),
   draw: (wide = element("reportPaper").clientWidth >= 600) => { if (reportData && wide !== reportWide) drawReport(wide); }
 });

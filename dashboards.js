@@ -33,12 +33,13 @@ const STORAGE_STATES = {
 };
 // Red begins where the alarms do, and yellow 10 below. An administrator can choose the limits, and learnLimits puts them in here.
 const HEAT_LEVELS = [[0, TONE.idle], [75, TONE.warn], [85, TONE.down]];
-const FULL_LEVELS = [[0, TONE.idle], [80, TONE.warn], [90, TONE.down]];
-function learnLimits({ gpu, storage } = {}) {
-  [[HEAT_LEVELS, gpu], [FULL_LEVELS, storage]].forEach(([[, warn, bad], limit]) => {
-    if (Number.isFinite(limit)) [warn[0], bad[0]] = [limit - 10, limit];
-  });
+function learnLimits({ gpu } = {}) {
+  const [, warn, bad] = HEAT_LEVELS;
+  if (Number.isFinite(gpu)) [warn[0], bad[0]] = [gpu - 10, gpu];
 }
+// The same for storage, where one place can have a limit of its own (limitAt in troubles.js). 0: nobody wants to hear how full it is, so it is grey.
+const fullLevels = (limit) => (limit ? [[0, TONE.idle], [limit - 10, TONE.warn], [limit, TONE.down]] : [[0, TONE.other]]);
+const fullTone = (percent, tone = TONE.idle, limit = storageLimit()) => fullLevels(limit).slice(1).reduce((found, [from, color]) => (percent >= from ? color : found), tone);
 // The buttons at the top: how often a new number comes, and how long the graphs look back then. The last one stands still.
 const RANGES = [
   ["1s", t("1초"), t("최근 2분"), t("1초마다 새 값이 들어옵니다.")], ["5s", t("5초"), t("최근 10분"), t("5초마다 새 값이 들어옵니다.")],
@@ -602,7 +603,6 @@ const share = (part, whole) => (whole > 0 ? (part / whole) * 100 : Number.NaN);
 // What the percentage counts: all that is not free for programs. "used" of the system leaves some of it out.
 const memoryInUse = (memory) => (memory ? memory.total_bytes - memory.available_bytes : undefined);
 const measured = (value) => (value !== null && value !== undefined && Number.isFinite(Number(value)) ? Number(value) : Number.NaN);
-const fullTone = (percent, tone = TONE.idle) => FULL_LEVELS.reduce((found, [from, color]) => (from && percent >= from ? color : found), tone);
 
 // The nodes of Slurm come first. The others are the servers of the storage, whatever else is watched, and this server.
 const allServers = () => [...latestNodes, ...latestOthers];
@@ -886,7 +886,7 @@ function drawScene(now) {
     items = [
       { name: "CPU", value: cpu, color: TONE.cpu },
       { name: t("메모리"), value: memory, color: TONE.memory },
-      { name: many ? t("서버 디스크") : t("디스크"), value: now.disk, color: FULL_LEVELS.reduce((tone, [from, color]) => (now.disk >= from ? color : tone), TONE.disk) },
+      { name: many ? t("서버 디스크") : t("디스크"), value: now.disk, color: fullTone(now.disk, TONE.disk, limitAt(latestSystem?.disk?.path)) },
       ...(now.gpuTotal ? [{ name: "GPU", value: now.gpu, color: TONE.gpu, lights: now.gpuTotal, lit: inUse }] : []),
       ...(now.wire ? [{ name: t("네트워크"), value: network.percent, color: TONE.receive, rows: network.rows, out: network.sentPercent / 100, back: network.receivedPercent / 100 }] : [])
     ].map((item) => ({ rows: [{ name: t("사용률"), value: Charts.format(item.value, "%"), color: item.color }], ...item, value: (item.value || 0) / 100 }));
@@ -979,10 +979,10 @@ function* drawOverview() {
   const gauges = document.querySelector("#overviewGauges");
   const shown = [
     ...(slurm ? [{ key: "cpu", label: t("CPU 할당"), value: share(now.cpuAlloc, now.cpuTotal), note: `${now.cpuAlloc.toLocaleString(LOCALE)} / ${now.cpuTotal.toLocaleString(LOCALE)}`, color: TONE.cpu }] : [{ key: "cpu", label: "CPU", value: now.cpu, note: now.cores ? t`${now.cores.toLocaleString(LOCALE)} 코어` : "", color: TONE.cpu }]),
-    storage ? { key: "storage", label: calledOf(storage), value: measured(storage.usage_percent), note: spaceLeft(storage) || whyUnknown(storage), color: TONE.idle, levels: FULL_LEVELS }
+    storage ? { key: "storage", label: calledOf(storage), value: measured(storage.usage_percent), note: spaceLeft(storage) || whyUnknown(storage), color: TONE.idle, levels: fullLevels(limitAt(storage.folder)) }
       : { key: "gpu", label: slurm ? t("GPU 할당") : "GPU", value: slurm ? share(now.gpuAlloc, now.gpuTotal) : now.gpu, note: now.gpuTotal ? t`${slurm ? `${now.gpuAlloc} / ` : ""}${now.gpuTotal}장` : gpuUnknown ? "" : t("없음"), color: TONE.gpu },
     { key: "memory", label: t("메모리"), value: now.memory, note: now.memoryWhole ? formatBytes(now.memoryWhole) : "", color: TONE.memory },
-    { key: "disk", label: t("서버 디스크"), value: now.disk, note: latestSystem?.disk ? t`${formatBytes(latestSystem.disk.free_bytes)} 남음` : "", color: TONE.idle, levels: FULL_LEVELS }
+    { key: "disk", label: t("서버 디스크"), value: now.disk, note: latestSystem?.disk ? t`${formatBytes(latestSystem.disk.free_bytes)} 남음` : "", color: TONE.idle, levels: fullLevels(limitAt(latestSystem?.disk?.path)) }
   ];
   shown.forEach((item, index) => {
     const host = gauges.children[index] || gauges.appendChild(document.createElement("div"));
@@ -1022,7 +1022,7 @@ function drawStorage() {
   document.querySelector("#storagePanel .storage-view").classList.toggle("alone", !servers.length);
   Charts.bars(document.querySelector("#storageSpace"), places.map((item) => {
     const full = measured(item.usage_percent);
-    return { name: calledOf(item), note: spaceLeft(item), value: full || 0, text: Number.isFinite(full) ? Charts.format(full, "%") : whyUnknown(item), color: fullTone(full), more: Number.isFinite(full) ? whenFull(item.days_left) : "" };
+    return { name: calledOf(item), note: spaceLeft(item), value: full || 0, text: Number.isFinite(full) ? Charts.format(full, "%") : whyUnknown(item), ...limitLook(item.folder, calledOf(item), full, Number.isFinite(full) ? item.days_left : null) };
   }), t("연결된 저장소가 없습니다."));
   put("storageServers", (latestStorage.last_answer ? `<p class="care-hint">${escapeHtml(storageUnseen())}</p>` : "") + servers.map((server) => {
     const [condition, state] = STORAGE_STATES[server.state] || STORAGE_STATES.unknown;
@@ -1161,14 +1161,13 @@ function* drawResources() {
   ]);
   if (onlyNew) return;
   yield;
-  Charts.bars(document.querySelector("#filesystemList"), (system?.filesystems || []).map((disk) => ({
-    name: disk.label ? `${disk.label} (${disk.mountpoint || "-"})` : calledOf({ ...disk, folder: disk.mountpoint || "-" }),
-    note: disk.silent ? "" : `${formatBytes(disk.used_bytes)} / ${formatBytes(disk.total_bytes)}`,
-    ...(disk.silent ? { text: t("응답 없음") } : {}),
-    more: whenFull(disk.days_left),
-    value: Number(disk.usage_percent || 0),
-    color: FULL_LEVELS.reduce((tone, [from, color]) => (Number(disk.usage_percent || 0) >= from ? color : tone), TONE.idle)
-  })), why || t("마운트 정보를 읽을 수 없습니다."));
+  Charts.bars(document.querySelector("#filesystemList"), (system?.filesystems || []).map((disk) => {
+    const name = disk.label ? `${disk.label} (${disk.mountpoint || "-"})` : calledOf({ ...disk, folder: disk.mountpoint || "-" });
+    return {
+      name, note: disk.silent ? "" : `${formatBytes(disk.used_bytes)} / ${formatBytes(disk.total_bytes)}`, ...(disk.silent ? { text: t("응답 없음") } : {}),
+      value: Number(disk.usage_percent || 0), ...limitLook(disk.mountpoint, name, Number(disk.usage_percent || 0), disk.days_left)
+    };
+  }), why || t("마운트 정보를 읽을 수 없습니다."));
   const size = (bytes) => (Number.isFinite(measured(bytes)) ? formatBytes(bytes) : "");
   const count = (times) => (Number.isFinite(measured(times)) ? Number(times).toLocaleString(LOCALE) : "");
   facts("#serverFacts", [

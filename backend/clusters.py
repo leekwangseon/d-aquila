@@ -247,7 +247,7 @@ def checked(data: Any) -> dict[str, Any]:
     celsius = number_in(hottest.get("celsius"), HEAT)
     found["hottest"] = {} if celsius is None else {"celsius": celsius, "server": text_in(hottest.get("server"), 80)}
     found["watts"] = number_in(data.get("watts"), WATTS)
-    storage = [{"name": text_in(row.get("name"), 80), "percent": number_in(row.get("percent"), SHARE), "total_bytes": number_in(row.get("total_bytes"), BYTES)} for row in rows_in(data.get("storage"), MOST_STORAGE)]
+    storage = [{"name": text_in(row.get("name"), 80), "percent": number_in(row.get("percent"), SHARE), "total_bytes": number_in(row.get("total_bytes"), BYTES), **{"limit": limit for limit in [number_in(row.get("limit"), (0, 100, True))] if limit is not None}} for row in rows_in(data.get("storage"), MOST_STORAGE)]  # limit: from where on it is too full there. Older ones do not say it.
     found["storage"] = [row for row in storage if row["name"] and row["percent"] is not None]
     problems = [
         {"kind": text_in(row.get("kind"), 40), "key": text_in(row.get("key"), 200), "title": text_in(row.get("title"), 200), "detail": text_in(row.get("detail"), 500), "since": number_in(row.get("since"), TIME), **({"cared": row["cared"]} if isinstance(row.get("cared"), bool) else {})}

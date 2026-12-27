@@ -46,6 +46,7 @@ function bayRows(bay) {
     { name: t("모델"), value: bay.model },
     { name: t("크기"), value: diskSize(bay.size) },
     { name: t("일련번호"), value: bay.serial },
+    { name: t("수명"), value: Number.isFinite(bay.worn) ? t`${bay.worn}% 씀` : "" },
     { name: t("디스크 그룹"), value: bay.group },
     { name: t("장치"), value: bay.device },
     { name: t("온도"), value: Number.isFinite(bay.heat) ? `${Math.round(bay.heat)}°C` : "" }

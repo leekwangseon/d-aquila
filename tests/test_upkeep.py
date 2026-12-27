@@ -196,6 +196,14 @@ class Screen(unittest.TestCase):
             "warranty-valid": ("todo", []), "alerts-ready": ("todo", []), "login-private": ("todo", []), "audit-enabled": ("ok", []),
         })
 
+    def test_a_newer_kernel_is_no_check(self):
+        """It stands below them. Nobody has to do anything about it."""
+        before = self.ask()
+        with mock.patch.object(d_aquila, "inside_of", side_effect=lambda row: {"kernel": "6.8.0-101-generic"} if row["name"] == "gpu01" else {"kernel": None}):
+            view = self.ask()
+        self.assertEqual((before["kernels"], view["kernels"]), ([], [{"label": "gpu01", "version": "6.8.0-101-generic"}]))
+        self.assertEqual(view["checks"], before["checks"])
+
     def test_planned_work_is_no_problem(self):
         """The alarms say nothing about these, and the page that counts them must not disagree."""
         self.asked = [{"job": job, "instance": f"gpu0{number}:9100", "health": "down" if number > 1 else "up"} for number in (1, 2, 3) for job in ("node", "ipmi")]
@@ -345,6 +353,15 @@ class Screen(unittest.TestCase):
         self.assertEqual(self.checks(self.ask())["alerts-ready"], ("ok", []))
         with mock.patch.dict(d_aquila.WATCHER.retry.last, {"mail": {"time": 1.0, "ok": False, "detail": "x"}}, clear=True):
             self.assertEqual(self.checks(self.ask())["alerts-ready"], ("warn", ["mail"]))
+        for wrong, says in ((1, ("ok", [], False)), (2, ("warn", ["mail"], True))):  # No message was lost yet, but the quiet look of the day found that the next one would be.
+            with mock.patch.object(d_aquila.WATCHER.retry, "known", {"mail": {"look": {"time": 1.0, "ok": False, "partly": False, "detail": "x", "wrong": wrong}}}):
+                [check] = [row for row in self.ask()["checks"] if row["id"] == "alerts-ready"]
+                self.assertEqual((check["state"], check["wrong"], check["cut"]), says)
+        # The mail is only for the storage. Of a disk that fails somebody hears, and of a server that is off nobody does.
+        place = {"name": "Kim", "way": "mail", "mails": ["kim@example.org"], "url": "", "chats": [], "groups": ["storage"], "urgent": False}
+        self.config["alert_channels"] = {**ready, "email_recipients": [], "places": {"way:storage1": place}, "enabled_events": ["node.down", "node.drain", "disk.failed"]}
+        [check] = [row for row in self.ask()["checks"] if row["id"] == "alerts-ready"]
+        self.assertEqual((check["state"], check["lost"]), ("warn", ["노드 꺼짐"]))
         self.config["alert_channels"] = {**ready, "enabled_events": ["job.submit"]}
         self.assertEqual(self.checks(self.ask())["alerts-ready"][0], "todo")
 
