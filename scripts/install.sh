@@ -1232,8 +1232,8 @@ watch_own_disks() {
     note "The disks of this server are not watched. To see why: sudo bash $INSTALL_DIR/scripts/setup-exporters.sh disks" \
       "이 서버의 디스크 상태는 볼 수 없습니다. 이유를 보려면: sudo bash $INSTALL_DIR/scripts/setup-exporters.sh disks"
   elif [ -z "$had" ]; then
-    note "a timer (d-aquila-disks.timer) looks at the disks of this server once a minute from now on, so that D-aquila can tell which one is broken. It only reads. To do without it:" \
-      "이제부터 타이머(d-aquila-disks.timer)가 이 서버의 디스크 상태를 1분마다 읽습니다. 고장 난 디스크를 알려 주는 데 쓰고, 읽기만 합니다. 쓰지 않으려면:" \
+    note "a timer (d-aquila-disks.timer) looks at the disks and the services of this server once a minute from now on, so that D-aquila can tell which disk is broken and which service stopped. It only reads. To do without it:" \
+      "이제부터 타이머(d-aquila-disks.timer)가 이 서버의 디스크와 서비스 상태를 1분마다 읽습니다. 고장 난 디스크와 멈춘 서비스를 알려 주는 데 쓰고, 읽기만 합니다. 쓰지 않으려면:" \
       "sudo D_AQUILA_WATCH_DISKS=false bash scripts/install.sh"
   fi
 }

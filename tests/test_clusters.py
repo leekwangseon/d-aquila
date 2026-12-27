@@ -241,6 +241,20 @@ class Alarms(WithABook):
         self.rows[0]["quiet"] = 1
         self.assertEqual([self.step(now) for now in (420, 540)], [["Physics 소식 끊김"], []])
 
+    def test_what_only_happens_there_is_never_solved_here(self):
+        problem = {"key": "server.restarted:n7", "title": "n7 저절로 다시 켜짐", "detail": ""}
+        self.rows[0].update(tell=True, problems=[problem], problems_all=1)
+        self.step(0)
+        started, _ = self.problems.news("email", {"cluster.problem"}, 1_000_100)
+        self.assertEqual([item["title"] for item in started], ["Physics · n7 저절로 다시 켜짐"])
+        self.assertNotIn("해결되면", alerts.Writer("Demo").started(started, 0)[1])
+        self.problems.told(started, "email", 1_000_100)
+        self.rows[0].update(problems=[], problems_all=0)
+        for now in (3600, 3900, 7200):
+            self.step(now)
+        self.assertEqual(self.problems.news("email", {"cluster.problem"}, 1_007_300), ([], []))
+        self.assertEqual([alerts.happens_once(f"cluster.problem:{ONE}:{key}") for key in ("memory.out:n1", "node.down:n1")], [True, False])
+
     def test_all_at_once_is_more_likely_the_network_here(self):
         for row in self.rows:
             row["quiet"] = 400

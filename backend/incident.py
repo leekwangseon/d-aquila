@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
-from backend import alerts, care, gear, ledger, report
+from backend import alerts, care, gear, ledger, report, services, tasks
 from backend.hardware import expand_hosts, natural
 
 
@@ -34,9 +34,11 @@ MOST_ROWS, MOST_TOGETHER = 3000, 500
 TOGETHER, NEAR = 300, 1800
 # One cause, like a power failure, can bring all of these at once. A weak disk or a full storage of the same minute is mostly another matter:
 # on its first day D-aquila finds all of them within a minute.
-AT_ONCE = {"node.down", "server.down", "target.down", "storage.down", "link.down", "slurm.down", "aquila.off", "room.hot", "gpu.hot", "ups.power", "gear.down"}
+AT_ONCE = {"node.down", "server.down", "server.restarted", "service.failed", "target.down", "storage.down", "link.down", "slurm.down", "aquila.off", "room.hot", "gpu.hot", "ups.power", "gear.down", "service.down"}
 # Each of these is a matter of its own, unless it is about the same server.
-ALONE = {"disk.failed", "part.failed", "gpu.failed", "disk.full", "clock.wrong", "gear.failed"}
+ALONE = {"disk.failed", "part.failed", "gpu.failed", "disk.full", "clock.wrong", "gear.failed", "memory.out", "service.certificate", "task.late", "task.failed"}
+# These are about no server, but not about the whole cluster either.
+OF_THE_LISTS = {*services.KINDS, *tasks.KINDS}
 # After a trouble the logs still arrive, and the graphs show how it went on.
 SETTLED = 900
 # So long after its end a trouble gets its facts kept without being asked. The logs reach back seven days.
@@ -51,13 +53,14 @@ GRAPHS = {
     "gpu.hot": ("gpu_temp", "gpu"), "gpu.failed": ("gpu_temp", "gpu"), "room.hot": ("air", "power"), "disk.full": ("storage",), "slurm.down": ("cpu", "gpu"),
     "storage.down": ("network", "cpu"), "link.down": ("network", "cpu"), "part.failed": ("power", "gpu_temp", "cpu"),
     "node.down": ("cpu", "gpu_temp", "power", "memory"), "node.drain": ("cpu", "gpu_temp", "memory"), "server.down": ("cpu", "power", "memory"), "target.down": ("cpu", "memory"),
+    "service.failed": ("cpu", "memory"), "server.restarted": ("power", "cpu", "memory"), "memory.out": ("memory", "cpu"),
     "ups.power": ("charge", "load"), "gear.failed": ("load", "traffic"), "gear.down": ("traffic", "load"),
 }
 OF_A_DEVICE = {"charge", "load", "traffic"}  # Only switches, UPS and power units have these. See gear.py.
 UNITS = {"charge": "%", "load": "%", "traffic": "B/s", "cpu": "%", "memory": "%", "gpu": "%", "storage": "%", "gpu_temp": "°C", "air": "°C", "power": "W", "network": "B/s"}
 # The ledger has the hours of three years.
 HOURLY = {"cpu": "cpu", "memory": "memory", "gpu": "gpu", "gpu_temp": "gpu_heat", "air": "air", "power": "watts"}
-OF_JOBS = {"node.down", "node.drain", "server.down", "slurm.down", "storage.down", "gpu.failed", "gpu.hot", "room.hot", "link.down", "disk.full", "ups.power", "gear.down"}
+OF_JOBS = {"node.down", "node.drain", "server.down", "server.restarted", "slurm.down", "storage.down", "gpu.failed", "gpu.hot", "room.hot", "link.down", "disk.full", "ups.power", "gear.down"}
 ENDED_BADLY = {"failed", "node_fail", "boot_fail", "timeout", "out_of_memory", "deadline"}
 JOB_FIELDS = "JobID,User,Partition,State,Eligible,Start,End,NodeList"
 STEPS = ("began", "noticed", "told", "taken", "released", "paused", "over", "told-over")
@@ -384,7 +387,7 @@ class Incidents:
     def _look(self, rows: list[Row], now: float) -> dict[str, Any]:
         begin, end = min(row["since"] for row in rows), max(row["ended"] or now for row in rows)
         servers = list(dict.fromkeys(row["server"] for row in rows if row["server"]))
-        whole = any(not row["server"] and row["kind"] != "aquila.off" for row in rows)
+        whole = any(not row["server"] and row["kind"] not in {"aquila.off", *OF_THE_LISTS} for row in rows)
         # Nobody wrote down which servers hang on a UPS or a switch, so it is the whole cluster. One port of a switch says nothing about any job.
         everywhere = whole or any(row["kind"] in {"ups.power", "gear.down"} for row in rows)
         with_jobs = any(row["kind"] in OF_JOBS and not (row["kind"] == "link.down" and gear.is_gear(row["server"])) for row in rows)

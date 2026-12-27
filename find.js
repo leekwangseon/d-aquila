@@ -5,7 +5,7 @@ const FIND_MOST = { servers: 6, devices: 4, jobs: 5, users: 4, screens: 3 };
 const FIND_NAMES = { servers: t("서버", "count"), devices: t("스위치·전원"), jobs: t("작업"), users: t("사용자", "many"), screens: t("화면") };
 // What people call a screen that has another name here.
 const FIND_WORDS = {
-  overview: t("처음 화면 요약 알림"), resources: t("CPU 메모리 디스크 네트워크"), graphs: t("추이 기록 사용률"), hardware: t("랙 부품 디스크 전원 일련번호"), power: t("전력 온도 발열 센서"),
+  overview: t("처음 화면 요약 알림"), troubles: t("문제 고장 알림 멈추기 점검"), resources: t("CPU 메모리 디스크 네트워크"), graphs: t("추이 기록 사용률"), hardware: t("랙 부품 디스크 전원 일련번호"), power: t("전력 온도 발열 센서"),
   logs: t("오류 기록 사건 변경"), report: t("보고서 월간 인쇄"), settings: t("설정 관리 점검 알림 메일 보증 권한 이름")
 };
 
@@ -77,12 +77,14 @@ function findUsers(word) {
 
 function findScreens(word) {
   const buttons = [...document.querySelectorAll(".nav-item[data-view]")].filter((button) => button.getClientRects().length);
-  const rank = ({ textContent, dataset: { view } }) => {
-    const byName = findRank(word, [textContent.trim(), viewTitles[view]]);
+  const nameOf = (button) => button.querySelector("span").textContent; // Without the number beside it.
+  const rank = (button) => {
+    const { view } = button.dataset;
+    const byName = findRank(word, [nameOf(button), viewTitles[view]]);
     return byName < 9 ? byName : findRank(word, [FIND_WORDS[view], view]) < 9 ? 5 : 9;
   };
-  return findBest(buttons.map((button) => ({ rank: rank(button), button }))).map(({ rank: found, button: { textContent, dataset: { view } } }) => ({
-    rank: found, icon: view, title: textContent.trim(), note: [], go: () => { clearFind(); openView(view); }
+  return findBest(buttons.map((button) => ({ rank: rank(button), button }))).map(({ rank: found, button }) => ({
+    rank: found, icon: button.dataset.view, title: nameOf(button), note: [], go: () => { clearFind(); openView(button.dataset.view); }
   }));
 }
 

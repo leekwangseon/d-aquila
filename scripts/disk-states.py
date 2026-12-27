@@ -1354,16 +1354,41 @@ TOOLS = {
 def raid(server: Server, names: tuple, reader, drivers: tuple):
     """What the tool of a RAID controller says about every controller. None where there is none, and False when it does not answer, or when
     it finds no controller although Linux does."""
-    until, answer = time.monotonic() + RAID, None
+    until, answer, told = time.monotonic() + RAID, None, set()
+    hosts = [host for host in server.names("/sys/class/scsi_host") if driver_of(server, host[4:]) in drivers]
+    cards = {card_of(server.real("/sys/class/scsi_host/" + host)) for host in hosts} - {""}
     for name in names:
         program = server.program(name)
-        if program:
-            answer = reader(server, program, until)
-            if answer is False or any(one is False or one["boxes"] for one in answer.values()):
-                break
-    if answer == {} and any(driver_of(server, host[4:]) in drivers for host in server.names("/sys/class/scsi_host")):
+        if not program:
+            continue
+        said = reader(server, program, until)
+        if not told:
+            answer = said
+        else:  # The tool of one maker may not know the cards of another one, and both begin to count at 0.
+            others = {one["card"]: one for one in (said or {}).values() if one and one["card"] in more}
+            answer = dict(answer, **dict({card: False for card in sorted(more)}, **others))
+        if answer is False:
+            break
+        told = {one["card"] for one in answer.values() if one and one["boxes"]}
+        more = cards - told
+        if any(one is False for one in answer.values()):  # It may be a card that the next tool knows as well, so that one is not asked. What it said about its own cards the last time goes on.
+            answer = dict(answer, **{card: False for card in sorted(more) if card not in answer})
+            break
+        if told and (not more or "" in told):
+            break
+    if answer == {} and hosts:
         return False
     return answer and {number: one and dict(one, drivers=drivers) for number, one in answer.items()}
+
+
+def set_apart(answer: dict, pools: dict) -> dict:
+    """Two tools can call their arrays the same. Then those of the second one get another name."""
+    names = {pool: pool for pool in list(answer["pools"]) + [drive["pool"] for box in answer["boxes"] for drive in box["drives"] if drive["pool"]]}
+    for pool in names:
+        while names[pool] in pools:
+            names[pool] += "+"
+    boxes = [dict(box, drives=[dict(drive, pool=names.get(drive["pool"], "")) for drive in box["drives"]]) for box in answer["boxes"]]
+    return dict(answer, boxes=boxes, **{key: {names.get(pool, pool): value for pool, value in answer.get(key, {}).items()} for key in ("pools", "short")})
 
 
 def is_behind(box: Box, answer: dict) -> bool:
@@ -1946,12 +1971,13 @@ def judge(server: Server, asked: dict, memory: dict, now: float) -> tuple:
     for name in TOOLS:
         for number, (answer, silent) in words.of_each(name, found.get(name, False), now, RAID_PATIENCE).items():
             if answer:
+                answer = set_apart(answer, pools)
                 join_raid(boxes, answer, silent, disks, before, known)
                 pools.update(answer["pools"])
                 answered.append(answer)
                 heard += [] if silent else [answer]
                 short.update(as_said(answer.get("short", {}), silent))
-            else:
+            elif ":" not in number:  # Of a card that only the second tool may know, hidden_by() tells.
                 short["raid raid" + number] = {}
                 notes.append("The tool of the RAID controller gets no answer from controller {}, so nobody knows the disks behind it.".format(number))
     hidden = hidden_by(server, heard, memory.get("hidden", []), asked["disks"], now)

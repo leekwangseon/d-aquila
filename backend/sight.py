@@ -25,8 +25,10 @@ PLACES = {
     "disks": ("디스크 상태", BUSY),
     "parts": ("서버 부품", BUSY),
     "devices": ("GPU와 네트워크 연결", BUSY),
+    "inside": ("서버의 서비스와 폴더", BUSY),
     "clusters": ("다른 클러스터", BUSY),
     "gear": ("스위치와 전원 장치", BUSY),
+    "services": ("서비스와 정기 작업", BUSY),
 }
 
 

@@ -358,6 +358,10 @@ def everywhere(mounts: str) -> set[str]:
     return {plain(words[1]) for words in (line.split(" ") for line in mounts.splitlines()) if len(words) > 2}
 
 
+# What it means when a folder that a server connects at every start is missing there.
+LEFT_OUT = "이 서버가 켜질 때마다 연결하던 디스크나 저장소가 빠져 있습니다. 폴더가 비어 보이고, 지금 저장하는 파일은 시스템 디스크에 쌓입니다."
+
+
 def judge_here(disks: Iterable[Mapping[str, Any]], missing: Iterable[str], limits: alerts.Limits, wrote: set[str] | None = None) -> alerts.Findings:
     """The same as judge() for this server itself, from the rows that the screens get. missing: what it mounts at every start, and what is not there now."""
     found, wrote = alerts.Findings(), set() if wrote is None else wrote
@@ -376,8 +380,7 @@ def judge_here(disks: Iterable[Mapping[str, Any]], missing: Iterable[str], limit
         if "files_percent" in one:
             found.add(alerts.judge_files(place, one["files_percent"], limits, called))
     for folder in missing:
-        detail = "이 서버가 켜질 때마다 연결하던 디스크나 저장소가 빠져 있습니다. 폴더가 비어 보이고, 지금 저장하는 파일은 시스템 디스크에 쌓입니다."
-        found.bad.append(alerts.Problem("storage.down", folder, f"{folder} 연결 안 됨", detail))
+        found.bad.append(alerts.Problem("storage.down", folder, f"{folder} 연결 안 됨", LEFT_OUT))
     return found
 
 

@@ -60,6 +60,15 @@ class LastGoodAnswer(unittest.TestCase):
           tell([never, neverLate, keepSummary({ cluster_memory_measured_bytes: 0 }).cluster_memory_measured_bytes, isLate("summary")]);
         """), [0, False, 3104, True])
 
+    def test_the_card_of_a_server_that_cannot_tell_what_goes_on_there(self):
+        racks = (ROOT / "racks.js").read_text(encoding="utf-8")
+        one = {"unit": "lldpd", "before": True, "ignored": False}
+        inside = [{"stopped": None, "missing": [{"folder": "/data", "before": True, "ignored": False}, {"folder": "/old", "before": True, "ignored": True}], "start": None}, {"stopped": [one, {**one, "unit": "sssd", "before": False}], "missing": [], "start": None}]
+        self.assertEqual(self.run_page(f"""
+          const someOf = (rows) => rows.join(", "); {part(racks, "insideRows")}
+          tell({json.dumps(inside)}.map((inside) => insideRows({{ inside }}).map(([, value]) => value || "")));
+        """), [["모름", "/data: 처음 볼 때부터 빠져 있음, /old: 지켜보지 않음", ""], ["lldpd: 설치 전부터 멈춰 있음, sssd", "", ""]])
+
     def test_servers_stay_and_then_only_their_names_are_known(self):
         self.assertEqual(self.run_page("""
           const say = (kept) => kept.nodes.map(({ name, state, cpu_alloc, unsure }) => [name, state, cpu_alloc ?? null, !!unsure]);

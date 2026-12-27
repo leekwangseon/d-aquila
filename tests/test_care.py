@@ -106,6 +106,79 @@ class PauseTests(CareCase):
         self.until(at(2, 5, 10))
         self.assertEqual(self.subjects, ["[D-aquila] D-aquila가 멈췄다가 다시 시작했습니다"])
 
+    def test_a_pause_while_the_clock_is_years_behind(self):
+        """After a power failure somebody works on a server and wants two quiet hours. They stay two hours when the clock is put right."""
+        years = 4000 * DAY
+        self.until(at(2, 2))
+        self.watcher, clock = self.make(), at(2, 3) - years
+        with mock.patch.object(alerts, "started_at", lambda: clock - 90), mock.patch.object(alerts.time, "time", lambda: clock), mock.patch.object(d_aquila, "WATCHER", self.watcher), \
+                mock.patch.object(d_aquila, "carer", return_value="alice"), mock.patch.object(d_aquila, "has_permission", return_value=True), mock.patch.object(d_aquila, "name_to_pause", lambda name: name), mock.patch.object(d_aquila, "audit"):
+            self.found = Findings([node("n1")])
+            self.watcher.step(clock, passed=30)
+            [pause] = d_aquila.pause_alerts(d_aquila.PauseRequest(server="n1", until=clock + 2 * HOUR))["pauses"]
+            for _ in range(20):
+                clock += 30
+                self.watcher.step(clock, passed=30)
+            self.assertEqual(([row["paused"] for row in d_aquila.shown_problems("alice")["problems"]], self.subjects), ([True], []))
+            clock += years
+            for _ in range(10):
+                clock += 30
+                self.watcher.step(clock, passed=30)
+            self.assertEqual([(row["id"], row["until"]) for row in care.Pauses(self.watcher.pauses.path).now(clock)], [(pause["id"], at(2, 5))])
+            [story] = [row["story"] for row in self.watcher.problems.stories() if row["kind"] == "node.down"]
+            self.assertEqual([step["until"] for step in story if step["what"] == "paused"], [at(2, 5)])
+            self.assertEqual([subject for subject in self.subjects if "n1" in subject], [])
+            left, clock = at(2, 5) - clock, at(2, 5)
+            for passed in (left, 30, 30, 30):
+                self.watcher.step(clock, passed=passed)
+                clock += 30
+            self.assertEqual([subject for subject in self.subjects if "n1" in subject], ["[D-aquila] 장애: n1 꺼짐"])
+
+    def test_a_pause_right_after_the_clock_was_put_right(self):
+        """The next look has still to find out. Somebody who pauses in these seconds is told that it counts, so it has to."""
+        for behind, off in ((4000 * DAY, HOUR), (2400, 60), (2400, 2 * HOUR)):
+            with self.subTest(behind=behind, off=off), tempfile.TemporaryDirectory() as folder:
+                self.folder, self.now, self.found = Path(folder), at(2, 1), Findings()
+                self.server.mails.clear()
+                self.watcher = self.make()
+                self.until(at(2, 2))
+                self.watcher, clock = self.make(), at(2, 2) + off - behind
+                with mock.patch.object(alerts, "started_at", lambda: clock - 90), mock.patch.object(alerts.time, "time", lambda: clock), mock.patch.object(d_aquila, "WATCHER", self.watcher), \
+                        mock.patch.object(d_aquila, "carer", return_value="alice"), mock.patch.object(d_aquila, "has_permission", return_value=True), mock.patch.object(d_aquila, "name_to_pause", lambda name: name), mock.patch.object(d_aquila, "audit"):
+                    for _ in range(3):
+                        clock += 30
+                        self.watcher.step(clock, passed=30)
+                    clock += behind + 10
+                    self.assertEqual(len(d_aquila.pause_alerts(d_aquila.PauseRequest(server="n1", until=clock + 2 * HOUR))["pauses"]), 1)
+                    until, clock = clock + 2 * HOUR, clock - 10
+                    self.found = Findings([node("n1")])
+                    for _ in range(10):
+                        clock += 30
+                        self.watcher.step(clock, passed=30)
+                    [pause] = self.watcher.pauses.now(clock)
+                    self.assertAlmostEqual(pause["until"], until, delta=60)
+                    self.assertEqual([subject for subject in self.subjects if "n1" in subject], [])
+
+    def test_the_end_of_a_pause_in_the_story_of_what_is_over(self):
+        """One that was set by the right clock, before the power failure, ends when it was meant to. One that was set after it moves with the clock."""
+        self.until(at(2, 2))
+        before = self.watcher.pauses.add("n1", at(2, 9), "alice", "", self.now)
+        self.until(at(2, 2, 10))
+        self.watcher, clock, right = self.make(), at(2, 3) - 90 * DAY, at(2, 3)
+        with mock.patch.object(alerts, "started_at", lambda: clock - 90):
+            for turn in range(40):
+                clock += 30
+                if turn == 20:
+                    clock += 90 * DAY
+                if turn == 1:
+                    later = self.watcher.pauses.add("n2", self.watcher.looked + 6 * HOUR, "bob", "", self.watcher.looked)
+                self.found = Findings([node("n1"), node("n2")] if turn < 8 else [], {"node.down:n1", "node.down:n2"} if turn >= 8 else set())
+                self.watcher.step(clock, passed=30)
+        steps = {step["pause"]: step for row in self.watcher.problems.stories() for step in row["story"] if step["what"] == "paused"}
+        self.assertEqual({row["ended"] is None for row in self.watcher.problems.history()}, {False})
+        self.assertEqual(steps[before["id"]]["until"], at(2, 9))
+        self.assertAlmostEqual(steps[later["id"]]["until"], right + 6 * HOUR, delta=120)
+
     def test_a_second_pause_takes_the_place_of_the_first(self):
         pauses, now = self.watcher.pauses, self.now
         first = pauses.add("n1", now + 60, "alice", "  a\n b ", now)

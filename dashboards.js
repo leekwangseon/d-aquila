@@ -73,32 +73,57 @@ let busiestNetwork = 1e6; // the most bytes per second seen, for cards that do n
 // --- history --------------------------------------------------------------
 
 const graphsAreLive = () => graphRange.name in PACES;
+// The graphs show a time that somebody chose. The big numbers and the lists beside them go on being those of now.
+const looksBack = () => graphRange.start !== null;
 
 // The numbers of single servers that the open screen needs.
 function nodeMetrics() {
   return can("ops.view") ? { graphs: [nodeMetric], power: ["power", ...(withoutGpus() ? [] : ["gpu_temp"])] }[currentView] || [] : [];
 }
 
+// The question whose answer cannot change any more, because its time is over. Three months of many servers need not be read again every 15 seconds.
+let graphsSettled = "";
+
 // What was written down, for a screen that does not follow the time. True when it is new.
 async function fetchGraphs() {
   const request = ++graphRequest;
   const asked = moment;
+  if (moment?.troubles?.failed || moment?.troubles?.unread) askTroublesThen(moment);
   if (currentView !== "jobs" && (!RANGE_VIEWS.has(currentView) || graphsAreLive())) return false;
-  const query = currentView === "jobs" || graphRange.start === null ? "range=1h" : `start=${graphRange.start}&end=${graphRange.end}`;
+  const past = currentView !== "jobs" && looksBack();
+  const query = past ? `start=${graphRange.start}&end=${graphRange.end}` : "range=1h";
   const metrics = nodeMetrics();
+  const question = `${query} ${metrics}`;
+  if (question === graphsSettled) {
+    document.querySelector(".main").classList.remove("loading-graphs");
+    return false;
+  }
   const [cluster, ...nodes] = await Promise.allSettled([
     apiGet(`/api/history?${query}`, 15000), ...metrics.map((metric) => apiGet(`/api/history/nodes?metric=${metric}&${query}`, 20000))
   ]);
   if (request !== graphRequest) return false;
   sayGraphTrouble(cluster.status === "rejected" ? cluster.reason.message : "");
-  if (cluster.status === "fulfilled") [graphData, pastData] = [cluster.value, cluster.value];
+  if (cluster.status === "fulfilled") [graphData, pastData, recordsSince] = [cluster.value, cluster.value, cluster.value.since];
   nodes.forEach((answer, index) => { if (answer.status === "fulfilled") nodeGraphs.set(metrics[index], answer.value); });
+  const failed = [cluster, ...nodes].find((answer) => answer.status === "rejected");
+  // Prometheus or the ledger may be away for a moment. The answer comes all the same then, with what the other one knows.
+  const lacks = nodes.map((answer) => answer.value).filter((data) => data?.error || data?.unread);
+  graphsSettled = past && !failed && !lacks.length && graphRange.end < serverSeconds() - 60 ? question : "";
   if (asked && asked === moment) {
-    moment.trouble = cluster.status === "rejected" ? cluster.reason.message : "";
+    moment.trouble = failed ? t`기록을 불러오지 못했습니다. ${failed.reason.message}` : lacks.map(lackOf).find(Boolean) || "";
     drawMoment();
   }
   document.querySelector(".main").classList.remove("loading-graphs");
   return true;
+}
+
+// What may be missing in the lines of single servers. Where nobody ever had a Prometheus, nothing is.
+function lackOf({ unread, away }) {
+  return unread ? t`빠진 기록이 있을 수 있습니다. ${fromServer(unread)}` : away ? t("Prometheus가 답하지 않아 빠진 기록이 있을 수 있습니다. 답하면 저절로 채워집니다.") : "";
+}
+
+function whyEmpty({ unread, error }, otherwise) {
+  return unread ? t`기록을 불러오지 못했습니다. ${fromServer(unread)}` : error ? t("Prometheus에 연결하지 못했습니다. 관리/설정의 '연결'에서 이유를 볼 수 있습니다.") : otherwise;
 }
 
 async function loadGraphs() {
@@ -128,9 +153,16 @@ async function fetchStorageHistory() {
 
 function setRange(name, start = null, end = null) {
   graphRange = { name, start, end };
-  if (start === null) dropMoment();
+  const back = start === null && !!moment;
+  if (back) dropMoment();
   // Whoever looks at a moment of the past gets the graphs as they were before when they come back.
   if (!moment) localStorage.setItem("graphRange", name);
+  if (back) return openDashboard(currentView);
+  if (moment) {
+    moment.troubles = null;
+    askTroublesThen(moment);
+  }
+  drawMoment();
   drawRangePicker();
   document.querySelector(".main").classList.add("loading-graphs");
   loadGraphs();
@@ -144,11 +176,11 @@ function drawRangePicker() {
     button.type = "button";
     button.textContent = label;
     button.title = title;
-    button.setAttribute("aria-pressed", String(graphRange.start === null && graphRange.name === name));
+    button.setAttribute("aria-pressed", String(!looksBack() && graphRange.name === name));
     button.addEventListener("click", () => setRange(name));
     return button;
   });
-  if (graphRange.start !== null && !isWholeMoment()) {
+  if (looksBack() && !isWholeMoment()) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "picked";
@@ -160,7 +192,7 @@ function drawRangePicker() {
     buttons.unshift(button);
   }
   document.querySelector("#rangePicker").replaceChildren(...buttons);
-  setText("#rangeSpan", graphTrouble ? t("새 값이 오지 않습니다") : graphRange.start === null ? span : "");
+  setText("#rangeSpan", graphTrouble ? t("새 값이 오지 않습니다") : looksBack() ? "" : span);
   element("rangeSpan").title = graphTrouble;
   setText("#usageHint", about);
   Charts.onZoom(graphsAreLive() ? null : zoom);
@@ -177,37 +209,51 @@ function sayGraphTrouble(why) {
 
 function zoom(start, end) {
   if (start === null) {
-    if (moment && !isWholeMoment()) setRange("1h", ...aroundMoment());
-    else if (!moment && graphRange.start !== null) setRange(graphRange.name);
+    if (moment && !isWholeMoment()) setRange("1h", moment.begin, moment.end);
+    else if (!moment && looksBack()) setRange(graphRange.name);
   } else setRange(graphRange.name, Math.round(start), Math.round(Math.max(end, start + 300)));
 }
 
 // --- a moment of the past ----------------------------------------------------
 
-// Something happened, and somebody wants to see what the graphs looked like then: { time, title, from, top, before, trouble }.
+// Somebody wants to see the graphs of another time: from begin to end. time and title: something that happened, and the hour before and after it.
+// days: which button was pressed. from and top: where it was asked for. before: how the graphs go on afterwards. troubles: what was wrong then.
 let moment = null;
 const MOMENT_SPAN = 3600; // before and after it
 const MOMENT_DAYS = 90; // The graphs reach back a little further.
 
-const hasGraphsOf = (time) => can("ops.view") && Number.isFinite(time) && time > 0 && time > Date.now() / 1000 - MOMENT_DAYS * 86400;
-const aroundMoment = () => [Math.round(moment.time - MOMENT_SPAN), Math.round(moment.time + MOMENT_SPAN)];
-const isWholeMoment = () => !!moment && aroundMoment().every((time, index) => time === [graphRange.start, graphRange.end][index]);
+const isInReach = (time) => Number.isFinite(time) && time > 0 && time > Date.now() / 1000 - MOMENT_DAYS * 86400;
+const hasGraphsOf = (time) => can("ops.view") && isInReach(time);
+const isWholeMoment = () => !!moment && moment.begin === graphRange.start && moment.end === graphRange.end;
+
+function lookBack(then) {
+  moment = { time: null, title: "", days: 0, from: "", top: 0, ...then, before: moment ? moment.before : graphRange, trouble: "", troubles: null };
+  graphRange = { name: "1h", start: moment.begin, end: moment.end };
+  Charts.mark(moment.time);
+  forgetGraphs();
+  askTroublesThen(moment);
+}
+
+const around = (time) => ({ time, begin: Math.round(time - MOMENT_SPAN), end: Math.round(time + MOMENT_SPAN) });
 
 function showMoment(time, title, metric) {
   if (!hasGraphsOf(time)) return;
-  const before = moment ? moment.before : graphRange;
-  moment = { time, title, before, from: currentView, top: window.scrollY, trouble: "" };
-  graphRange = { name: "1h", start: aroundMoment()[0], end: aroundMoment()[1] };
+  lookBack({ ...around(time), title, from: currentView, top: window.scrollY });
   if (NODE_METRICS[metric]) nodeMetric = metric;
-  Charts.mark(time);
-  forgetGraphs();
   openView("graphs");
+}
+
+// Another time on the same screen. The way back to the log or report stays.
+function moveMoment(then) {
+  lookBack({ from: moment?.from, top: moment?.top, ...then });
+  openDashboard(currentView);
 }
 
 // Lines of another time must not stand there as if they were of this one, not even for a second.
 function forgetGraphs() {
-  [graphData, pastData] = [null, null];
+  [graphData, pastData, graphsSettled] = [null, null, ""];
   nodeGraphs.clear();
+  RANGE_VIEWS.forEach((view) => document.querySelectorAll(`[data-view-panel="${view}"] .chart`).forEach((chart) => chart.classList.add("waits")));
   document.querySelector(".main").classList.add("loading-graphs");
 }
 
@@ -228,24 +274,164 @@ function leaveMoment() {
 
 function drawMoment() {
   element("moment").hidden = !moment;
+  document.querySelector(".main").classList.toggle("looking-back", !!moment);
+  drawPastPicker();
+  drawTroublesThen();
   if (!moment) return;
   const { time, title, from, trouble } = moment;
-  const day = new Date(time * 1000).toLocaleString(LOCALE, { year: "numeric", month: "long", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const day = (seconds) => new Date(seconds * 1000).toLocaleString(LOCALE, { year: "numeric", month: "long", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const fresh = time > Date.now() / 1000 - MOMENT_SPAN;
-  setText("#momentTime", fresh ? t`그때의 그래프: ${day}, 한 시간 전부터 지금까지` : t`그때의 그래프: ${day}, 앞뒤로 한 시간씩`);
-  setText("#momentTitle", trouble ? t`기록을 불러오지 못했습니다. ${trouble}` : title);
+  setText("#momentTime", time === null || !isWholeMoment() ? t`지난 기록: ${day(graphRange.start)} ~ ${day(Math.min(graphRange.end, serverSeconds()))}`
+    : fresh ? t`그때의 그래프: ${day(time)}, 한 시간 전부터 지금까지` : t`그때의 그래프: ${day(time)}, 앞뒤로 한 시간씩`);
+  setText("#momentTitle", trouble || title);
+  setText("#momentNote", [recordsBegin(graphRange.start), t("'지금' 표시가 있는 곳은 지금의 값입니다.")].filter(Boolean).join(" "));
   element("moment").classList.toggle("wrong", !!trouble);
+  element("momentBack").hidden = !from;
   setText("#momentBack", { logs: t("로그로 돌아가기"), report: t("리포트로 돌아가기") }[from] || t("돌아가기"));
+  element("momentEarlier").disabled = !isInReach(graphRange.start - 600);
+  element("momentLater").disabled = graphRange.end > serverSeconds() - 600;
 }
 
-document.querySelector("#momentNow").addEventListener("click", () => {
+// Whatever only makes sense for now begins with this.
+function backToNow() {
+  if (!moment) return;
   leaveMoment();
-  openView("graphs");
-});
+  openDashboard(currentView);
+}
+
+document.querySelector("#momentNow").addEventListener("click", backToNow);
 document.querySelector("#momentBack").addEventListener("click", () => {
   const { from, top } = moment;
+  leaveMoment();
   openView(from);
   requestAnimationFrame(() => window.scrollTo({ top, behavior: "instant" }));
+});
+
+// The same length of time, right before or after this one. It ends where the records do.
+function stepMoment(way) {
+  const [size, now] = [graphRange.end - graphRange.start, serverSeconds()];
+  const begin = Math.round(Math.min(Math.max(graphRange.start + way * size, now - MOMENT_DAYS * 86400), now - size));
+  moveMoment({ begin, end: begin + size });
+}
+
+document.querySelector("#momentEarlier").addEventListener("click", () => stepMoment(-1));
+document.querySelector("#momentLater").addEventListener("click", () => stepMoment(1));
+
+// --- choosing a time ---------------------------------------------------------
+
+document.documentElement.style.setProperty("--now-sign", JSON.stringify(t("지금"))); // What styles.css writes beside a heading.
+
+let pastOpen = false;
+let recordsSince = null; // when the oldest number was written down that is still there
+
+// "" where the records reach back to this time, or nobody knows yet.
+const recordsBegin = (time) => (recordsSince && recordsSince > time + 3600 ? t`기록은 ${formatWhen(recordsSince * 1000)}부터 있습니다.` : "");
+
+// As a field for a day and an hour has it, by the clock of this PC like the times below the graphs.
+const typedTime = (seconds) => new Date((seconds - new Date(seconds * 1000).getTimezoneOffset() * 60) * 1000).toISOString().slice(0, 16);
+
+function drawPastPicker() {
+  const field = element("pastWhen");
+  const [first, now] = [serverSeconds() - MOMENT_DAYS * 86400, serverSeconds()];
+  element("pastPicker").hidden = !pastOpen || !RANGE_VIEWS.has(currentView);
+  element("pastButton").setAttribute("aria-expanded", String(pastOpen));
+  element("pastButton").classList.toggle("on", !!moment);
+  element("pastSpans").querySelectorAll("button").forEach((button) => button.setAttribute("aria-pressed", String(Number(button.dataset.days) === moment?.days)));
+  [field.min, field.max] = [typedTime(Math.max(first, recordsSince || 0)), typedTime(now)];
+  setText("#pastSince", recordsBegin(first));
+}
+
+document.querySelector("#pastButton").addEventListener("click", async () => {
+  pastOpen = !pastOpen;
+  element("pastWhen").value ||= typedTime(serverSeconds() - 86400);
+  drawPastPicker();
+  if (!pastOpen || recordsSince) return;
+  try {
+    recordsSince = (await apiGet("/api/history?range=15m")).since;
+    drawPastPicker();
+  } catch (error) {
+    console.warn(error); // The graphs say it as well, and a time can be chosen all the same.
+  }
+});
+
+document.querySelector("#pastSpans").addEventListener("click", ({ target }) => {
+  const days = Number(target.closest("button")?.dataset.days);
+  const end = Math.round(serverSeconds());
+  if (!days) return;
+  makeRoom();
+  moveMoment({ begin: end - days * 86400, end, days });
+});
+
+// On a phone the choice would push away what was chosen. The bar says which time it is.
+function makeRoom() {
+  if (window.innerWidth <= 860) pastOpen = false;
+}
+
+document.querySelector("#pastPicker").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const time = new Date(element("pastWhen").value).getTime() / 1000;
+  if (!isInReach(time)) return;
+  makeRoom();
+  moveMoment(around(time));
+});
+
+// --- what was wrong then -----------------------------------------------------
+
+async function askTroublesThen(asked) {
+  if (!can("ops.view")) return;
+  const range = graphRange;
+  let troubles;
+  try {
+    troubles = await apiGet(`/api/history/troubles?start=${range.start}&end=${range.end}`, 15000);
+  } catch (error) {
+    troubles = { failed: error.message };
+  }
+  if (asked !== moment || range !== graphRange) return;
+  moment.troubles = troubles;
+  drawTroublesThen();
+}
+
+// One bar for each trouble, from its begin to its end. Those that began at nearly the same place are one bar, or nobody could press them.
+// lead: the one whose graphs come with a press. There is none when all of them began before the oldest graphs.
+function barsThen({ start, end, troubles }) {
+  const places = new Map();
+  const at = (time) => Math.min(Math.max((100 * (time - start)) / (end - start), 0), 100);
+  troubles.forEach((row) => {
+    const place = Math.min(Math.floor(at(row.since)), 99);
+    places.set(place, [...(places.get(place) || []), { ...row, title: fromServer(row.title), until: at(row.ended ?? end) }]);
+  });
+  return [...places].map(([place, rows]) => {
+    const there = rows.filter((row) => isInReach(row.since));
+    return { place, rows, lead: there.find((row) => row.since >= start) || there[0], wide: Math.max(...rows.map((row) => row.until)) - place, urgent: rows.some((row) => row.urgent) };
+  }).sort((a, b) => b.wide - a.wide);
+}
+
+function drawTroublesThen() {
+  const box = element("troublesThen");
+  const { troubles, unread, number } = moment?.troubles || {};
+  const why = unread && fromServer(unread);
+  const failed = moment?.troubles?.failed || (!number && why);
+  box.hidden = !moment || !(troubles || failed);
+  if (box.hidden) return;
+  const bars = number ? barsThen(moment.troubles) : [];
+  setText("#troublesThenText", failed ? t`이 기간의 장애를 불러오지 못했습니다. ${failed}` : !number ? t("이 기간에 기록된 장애가 없습니다.") : [
+    number > troubles.length ? t`이 기간의 장애 ${number}건 가운데 최근 ${troubles.length}건입니다.` : t`이 기간의 장애 ${number}건입니다.`,
+    bars.some(({ lead }) => lead) && t("막대를 누르면 그때의 그래프가 나옵니다."), why && t`빠진 기록이 있을 수 있습니다. ${why}`
+  ].filter(Boolean).join(" "));
+  const say = ({ title, since, ended }) => (ended ? `${formatWhen(since * 1000)} ~ ${formatWhen(ended * 1000)} ${title}` : t`${formatWhen(since * 1000)}부터 계속 ${title}`);
+  element("troublesThenBars").hidden = !number;
+  put("troublesThenBars", bars.map(({ place, rows, lead, wide, urgent }) => {
+    const about = [...rows.slice(0, 5).map(say), ...(rows.length > 5 ? [t`외 ${rows.length - 5}건`] : []), ...(lead ? [] : [t`시작한 지 ${MOMENT_DAYS}일이 넘어서 그때의 그래프는 없습니다.`])].join("\n");
+    const look = `class="${urgent ? "bad" : "warn"}" style="left:${place}%;width:${Math.max(wide, 1).toFixed(2)}%" title="${escapeHtml(about)}" aria-label="${escapeHtml(about)}"`;
+    if (!lead) return `<span role="img" ${look}></span>`;
+    const title = rows.length > 1 ? t`${lead.title} 외 ${rows.length - 1}건` : lead.title;
+    return `<button type="button" ${look} data-since="${lead.since}" data-title="${escapeHtml(title)}"></button>`;
+  }).join(""));
+}
+
+document.querySelector("#troublesThenBars").addEventListener("click", ({ target }) => {
+  const { since, title } = target.closest("button")?.dataset || {};
+  if (since) moveMoment({ ...around(Number(since)), title });
 });
 
 // --- right now --------------------------------------------------------------
@@ -297,8 +483,10 @@ async function takeLive(turn) {
   if (turn !== liveTurn) return 0;
   [liveData, liveCame] = [data, came];
   showNow();
-  if (graphsAreLive()) graphData = data;
-  document.querySelector(".main").classList.remove("loading-graphs");
+  if (graphsAreLive()) {
+    graphData = data;
+    document.querySelector(".main").classList.remove("loading-graphs");
+  }
   briefly = Charts.motion.quiet && currentView === "overview" && came - liveDrawn < 4900;
   if (!briefly) liveDrawn = came;
   await drawInPieces(true);
@@ -373,9 +561,15 @@ function drawLines(selector, options, series, tracks, source = graphData) {
   const chart = host.chart || new Charts.LineChart(host, { ...options, series });
   if (onlyNew && chart.source === source) return;
   chart.source = source;
-  const data = { ...source, series: Object.fromEntries(series.map((item) => [item.key, tracks?.[item.key] ?? source.series[item.key] ?? []])) };
+  const lines = series.map((item) => [item.key, tracks?.[item.key] ?? source.series[item.key] ?? []]);
+  // The highest values belong to a line, whatever it is called in this graph.
+  const peaks = new Map(Object.entries(source.peaks || {}).map(([key, line]) => [source.series[key], line]));
+  const data = { ...source, series: Object.fromEntries(lines), peaks: Object.fromEntries(lines.map(([key, line]) => [key, peaks.get(line)])), past: looksBack() };
   chart.set(data, series, options);
 }
+
+// The big numbers are those of now. A line of another time must not stand below them.
+const tiles = (selector, items, gliding) => Charts.stats(document.querySelector(selector), looksBack() ? items.map((item) => ({ ...item, points: [] })) : items, gliding);
 
 function facts(selector, items) {
   const host = document.querySelector(selector);
@@ -551,6 +745,7 @@ function showNode(name) {
   if (server && !fitsServer(server)) clearFind();
   nodeFilter = "all";
   openView("nodes");
+  nodeShown = name;
   drawDashboard();
   pointAt(document.querySelector(`#nodeCardList [data-node="${CSS.escape(name)}"]`));
 }
@@ -614,7 +809,7 @@ function expandHosts(text) {
 // How much of the network is in use. Cards carry as much in both directions at once, so the busier direction counts.
 function networkUse(wire) {
   const [received, sent, link] = ["rx", "tx", "link"].map((way) => Number(wire?.[`${way}_bytes_per_sec`] || 0));
-  const before = !link && wire === latestSystem?.network ? [...(graphData?.series?.server_net_rx || []), ...(graphData?.series?.server_net_tx || [])] : [];
+  const before = !link && !looksBack() && wire === latestSystem?.network ? [...(graphData?.series?.server_net_rx || []), ...(graphData?.series?.server_net_tx || [])] : [];
   busiestNetwork = Math.max(busiestNetwork, received, sent, ...before);
   const [receivedPercent, sentPercent] = [received, sent].map((bytes) => (100 * bytes) / (link || busiestNetwork));
   const percent = Math.max(receivedPercent, sentPercent);
@@ -750,7 +945,7 @@ function* drawOverview() {
   const line = (name) => (Number.isFinite(now[name]) ? track(name) : []);
   const wire = latestSummary?.network; // Of all servers.
   // On the wall only the picture and these numbers are seen.
-  Charts.stats(document.querySelector(wall.open ? "#wallNumbers" : "#overviewStats"), [
+  tiles(wall.open ? "#wallNumbers" : "#overviewStats", [
     { key: "cpu", label: t("CPU 사용률"), value: now.cpu, unit: "%", color: TONE.cpu, points: line("cpu"), old, note: slurm ? t`${now.cpuAlloc.toLocaleString(LOCALE)} / ${now.cpuTotal.toLocaleString(LOCALE)} 코어 할당` : now.cores ? t`${now.cores.toLocaleString(LOCALE)} 코어` : Number.isFinite(now.cpu) ? "" : whyNoNumber("summary") },
     storage ? { key: "storage", label: t("저장소 사용률"), value: measured(storage.usage_percent), text: whyUnknown(storage), unit: "%", color: TONE.storage, points: storageData?.series[`storage:${storage.name}`] || [], note: [calledOf(storage), spaceLeft(storage)].filter(Boolean).join(", ") }
       : { key: "gpu", label: t("GPU 사용률"), value: now.gpu, text: now.gpuTotal || gpuUnknown ? "–" : t("없음"), unit: "%", color: TONE.gpu, points: track("gpu"), old, note: !now.gpuTotal ? (gpuUnknown ? whyNoNumber("targets") : t("GPU가 감지되지 않음")) : slurm ? t`${now.gpuAlloc} / ${now.gpuTotal}장 할당` : t`${now.gpuTotal}장` },
@@ -797,6 +992,7 @@ function* drawOverview() {
   showGpuButtons();
   drawNodeKey("#overviewNodeKey", allServers(), nodeMapMode);
   drawStorage();
+  drawServicesPanel();
   yield;
   drawHealth(now);
   const site = latestSummary?.site || {};
@@ -931,7 +1127,7 @@ function* drawResources() {
   const load = measured(system?.cpu?.load1);
   const cores = Number(system?.cpu?.logical_count || 0);
   const temperature = Number(system?.temperature?.max_celsius || 0);
-  Charts.stats(document.querySelector("#resourceStats"), [
+  tiles("#resourceStats", [
     { key: "cpu", label: t("CPU 사용률"), value: measured(system?.cpu?.usage_percent), unit: "%", color: TONE.cpu, points: serverTrack("cpu"), note: system?.cpu ? t`${cores} 스레드 / ${system.cpu.physical_count || "-"} 코어` : why, old },
     ...(noLoadHere(system) ? [] : [{ key: "load", label: t("부하 (1분)"), value: load, unit: "load", color: TONE.plain, points: serverTrack("load1"), note: cores && Number.isFinite(load) ? t`코어당 ${(load / cores).toFixed(2)}` : "" }]),
     { key: "memory", label: t("메모리"), value: measured(system?.memory?.usage_percent), unit: "%", color: TONE.memory, points: serverTrack("memory"), note: system?.memory ? t`${formatBytes(system.memory.available_bytes)} 남음` : "" },
@@ -996,7 +1192,7 @@ function* drawGraphs() {
   if (data && !(onlyNew && host.chart?.source === data)) {
     const chart = host.chart || new Charts.HeatMap(host, { label: t("노드별 추이") });
     chart.source = data;
-    chart.set(withNames(data), { unit: metric.unit, min: metric.min ?? 0, max: metric.max, ramp: metric.ramp, empty: data.error ? t("Prometheus에 연결하지 못했습니다. 관리/설정의 '연결'에서 이유를 볼 수 있습니다.") : t("이 구간에는 기록이 없습니다.") });
+    chart.set(withNames(data), { unit: metric.unit, min: metric.min ?? 0, max: metric.max, ramp: metric.ramp, empty: whyEmpty(data, t("이 구간에는 기록이 없습니다.")) });
     if (!onlyNew) drawAbsent(data);
     yield;
     const rows = Object.entries(data.nodes);
@@ -1010,19 +1206,25 @@ function* drawGraphs() {
         high: columns.map((index) => at(index, (values) => Math.max(...values))),
         mean: columns.map((index) => at(index, (values) => values.reduce((sum, value) => sum + value, 0) / values.length)),
         low: columns.map((index) => at(index, (values) => Math.min(...values)))
-      }
+      }, past: looksBack()
     };
     const lines = document.querySelector("#nodeSpreadChart");
     const options = { unit: metric.unit, min: metric.min === undefined ? 0 : undefined, max: metric.unit === "%" ? 100 : undefined, label: t("노드 사이의 차이") };
     const series = [{ key: "high", name: t("가장 높은 노드"), color: "#3f4d5c" }, { key: "mean", name: t("평균"), color: metric.tone }, { key: "low", name: t("가장 낮은 노드"), color: "#9aa6b2" }];
     (lines.chart || new Charts.LineChart(lines, { series })).set(spread, series, options);
     yield;
-    const place = moment ? Math.round((moment.time - data.start) / data.step) : data.count - 1;
-    const latest = rows.map(([name, line]) => ({ name, value: line[place] ?? line[place - 1] })).filter((row) => Number.isFinite(row.value)).sort((a, b) => b.value - a.value).slice(0, 10);
+    const then = moment?.time >= data.start ? Math.round((moment.time - data.start) / data.step) : data.count;
+    // A long time has no one moment that counts.
+    const whole = looksBack() && then >= data.count;
+    const place = whole ? null : Math.min(then, data.count - 1);
+    const highest = nodeMetric === "gpu_temp";
+    const overall = (values) => (highest ? Math.max(...values) : values.reduce((sum, value) => sum + value, 0) / values.length);
+    const latest = rows.map(([name, line]) => ({ name, value: whole ? overall(line.filter((value) => value !== null)) : line[place] ?? line[place - 1] })).filter((row) => Number.isFinite(row.value)).sort((a, b) => b.value - a.value).slice(0, 10);
     const top = metric.max || Math.max(...latest.map((row) => row.value), 1);
     Charts.bars(document.querySelector("#busiestNodes"), latest.map((row) => ({ name: shownName(row.name), value: (row.value / top) * 100, text: Charts.format(row.value, metric.unit), color: metric.tone })), t("표시할 노드가 없습니다."));
     setText("#busiestTitle", t`${metric.most} 가장 높은 노드`);
-    setText("#busiestWhen", moment ? t("그때의 값으로 정렬했습니다.") : t("가장 최근 값으로 정렬했습니다."));
+    setText("#busiestWhen", !looksBack() ? t("가장 최근 값으로 정렬했습니다.") : !whole ? t("그때의 값으로 정렬했습니다.") : highest ? t("이 기간에 가장 높았던 값으로 정렬했습니다.") : t("이 기간의 평균으로 정렬했습니다."));
+    setText("#nodeGraphCells", aboutCells(data, highest));
   }
   yield;
   drawLines("#clusterUsageChart", { unit: "%", min: 0, max: 100, label: t("실제 사용률") }, [
@@ -1046,6 +1248,16 @@ function* drawGraphs() {
   Charts.donut(document.querySelector("#nodeStateDonut"), NODE_STATES.map(([type, name]) => ({ name, value: now.nodesKnown ? now.states[type] : Number.NaN, color: TONE[type] })), now.nodes === 1 ? t("노드", "one") : t("노드", "total"));
 }
 
+// What one cell in the picture of all servers stands for, where that is not plain to see, and since when there are any.
+function aboutCells(data, highest) {
+  const begins = Array.from({ length: data.count }, (_, index) => index).find((index) => Object.values(data.nodes || {}).some((line) => line[index] !== null)) ?? 0;
+  return !looksBack() ? "" : [
+    data.step >= 3600 && (highest ? t`한 칸은 ${roughSpan(data.step)} 가운데 가장 높은 값입니다.` : t`한 칸은 ${roughSpan(data.step)}의 평균입니다.`),
+    data.hourly && t`${formatWhen(data.hourly * 1000)}까지는 한 시간에 값이 하나씩이고, 그 바로 뒤는 한 시간까지 비어 있을 수 있습니다.`,
+    begins > 1 && t`여기에는 ${formatWhen((data.start + begins * data.step) * 1000)}부터의 값이 있습니다.`
+  ].filter(Boolean).join(" ");
+}
+
 const withNames = (data) => ({ ...data, nodes: Object.fromEntries(Object.entries(data.nodes || {}).map(([name, line]) => [shownName(name), line])) });
 const shortName = (name) => (/^[\d.]+$/.test(name) ? name : String(name || "").split(".")[0]);
 
@@ -1060,7 +1272,7 @@ function drawAbsent(data) {
   const absent = servers.filter((server) => ![server.name, server.hostname, server.addr].some((name) => name && there.has(shortName(name)))).map((server) => shownName(server.name));
   const note = document.querySelector("#nodeGraphNote");
   const cut = cutText(data);
-  note.hidden = !absent.length && !cut;
+  note.hidden = (!absent.length && !cut) || looksBack(); // What to do about it is a question of now.
   if (note.hidden) return;
   if (cut) {
     note.innerHTML = careRow({ tone: "todo", title: cut, detail: t("그 밖의 서버는 지금 값만 전력/온도 화면에서 볼 수 있습니다.") });
@@ -1088,15 +1300,17 @@ function drawWatts(selector, empty) {
 
 // How full the shared file systems were.
 function drawStorageHistory() {
+  if (moment && !graphData) return; // Its time is on the way.
+  const source = moment ? graphData : storageData;
   const colors = [TONE.receive, TONE.gpu, TONE.cpu, TONE.disk, TONE.send, TONE.storage];
-  const names = Object.entries(storageData?.series || {}).filter(([, line]) => line.some((value) => value !== null)).map(([name]) => name).sort().slice(0, colors.length);
+  const names = Object.entries(source?.series || {}).filter(([name, line]) => name.startsWith("storage:") && line.some((value) => value !== null)).map(([name]) => name).sort().slice(0, colors.length);
   document.querySelector("#storageHistoryPanel").hidden = !names.length;
   document.querySelector("#wattsPanel").classList.toggle("wide-12", !names.length);
   document.querySelector("#wattsPanel").hidden = onWindows() && withoutGpus();
   if (!names.length) return;
   const folder = (key) => folderOf(latestStorage.filesystems?.find((item) => item.name === key.slice(8)) || { name: key.slice(8) });
-  setText("#storageSpan", storageData.span);
-  drawLines("#storageHistory", { unit: "%", min: 0, max: 100, label: t("저장소 사용률 추이") }, names.map((key, index) => ({ key, name: folder(key), color: colors[index] })), null, storageData);
+  setText("#storageSpan", source.span || "");
+  drawLines("#storageHistory", { unit: "%", min: 0, max: 100, label: t("저장소 사용률 추이") }, names.map((key, index) => ({ key, name: folder(key), color: colors[index] })), null, source);
 }
 
 function drawNodeStates(selector) {
@@ -1113,7 +1327,7 @@ function* drawNodes() {
   const old = oldValue("nodes", "slurm");
   const why = whyLate("slurm", "nodes");
   const storageTile = { key: "storage", label: t("저장소 서버"), value: storage.length - troubled - unsure, unit: "count", of: storage.length, color: troubled ? TONE.down : unsure ? TONE.other : TONE.storage, note: troubled ? t`확인할 서버 ${troubled}대` : unsure ? t("확인 안 됨") : t("모두 정상") };
-  Charts.stats(document.querySelector("#nodeStats"), known || expectsSlurm() ? [
+  tiles("#nodeStats", known || expectsSlurm() ? [
     { key: "all", label: t("전체 노드"), value: known ? now.nodes : null, unit: "count", color: TONE.plain, old, why, note: !known ? brief(why) : latestOthers.length ? t`Slurm에 등록됨, 그 밖에 ${latestOthers.length}대` : t("Slurm에 등록됨") },
     { key: "busy", label: t("사용 중"), value: known ? now.states.busy : null, unit: "count", color: TONE.busy, points: series.nodes_busy || [], old, note: t("작업이 실행 중") },
     { key: "idle", label: t("비어 있음"), value: known ? now.states.idle : null, unit: "count", color: TONE.idle, points: series.nodes_idle || [], old, note: t("바로 쓸 수 있음") },
@@ -1154,6 +1368,7 @@ function serverTiles(now, storageTile) {
 
 // The servers whose graphics cards are this hot now, the hottest first, each with its temperature.
 function hotServers(from) {
+  if (looksBack()) return []; // The lines are those of another time.
   const newest = (line) => line.filter((value) => value !== null).pop();
   return Object.entries(nodeGraphs.get("gpu_temp")?.nodes || {}).map(([name, line]) => [shownName(name), newest(line)])
     .filter(([, heat]) => heat >= from).sort((a, b) => b[1] - a[1]).map(([name, heat]) => `${name} (${Math.round(heat)}°C)`);
@@ -1174,11 +1389,11 @@ function* drawPower() {
   const sensors = latestSystem?.temperature?.readings || [];
   const [, [warm], [hot]] = HEAT_LEVELS;
   const level = now.hottest >= hot ? "bad" : now.hottest >= warm ? "warn" : now.hottest > 0 ? "ok" : "unknown";
-  const processors = (series.server_cpu_power || []).filter((value) => value !== null).pop();
+  const processors = ((looksBack() ? liveData?.series : series)?.server_cpu_power || []).filter((value) => value !== null).pop();
   const wholePower = Number(summary.power_sum) || null; // Not the sum of the list: a server may be in it twice, with its own meter and with its board.
   const [old, why] = [oldValue("ipmi"), isUnknown("ipmi") ? whyLate("ipmi") : ""];
   const heatUnknown = !latestSummary || (isLate("targets") && !now.gpuTemp);
-  Charts.stats(document.querySelector("#powerStats"), [
+  tiles("#powerStats", [
     ...(onWindows() ? [] : [{ key: "servers", label: t("서버 전력 합계"), value: wholePower, text: why ? "–" : t("기록 없음"), unit: "W", color: TONE.power, points: series.power || [], old, note: why || (servers.length ? t`서버 ${servers.length}대` : "") }]),
     ...(gpus ? [
       { key: "gpuTemp", label: t("GPU 최고 온도"), value: now.gpuTemp || null, text: heatUnknown ? "–" : t("기록 없음"), unit: "°C", color: TONE.heat, points: series.gpu_temp || [], old: liveIsFresh() ? null : oldValue("summary"), note: !now.gpuTemp ? whyNoNumber("summary", "targets") : allServers().length > 1 ? t("모든 노드에서 가장 높은 값") : "" },
@@ -1218,9 +1433,9 @@ function* drawPower() {
   // Windows tells what a GPU draws, and nothing else.
   document.querySelector("#powerPanel").hidden = onWindows() && !gpus;
   if (watts) map("#serverWattsMap", "power", watts, t("서버별 전력 추이"), "");
-  setText("#serverWattsCut", watts ? cutText(watts) : "");
-  document.querySelector("#serverWattsCut").hidden = !watts?.of;
-  if (heat && gpus) map("#thermalMap", "gpu_temp", heat, t("노드별 GPU 온도"), heat.error ? t("Prometheus에 연결하지 못했습니다.") : t("GPU 온도 기록이 없습니다. GPU 서버에 GPU 측정 프로그램이 있어야 합니다."));
+  setText("#serverWattsCut", watts ? [cutText(watts), aboutCells(watts, false)].filter(Boolean).join(" ") : "");
+  setText("#thermalMapCells", heat && gpus ? aboutCells(heat, true) : "");
+  if (heat && gpus) map("#thermalMap", "gpu_temp", heat, t("노드별 GPU 온도"), whyEmpty(heat, t("GPU 온도 기록이 없습니다. GPU 서버에 GPU 측정 프로그램이 있어야 합니다.")));
   if (onlyNew) return;
   yield;
   const programs = isUnknown("targets") ? t("확인 안 됨") : t("없음");
@@ -1365,7 +1580,7 @@ document.addEventListener("visibilitychange", () => {
 
 function openDashboard(view) {
   currentView = view;
-  if (view !== "graphs") leaveMoment();
+  if (!RANGE_VIEWS.has(view)) leaveMoment();
   drawMoment();
   graphData = RANGE_VIEWS.has(view) && graphsAreLive() && liveIsFresh() ? liveData : pastData;
   drawRangePicker();

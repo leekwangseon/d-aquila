@@ -286,11 +286,59 @@ const LOG_PROBLEMS = [
     advice: t("이유는 관리/설정의 '접속 암호화'에 나와 있습니다. 고친 뒤 D-aquila를 다시 켜세요."),
     later: t("지금은 다시 암호화됩니다. 그동안 로그인한 사람이 있으면 비밀번호를 바꾸는 것이 안전합니다.")
   }],
+  [/^지켜보는 서비스가 모두 응답하지 않음$/, {
+    icon: "network",
+    means: t("'서비스 감시'에 더한 서비스가 하나도 답하지 않습니다. 모두 함께 멈추는 일은 드물어서, D-aquila가 설치된 서버의 네트워크 문제일 때가 많습니다."),
+    advice: t("이 서버의 네트워크와 DNS 설정부터 확인하세요. 이 서버에서 다른 서버로 접속되는지 보세요."),
+    later: t("다시 답하는 서비스가 있습니다.")
+  }],
+  [/ 서비스 이상$/, {
+    icon: "network",
+    means: t("'서비스 감시'에 더한 서비스가 정한 시간 동안 답하지 않거나 오류를 냈습니다. D-aquila가 설치된 서버에서 본 결과입니다."),
+    advice: t("그 서비스가 도는 서버가 켜져 있는지, 서비스 프로그램이 돌고 있는지, 방화벽이 막지 않는지 차례로 확인하세요."),
+    later: t("서비스가 다시 정상으로 답합니다.")
+  }],
+  [/ 서비스 인증서 기간이 (곧 )?끝남$/, {
+    icon: "alarm",
+    means: t("그 서비스가 접속을 암호화하는 데 쓰는 인증서의 기간이 끝났거나 곧 끝납니다. 끝나면 브라우저가 경고하고, 다른 프로그램은 접속을 거부할 수 있습니다."),
+    advice: t("그 서비스에 새 인증서를 넣으세요. 자동으로 바뀌게 해 두었다면 그 프로그램이 돌고 있는지, 바꾼 뒤에 서비스를 다시 시작했는지 확인하세요."),
+    later: t("새 인증서로 바뀌었습니다.")
+  }],
+  [/ 정기 작업 소식 없음$/, {
+    icon: "alarm",
+    means: t("때마다 끝났다고 알리던 작업에서 신호가 오지 않았습니다. 작업이 시작되지 않았거나, 아직 끝나지 않았거나, 신호를 보내지 못했습니다."),
+    advice: t("작업이 도는 서버가 켜져 있는지, 작업 일정(cron 등)이 그대로인지 확인하세요. 백업이라면 마지막 사본이 언제 것인지도 보세요."),
+    later: t("작업이 끝났다는 신호가 다시 왔습니다.")
+  }],
+  [/ 정기 작업 실패$/, {
+    icon: "alarm",
+    means: t("작업이 끝나면서 실패했다고 알렸습니다. 다음에 성공했다는 신호가 오면 이 문제는 저절로 사라집니다."),
+    advice: t("그 작업의 로그에서 실패한 이유를 찾으세요. 저장 공간 부족, 권한, 끊긴 연결이 흔한 이유입니다."),
+    later: t("작업이 성공했다는 신호가 왔습니다.")
+  }],
   [/^D-aquila 인증서(가| 기간이) (곧 )?끝남$/, {
     icon: "key",
     means: t("접속을 암호화하는 인증서에는 유효 기간이 있습니다. 기간이 지나면 브라우저가 위험하다고 경고하고 화면을 열지 않을 수 있습니다."),
     advice: t("새 인증서를 받아 지금 쓰는 파일과 같은 곳에 두세요. 10분 안에 바꿔 씁니다. D-aquila가 스스로 만든 인증서라면 저장 공간이 가득 차지 않았는지 확인하세요."),
     later: t("새 인증서로 바뀌었습니다.")
+  }],
+  [/ 서비스 멈춤$/, {
+    icon: "gear",
+    means: t("서버에서 늘 돌고 있어야 하는 프로그램(서비스) 하나가 멈췄습니다. 서버는 켜져 있어도 그 프로그램이 하던 일은 되지 않습니다."),
+    advice: t("자세한 내용에 있는 명령을 그 서버에서 실행하면 멈춘 이유가 나옵니다. 고친 뒤 서비스를 다시 켜세요. 일부러 껐다면 개요의 '알림'에서 '지켜보지 않기'를 누르세요."),
+    later: t("지금은 다시 돌고 있습니다. 되풀이되면 그 시각의 서버 로그에서 이유를 확인하세요.")
+  }],
+  [/메모리가 모자라 프로그램이 종료됨$/, {
+    icon: "memory",
+    means: t("서버의 메모리가 바닥나서 Linux가 프로그램을 강제로 끝냈습니다. 그 프로그램이 하던 일은 저장되지 않았을 수 있습니다."),
+    advice: t("그래프에서 그 시각의 메모리 사용률을 보고, 많이 쓰는 프로그램이나 작업을 다른 서버로 옮기세요. 자주 생기면 메모리를 늘리는 것이 좋습니다."),
+    later: t("그 뒤로는 메모리가 모자라 끝난 프로그램이 없습니다. 끝난 프로그램이 다시 돌고 있는지 확인하세요.")
+  }],
+  [/저절로 다시 켜짐$/, {
+    icon: "again",
+    means: t("서버가 정상으로 꺼진 기록 없이 다시 켜졌습니다. 전원이 끊겼거나, 운영체제가 오류로 멈췄거나, 너무 뜨거웠을 때 생깁니다. 그때 돌던 작업은 끊겼습니다."),
+    advice: t("여러 서버가 함께 다시 켜졌다면 정전이나 전원 장치를 먼저 의심하세요. 한 대에서만 되풀이되면 전원 장치, 메모리, 온도를 차례로 확인하고 서버 제조사에 문의하세요."),
+    later: t("지금은 켜져 있습니다. 끊긴 작업을 다시 시작해야 하는지, 같은 일이 되풀이되는지 확인하세요.")
   }],
   // A fan or a power supply of a switch, by its own name. This has to come after everything that has better words.
   [/ (고장|멈춤|빠짐|이상 징후)$/, {
@@ -1071,14 +1119,14 @@ function drawLogTop() {
 }
 
 // The alarms know more than the logs: a server that is off writes nothing. What stands in the list below is not said twice.
-// Counted as on the overview, where the button leads.
+// Counted as on the page of all troubles, where the button leads.
 function drawLogNow() {
   const told = new Set((logData?.events || []).map(({ facts }) => facts?.title));
   const problems = !logData || isLogOld() ? [] : troubleRows().filter((row) => isOpen(row) && !(row.names || [row.title]).every((name) => told.has(name)));
   const count = problems.length;
   const names = problems.map((row) => row.short || row.title);
   put("logNow", !count ? "" : careRow({
-    tone: "bad", title: t`지금 해결되지 않은 문제가 ${count}가지 더 있습니다`, go: ["view:overview:alerts", t("문제 보기")],
+    tone: "bad", title: t`지금 해결되지 않은 문제가 ${count}가지 더 있습니다`, go: ["view:troubles", t("장애 보기")],
     detail: names.length > 3 ? t`${names.slice(0, 3).join(", ").slice(0, 240)} 외 ${names.length - 3}가지` : names.join(", ").slice(0, 240)
   }));
 }
@@ -1573,13 +1621,16 @@ const AUDIT_NAMES = {
   "clusters.add": t("클러스터 추가"), "clusters.code": t("클러스터의 새 코드 만들기"), "clusters.change": t("클러스터의 이름과 알림 바꾸기"), "clusters.remove": t("클러스터 지우기"),
   "clusters.connect": t("중앙에 연결"), "clusters.page": t("중앙에 알리는 화면 주소 바꾸기"), "clusters.disconnect": t("중앙과 연결 끊기"),
   "gear.add": t("스위치·전원 장비 더하기"), "gear.change": t("스위치·전원 장비 바꾸기"), "gear.remove": t("스위치·전원 장비 빼기"), "gear.search": t("스위치·전원 장비 찾기"), "gear.accept": t("장비의 문제를 일부러 한 일로 표시"),
+  "services.add": t("지켜볼 서비스 더하기"), "services.change": t("지켜보는 서비스 바꾸기"), "services.remove": t("지켜보는 서비스 빼기"),
+  "tasks.add": t("정기 작업 더하기"), "tasks.change": t("정기 작업 바꾸기"), "tasks.key": t("정기 작업의 새 주소 만들기"), "tasks.remove": t("정기 작업 빼기"),
   "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.test": t("시험 알림 보내기"),
   "alerts.take": t("장애 맡기"), "alerts.release": t("장애 맡기 취소"), "alerts.pause": t("알림 잠시 멈추기"), "alerts.resume": t("알림 멈춤 풀기"),
+  "alerts.ignore": t("서비스나 폴더를 지켜보지 않기"), "alerts.watch": t("서비스나 폴더를 다시 지켜보기"),
   "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기"),
   "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.incident": t("장애 보고서 쓰기"), "report.test": t("리포트를 시험으로 보내기"),
   "backup.make": t("사본 만들기"), "backup.download": t("사본 내려받기"), "backup.restore": t("사본으로 되살리기")
 };
-const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage|backup)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters|gear)/, "server"], [/^access/, "key"], [/^alerts/, "alarm"]];
+const AUDIT_ICONS = [[/^auth/, "person"], [/^(job|jupyter|approval|template|policy)/, "list"], [/^(file|storage|backup)/, "disk"], [/^(prometheus|ondemand)/, "graph"], [/^(racks|site|facility|servers|clusters|gear)/, "server"], [/^(services|tasks)/, "network"], [/^access/, "key"], [/^alerts/, "alarm"]];
 
 function takeLogChanges({ audit }) {
   const entries = audit.filter((entry) => Date.parse(entry.time)).map((entry) => ({ ...entry, key: JSON.stringify([entry.time, entry.user, entry.action, entry.status]) }));

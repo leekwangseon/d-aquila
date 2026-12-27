@@ -29,14 +29,14 @@ from datetime import time as clock
 from pathlib import Path
 from typing import Any, TypeVar
 
-from backend import disks, own_files
+from backend import disks, inside, own_files
 from backend.hardware import expand_hosts
 
 
 log = logging.getLogger("uvicorn.error")
 
 KEEP_DAYS = 3 * 366
-# So far back the past is looked for. A report can be this long.
+# So far back the past is looked for. A report can be this long, and what the services answered is kept for it.
 PAST_DAYS = 400
 # Two looks that are further apart say nothing about the time between them. D-aquila was off.
 LONGEST_LOOK = 180
@@ -70,6 +70,8 @@ SLURM_GONE = 7 * 86400
 UNSEEN = 900
 UNKNOWN = -(2**31)
 SCALE = 10
+# Minutes. Somebody looks every minute, and the first and the last look of an hour can lie beside it.
+WHOLE_HOUR = 55
 
 Cells = dict[str, list[float | None]]
 Result = TypeVar("Result")
@@ -84,6 +86,7 @@ CREATE TABLE IF NOT EXISTS incident_facts (id TEXT PRIMARY KEY, since REAL, time
 CREATE TABLE IF NOT EXISTS slurm (server TEXT, since REAL, ended REAL, state TEXT, reason TEXT, PRIMARY KEY (server, since));
 CREATE TABLE IF NOT EXISTS storage (day TEXT, place TEXT, label TEXT, kind TEXT, total REAL, used REAL, PRIMARY KEY (day, place));
 CREATE TABLE IF NOT EXISTS gear (day TEXT, name TEXT, data TEXT, PRIMARY KEY (day, name));
+CREATE TABLE IF NOT EXISTS services (day TEXT, name TEXT, data TEXT, PRIMARY KEY (day, name));
 CREATE TABLE IF NOT EXISTS bays (box TEXT, slot INTEGER, serial TEXT, state TEXT, model TEXT, PRIMARY KEY (box, slot));
 CREATE TABLE IF NOT EXISTS disks (time REAL, box TEXT, name TEXT, slot INTEGER, what TEXT, model TEXT, serial TEXT, before TEXT, why TEXT);
 CREATE TABLE IF NOT EXISTS jobs (day TEXT PRIMARY KEY, data BLOB NOT NULL);
@@ -119,6 +122,17 @@ def unpacked(data: bytes) -> Cells:
         whole.byteswap()
     values = [None if value == UNKNOWN else value / SCALE for value in whole]
     return {field: values[place * 24:(place + 1) * 24] or [None] * 24 for place, field in enumerate(FIELDS)}
+
+
+def one_of(data: bytes, name: str) -> array:
+    """The 24 hours of one number as they stand in the file. unpacked() makes all numbers of a day, which is too much work for three months of 500 servers."""
+    whole = array("i")
+    whole.frombytes(zlib.decompress(data))
+    place = FIELDS.index(name) * 24
+    found = whole[place:place + 24]
+    if sys.byteorder == "big":
+        found.byteswap()
+    return found
 
 
 def usable_number(value: Any) -> float | None:
@@ -189,6 +203,12 @@ def hours_of(day: date, zone: tzinfo | None) -> list[tuple[float, float]]:
     """Begin and end of the 24 hours of a day, as the clock of the server shows them."""
     marks = [datetime.combine(day, clock(hour), zone).timestamp() for hour in range(24)]
     return list(zip(marks, [*marks[1:], start_of(day + timedelta(days=1), zone)]))
+
+
+def steps_of(begin: float, end: float, start: float, step: int, count: int) -> range:
+    """The steps of a graph that an hour belongs to: the one with its middle, or all whose middle lies in it where they are shorter."""
+    first, last = (math.ceil((when - start) / step - 0.5) for when in (begin, end)) if step < 3600 else (place := math.floor(((begin + end) / 2 - start) / step), place + 1)
+    return range(max(first, 0), min(last, count))
 
 
 def start_of(day: date, zone: tzinfo | None) -> float:
@@ -471,6 +491,34 @@ class Ledger:
                 yield date.fromisoformat(day), name, unpacked(data)
             begin = until + timedelta(days=1)
 
+    def lines(self, name: str, start: float, step: int, count: int) -> dict[str, list[float | None]]:
+        """One number of every server at even distances, for a graph: the mean of the hours in each step, or the highest one of what is in HIGHEST.
+
+        A step that is shorter than an hour has the number of its hour. Then only hours count in which the server was on all the time: nobody knows any
+        more in which minutes of the others it was off, and the graph would show a number there.
+        """
+        self.flush()
+        whole, highest = step < 3600, name in HIGHEST
+        sums: dict[str, tuple[list[int], list[int]]] = {}  # What the hours of each step make together, and how many they are.
+        day, last = day_of(start, self.zone), day_of(start + step * count - 1, self.zone)
+        while day <= last:
+            until = min(day + timedelta(days=30), last)
+            rows = self.read("SELECT day, name, data FROM hours JOIN servers ON id = server WHERE day >= ? AND day <= ?", (day.isoformat(), until.isoformat()))
+            days = [day + timedelta(days=more) for more in range((until - day).days + 1)]
+            places = {one.isoformat(): [(hour, place) for hour, span in enumerate(hours_of(one, self.zone)) for place in steps_of(*span, start, step, count)] for one in days}
+            for one, server, data in rows:
+                values, up = one_of(data, name), one_of(data, "up") if whole else None
+                if server not in sums:
+                    sums[server] = ([0] * count, [0] * count)
+                total, number = sums[server]
+                for hour, place in places[one]:
+                    value = values[hour]
+                    if value != UNKNOWN and (up is None or up[hour] >= WHOLE_HOUR * SCALE):
+                        total[place] = max(total[place], value) if highest and number[place] else total[place] + value
+                        number[place] += 1
+            day = until + timedelta(days=1)
+        return {server: [round(value / SCALE / (1 if highest else known), 2) if known else None for value, known in zip(*both)] for server, both in sums.items() if any(both[1])}
+
     def servers(self) -> dict[str, dict[str, Any]]:
         self.read("SELECT 1")
         with self._lock:
@@ -489,6 +537,10 @@ class Ledger:
         def work(db: sqlite3.Connection) -> None:
             open_ones = {tuple(key): seen for *key, seen in db.execute("SELECT kind, place, since, seen FROM troubles WHERE ended IS NULL")}
             ends = {tuple(key): ended for *key, ended in db.execute("SELECT kind, place, since, ended FROM troubles NATURAL JOIN latest")}
+            for row in rows:
+                if "was" in row:  # The clock was behind when it was written down.
+                    for table in ("troubles", "stories", "latest"):
+                        db.execute(f"DELETE FROM {table} WHERE kind = ? AND place = ? AND since = ?", (row["kind"], row["place"], row["was"]))
             for row in rows:
                 key, ended = (row["kind"], row["place"], row["since"]), row["ended"]
                 if key in ends:
@@ -684,6 +736,7 @@ class Ledger:
         def work(db: sqlite3.Connection) -> None:
             for table in ("hours", "storage", "gear", "jobs", "filled"):
                 db.execute(f"DELETE FROM {table} WHERE day < ?", (day,))
+            db.execute("DELETE FROM services WHERE day < ?", ((day_of(now, self.zone) - timedelta(days=PAST_DAYS)).isoformat(),))
             for table in ("troubles", "slurm"):
                 db.execute(f"DELETE FROM {table} WHERE ended < ?", (moment,))
             db.execute("DELETE FROM latest WHERE latest < ?", (moment,))
@@ -716,11 +769,11 @@ def server_in_trouble(row: dict[str, Any]) -> str:
     if row.get("server"):
         return str(row["server"])
     kind, place, title = row["kind"], str(row["place"]), str(row["title"])
-    if kind in {"gpu.failed", "link.down", "clock.wrong", "gear.down", "gear.failed", "ups.power"}:
+    if kind in {"gpu.failed", "link.down", "clock.wrong", "gear.down", "gear.failed", "ups.power", "service.down", "service.certificate", "task.late", "task.failed", *inside.KINDS}:
         return str(row.get("server") or "")
     if kind in {"node.down", "node.drain", "gpu.hot"}:
         return re.sub(" (weak|severe)$", "", place)
-    if kind in {"disk.failed", "target.down", "server.down", "storage.down", "part.failed"} and not title.startswith("/") and not place.startswith("share "):
+    if kind in {"disk.failed", "target.down", "server.down", "storage.down", "part.failed"} and not title.startswith("/") and not place.startswith(("share ", inside.SEVERAL)):
         return in_title(title)
     return ""
 

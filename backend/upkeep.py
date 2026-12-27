@@ -15,10 +15,11 @@ from backend.hardware import BOX, GEAR, natural
 
 
 # In the order of the screen.
-# "storage-up" is only there where the server uses Lustre, "disks-fine" and "parts-fine" where somebody tells how the disks and the other parts are. "login-private" is not there without a login.
-CHECKS = ("nodes-up", "storage-up", "disks-fine", "parts-fine", "prometheus-targets-up", "ipmi-visible", "versions-match", "warranty-valid", "alerts-ready", "login-private", "audit-enabled")
+# "storage-up" is only there where the server uses Lustre, "services-fine" where somebody chose services or tasks to watch, "disks-fine" and "parts-fine"
+# where somebody tells how the disks and the other parts are. "login-private" is not there without a login.
+CHECKS = ("nodes-up", "storage-up", "services-fine", "disks-fine", "parts-fine", "prometheus-targets-up", "ipmi-visible", "versions-match", "warranty-valid", "alerts-ready", "login-private", "audit-enabled")
 # A Windows server is watched on its own, without Slurm and Prometheus.
-WINDOWS_CHECKS = ("warranty-valid", "alerts-ready", "audit-enabled")
+WINDOWS_CHECKS = ("services-fine", "warranty-valid", "alerts-ready", "audit-enabled")
 
 VERSIONS = ("kernel", "os", "nvidia_driver", "slurm", "bios", "bmc")
 # These belong to the hardware, so only servers of the same model can have the same one.

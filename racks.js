@@ -439,6 +439,19 @@ function aboutDisk(bay) {
     <dl>${rows.filter(({ value }) => value).map(({ name, value }) => `<dt>${name}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>`;
 }
 
+// What the server says about itself: the services that stand still, the folders that are missing, and how it came to its last start.
+function insideRows({ inside }) {
+  if (!inside) return [];
+  // The server may not be able to say it: then nobody knows, and that is not none.
+  const listOf = (rows, name, long) => (rows ? someOf(rows.map((one) => [one[name], one.ignored ? t("지켜보지 않음") : one.before ? long : ""].filter(Boolean).join(": "))) : t("모름"));
+  const how = { yes: t("정상으로 껐다 켬"), no: { crash: t("운영체제가 오류로 멈춘 뒤 켜짐"), heat: t("너무 뜨거워진 뒤 켜짐") }[inside.start?.why] || t("정상으로 끈 기록 없음") }[inside.start?.clean];
+  return [
+    [t("멈춘 서비스"), listOf(inside.stopped, "unit", t("설치 전부터 멈춰 있음"))],
+    [t("빠진 폴더"), listOf(inside.missing, "folder", t("처음 볼 때부터 빠져 있음"))],
+    [t("마지막에 켜진 방식"), how]
+  ];
+}
+
 function rackDetail(server) {
   const [state, color] = rackState(server);
   const rack = rackNamed(server.rack);
@@ -481,6 +494,7 @@ function rackDetail(server) {
     [t("파티션"), server.partitions],
     [t("서버"), uptimeText({ ...server, kind: server.kind === "slurm" ? "" : server.kind })],
     [t("마지막 부팅"), server.boot_time && server.on !== false ? formatWhen(server.boot_time) : ""],
+    ...insideRows(server),
     [t("사유"), server.reason.replaceAll("_", " ")]
   ].filter(([, value]) => value);
   const bars = server.gpus.filter((gpu) => gpu.usage !== null).map((gpu) => `

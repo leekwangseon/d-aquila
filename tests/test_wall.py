@@ -31,9 +31,11 @@ PAGE = """
   Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true });
   globalThis.setInterval = () => 1; globalThis.clearInterval = () => {}; globalThis.setTimeout = (then) => later.push(then); globalThis.clearTimeout = () => {};
   const setText = (id, text) => { shown[id.slice(1)] = text; }, put = (id, html) => { shown[id] = html; };
+  let past = false; const backToNow = () => { past = false; };
   const setNaming = () => {}, drawInPieces = () => { drawn += 1; }, openView = (view) => { currentView = view; if (view !== "overview") closeWall(); };
   const serverSeconds = () => clock / 1000, formatClock = (value) => new Date(value).toISOString().slice(11, 16);
   const escapeHtml = (text) => String(text).replaceAll("<", "&lt;"), isOpen = (row) => !row.paused && ["bad", "warn"].includes(row.level), whenTrouble = (row) => row.since || "";
+  const tellAddress = (instead) => { window.location.hash = wall.open ? "#wall" : `#${currentView}`; };
   const press = (name, about = {}) => (heard[name] || []).forEach((then) => then(about));
   const tell = (value) => console.log(JSON.stringify(value));
 """
@@ -55,14 +57,17 @@ class OnTheWall(unittest.TestCase):
           openWall(false); look(); press("keydown", { key: "Escape" }); look(); tell(seen);
         """), [
             ["wall", "#wall", "원래 크기로", True], ["wall wall-still", "#wall", "원래 크기로", True], ["wall", "#wall", "원래 크기로", True],
-            ["", "", "크게 보기", False], ["", "", "크게 보기", False], ["wall", "#wall", "원래 크기로", False], ["", "", "크게 보기", False]])
+            ["", "#overview", "크게 보기", False], ["", "#overview", "크게 보기", False], ["wall", "#wall", "원래 크기로", False], ["", "#overview", "크게 보기", False]])
 
     def test_its_address_opens_it_and_another_screen_ends_it(self):
         """The page loads itself again after an update, and nobody is there to press the button again. The browser would refuse the whole screen without a press."""
         self.assertEqual(self.run_page("""
-          openWallFromAddress(); const before = wall.open; window.location.hash = "#wall"; currentView = "nodes"; openWallFromAddress();
-          const after = [wall.open, currentView, whole]; openView("logs"); tell([before, after, wall.open, window.location.hash]);
-        """), [False, [True, "overview", 0], False, ""])
+          currentView = "nodes"; openWall(false);
+          const after = [wall.open, currentView, whole]; openView("logs"); tell([after, wall.open, window.location.hash]);
+        """), [[True, "overview", 0], False, "#logs"])
+
+    def test_it_never_shows_the_past(self):
+        self.assertEqual(self.run_page("past = true; openWall(true); tell([wall.open, past]);"), [True, False])
 
     def test_what_is_wrong_stands_there_and_never_too_much_of_it(self):
         shown = self.run_page("""
@@ -87,7 +92,6 @@ class OnTheWall(unittest.TestCase):
 
 class InThePage(unittest.TestCase):
     def test_it_is_called_where_things_change(self):
-        self.assertRegex(APP, r"followIncidentLink\(\);[^\n]*\n\s*openWallFromAddress\(\);")
         self.assertIn('if (view !== "overview") closeWall();', APP)
         self.assertRegex(re.search(r"^function drawTroubles\(\).*?^}", TROUBLES, re.M | re.S).group(0), r"drawWall\(\);\n}$")
         self.assertIn('wall.open ? "#wallNumbers" : "#overviewStats"', DASHBOARDS)

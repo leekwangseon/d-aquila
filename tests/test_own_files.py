@@ -250,6 +250,38 @@ class OnAFullDisk(unittest.TestCase):
             self.assertEqual(json.dumps(config, sort_keys=True), before)
             self.assertEqual((decide(), config["approvals"][0]["status"]), (200, "approved"))
 
+    def approvals(self, status, **policy):
+        """Requests of a full disk, and what Slurm was given. A job that it has cannot be taken back, so it gets none that nobody can write down."""
+        path = d_aquila.GENERATED_DIR / "config.json"
+        config, given = d_aquila.complete_settings({"approvals": [{"id": "a1", "template_id": "cpu-basic", "requester": "bob", "status": status, "parameters": {}}]}), []
+        config["job_policy"] = {**d_aquila.default_policy(), **policy}
+        for patch in (
+            mock.patch.object(d_aquila, "CONFIG_PATH", path), mock.patch.object(d_aquila, "session_user", return_value="bob"), mock.patch.object(d_aquila, "has_permission", return_value=True), mock.patch.object(d_aquila, "notify_event"),
+            mock.patch.object(d_aquila, "RUNTIME_CONFIG", config), mock.patch.object(d_aquila, "run_sbatch_request", side_effect=lambda *_, **__: given.append(1) or {"job_id": "7"}),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        d_aquila.save_runtime_config()
+        ask = lambda way, **body: self.client.post(f"/api/approvals/a1/{way}", json=body, headers={"Origin": "http://testserver"}).status_code  # noqa: E731
+        return ask, given, lambda: (config["approvals"][0]["status"], json.loads(path.read_text(encoding="utf-8"))["approvals"][0]["status"])
+
+    def test_no_job_goes_in_while_its_approval_cannot_be_saved(self):
+        """It went to Slurm, was still waiting after the next start, and could be approved a second time."""
+        for way, status, body in (("decision", "pending", {"action": "approve"}), ("submit", "approved", {})):
+            with self.subTest(way):
+                ask, given, states = self.approvals(status, auto_submit_approved=True)
+                with mock.patch.object(own_files, "save_settings", side_effect=FULL):
+                    self.assertEqual((ask(way, **body), given, states()), (507, [], (status, status)))
+                self.assertEqual((ask(way, **body), given, states()), (200, [1], ("submitted", "submitted")))
+
+    def test_a_disk_that_is_full_after_the_job_went_in(self):
+        for way, status, body in (("decision", "pending", {"action": "approve"}), ("submit", "approved", {})):
+            with self.subTest(way):
+                ask, given, states = self.approvals(status, auto_submit_approved=True)
+                with mock.patch.object(own_files, "save_settings", side_effect=[None, FULL]):
+                    self.assertEqual((ask(way, **body), given, states()[0]), (200, [1], "submitted"))
+                self.assertEqual((ask(way, **body), given), (409, [1]))
+
     def test_what_is_refused_does_not_count_after_the_next_start_either(self):
         """The settings were written, and then there was no room for the list that Prometheus reads."""
         path, form = d_aquila.GENERATED_DIR / "config.json", {"node_targets": ["n9:9100"], "dcgm_targets": [], "ipmi_targets": []}

@@ -61,6 +61,7 @@ const inParts = () => inRacks() && hardTab !== "racks";
 // --- answers -----------------------------------------------------------------------------------
 
 function openHardware() {
+  tellAddress();
   if (hardTab !== "racks" && !can("ops.view")) hardTab = "racks";
   document.querySelectorAll("[data-hard-tab]").forEach((button) => {
     const chosen = button.dataset.hardTab === hardTab;

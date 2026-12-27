@@ -6,7 +6,7 @@ const INCIDENT_SPANS = { 31: t("1개월"), 92: t("3개월"), 366: t("1년"), 109
 const INCIDENT_ROWS = 40; // More of the list stay behind a button.
 const INCIDENT_TOGETHER = 120; // Seconds within which the same thing at several servers is one line on the paper.
 const INCIDENT_STEPS = 60;
-const INCIDENT_LINK = /^#report\/incident\/([0-9a-f]{12})$/;
+const INCIDENT_ID = /^[0-9a-f]{12}$/;
 // name: [heading, what belongs there, a longer text]
 const INCIDENT_FIELDS = {
   cause: [t("원인"), t("예: 건물 정전으로 랙 3의 전원이 끊김. 아직 모르면 모른다고 적어도 됩니다."), true],
@@ -22,10 +22,12 @@ let incidentList = null; // the last answer with the list
 let incidentTrouble = ""; // why there is none
 let incidentDays = 92;
 let incidentWords = "";
-let incidentKind = "";
+let [incidentKind, incidentServer, incidentUrgent, incidentOpen] = ["", "", false, ""];
 let incidentAll = false;
+const incidentWordsOf = new WeakMap(); // the row of a list -> everything in it in which somebody may look for a word
+let incidentDrawn = []; // from what the list on the screen was made
 let incidentName = ""; // the report that is open, or is being opened
-let incidentFrom = "report"; // the screen from which it was opened
+let incidentBack = "report"; // the screen whose list leads back
 let incidentData = null;
 let incidentFacts = null;
 let incidentFactsTrouble = "";
@@ -100,8 +102,14 @@ function buildIncidents(host) {
       <div class="report-bar">
         <input type="search" id="incidentSearch" class="incident-search" placeholder="${t("서버나 장애 이름으로 찾기")}" aria-label="${t("장애 찾기")}" />
         <select id="incidentKind" class="incident-kind" aria-label="${t("장애의 종류")}"></select>
+        <select id="incidentServer" class="incident-kind" aria-label="${t("서버")}"></select>
+        <select id="incidentOpen" class="incident-kind" aria-label="${t("지금 있는지, 끝났는지")}">
+          <option value="">${t("지금 있는 것과 끝난 것")}</option><option value="now">${t("지금 있는 것만")}</option><option value="over">${t("끝난 것만")}</option>
+        </select>
+        <label class="incident-urgent"><input type="checkbox" id="incidentUrgent" />${t("급한 장애만")}</label>
         <div class="segmented" id="incidentSpans" role="group" aria-label="${t("얼마나 전까지 볼지")}"></div>
       </div>
+      <div class="incident-rows" id="troublesNow"></div>
       <div class="incident-rows" id="incidentRows" aria-live="polite"></div>
     </div>
     <div id="incidentSheet" hidden>
@@ -119,8 +127,12 @@ function buildIncidents(host) {
         <aside class="incident-side" id="incidentNear"></aside>
       </div>
     </div>`;
+  incidentDrawn = [];
   element("incidentSearch").addEventListener("input", ({ target }) => { incidentWords = target.value.trim().toLowerCase(); drawIncidentRows(); });
   element("incidentKind").addEventListener("change", ({ target }) => { incidentKind = target.value; drawIncidentRows(); });
+  element("incidentServer").addEventListener("change", ({ target }) => { incidentServer = target.value; drawIncidentRows(); });
+  element("incidentOpen").addEventListener("change", ({ target }) => { incidentOpen = target.value; drawIncidentRows(); });
+  element("incidentUrgent").addEventListener("change", ({ target }) => { incidentUrgent = target.checked; drawIncidentRows(); });
   element("incidentSpans").addEventListener("click", ({ target }) => {
     if (!target.dataset.days) return;
     incidentDays = Number(target.dataset.days);
@@ -128,7 +140,7 @@ function buildIncidents(host) {
   });
   element("incidentRows").addEventListener("click", ({ target }) => {
     const button = target.closest("button");
-    if (button?.dataset.incident) openIncident(button.dataset.incident, "report");
+    if (button?.dataset.incident) openIncident(button.dataset.incident);
     if (button?.id === "incidentMore") { incidentAll = true; drawIncidentRows(); }
     if (button?.id === "incidentRetry") loadIncidents();
   });
@@ -171,16 +183,22 @@ function incidentGroups(rows) {
   rows.slice().sort((a, b) => a.since - b.since).forEach((row) => {
     const name = row.report?.id || row.event || row.id;
     if (groups.has(name)) groups.get(name).rows.push(row);
-    else groups.set(name, { report: row.report, rows: [row] });
+    else groups.set(name, { id: name, report: row.report, rows: [row] });
   });
   return [...groups.values()].map((group) => ({ ...group, begin: group.rows[0].since, ended: incidentEnd(group.rows) }));
 }
 
-function incidentRow({ rows, report, begin, ended }) {
+// What of it goes on, or is over: 11 of 12 servers that went off together may be back. The report is still the one about all of them.
+function incidentPart(group, over) {
+  const rows = group.rows.filter(({ ended }) => !!ended === over);
+  return { ...group, rows, begin: rows[0]?.since, ended: over ? incidentEnd(rows) : null, left: over ? group.rows.length - rows.length : 0 };
+}
+
+function incidentRow({ id, rows, report, begin, ended, left }) {
   const seconds = (ended || incidentList.now) - begin;
-  const about = [report ? t`${report.by} 님이 보고서를 씀` : "", rows.length > 1 ? t`함께 시작된 장애 ${rows.length}건` : fromServer(rows[0].detail)].filter(Boolean).join(" · ");
+  const about = [report ? t`${report.by} 님이 보고서를 씀` : "", rows.length > 1 ? t`함께 시작된 장애 ${rows.length}건` : fromServer(rows[0].detail), left ? t`함께 시작된 장애 ${left}건은 아직 이어짐` : ""].filter(Boolean).join(" · ");
   return `
-    <button class="incident-row ${ended ? "ok" : rows.some(({ urgent }) => urgent) ? "bad" : "warn"}" type="button" data-incident="${escapeHtml(report?.id || rows[0].id)}">
+    <button class="incident-row ${ended ? "ok" : rows.some(({ urgent }) => urgent) ? "bad" : "warn"}" type="button" data-incident="${escapeHtml(id)}">
       <i></i>
       <span class="incident-what"><strong>${escapeHtml(incidentTogether(rows))}</strong><small>${escapeHtml(about)}</small></span>
       <span class="incident-since">${escapeHtml(incidentFull(begin))}<small>${ended ? escapeHtml(incidentUnseen(rows) ? t`${incidentLasted(seconds)} 이상` : t`${incidentLasted(seconds)} 동안`) : `<b>${escapeHtml(incidentFor(seconds))}</b>`}</small></span>
@@ -188,50 +206,86 @@ function incidentRow({ rows, report, begin, ended }) {
     </button>`;
 }
 
+// What the bar above the list asks for. textsOf gives everything in which somebody may look for a word. To translate thousands of rows takes long, so
+// it is asked only when there is a word.
+function isSought({ kind, server, urgent }, textsOf) {
+  if ((incidentKind && kind !== incidentKind) || (incidentServer && !(server && oneName(server) === incidentServer)) || (incidentUrgent && !urgent)) return false;
+  if (!incidentWords) return true;
+  const all = textsOf().filter(Boolean).join("\n").toLowerCase();
+  return incidentWords.split(/\s+/).every((word) => all.includes(word));
+}
+
+function isSoughtIncident(row) {
+  return isSought(row, () => {
+    if (!incidentWordsOf.has(row)) incidentWordsOf.set(row, [incidentTitle(row), row.title, row.place, row.server, incidentPlace(row), row.detail, fromServer(row.detail), REPORT_TROUBLES[row.kind], row.report?.by]);
+    return incidentWordsOf.get(row);
+  });
+}
+const incidentIsSearched = () => !!(incidentKind || incidentServer || incidentUrgent || incidentWords);
+
+function fillChoice(id, value, all, names) {
+  const known = names.has(value) ? value : "";
+  const options = [...names].sort((a, b) => a[1].localeCompare(b[1], LOCALE, { numeric: true })).map(([key, name]) => `<option value="${escapeHtml(key)}">${escapeHtml(name)}</option>`);
+  put(id, `<option value="">${all}</option>${options.join("")}`);
+  element(id).value = known;
+  return known;
+}
+
+function drawIncidentChoices() {
+  const rows = [...(incidentList?.rows || []), ...(onTroublesPage() ? presentTroubles() : [])];
+  incidentKind = fillChoice("incidentKind", incidentKind, t("모든 종류"), new Map(rows.filter(({ kind }) => kind).map(({ kind }) => [kind, REPORT_TROUBLES[kind] || kind])));
+  incidentServer = fillChoice("incidentServer", incidentServer, t("모든 서버와 장비"), new Map(rows.filter(({ server }) => server).map(({ server }) => [oneName(server), shownName(server)])));
+}
+
 function drawIncidentRows() {
+  const here = onTroublesPage();
+  drawIncidentChoices();
+  put("troublesNow", here && incidentOpen !== "over" ? troublesNow() : "");
+  // The page of the troubles is drawn every 15 seconds, and thousands of rows would hold a slow PC each time.
+  const from = [incidentList, incidentTrouble, incidentAll, here, incidentOpen, incidentKind, incidentServer, incidentUrgent, incidentWords];
+  if (from.every((one, index) => one === incidentDrawn[index])) return;
+  incidentDrawn = from;
+  if (here && incidentOpen === "now") {
+    put("incidentRows", "");
+    return;
+  }
   if (!incidentList) {
     put("incidentRows", incidentTrouble
       ? careRow({ tone: "bad", title: t("장애 목록을 불러오지 못했습니다"), detail: incidentTrouble, after: `<button class="ghost-action" type="button" id="incidentRetry">${t("다시 시도")}</button>` })
       : careRow({ tone: "off", title: t("확인하는 중"), detail: t("잠시만 기다리세요.") }));
     return;
   }
-  const kinds = [...new Set(incidentList.rows.map(({ kind }) => kind))].map((kind) => [kind, REPORT_TROUBLES[kind] || kind]).sort((a, b) => a[1].localeCompare(b[1]));
-  if (incidentKind && !kinds.some(([kind]) => kind === incidentKind)) incidentKind = "";
-  put("incidentKind", `<option value="">${t("모든 종류")}</option>${kinds.map(([kind, name]) => `<option value="${escapeHtml(kind)}">${escapeHtml(name)}</option>`).join("")}`);
-  element("incidentKind").value = incidentKind;
-  const says = (row) => [incidentTitle(row), row.title, row.place, row.server, incidentPlace(row), row.detail, fromServer(row.detail), REPORT_TROUBLES[row.kind], row.report?.by].join("\n").toLowerCase();
-  const wanted = incidentWords.split(/\s+/).filter(Boolean);
-  const groups = incidentGroups(incidentList.rows).filter(({ rows }) => rows.some((row) => (!incidentKind || row.kind === incidentKind) && wanted.every((word) => says(row).includes(word))));
+  // What goes on stands above already on the page of the troubles.
+  const all = incidentGroups(incidentList.rows);
+  const asked = here || incidentOpen ? all.map((group) => incidentPart(group, here || incidentOpen === "over")) : all;
+  const groups = asked.filter(({ rows }) => rows.some(isSoughtIncident));
   const open = groups.filter(({ ended }) => !ended).reverse();
   const over = groups.filter(({ ended }) => ended).reverse();
   const shown = incidentAll ? over : over.slice(0, INCIDENT_ROWS);
   const part = (title, rows) => (rows.length ? `<h2>${title} <span>${rows.length}</span></h2>${rows.map(incidentRow).join("")}` : "");
-  const searched = incidentKind || wanted.length;
   put("incidentRows", [
     incidentTrouble && careRow({ tone: "warn", title: t("새 목록을 불러오지 못해 전에 불러온 목록을 보여 드립니다"), detail: incidentTrouble }),
     part(t("이어지고 있는 장애"), open), over.length ? `<h2>${t("끝난 장애")} <span>${over.length}</span></h2>${shown.map(incidentRow).join("")}` : "",
     over.length > shown.length && `<button class="more-events" type="button" id="incidentMore">${t`나머지 ${over.length - shown.length}건 보기`}</button>`,
-    !groups.length && (searched
+    !groups.length && (incidentIsSearched() || (incidentOpen && !here)
       ? careRow({ tone: "off", title: t("찾는 장애가 없습니다"), detail: t("다른 말로 찾거나 기간을 늘려 보세요.") })
-      : careRow({ tone: "ok", title: t("이 기간에는 장애가 없었습니다"), detail: t("장애가 생기면 여기에 나오고, 누르면 보고서가 거의 다 쓰인 채로 열립니다.") })),
+      : careRow({ tone: "ok", title: here ? t("이 기간에 끝난 장애가 없습니다") : t("이 기간에는 장애가 없었습니다"), detail: t("장애가 생기면 여기에 나오고, 누르면 보고서가 거의 다 쓰인 채로 열립니다.") })),
     incidentList.more > 0 && `<p class="report-note">${t`장애가 너무 많아서 오래된 ${incidentList.more}건은 빠졌습니다. 기간을 줄이면 빠짐없이 나옵니다.`}</p>`
   ].filter(Boolean).join(""));
 }
 
 // --- opening and leaving a report -------------------------------------------------------------------
 
-const incidentInLink = () => INCIDENT_LINK.exec(window.location.hash)?.[1] || "";
-
 // Also from the lists of troubles and from the logs. The address shows it, so that it can be sent to others and the way back works.
-function openIncident(name, from = currentView) {
+function openIncident(name) {
   if (!can("ops.view")) return;
-  incidentFrom = from;
   if (name !== incidentName) {
     if (incidentHasDrafts() && !window.confirm(t("저장하지 못한 내용이 있습니다. 이 보고서를 닫으면 사라집니다. 닫을까요?"))) return;
+    // From one report to the next the list stays the one from which the first was opened. The way back through the browser has closed the first already.
+    if (!incidentName && !(currentView === "report" && element("incidentSheet")?.hidden === false)) incidentBack = currentView === "report" ? "report" : "troubles";
     forgetIncident();
     incidentName = name;
   }
-  if (incidentInLink() !== name) window.location.hash = `report/incident/${name}`;
   reportKind = "incident";
   openView("report");
   window.scrollTo(0, 0);
@@ -244,36 +298,23 @@ function forgetIncident() {
   [incidentDrafts, incidentClash, incidentChoice] = [{}, {}, {}];
 }
 
-async function closeIncident() {
+// What was typed is saved first. Only what could not be saved is asked about.
+async function mayLeaveIncident() {
   if (incidentHasDrafts()) await saveIncident();
-  if (incidentHasDrafts() && !window.confirm(t("저장하지 못한 내용이 있습니다. 이 보고서를 닫으면 사라집니다. 닫을까요?"))) return;
-  leaveIncident();
+  return !incidentHasDrafts() || window.confirm(t("저장하지 못한 내용이 있습니다. 이 보고서를 닫으면 사라집니다. 닫을까요?"));
+}
+
+async function closeIncident() {
+  if (!(await mayLeaveIncident())) return;
+  tellAddress();
   forgetIncident();
-  showIncidents(REPORT_KINDS.get("incident").host);
+  if (incidentBack === "report") showIncidents(REPORT_KINDS.get("incident").host);
+  else openView("troubles");
 }
-
-// Another screen: the address must not lead here any more when the page is loaded again. While none is open, somebody has just come with it.
-function leaveIncident() {
-  if (incidentName && incidentInLink()) window.history.replaceState(null, "", window.location.pathname + window.location.search);
-}
-
-function followIncidentLink() {
-  const name = incidentInLink();
-  if (!currentUser.username || !can("ops.view")) return;
-  if (name) {
-    if (name !== incidentName || currentView !== "report" || reportKind !== "incident") openIncident(name);
-    // Whoever refused to close the open one keeps its address.
-    if (incidentName && incidentName !== name) window.history.replaceState(null, "", `#report/incident/${incidentName}`);
-  } else if (incidentName && !window.location.hash && currentView === "report" && reportKind === "incident") {
-    const back = incidentFrom;
-    closeIncident().then(() => { if (!incidentName && back !== "report") openView(back); });
-  }
-}
-window.addEventListener("hashchange", followIncidentLink);
-document.getElementById("reportKinds").addEventListener("click", () => { if (reportKind !== "incident") leaveIncident(); });
 
 function showIncidents(host) {
   buildIncidents(host);
+  if (element("incidentList").parentElement !== host) host.prepend(element("incidentList")); // It was on the page of the troubles.
   element("incidentList").hidden = !!incidentName;
   element("incidentSheet").hidden = !incidentName;
   if (!incidentName) {
@@ -281,7 +322,6 @@ function showIncidents(host) {
     loadIncidents();
     return;
   }
-  if (incidentInLink() !== incidentName) window.history.replaceState(null, "", `#report/incident/${incidentName}`);
   drawIncident();
   loadIncident();
 }
@@ -321,7 +361,7 @@ function takeIncident(answer) {
   const other = answer.id !== incidentName;
   incidentData = answer;
   incidentName = answer.id;
-  if (other && currentView === "report" && reportKind === "incident") window.history.replaceState(null, "", `#report/incident/${incidentName}`);
+  if (other && currentView === "report" && reportKind === "incident") tellAddress(true);
   drawIncident();
 }
 
@@ -420,7 +460,7 @@ function followIncidentPaper(paper) {
     const { line, clash, field, incident, incidentThen } = button.dataset;
     if (line) saveIncident({ remove: [line] });
     if (clash) settleIncident(clash, field);
-    if (incident) openIncident(incident, "report");
+    if (incident) openIncident(incident);
     if (incidentThen) showMoment(Number(incidentThen), incidentTogether(incidentData.rows, 1), "cpu");
   });
 }
@@ -843,7 +883,9 @@ addReportKind("incident", {
   open: showIncidents,
   reset: () => {
     forgetIncident();
-    [incidentList, incidentTrouble, incidentWords, incidentKind, incidentAll] = [null, "", "", "", false];
+    [incidentList, incidentTrouble, incidentWords, incidentAll, troublesAll] = [null, "", "", false, false];
+    [incidentKind, incidentServer, incidentUrgent, incidentOpen] = ["", "", false, ""];
+    element("troublesHost").replaceChildren();
     const { host } = REPORT_KINDS.get("incident") || {};
     if (host) host.replaceChildren();
   },

@@ -55,7 +55,7 @@ def checked_story(steps: Any) -> list[dict[str, Any]]:
     for step in steps if isinstance(steps, list) else []:
         if not isinstance(step, dict) or step.get("what") not in STEPS or not _is_time(step.get("time")) or not isinstance(step.get("who"), str):
             continue
-        if step["what"] == "paused" and not (_is_time(step.get("until")) and isinstance(step.get("pause"), str)):
+        if step["what"] == "paused" and not (_is_time(step.get("until")) and isinstance(step.get("pause"), str) and _is_time(step.get("written", 0))):
             continue
         found.append(step)
     return found
@@ -99,6 +99,18 @@ class Pauses:
         with self._lock:
             if any(row["server"] == old for row in self._rows):
                 self._keep([{**row, "server": new} if row["server"] == old else row for row in self._rows])
+
+    def set_back(self, now: float, by: float) -> None:
+        """See ProblemBook.set_back in alerts.py. A pause lasts as long as somebody wanted it to, whatever the clock said."""
+        self._move(-by, lambda since: since > now)
+
+    def go_on(self, after: float, by: float) -> None:
+        self._move(by, lambda since: since >= after)
+
+    def _move(self, by: float, wrong: Callable[[float], bool]) -> None:
+        with self._lock:
+            if any(wrong(row["since"]) for row in self._rows):
+                self._keep([{**row, "since": row["since"] + by, "until": row["until"] + by} if wrong(row["since"]) else row for row in self._rows])
 
     def end(self, pause: str, now: float) -> dict[str, Any] | None:
         """Returns the one that was ended. None when it was over already."""

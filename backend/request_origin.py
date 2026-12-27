@@ -41,10 +41,10 @@ NOT_OURS = "이 주소로는 열 수 없습니다. 서버의 IP나 이름으로 
 class KnownHosts:
     """Where nobody has to sign in, a page on the internet could give its own name the address of this server, and would be let in by the browser of whoever reads it.
 
-    Such a request carries that name. An address in numbers and the names of this server are honest. What arrives at `signed` proves by itself who sent it.
+    Such a request carries that name. An address in numbers and the names of this server are honest. What arrives at an address that begins like one of `signed` proves by itself who sent it.
     """
 
-    def __init__(self, app: Any, names: Iterable[str], signed: str = "") -> None:
+    def __init__(self, app: Any, names: Iterable[str], signed: tuple[str, ...] = ()) -> None:
         self.app, self.signed = app, signed
         given = {name.strip().lower().rstrip(".") for name in names} - {""}
         self.names = {"localhost", *given, *(name.split(".")[0] for name in given)}
@@ -57,7 +57,7 @@ class KnownHosts:
             return name in self.names or name.endswith(".localhost")
 
     async def __call__(self, scope: dict[str, Any], receive: Callable, send: Callable) -> None:
-        said = [value.decode("latin-1") for name, value in scope.get("headers", ()) if name.lower() == b"host" and scope["path"] != self.signed]
+        said = [value.decode("latin-1") for name, value in scope.get("headers", ()) if name.lower() == b"host" and not scope["path"].startswith(self.signed)]
         if scope["type"] == "http" and not all(map(self.known, said)):
             await JSONResponse({"detail": NOT_OURS, "message": NOT_OURS}, status_code=400)(scope, receive, send)
         elif scope["type"] == "websocket" and not all(map(self.known, said)):
@@ -169,8 +169,10 @@ class BehindAProxy:
 
 
 # These answer without encryption as well: whoever asks whether D-aquila is alive, and the clusters that send their news here. Both were set up with
-# that address, no password is in them, and the news is signed.
+# that address, no password is in them, and the news is signed. A script that tells of its work (tasks.py) could not check the certificate that
+# D-aquila made itself, and the worst that somebody can do with such an address is to say once more that the work was done.
 AS_BEFORE = {("GET", "/api/health"), ("HEAD", "/api/health"), ("POST", "/api/clusters/news")}
+AS_BEFORE_BELOW = "/api/beat/"
 HOST = re.compile(r"(\[[0-9a-f:.]+\]|[\w.-]+)(:[0-9]*)?", re.A | re.I)
 OWN_COMPUTER = re.compile(r"(localhost|127(\.[0-9]{1,3}){3}|\[::1\])(:[0-9]*)?", re.A | re.I)
 # A browser keeps a cookie with the first name only from an encrypted address. The program knows no other name for it.
@@ -225,7 +227,7 @@ class OnlyEncrypted:
 
     async def __call__(self, scope: dict[str, Any], receive: Callable, send: Callable) -> None:
         # A proxy of this server that encrypts by itself says so, and BehindAProxy looked whether it is one.
-        if scope["type"] == "lifespan" or scope.get("scheme") in {"https", "wss"} or scope["type"] == "http" and (scope["method"], scope["path"]) in AS_BEFORE:
+        if scope["type"] == "lifespan" or scope.get("scheme") in {"https", "wss"} or scope["type"] == "http" and ((scope["method"], scope["path"]) in AS_BEFORE or scope["path"].startswith(AS_BEFORE_BELOW)):
             await self.app(scope, receive, send)
             return
         if self.through_a_tunnel(scope):

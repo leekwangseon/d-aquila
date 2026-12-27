@@ -12,11 +12,11 @@ from unittest import mock
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from backend import d_aquila, upkeep
+from backend import alerts, d_aquila, inspection, upkeep
 
 
 def server(name, model="R760", **values):
-    return {"name": name, "label": name, "vendor": "Dell Inc.", "model": model, "serial": "", "virtual": False, "kind": "slurm", "condition": "idle", "versions": {}, **values}
+    return {"name": name, "label": name, "vendor": "Dell Inc.", "model": model, "serial": "", "virtual": False, "kind": "slurm", "state": "IDLE", "condition": "idle", "versions": {}, **values}
 
 
 class Versions(unittest.TestCase):
@@ -190,11 +190,44 @@ class Screen(unittest.TestCase):
 
     def test_what_needs_attention(self):
         view = self.ask()
-        self.assertEqual([row["id"] for row in view["checks"]], [name for name in upkeep.CHECKS if name not in {"storage-up", "disks-fine", "parts-fine"}])
+        self.assertEqual([row["id"] for row in view["checks"]], [name for name in upkeep.CHECKS if name not in {"storage-up", "services-fine", "disks-fine", "parts-fine"}])
         self.assertEqual(self.checks(view), {
             "nodes-up": ("warn", ["gpu03"]), "prometheus-targets-up": ("warn", ["gpu03"]), "ipmi-visible": ("warn", ["gpu01"]), "versions-match": ("warn", ["gpu03"]),
             "warranty-valid": ("todo", []), "alerts-ready": ("todo", []), "login-private": ("todo", []), "audit-enabled": ("ok", []),
         })
+
+    def test_planned_work_is_no_problem(self):
+        """The alarms say nothing about these, and the page that counts them must not disagree."""
+        self.asked = [{"job": job, "instance": f"gpu0{number}:9100", "health": "down" if number > 1 else "up"} for number in (1, 2, 3) for job in ("node", "ipmi")]
+        for state in ("DOWN+MAINT", "DOWN+REBOOT_ISSUED", "IDLE+DRAIN+MAINT"):
+            with self.subTest(state=state):
+                seen = {"on": False, "gpu_total": 0, "gpus": []}
+                self.servers[:] = [server("gpu01", **{**seen, "on": True}), server("gpu02", state="IDLE+POWERED_DOWN", **seen), server("gpu03", state=state, condition=alerts.node_condition(state), **seen)]
+                view = self.ask()
+                found = self.checks(view)
+                self.assertEqual([found[name] for name in ("nodes-up", "prometheus-targets-up", "ipmi-visible")], [("ok", [])] * 3)
+                self.assertEqual(next((row["count"], row["planned"]) for row in view["checks"] if row["id"] == "nodes-up"), (3, 1))
+                self.assertEqual(alerts.judge_nodes([{"name": "gpu03", "state": state}]).bad, [])
+                sheet = inspection.make(d_aquila.inspection_facts())
+                self.assertEqual({row["id"]: row["state"] for group in sheet["groups"] for row in group["rows"] if row["id"] in {"servers", "slurm", "collecting"}}, {"servers": "ok", "slurm": "ok", "collecting": "ok"})
+        # The same server without the maintenance.
+        self.servers[2] = server("gpu03", state="DOWN", condition="down")
+        self.assertEqual([self.checks(self.ask())[name] for name in ("nodes-up", "prometheus-targets-up")], [("warn", ["gpu03"])] * 2)
+
+    def test_programs_that_rest_are_still_set_up(self):
+        """All nodes sleep or are in maintenance, and nobody may read that there is nothing yet that tells about the servers."""
+        seen = {"on": False, "gpu_total": 0, "gpus": []}
+        self.servers[:] = [server("gpu01", state="DOWN+MAINT", condition="down", **seen), server("gpu02", state="IDLE+POWERED_DOWN", **seen)]
+        self.asked = [{"job": job, "instance": f"gpu0{number}:9100", "health": "down"} for number in (1, 2) for job in ("node", "ipmi")]
+        found = lambda: {row["id"]: (row["state"], row["count"], row["missing"], row["resting"]) for row in self.ask()["checks"] if "resting" in row}  # noqa: E731
+        sheet = lambda: [(row["state"], row["says"]) for group in inspection.make(d_aquila.inspection_facts())["groups"] for row in group["rows"] if row["id"] == "collecting"]  # noqa: E731
+        self.assertEqual(found(), {"prometheus-targets-up": ("ok", 2, [], 2), "ipmi-visible": ("ok", 2, [], 2)})
+        self.assertEqual(sheet(), [("ok", ["점검 중이거나 절전으로 꺼 둔 노드의 측정 프로그램 4개는 지금 답하지 않습니다. 고장이 아닙니다."])])
+        # One that never answered does not rest. Nobody has installed it yet.
+        for row in self.asked:
+            row["answered"] = False
+        self.assertEqual(found()["prometheus-targets-up"], ("todo", 2, ["gpu01", "gpu02"], 0))
+        self.assertEqual([state for state, _ in sheet()], ["unknown"])
 
     def test_without_slurm_every_server_is_looked_at(self):
         self.servers = [server("a1", kind="watched", condition="watched"), server("a2", kind="watched", condition="down"), server("shelf", kind="box", condition="unknown")]
@@ -314,6 +347,19 @@ class Screen(unittest.TestCase):
             self.assertEqual(self.checks(self.ask())["alerts-ready"], ("warn", ["mail"]))
         self.config["alert_channels"] = {**ready, "enabled_events": ["job.submit"]}
         self.assertEqual(self.checks(self.ask())["alerts-ready"][0], "todo")
+
+    def test_the_services_and_tasks_that_somebody_watches_have_a_line(self):
+        def seen(states, tasks=()):
+            watched, heard = ([{"name": name, "state": state} for name, state in rows] for rows in (states, tasks))
+            with mock.patch.object(d_aquila.SERVICES, "rows", return_value=watched), mock.patch.object(d_aquila.TASKS, "rows", return_value=heard):
+                return next(((row["state"], row["count"], row["wrong"]) for row in self.ask()["checks"] if row["id"] == "services-fine"), None)
+
+        self.assertIsNone(seen([]))  # Nobody chose one.
+        self.assertEqual(seen([("Portal", "ok"), ("Wiki", "bad"), ("LDAP", "new")], [("Backup", "late"), ("Copy", "failed"), ("Clean-up", "new")]), ("warn", 4, ["Wiki", "Backup", "Copy"]))
+        self.assertEqual(seen([("Portal", "ok")], [("Backup", "ok")]), ("ok", 2, []))
+        self.assertEqual(seen([("Portal", "new")]), ("todo", 0, []))
+        with mock.patch.object(d_aquila, "IS_WINDOWS", True):
+            self.assertEqual(seen([("Portal", "ok")]), ("ok", 1, []))
 
     def test_without_slurm_and_prometheus_there_is_only_something_to_do(self):
         self.servers = [server("alone", kind="self", versions={"kernel": "a"})]

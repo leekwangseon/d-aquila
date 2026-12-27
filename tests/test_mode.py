@@ -369,18 +369,53 @@ class Watching(unittest.TestCase):
             "log": [["olaf", "alerts.take", "n1 꺼짐"], ["olaf", "alerts.pause", "n2"], ["olaf", "alerts.pause", "gpu01"], ["olaf", "alerts.resume", "gpu01"], ["olaf", "alerts.resume", "n2"], ["olaf", "alerts.release", "n1 꺼짐"]],
         })
 
+    def test_a_service_that_nobody_has_to_watch(self):
+        self.settings.write_text(json.dumps({"access_model": {"operator_users": ["olaf"], "viewer_users": ["vera"]}}), encoding="utf-8")
+        answer = self.ask("""
+            import time
+            from backend import alerts
+            now = time.time()
+            d_aquila.WATCHER = alerts.Watcher(d_aquila.GENERATED_DIR, [], dict, d_aquila.message_writer)
+            found = [("service.failed", "n1:lldpd.service weak", "n1"), ("service.failed", "n2:lldpd.service weak", "n2"), ("service.failed", "*:munge.service", ""), ("storage.down", "n1 folder /data", "n1"), ("disk.failed", "n2/x", "n2")]
+            d_aquila.WATCHER.problems.update(alerts.Findings([alerts.Problem(kind, place, place, server=server) for kind, place, server in found]), now)
+            def post(address, **body):
+                return client.post("/api/problems/" + address, json=body)
+            def left(shown):
+                return [sorted(row["key"].partition(":")[2] for row in shown["problems"]), shown["unwatched"]]
+            one = {"key": "service.failed:n1:lldpd.service weak", "everywhere": False}
+            client.post("/api/auth/login", json={"username": "vera", "password": "right"})
+            answer["vera"] = [post("ignore", **one).status_code, post("watch", server="", what="x").status_code]
+            client.post("/api/auth/login", json={"username": "olaf", "password": "right"})
+            answer["one"] = left(post("ignore", **one).json())
+            answer["wrong"] = [post("ignore", **{**one, "key": key}).status_code for key in ("disk.failed:n2/x", "service.failed:n9:x.service", "x")]
+            answer["all"] = left(post("ignore", key="service.failed:n2:lldpd.service weak", everywhere=True).json())
+            post("ignore", key="service.failed:*:munge.service", everywhere=False)
+            answer["folder"] = left(post("ignore", key="storage.down:n1 folder /data", everywhere=False).json())
+            answer["again"] = [post("watch", server="", what="munge.service").json()["unwatched"] for _ in range(2)]
+            answer["kept"] = json.loads(d_aquila.CONFIG_PATH.read_text(encoding="utf-8"))["unwatched"]
+            answer["log"] = [[entry["action"], entry["detail"]["name"]] for entry in reversed(d_aquila.read_audit(20)) if entry["action"].startswith("alerts.")]
+        """, D_AQUILA_LOGIN="everyone")
+        lldpd, munge, data = {"server": "", "what": "lldpd.service"}, {"server": "", "what": "munge.service"}, {"server": "n1", "what": "/data"}
+        others = ["*:munge.service", "n1 folder /data", "n2/x"]
+        self.assertEqual(answer, {
+            "vera": [403, 403], "one": [sorted([*others, "n2:lldpd.service weak"]), [{"server": "n1", "what": "lldpd.service"}]], "wrong": [404, 404, 404], "all": [others, [lldpd]],
+            "folder": [["n2/x"], [lldpd, munge, data]], "again": [[lldpd, data]] * 2, "kept": [lldpd, data],
+            "log": [["alerts.ignore", "n1 lldpd.service"], ["alerts.ignore", "lldpd.service"], ["alerts.ignore", "munge.service"], ["alerts.ignore", "n1 /data"], ["alerts.watch", "munge.service"]],
+        })
+
     def test_alerts_speak_of_problems_only(self):
         self.settings.write_text(json.dumps({"alert_channels": {"enabled_events": ["node.down", "job.submit"], "known_problems": ["node.down"]}}), encoding="utf-8")
         answer = self.ask("""
             from backend import alerts
             client.post("/api/auth/login", json={"username": "root", "password": "right"})
             shown = client.get("/api/alert-channels").json()
-            answer["kinds"] = sorted(shown["events"]) == sorted(kind for kind in alerts.PROBLEMS if not kind.startswith(("cluster.", "gear.", "ups.")))
+            answer["kinds"] = sorted(set(alerts.PROBLEMS) - set(shown["events"]))
             form = {key: value for key, value in shown["alert_channels"].items() if key in d_aquila.AlertChannelsRequest.model_fields}
             answer["saved"] = client.post("/api/alert-channels", json=form).status_code
             answer["jobs"] = d_aquila.WATCHER.job_queue is None
         """)
-        self.assertEqual(answer, {"kinds": True, "saved": 200, "jobs": True})
+        # These are only offered where there is something of the kind.
+        self.assertEqual(answer, {"kinds": ["cluster.problem", "cluster.silent", "gear.down", "gear.failed", "service.certificate", "service.down", "task.failed", "task.late", "ups.power"], "saved": 200, "jobs": True})
         self.assertIn("job.submit", json.loads(self.settings.read_text(encoding="utf-8"))["alert_channels"]["enabled_events"])
 
 

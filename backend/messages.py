@@ -21,7 +21,7 @@ from email.mime.text import MIMEText
 from email.utils import formataddr, formatdate, make_msgid, parseaddr
 from typing import Any
 
-from backend import language
+from backend import language, mail_look
 
 
 # A mail server that looks up names on a network without DNS can take a while to say hello.
@@ -40,7 +40,8 @@ SETTINGS = {
 TELEGRAM = "https://api.telegram.org"
 TOKEN = re.compile(r"\d{3,20}:[A-Za-z0-9_-]{20,80}")
 # How a message looks where it can have a colour: when something breaks, when it works again, and when there is something to do one of these days.
-MARKS = {"alert.started": "🔴 ", "alert.ended": "🟢 ", "alert.warranty": "🟡 ", "alert.reminder": "🔴 "}
+TONES = {"alert.started": "bad", "alert.ended": "good", "alert.warranty": "warn", "alert.reminder": "bad"}
+MARKS = {"bad": "🔴 ", "good": "🟢 ", "warn": "🟡 "}
 NO_ADDRESS = "주소가 올바르지 않습니다. 'https://'부터 끝까지 다시 복사하세요."
 ADDRESS = re.compile(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?")
 
@@ -145,8 +146,8 @@ def _connect(settings: dict[str, Any], host: str, port: int) -> smtplib.SMTP:
     return smtp
 
 
-def send_mail(settings: dict[str, Any], to: list[str], subject: str, text: str, files: dict[str, bytes] | None = None) -> None:
-    """files: what goes with the mail, by the name that the reader sees."""
+def send_mail(settings: dict[str, Any], to: list[str], subject: str, text: str, files: dict[str, bytes] | None = None, drawn: str = "") -> None:
+    """files: what goes with the mail, by the name that the reader sees. drawn: the same words as a page (mail_look.py), for the programs that can show one."""
     host, port = str(settings.get("smtp_host") or "").strip(), int(settings.get("smtp_port") or 587)
     if not host:
         raise SendError("메일 서버가 설정되지 않았습니다.")
@@ -160,6 +161,11 @@ def send_mail(settings: dict[str, Any], to: list[str], subject: str, text: str, 
         raise SendError(f"보내는 주소가 올바르지 않습니다: {sender}")
     # EmailMessage loses spaces when it wraps a long Korean subject. This older way does not.
     mail: MIMEText | MIMEMultipart = MIMEText(text, "plain", "utf-8")
+    if drawn:
+        both = MIMEMultipart("alternative")  # A program shows the last one that it knows.
+        both.attach(mail)
+        both.attach(MIMEText(drawn, "html", "utf-8"))
+        mail = both
     if files:
         whole = MIMEMultipart()
         whole.attach(mail)
@@ -353,7 +359,7 @@ def telegram_chats(token: str) -> dict[str, Any]:
     return {"bot": {"name": _said(bot.get("first_name") or ""), "username": _said(bot.get("username") or "")}, "chats": list(found.values())}
 
 
-SOON, PATIENCE = 3, 20  # Seconds until a chat is tried once more, and how long that may take at most: nobody watches the cluster meanwhile.
+SOON, PATIENCE = 3, 20  # Seconds until a chat is tried once more, and how long that may take at most: the next message to Telegram waits behind this one.
 
 
 def _opens(exc: SendError) -> float | None:
@@ -417,11 +423,17 @@ def _short(text: str, most: int = 300) -> str:
     return text if len(text) <= most else f"{text[:most - 1]}…"
 
 
-def telegram_text(subject: str, text: str, mark: str, link: tuple[str, str]) -> str:
+def tone_of(event: str, payload: dict[str, Any]) -> str:
+    """One of mail_look.TONES. What only is not watched any more was not repaired, so its end is no good news."""
+    rows = payload.get("problems") or []
+    return "plain" if event == "alert.ended" and rows and not any(row["solved"] for row in rows) else TONES.get(event, "plain")
+
+
+def telegram_text(subject: str, text: str, tone: str, link: tuple[str, str]) -> str:
     def plain(words: str) -> str:
         return html.escape(words, quote=False)
 
-    parts = [f"{mark}<b>{plain(_short(subject))}</b>"]
+    parts = [f"{MARKS.get(tone, '')}<b>{plain(_short(subject))}</b>"]
     parts += ["\n".join(([f"<b>{plain(title)}</b>"] if title else []) + [plain(line) for line in lines]) for title, lines in paragraphs(text)]
     whole = ""
     for part in parts + ([plain(": ".join(link))] if link[1] else []):
@@ -431,12 +443,12 @@ def telegram_text(subject: str, text: str, mark: str, link: tuple[str, str]) -> 
     return whole
 
 
-def teams_card(subject: str, text: str, event: str, link: tuple[str, str]) -> dict[str, Any]:
+def teams_card(subject: str, text: str, tone: str, link: tuple[str, str]) -> dict[str, Any]:
     def block(words: str, **look: Any) -> dict[str, Any]:
         # Teams makes a link of "[name](address)". The name of a job may look like that, so something that nobody sees goes in between.
         return {"type": "TextBlock", "text": words.replace("](", "]\u200b("), "wrap": True, **look}
 
-    style = {"alert.started": "attention", "alert.ended": "good", "alert.warranty": "warning", "alert.reminder": "attention"}.get(event, "emphasis")
+    style = {"bad": "attention", "good": "good", "warn": "warning"}.get(tone, "emphasis")
     body = [{"type": "Container", "style": style, "bleed": True, "items": [block(_short(subject), size="medium", weight="bolder")]}]
     for title, lines in paragraphs(text):
         if title:
@@ -448,16 +460,15 @@ def teams_card(subject: str, text: str, event: str, link: tuple[str, str]) -> di
     return {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": None, "content": card}]}
 
 
-def slack_message(subject: str, text: str, event: str, link: tuple[str, str]) -> dict[str, Any]:
+def slack_message(subject: str, text: str, tone: str, link: tuple[str, str]) -> dict[str, Any]:
     def plain(words: str) -> str:
         return html.escape(words, quote=False)
 
     parts = ["\n".join(([f"*{plain(title)}*"] if title else []) + [plain(line) for line in lines]) for title, lines in paragraphs(text)]
     if link[1]:
         parts.append(f"<{link[1]}|{plain(link[0])}>")
-    color = {"alert.started": "#d92b3a", "alert.ended": "#2e9e44", "alert.warranty": "#f0a30a", "alert.reminder": "#d92b3a"}.get(event, "#0a69b8")
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": part[:3000]}} for part in parts[:50]]
-    return {"text": f"{MARKS.get(event, '')}{plain(_short(subject))}", "attachments": [{"color": color, "blocks": blocks}]}
+    return {"text": f"{MARKS.get(tone, '')}{plain(_short(subject))}", "attachments": [{"color": mail_look.TONES[tone][0], "blocks": blocks}]}
 
 
 def is_old_teams(url: str) -> bool:
@@ -468,19 +479,20 @@ def is_old_teams(url: str) -> bool:
 
 def send(channel: str, settings: dict[str, Any], subject: str, text: str, event: str, payload: dict[str, Any]) -> None:
     """Send one message to the operators through one channel. Raises SendError."""
-    link = (language.say("화면 열기", settings.get("language") or "ko"), str(settings.get("page_url") or "").strip())
+    reader, tone = settings.get("language") or "ko", tone_of(event, payload)
+    link = (language.say("화면 열기", reader), str(settings.get("page_url") or "").strip())
     if channel == "mail":
-        send_mail(settings, recipients(settings), f"[D-aquila] {subject}", f"{text}\n\n{': '.join(link)}" if link[1] else text)
+        send_mail(settings, recipients(settings), f"[D-aquila] {subject}", f"{text}\n\n{': '.join(link)}" if link[1] else text, drawn=mail_look.drawn(subject, text, tone, reader, link))
         return
     if channel == "telegram":
-        send_telegram(settings, telegram_text(subject, text, MARKS.get(event, ""), link))
+        send_telegram(settings, telegram_text(subject, text, tone, link))
         return
     url = str(settings.get(URL_SETTINGS[channel]) or "").strip()
     if channel == "webhook":
         post(url, {"event": event, "payload": payload})
     elif channel == "slack":
-        post(url, slack_message(subject, text, event, link))
+        post(url, slack_message(subject, text, tone, link))
     elif is_old_teams(url):
         raise SendError("Microsoft가 없앤 예전 방식의 Teams 주소입니다. Teams의 워크플로에서 새 주소를 만들어 바꾸세요.")
     else:
-        post(url, teams_card(subject, text, event, link))
+        post(url, teams_card(subject, text, tone, link))

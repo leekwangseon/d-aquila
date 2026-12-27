@@ -103,7 +103,7 @@ class OwnDisks(unittest.TestCase):
 
     def test_the_file_is_read_like_an_answer_of_prometheus(self):
         self.file.write_text('# HELP x y\nd_aquila_disk{bay="1",why="says \\"a\\\\b\\"",model="X 1"} 1\nd_aquila_disks_read_seconds 1.5e9\nnonsense\n', encoding="utf-8")
-        self.assertEqual(d_aquila.own_disks(), [
+        self.assertEqual(d_aquila.own_numbers(d_aquila.OWN_DISKS), [
             {"metric": {"__name__": "d_aquila_disk", "bay": "1", "why": 'says "a\\b"', "model": "X 1"}, "value": 1.0},
             {"metric": {"__name__": "d_aquila_disks_read_seconds"}, "value": 1.5e9},
         ])
@@ -116,7 +116,7 @@ class OwnDisks(unittest.TestCase):
         self.assertEqual(list(last), [socket.gethostname().split(".")[0]])
 
     def test_without_the_timer_nothing_is_said(self):
-        self.assertIsNone(d_aquila.own_disks())
+        self.assertIsNone(d_aquila.own_numbers(d_aquila.OWN_DISKS))
 
     def test_a_server_that_nobody_shall_look_at_any_more_is_forgotten_at_once(self):
         """Its disks would be silent for a week, although nothing is wrong. A file that cannot be read is something else, and so is what Prometheus still tells."""

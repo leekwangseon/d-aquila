@@ -33,6 +33,13 @@ COARSE_SECONDS = 92 * 86400
 HOUR = 3600
 HOUR_SECONDS = 3 * 366 * 86400
 OF_ONE_SERVER = ("watts:", "gear:")  # The ledger keeps the single servers and devices. Here they would make every hour large.
+# In a long step the mean says nothing of the minutes in which everything stood still, so the graph has the highest value of these as well.
+PEAKS = {
+    "cpu", "gpu", "memory", "gpu_memory", "power", "gpu_power", "net_rx", "net_tx", "server_cpu", "server_memory", "server_load1", "server_load5", "server_load15",
+    "server_net_rx", "server_net_tx", "server_disk_read", "server_disk_write", "server_cpu_power",
+}
+HOTTEST = {"gpu_temp", "server_temp"}  # Of a temperature only the highest counts.
+PEAK_STEP = 60  # Seconds. In a shorter step the mean and the highest are nearly the same.
 RANGES = {"15m": 900, "1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
 
 log = logging.getLogger("uvicorn.error")
@@ -174,7 +181,16 @@ class History:
                 # The five minutes that are not over yet.
                 newest = rows[-1][0] + COARSE_STEP if rows else start
                 rows += db.execute("SELECT t, data FROM fine WHERE t >= ? AND t < ? ORDER BY t", (max(newest, start), limit)).fetchall()
-        return {"start": start, "step": step, "count": count, "series": _buckets(rows, start, step, count)}
+        cells = _cells(rows, start, step, count)
+        highest = {key: [round(most, 3) if number else None for _, number, most in cells[key]] for key in cells if step >= PEAK_STEP and key in PEAKS | HOTTEST}
+        series = _means(cells) | {key: line for key, line in highest.items() if key in HOTTEST}
+        return {"start": start, "step": step, "count": count, "series": series, **({"peaks": {key: line for key, line in highest.items() if key in PEAKS}} if step >= PEAK_STEP else {})}
+
+    def since(self) -> int | None:
+        """When the oldest number that is still there was written down."""
+        with self._lock:
+            db = self._open()
+            return min((when for table in ("fine", "coarse") for when, in db.execute(f"SELECT MIN(t) FROM {table}") if when), default=None)
 
     def at(self, start: int, step: int, count: int, now: float | None = None, of_servers: bool = False) -> dict[str, list[float | None]]:
         """The numbers at the times of a graph from Prometheus, where a point speaks of the time before it. of_servers: those of single servers as well."""
@@ -223,18 +239,29 @@ def _unpacked(data: str | bytes) -> dict[str, float]:
 
 
 def _buckets(rows: list[tuple[int, str | bytes]], start: int, step: int, count: int) -> dict[str, list[float | None]]:
+    return _means(_cells(rows, start, step, count))
+
+
+def _means(cells: dict[str, list[list[float]]]) -> dict[str, list[float | None]]:
+    return {key: [round(total / number, 3) if number else None for total, number, _ in line] for key, line in cells.items()}
+
+
+def _cells(rows: list[tuple[int, str | bytes]], start: int, step: int, count: int) -> dict[str, list[list[float]]]:
+    """Sum, number and highest of the values in every step."""
     totals: dict[str, list[list[float]]] = {}
     for when, text in rows:
         place = (when - start) // step
         if not 0 <= place < count:
             continue
         for key, value in _unpacked(text).items():
-            if key not in totals:  # setdefault would build all these cells again for every single value.
-                totals[key] = [[0.0, 0] for _ in range(count)]
-            cell = totals[key][place]
+            if (line := totals.get(key)) is None:  # setdefault would build all these cells again for every single value.
+                line = totals[key] = [[0.0, 0, -math.inf] for _ in range(count)]
+            cell = line[place]
             cell[0] += value
             cell[1] += 1
-    return {key: [round(total / number, 3) if number else None for total, number in cells] for key, cells in totals.items()}
+            if value > cell[2]:
+                cell[2] = value
+    return totals
 
 
 def memory_percent() -> float:

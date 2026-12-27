@@ -2183,10 +2183,11 @@ def most_in_an_hour(times: list[float]) -> int:
 # Which topic a problem of alerts.py belongs to. All others are about jobs.
 PROBLEM_TOPICS = {
     "gpu.hot": "hardware", "gpu.failed": "hardware", "room.hot": "hardware", "disk.failed": "hardware", "part.failed": "hardware", "disk.full": "storage", "storage.down": "storage", "target.down": "service",
-    "server.down": "system", "clock.wrong": "system", "aquila.off": "system", "aquila.trouble": "system", "link.down": "network", "gear.down": "network", "gear.failed": "hardware", "ups.power": "hardware", "cluster.silent": "network", "cluster.problem": "service",
+    "server.down": "system", "service.failed": "service", "server.restarted": "system", "memory.out": "system", "clock.wrong": "system", "aquila.off": "system", "aquila.trouble": "system", "link.down": "network", "gear.down": "network", "gear.failed": "hardware", "ups.power": "hardware", "cluster.silent": "network", "cluster.problem": "service",
+    "service.down": "service", "service.certificate": "service", "task.late": "service", "task.failed": "service",
 }
 # Problems of this server itself, of the whole cluster, and of other clusters, whose servers have no name here.
-NOTICED_HERE = {"slurm.down", "disk.full", "room.hot", "aquila.off", "aquila.trouble", "cluster.silent", "cluster.problem"}
+NOTICED_HERE = {"slurm.down", "disk.full", "room.hot", "aquila.off", "aquila.trouble", "cluster.silent", "cluster.problem", "service.down", "service.certificate", "task.late", "task.failed"}
 
 
 class Answer:
@@ -2254,7 +2255,7 @@ def server_of(problem: dict[str, Any], host: str) -> str:
     kind, place, title = problem["kind"], problem["place"], problem["title"]
     if problem.get("server"):
         return short_name(problem["server"])
-    if kind in NOTICED_HERE or place.startswith(("/", "share ")) or place == "prometheus":
+    if kind in NOTICED_HERE or place.startswith(("/", "share ", "*")) or place == "prometheus":  # "*": several servers have the same, see inside.py.
         return host
     if kind == "part.failed":
         return short_name(place.split(":")[0])  # gpu01:fan:Fan 3A

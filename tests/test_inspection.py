@@ -21,6 +21,8 @@ from backend.inspection import Facts
 NOW = 1_800_000_000.0
 SEOUL = timezone(timedelta(hours=9))
 
+FINE = {"stopped": [], "missing": []}
+
 
 def server(name="n1", **more):
     return {"name": name, "label": name, "on": True, "own": False, "virtual": False, "gpu_total": 0, "gpus": 0, "asleep": False, "planned": False, "hottest": None, **more}
@@ -38,7 +40,7 @@ def facts(**more):
     """A small cluster of which everything is known, and all is well."""
     return Facts(**{
         "now": NOW, "zone": SEOUL, "looked": 30.0, "problems": [], "servers": [server("n1", own=True), server("n2")], "prometheus": "ok", "slurm": "ok",
-        "nodes": [{"name": name, "condition": "idle", "planned": False} for name in ("n1", "n2")], "links": 2, "links_known": 2, "clocks": 2,
+        "nodes": [{"name": name, "condition": "idle", "planned": False} for name in ("n1", "n2")], "links": 2, "links_known": 2, "clocks": 2, "inside": {"n1": FINE, "n2": FINE},
         "spaces": [{"name": "/", "percent": 40.0, "silent": False}, {"name": "n2 /", "percent": 71.0, "silent": False}], "spaces_of": {"n1", "n2"}, "storage": [],
         "disks": [disk(), disk(place="b:2", server="n2")], "parts": [{"name": name, "label": name, "count": 10, "old": False, "bad": [], "warn": []} for name in ("n1", "n2")],
         "air": {"n1": 22.0, "n2": 24.0}, "watts": 1234.0, "programs": [{"name": "n1", "up": True, "answered": True}, {"name": "n2", "up": True, "answered": True}],
@@ -61,6 +63,16 @@ class SheetTests(unittest.TestCase):
         self.assertEqual({row["state"] for row in rows(facts())}, {"ok"})
         self.assertIn("서버 2대가 모두 켜져 있고 응답합니다.", [text for row in rows(facts()) for text in row["says"]])
         self.assertEqual([group["id"] for group in made["groups"]], ["cluster", "storage", "room", "aquila"])
+
+    def test_what_goes_on_inside_the_servers(self):
+        found = [problem("service.failed:n1:munge.service", "n1 munge 서비스 멈춤"), problem("storage.down:n2 folder /data", "n2 /data 연결 안 됨"), problem("server.restarted:n2", "n2 저절로 다시 켜짐")]
+        given = facts(problems=found, storage=[{"name": "oss01", "state": "ok"}])
+        self.assertEqual((states(given, "inside"), states(given, "storage"), states(given, "servers")), (["bad"], ["ok"], ["ok"]))
+        self.assertEqual(states(facts(problems=found[2:]), "inside"), ["warn"])
+        before = next(row for row in rows(facts(inside={"n1": {"stopped": ["lldpd"], "missing": ["/data"]}, "n2": FINE})) if row["id"] == "inside")
+        self.assertEqual((before["state"], before["says"][1:]), ("ok", ["D-aquila가 살펴보기 전부터 멈춰 있던 서비스가 1개 있습니다: n1 lldpd", "D-aquila가 살펴보기 전부터 빠져 있던 폴더가 1개 있습니다: n1 /data"]))
+        # A server without the program is not called fine, and neither is one that is off.
+        self.assertEqual((states(facts(inside={"n1": FINE}), "inside"), states(facts(inside=None), "inside")), (["ok", "unknown"], ["unknown"]))
 
     def test_what_is_not_there_has_no_line(self):
         there = {row["id"] for row in rows(facts(slurm="none", nodes=[]))}

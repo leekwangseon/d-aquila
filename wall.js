@@ -8,13 +8,13 @@ const wall = { open: false, came: 0, clock: null, still: null, awake: null };
 
 function openWall(onTheWholeScreen) {
   if (wall.open) return;
+  backToNow(); // Nobody at a television could tell that it shows last week.
   if (currentView !== "overview") openView("overview");
   Object.assign(wall, { open: true, came: Date.now(), clock: setInterval(drawWallClock, 1000) });
   setNaming(false);
   document.body.classList.add("wall");
   element("wallButton").textContent = t("원래 크기로");
-  // The page may load itself again after an update, and somebody may open it at the wall with this address.
-  if (window.location.hash !== "#wall") window.history.replaceState(null, "", "#wall");
+  tellAddress(true); // #wall: the page may load itself again after an update, and somebody may open it at the wall with this address.
   // The whole page and not only the picture, so that signing in again is seen as well. Without it, as on an iPhone, the picture fills the window.
   if (onTheWholeScreen) document.documentElement.requestFullscreen?.({ navigationUI: "hide" }).catch(() => {});
   keepAwake();
@@ -31,14 +31,10 @@ function closeWall() {
   wall.open = false;
   document.body.classList.remove("wall", "wall-still", "wall-old");
   element("wallButton").textContent = t("크게 보기");
-  if (window.location.hash === "#wall") window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  tellAddress(true);
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   wall.awake?.release();
   if (arrived) drawInPieces();
-}
-
-function openWallFromAddress() {
-  if (window.location.hash === "#wall") openWall(false);
 }
 
 // Only pages that were opened with https may do this.

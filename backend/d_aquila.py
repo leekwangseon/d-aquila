@@ -45,7 +45,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from backend import accounts, alerts, care, certificates, clusters, devices, disk_words, disks, file_transfer, filling, forms, gear, gear_days, gpu_makers, happened, hardware, host_mounts, incident, inspection, jupyter, keeping, language, ledger, live, login_guard, lustre, messages, metrics_history, naming, network, own_files, parts, patience, power, reach, report, report_mail, request_origin, shorter, sight, slurm_jobs, snmp, spaces, sums, upkeep, version, watched
+from backend import accounts, alerts, care, certificates, clusters, devices, disk_words, disks, file_transfer, filling, forms, gear, gear_days, gpu_makers, happened, hardware, host_mounts, incident, inside, inspection, jupyter, keeping, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, own_files, parts, patience, power, reach, report, report_mail, request_origin, service_days, services, shorter, sight, slurm_jobs, snmp, spaces, sums, tasks, upkeep, version, watched
 from backend.language import Language
 from backend.mode import MODE, web_address
 from backend.own_files import keep_private, write_whole
@@ -107,6 +107,7 @@ OPS_PATHS = {
     "/api/discovery",
     "/api/gear",
     "/api/history/nodes",
+    "/api/history/troubles",
     "/api/incidents",
     "/api/incidents/{name}",
     "/api/incidents/{name}/facts",
@@ -120,6 +121,8 @@ OPS_PATHS = {
     "/api/report",
     "/api/report.xlsx",
     "/api/report/settings",
+    "/api/services",
+    "/api/services/history",
     "/api/targets",
     "/api/tls",
 }
@@ -140,6 +143,7 @@ async def lifespan(_app: FastAPI):
     MONTHLY.start()
     INCIDENTS.start()
     BACKUPS.start()
+    SERVICES.start()
     if BROUGHT_BACK is not None:
         audit("backup.restore", None, {"made": BROUGHT_BACK.get("made"), "before": BROUGHT_BACK.get("before")})
     threading.Thread(target=send_events, name="event-messages", daemon=True).start()
@@ -157,7 +161,7 @@ if MODE.monitor and AUTH_MODE == "disabled":
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 elif AUTH_MODE == "disabled":
     # The same for whoever opens it to other PCs on purpose, which is only done with an address in numbers or the name of this server.
-    app.add_middleware(request_origin.KnownHosts, names=[socket.gethostname(), *os.getenv("D_AQUILA_ALLOWED_HOSTS", "").split(",")], signed=clusters.PATH)
+    app.add_middleware(request_origin.KnownHosts, names=[socket.gethostname(), *os.getenv("D_AQUILA_ALLOWED_HOSTS", "").split(",")], signed=(clusters.PATH, tasks.PATH))
 
 
 def page_asked_for(scope: dict[str, Any]) -> str:
@@ -196,11 +200,11 @@ async def auth_middleware(request: Request, call_next):
     changes = request.method not in {"GET", "HEAD", "OPTIONS"}
     if changes and not request_origin.same_origin(request.headers):
         return JSONResponse({"detail": request_origin.REFUSAL, "message": request_origin.REFUSAL}, status_code=403)
-    # The news of another cluster is signed. That is checked where it arrives.
+    # The news of another cluster is signed, and the address of a task has a key in it. Both are checked where they arrive.
     public_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me", clusters.PATH}
     if path.startswith("/api/"):
         # Asks the server for the groups of this person. An LDAP server that is slow must not hold up everybody else.
-        refusal = None if path in public_paths else await run_in_threadpool(refuse_reader, page_asked_for(request.scope), request.cookies.get(SESSION_COOKIE))
+        refusal = None if path in public_paths or path.startswith(tasks.PATH) else await run_in_threadpool(refuse_reader, page_asked_for(request.scope), request.cookies.get(SESSION_COOKIE))
         response = refusal or await call_next(request)
         response.headers["X-Aquila-Page"] = PAGE_MARK
         return response
@@ -420,6 +424,16 @@ class PauseRequest(BaseModel):
     why: str = Field(default="", max_length=care.LONGEST_WHY)
 
 
+class IgnoreRequest(BaseModel):
+    key: str = Field(max_length=600)
+    everywhere: bool
+
+
+class WatchRequest(BaseModel):
+    server: str = Field(max_length=255)  # "" is every server.
+    what: str = Field(max_length=300)
+
+
 class ResumeRequest(BaseModel):
     id: str = Field(min_length=1, max_length=64)
 
@@ -636,7 +650,7 @@ def default_report() -> dict[str, Any]:
 
 
 # What can be told on Windows, which has neither Slurm nor Prometheus.
-ON_WINDOWS = ("gpu.failed", "gpu.hot", "disk.full", "ups.power", "gear.failed", "gear.down", "link.down", "aquila.trouble", "cluster.silent", "cluster.problem", "warranty.ends")
+ON_WINDOWS = ("gpu.failed", "gpu.hot", "disk.full", "ups.power", "gear.failed", "gear.down", "link.down", *services.KINDS, *tasks.KINDS, "aquila.trouble", "cluster.silent", "cluster.problem", "warranty.ends")
 
 
 def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
@@ -685,7 +699,10 @@ def load_runtime_config() -> dict[str, Any]:
             "prometheus_read_url": "",
             "site": {},
             "storage_arrays": [],
+            "unwatched": [],
             "gear": [],
+            "services": [],
+            "tasks": [],
             "report": default_report(),
             "clusters": [],
             "centers": [],
@@ -716,7 +733,10 @@ def complete_settings(data: dict[str, Any]) -> dict[str, Any]:
         "prometheus_read_url": data.get("prometheus_read_url") or "",
         "site": data.get("site") or {},
         "storage_arrays": data.get("storage_arrays") or [],
+        "unwatched": data.get("unwatched") or [],
         "gear": data.get("gear") or [],
+        "services": data.get("services") or [],
+        "tasks": data.get("tasks") or [],
         "report": {**default_report(), **(data.get("report") or {})},
         "clusters": clusters.kept_rows(data.get("clusters")),
         "centers": clusters.kept_rows(data.get("centers")),
@@ -1028,7 +1048,7 @@ def send_event(event: str, payload: dict[str, Any], channels: dict[str, Any]) ->
     parameters = payload.get("parameters")
     if isinstance(parameters, dict):
         payload = {**payload, "parameters": {key: value for key, value in parameters.items() if key != "notify_email"}}
-    WATCHER.tell_event(event, subject, text, payload, channels, time.time())
+    WATCHER.tell_event(event, subject, text, payload, channels, WATCHER.time())
 
 
 def send_events() -> None:
@@ -2911,7 +2931,33 @@ def metric_history(range: str = "6h", start: Moment = None, end: Moment = None) 
     begin, until = metrics_history.period(range, start, end)
     kept = HISTORY.read(begin, until)
     # The power of every single server is asked for with /api/history/nodes.
-    return {**kept, "series": {name: cells for name, cells in kept["series"].items() if not name.startswith("watts:")}}
+    return {**kept, "series": {name: cells for name, cells in kept["series"].items() if not name.startswith("watts:")}, "since": HISTORY.since()}
+
+
+# A month on a large cluster can have thousands. The newest are what somebody asks for.
+MOST_TROUBLES_THEN = 400
+
+
+@app.get("/api/history/troubles")
+def troubles_then(range: str = "24h", start: Moment = None, end: Moment = None) -> dict[str, Any]:
+    """What was wrong in the time that the graphs show, as the report counts it."""
+    begin, until = metrics_history.period(range, start, end)
+    rows = report.troubles(LEDGER, begin, until, time.time())["rows"]
+    return {
+        "start": begin, "end": until, "number": len(rows),
+        "troubles": [{**{key: row[key] for key in ("kind", "title", "since", "ended")}, "urgent": alerts.is_urgent(f"{row['kind']}:{row['place']}")} for row in rows[-MOST_TROUBLES_THEN:]],
+        **unread_ledger(),
+    }
+
+
+def unread_ledger() -> dict[str, str]:
+    """To be asked after reading. The ledger gives no error but nothing at all, and that must not look like a time in which nothing was wrong."""
+    return {"unread": report.why_not_written(LEDGER.trouble)} if LEDGER.trouble else {}
+
+
+def error_of_prometheus(error: str) -> dict[str, Any]:
+    """away: it answered before, so something is missing now and comes when it is back. Where nobody ever had one, nothing is missing."""
+    return {"error": error, **({"away": True} if "prometheus" in WATCHER.problems.seen else {})} if error else {}
 
 
 def host_of_instance(labels: dict[str, Any]) -> str:
@@ -2977,6 +3023,7 @@ def look_at_slurm(found: alerts.Findings) -> tuple[list[dict[str, Any]], set[str
             found.bad.append(alerts.Problem("slurm.down", "slurm", "Slurm 응답 없음", " ".join(str(exc.detail).split())[:300]))
         else:
             found.gone |= WATCHER.problems.of_others({"slurm.down", "node.down", "node.drain"}, set())
+        recall_resting()
         return [], quiet_nodes()
     if rows:
         WATCHER.problems.seen.difference_update([word for word in list(WATCHER.problems.seen) if word.startswith(naming.NOTE)])
@@ -2988,7 +3035,9 @@ def look_at_slurm(found: alerts.Findings) -> tuple[list[dict[str, Any]], set[str
     boards = powers_of_boards()
     found.add(alerts.judge_nodes({**row, "power": board_power(f"node.down:{row['name']}", row["name"], boards)} for row in rows))
     WATCHER.resting = set().union(*(names_of(row) for row in rows if "MAINT" in row["state"].upper()))
-    quiet = [row for row in rows if alerts.node_condition(row["state"]) == "down" or re.search("MAINT|POWER", row["state"].upper())]
+    until = (int(time.time() // 3600) + 1) * 3600 + RESTING_KEPT  # In whole hours: a new word means a new file.
+    note(RESTING_NOTE, {f"{until} {name}" for name in WATCHER.resting})
+    quiet = [row for row in rows if alerts.node_condition(row["state"]) == "down" or alerts.is_planned(row["state"]) or "POWER" in row["state"].upper()]
     names = {str(row[key]).split(".")[0] if key != "addr" else row[key] for row in quiet for key in ("name", "hostname", "addr")}
     note(QUIET_NOTE, names if rows else set())
     note(NO_COMMAND, set())
@@ -2997,6 +3046,8 @@ def look_at_slurm(found: alerts.Findings) -> tuple[list[dict[str, Any]], set[str
 
 # Nodes of which Slurm said last that they are off, asleep or in maintenance. While it does not answer itself this is still the best that is known, also after a restart.
 QUIET_NOTE = "quiet:"
+# Those of them in maintenance, whose other problems nobody wants to hear of, and until when that counts without a word from Slurm. A weekend on which Slurm was stopped as well is not over sooner.
+RESTING_NOTE, RESTING_KEPT = "resting:", 3 * 86400
 # Since when the commands of Slurm are not there any more.
 NO_COMMAND = "no-slurm-since:"
 REMOVED_AFTER = 86400
@@ -3015,6 +3066,12 @@ def noted(kind: str) -> set[str]:
 
 def quiet_nodes() -> set[str]:
     return noted(QUIET_NOTE) | {key.split(":", 1)[1] for key, is_open in WATCHER.problems.known({"node.down"}).items() if is_open}
+
+
+def recall_resting() -> None:
+    """Which nodes were in maintenance when Slurm spoke last. After so long without it nobody knows whether they still are, and then people hear of them again."""
+    now = time.time()
+    WATCHER.resting = {name for until, _, name in (word.partition(" ") for word in noted(RESTING_NOTE)) if until.isdigit() and int(until) > now}
 
 
 def slurm_here() -> bool:
@@ -3041,6 +3098,8 @@ def give_up(name: str) -> None:
     WATCHER.problems.seen.difference_update({name, *({"slurmdbd"} if name == "slurm" else ())})
     if name == "slurm":
         note(QUIET_NOTE, set())
+        note(RESTING_NOTE, set())
+        recall_resting()
         note(NO_COMMAND, set())
     log.warning("%s is not used here any more, so nobody misses it", name)
 
@@ -3233,7 +3292,7 @@ def look_at_cluster() -> alerts.Findings:
         storage = storage_view()
         found.add(alerts.judge_storage(storage))
         lustre_here = {item["folder"] or item["name"] for item in storage["filesystems"]} | {server["name"] for server in storage["servers"]}
-        found.gone |= {key for key in WATCHER.problems.of_others({"storage.down"}, lustre_here) if not spaces.place_of(key) and not spaces.own_place_of(key)}
+        found.gone |= {key for key in WATCHER.problems.of_others({"storage.down"}, lustre_here) if not spaces.place_of(key) and not spaces.own_place_of(key) and not inside.thing_of(key)}
         quiet |= {server[key] for server in storage["servers"] if server["state"] == "away" for key in ("name", "address")}
         rows: list[dict[str, Any]] = []
         try:
@@ -3337,6 +3396,16 @@ MISSING = spaces.Missing()
 SHARE_NOTE = "share:"
 
 
+def name_of_host(names: dict[str, str]) -> Callable[[str], str]:
+    """What the lists call the server with this address or name, out of the source of a share."""
+    hosts = {address: name.split(".")[0] for address, name in watched.servers_in(server_file("/etc/hosts")).items()}
+    return lambda address: names.get(address) or hosts.get(address) or (address if watched.is_address(address) else address.split(".")[0].lower())
+
+
+def servers_off() -> set[str]:
+    return {LOOKED["servers"].get(host, host) for host, on in LOOKED["reached"].items() if not on} | LOOKED["quiet"]
+
+
 def look_at_spaces() -> alerts.Findings:
     """The disks of all servers, and the storage that they share over the network."""
     if IS_WINDOWS or time.monotonic() - SPACES["at"] < SPACES_SECONDS:
@@ -3346,11 +3415,7 @@ def look_at_spaces() -> alerts.Findings:
     except HTTPException:
         return alerts.Findings()
     names, book, own = LOOKED["servers"], WATCHER.problems, socket.gethostname().split(".")[0]
-    hosts = {address: name.split(".")[0] for address, name in watched.servers_in(server_file("/etc/hosts")).items()}
-
-    def name_of(address: str) -> str:
-        return names.get(address) or hosts.get(address) or (address if watched.is_address(address) else address.split(".")[0].lower())
-
+    name_of = name_of_host(names)
     found = spaces.read(rows, lambda labels: names.get(str(labels.get("instance"))) or names.get(alerts.host_of(host_of_instance(labels))) or server_of(labels, names), name_of)
     disks_here = [disk for disk in spaces.own_disks(found) if disk["server"] != own or disk["folder"] not in LOOKED["own_places"]]
     answered = {word.removeprefix(SHARE_NOTE) for word in list(book.seen) if word.startswith(SHARE_NOTE)}
@@ -3359,7 +3424,7 @@ def look_at_spaces() -> alerts.Findings:
     # What this server itself mounts at a place that look_at_disks measures, and how that calls it.
     mounts = [line.split() for line in server_file("/proc/1/mounts").splitlines()]
     told_here = {spaces.share_of(kind, device, folder, name_of)[0]: LOOKED["own_places"][folder] for device, folder, kind, *_ in (line for line in mounts if len(line) > 2) if kind in spaces.SHARED and folder in LOOKED["own_places"]}
-    measured, off = {disk["server"] for disk in disks_here}, {names.get(host, host) for host, on in LOOKED["reached"].items() if not on} | LOOKED["quiet"]
+    measured, off = {disk["server"] for disk in disks_here}, servers_off()
     for share in shared:
         mine = [told_here[name] for name in share["names"] if name in told_here]
         silent_here = any(key in book.items for key in (alerts.DISKS_SILENT.key, *(f"storage.down:{place}" for place in mine)))
@@ -3421,7 +3486,7 @@ def disks_that_left(boxes: list[disks.Box], with_pools: Iterable[str] = ()) -> s
 
 # GPUs, cables and clocks change seldom, and a large cluster has thousands of values about them. One look serves two rounds of the watching.
 DEVICES_SECONDS = 50
-DEVICES: dict[str, Any] = {"at": -math.inf, "found": alerts.Findings(), "nodes": [], "measured": set()}
+DEVICES: dict[str, Any] = {"at": -math.inf, "found": alerts.Findings(), "nodes": [], "measured": set(), "there": None}
 WIRES = f'{{__name__=~"node_network_(up|speed_bytes)",device!~"{network.NOT_REAL}|{devices.COME_AND_GO}"}}'
 INFINIBAND = '{__name__=~"node_infiniband_(state_id|rate_bytes_per_second)"}'
 GPU_PROGRAMS = re.compile(r"dcgm|gpu|nvidia|amd|xpu", re.I)  # The names of the jobs that ask for GPUs and nothing else.
@@ -3480,20 +3545,31 @@ def judge_devices(now: float) -> alerts.Findings:
 CARDS_OF_SERVERS = f'node_network_info{{address!~"|00:00:00:00:00:00",device!~"{network.NOT_REAL}|{devices.COME_AND_GO}"}}'
 
 
+def called_in_lists() -> dict[str, str]:
+    """Any name or address of a server -> its name in the lists. Slurm may call it otherwise than it calls itself."""
+    return {server["address"]: server["name"] for server in storage_view()["servers"]} | {name: node["name"] for node in LOOKED["nodes"] or DEVICES["nodes"] for name in names_of(node)}
+
+
+def names_in_lists(names: dict[str, str]) -> Callable[[dict[str, Any]], str]:
+    """Says of which server a row of Prometheus speaks, by its name in the lists."""
+    called = called_in_lists()
+
+    def named(labels: dict[str, Any]) -> str:
+        name = server_of(labels, names)
+        return called.get(name) or called.get(host_of_instance(labels)) or name
+
+    return named
+
+
 def judge_exporters(up: list[dict[str, Any]], memory: devices.Memory, now: float) -> alerts.Findings:
     """What Prometheus knows of the devices in the servers. `up`: which exporters it asks, and whether they answer."""
     found, own = alerts.Findings(), socket.gethostname().split(".")[0]
     known = hardware_names()
     names = known or {}
     nodes = DEVICES["nodes"] = LOOKED["nodes"] or DEVICES["nodes"]
-    DEVICES["measured"] = set()  # For the inspection: the servers whose clock and cables were looked at just now.
-    storage = storage_view()["servers"]
-    called = {server["address"]: server["name"] for server in storage} | {name: node["name"] for node in nodes for name in names_of(node)}
-
-    def named(labels: dict[str, Any]) -> str:
-        """The name that the server has in the lists. Slurm may call it otherwise than it calls itself."""
-        name = server_of(labels, names)
-        return called.get(name) or called.get(host_of_instance(labels)) or name
+    DEVICES["measured"], DEVICES["there"] = set(), None  # For the inspection: the servers whose clock and cables were looked at just now.
+    storage, called = storage_view()["servers"], called_in_lists()
+    named = names_in_lists(names)
 
     # Once also without a switch, or the first one would show for half an hour no server at its ports.
     if (typed_gear() or not ADDRESSES_OF_SERVERS) and (cards := prom_vector(CARDS_OF_SERVERS)):
@@ -3536,10 +3612,88 @@ def judge_exporters(up: list[dict[str, Any]], memory: devices.Memory, now: float
         # After some minutes without Prometheus its answer has only the servers that it has asked again so far. The others in its lists have not left.
         listed = {word.removeprefix("up:").split(" ")[0] for word in list(WATCHER.problems.seen) if word.startswith("up:")}
         there = {own} | {named({"instance": instance}) for instance in listed} | {named(row["metric"]) for row in up} | {row["name"] for row in [*nodes, *storage]}
+        DEVICES["there"] = there
         devices.forget_others(memory, there)
         found.gone |= {key for key, item in list(WATCHER.problems.items.items()) if item["kind"] in devices.KINDS and item.get("server") and item["server"] not in there and not gear.is_gear(item["server"])}
         # The exporters of GPUs may call a server otherwise. One that still says how hot it is has not left.
         found.gone |= {key for key, item in list(WATCHER.problems.items.items()) if item["kind"] == "gpu.hot" and item.get("server") and item["server"] not in there | LOOKED["heat"].keys()}
+    return found
+
+
+# What goes on inside the servers, for the screens and until the next look (inside.py). heard: those that ever said it, None before the first answer. rested: server -> when somebody worked on it, or Slurm let it sleep, for the last time. said: server -> its last word, however long ago.
+INSIDE: dict[str, Any] = {"at": -math.inf, "found": alerts.Findings(), "servers": {}, "heard": None, "rested": {}, "said": {}}
+INSIDE_SECONDS = 55  # The servers write it down once a minute.
+
+
+def unwatched() -> list[dict[str, str]]:
+    """The services and folders of which nobody wants to hear: server ("" is every one of them) and what, a unit or a folder."""
+    return [row for row in RUNTIME_CONFIG.get("unwatched") or [] if isinstance(row, dict) and all(isinstance(row.get(key), str) for key in ("server", "what"))]
+
+
+def is_unwatched(server: str, what: str) -> bool:
+    return any(row["what"] == what and (not row["server"] or care.one_name(row["server"]) == care.one_name(server)) for row in unwatched())
+
+
+def inside_of(row: dict[str, Any]) -> dict[str, Any] | None:
+    """What this server of the lists said last about its services, its folders and its last start. None: nothing, or that is long ago."""
+    return next((INSIDE["servers"][name] for name in (row["name"], *sorted(names_of(row))) if name in INSIDE["servers"]), None) if time.monotonic() - INSIDE["at"] < inside.OLD else None
+
+
+def look_at_inside() -> alerts.Findings:
+    if not IS_WINDOWS and time.monotonic() - INSIDE["at"] >= INSIDE_SECONDS:
+        rows = asked_strictly(inside.QUESTION)
+        here = own_numbers(OWN_STATES)
+        if rows is None and not here:
+            return alerts.Findings()  # Everything stays as it was.
+        INSIDE.update(found=judge_inside(rows or [], here or [], time.time()), at=time.monotonic())
+        if rows is not None:
+            INSIDE["heard"] = set(inside.remembered(list(WATCHER.problems.seen))["looked-into"])
+    return INSIDE["found"]
+
+
+def judge_inside(rows: list[dict[str, Any]], here: list[dict[str, Any]], now: float) -> alerts.Findings:
+    """rows: what the servers wrote down, by Prometheus. here: the same of this one, out of its file."""
+    names, book, own = hardware_names() or {}, WATCHER.problems, socket.gethostname().split(".")[0]
+    named, own = names_in_lists(names), called_in_lists().get(own, own)
+    servers = inside.read(rows, named)
+    if set(servers) - {own}:
+        ahead = {named(row["metric"]): row["value"] or 0 for row in prom_series_value("node_time_seconds - timestamp(node_time_seconds)")}
+        for server, one in servers.items():
+            if abs(ahead.get(server, 0)) > WRONG_CLOCK:
+                inside.put_right(one, ahead[server])
+    if here:
+        servers[own] = inside.read(here, lambda _labels: own)[own]
+    memory, hushed = inside.remembered(list(book.seen)), book.hushed(now)
+    nodes_here = LOOKED["nodes"] or DEVICES["nodes"]  # The last ones that Slurm told, while it does not answer.
+    asleep = {name for node in nodes_here if "POWER" in str(node["state"]).upper() for name in names_of(node)}
+    # As inside.not_later(): the clock of this server may have been wrong until now.
+    for name, new in (("rested", {server: now for server in servers if hushed(server) or server in asleep}), ("said", {})):
+        INSIDE[name] = {server: min(when, now) for server, when in (INSIDE[name] | new).items()}
+    off, name_of = servers_off(), name_of_host(LOOKED["servers"])
+
+    def expected(server: str, at: float) -> bool:
+        """Slurm needs a while to call a node down, and a problem is over only some minutes after its server is back. What had begun before the last word of the server is another trouble, such as an exporter that is silent for weeks."""
+        since = INSIDE["said"].get(server, -math.inf) - 2 * alerts.INTERVAL
+        told = (row for row in book.history() if row["server"] == server and row["kind"] in {"node.down", "server.down", "target.down"} and row["since"] >= since)
+        return INSIDE["rested"].get(server, 0) > at - 1800 or any(row["since"] <= at + 300 and (row["ended"] is None or row["ended"] >= at - 600) for row in told)
+
+    def goes_on(key: str) -> bool:
+        return key in book.items and not book.items[key].get("ended")
+
+    known = {key: is_open for key, is_open in book.known({*inside.KINDS, inside.FOLDER}).items() if inside.thing_of(key)}
+    found = inside.judge(servers, memory, inside.Around(
+        own=own, nodes={name for node in nodes_here for name in names_of(node)} if nodes_here or "slurm" not in book.seen else None, open=goes_on, known=known, expected=expected,
+        away=lambda kind, source: spaces.share_of(kind, source, "", name_of)[1] in off, ignored=is_unwatched, when=message_writer().when,
+    ), now)
+    INSIDE["said"].update({server: one.read for server, one in servers.items() if "start" in one.parts})  # While it starts, it has nothing to say yet.
+    INSIDE.update(servers=inside.for_the_page(servers, memory, is_unwatched, now))
+    there = DEVICES.get("there")
+    if there:  # Only when it is certain which servers there are.
+        inside.forget_others(memory, there | {own})
+        found.gone |= {key for key in known if not inside.is_several(server := inside.thing_of(key)[1]) and server not in {*there, own}}
+    kept = inside.words(memory)
+    book.seen.difference_update({word for word in list(book.seen) if inside.is_word(word)} - kept)
+    book.seen.update(kept)
     return found
 
 
@@ -3629,6 +3783,17 @@ def look_at_gear() -> alerts.Findings:
     return gear.findings(gear_view(), heard.__contains__, {key: item["server"] for key, item in problems if item["kind"] in gear.ALL_KINDS and gear.is_gear(item.get("server"))})
 
 
+def look_at_services() -> alerts.Findings:
+    """Web pages, ports and tasks that somebody put on the lists. The services are asked in a thread of their own, so this never waits."""
+    now, when = time.time(), message_writer().when
+    TASKS.was_away(WATCHER.began[1], WATCHER.began[0])
+    known = [(key, item["kind"]) for key, item in list(WATCHER.problems.items.items())]
+    own_port = certificates.TLS.port if certificates.TLS.on else 0
+    found = services.judge(SERVICES.rows(now), [key for key, kind in known if kind in services.KINDS], now, lambda moment: ledger.day_of(moment, LEDGER.zone).isoformat(), own_port)
+    found.add(tasks.judge(TASKS.rows(now), [key for key, kind in known if kind in tasks.KINDS], when))
+    return found
+
+
 def look_at_own_files() -> alerts.Findings:
     """D-aquila itself. The graphs are written every 15 seconds, so they know first when nothing can be written any more, and when it works again."""
     AUDIT.again(AUDIT_LOG_PATH)
@@ -3664,7 +3829,8 @@ def message_writer() -> alerts.Writer:
 # By the names in sight.py.
 LOOKS = {
     "servers": alerts.Look(look_at_cluster), "space": alerts.Look(look_at_disks, alerts.DISKS_SILENT), "spaces": alerts.Look(look_at_spaces), "disks": alerts.Look(look_at_bays),
-    "parts": alerts.Look(look_at_parts), "devices": alerts.Look(look_at_devices), "clusters": alerts.Look(look_at_clusters), "gear": alerts.Look(look_at_gear),
+    "parts": alerts.Look(look_at_parts), "devices": alerts.Look(look_at_devices), "inside": alerts.Look(look_at_inside), "clusters": alerts.Look(look_at_clusters), "gear": alerts.Look(look_at_gear),
+    "services": alerts.Look(look_at_services),
 }
 
 
@@ -3673,6 +3839,8 @@ def last_seen() -> dict[str, float]:
     now, items = time.monotonic(), WATCHER.problems.items
     running = now - STARTED
     ages = {name: now - look.seen for name, look in LOOKS.items() if look.stuck is None or look.stuck.key not in items}
+    if typed_services():
+        ages["services"] = max(ages["services"], min(SERVICES.age(), running))
     if IS_WINDOWS:
         return ages
     ages.update(disks=max(ages["disks"], min(DISKS.age(), running)), parts=max(ages["parts"], min(PARTS.age(), running)))
@@ -3708,6 +3876,7 @@ WATCHER = alerts.Watcher(
     message_writer,
 )
 NAMING.recall(WATCHER.problems.seen)
+recall_resting()
 if not IS_WINDOWS and not MODE.monitor:
     WATCHER.job_queue, WATCHER.job_history, WATCHER.job_exit = all_jobs, finished_tasks, job_exit_code
 
@@ -3743,7 +3912,8 @@ def lines_of_servers(metric: str, first: int, step: int, count: int) -> tuple[di
             place = round((when - first) / step)
             if 0 <= place < count and math.isfinite(value):
                 cells[place] = round(percent(value) if unit == "%" else value, digits)
-    for name, cells in own_lines(metric, HISTORY.at(first, step, count, of_servers=metric == "power")).items():
+    kept = HISTORY.at(first, step, count, of_servers=metric == "power") if metric == "power" or metric in OWN_NUMBERS else {}
+    for name, cells in own_lines(metric, kept).items():
         lines.setdefault(NAMING.in_lists(name), [None if cell is None else round(cell, digits) for cell in cells])
     boards = {name for name in lines if watched.is_address(name)}
     if twice(boards, metered, len(set(names.values()))):
@@ -3762,11 +3932,89 @@ def node_history(metric: str = "cpu", range: str = "6h", start: Moment = None, e
     """Return one number of every server over time."""
     unit = NODE_QUERIES[known_metric(metric)][0]
     begin, until = metrics_history.period(range, start, end)
+    if until - begin > LONG_AGO:
+        return {"metric": metric, "unit": unit, **long_lines(metric, begin, until)}
     step = max(math.ceil((until - begin) / 160 / 15) * 15, 15)
     first = int(begin) // step * step + step
     count = max(int(until) - first, 0) // step + 1
     lines, error = lines_of_servers(metric, first, step, count)
-    return {"metric": metric, "unit": unit, "start": first, "step": step, "count": count, "nodes": lines, **cut_short(metric, lines), **({"error": error} if error else {})}
+    # Somebody chose a time. It can be older than what Prometheus keeps, which is 15 days unless somebody told it otherwise.
+    hourly = add_older(metric, lines, first, step, count) if start is not None else None
+    return {"metric": metric, "unit": unit, "start": first, "step": step, "count": count, "nodes": lines, **cut_short(metric, lines), **({"hourly": hourly} if hourly else {}), **error_of_prometheus(error), **(unread_ledger() if start is not None and metric in IN_LEDGER else {})}
+
+
+# Up to two days the picture of all servers comes from Prometheus. A longer one is made of the hours in the ledger: Prometheus forgets after 15 days, and to
+# sum up weeks of every processor of 500 servers is more than it does for one question.
+LONG_AGO = 2 * 86400
+MOST_STEPS = 200
+# The ledger has everything but the power of the graphics cards. Its network is in KB per second, and its temperature is the highest of the hour.
+IN_LEDGER = {"cpu": "cpu", "memory": "memory", "gpu": "gpu", "gpu_temp": "gpu_heat", "network": "network", "power": "watts"}
+LEDGER_TURN = threading.Lock()
+
+
+def ledger_lines(metric: str, start: float, step: int, count: int) -> dict[str, list[float | None]]:
+    """Three months of 500 servers take two seconds. When many ask at once they wait for each other, and not everything else for them."""
+    if not LEDGER_TURN.acquire(timeout=15):
+        raise HTTPException(status_code=503, detail="다른 사람이 연 지난 기록을 읽는 중입니다. 잠시 뒤 다시 시도하세요.")
+    try:
+        lines = LEDGER.lines(IN_LEDGER[metric], start, step, count)
+    finally:
+        LEDGER_TURN.release()
+    return {name: [None if cell is None else cell * 1024 for cell in cells] for name, cells in lines.items()} if metric == "network" else lines
+
+
+def start_of_step(when: float, step: int) -> int:
+    """When the hour or the longer step began that this moment lies in, by the clock of the server."""
+    shift = int(datetime.fromtimestamp(when, LEDGER.zone).astimezone(LEDGER.zone).utcoffset().total_seconds())
+    return (int(when) + shift) // step * step - shift
+
+
+def long_lines(metric: str, begin: float, until: float) -> dict[str, Any]:
+    """Whole hours, and a step that ends at midnight of the server. Here a value speaks of the time after it, as in the numbers of the cluster."""
+    hour = metrics_history.HOUR
+    step = next((size for size in (1, 2, 3, 4, 6, 8, 12) if until - begin <= size * hour * MOST_STEPS), 24) * hour
+    first = start_of_step(begin, step)
+    count = math.ceil((until - first) / step)
+    if metric not in IN_LEDGER:
+        lines, error = lines_of_servers(metric, first + step, step, count)  # In Prometheus a value speaks of the time before it.
+        return {"start": first, "step": step, "count": count, "nodes": lines, **error_of_prometheus(error)}
+    lines = ledger_lines(metric, first, step, count)
+    add_own_today(metric, lines, first, step, count)
+    return {"start": first, "step": step, "count": count, "nodes": lines, **unread_ledger()}
+
+
+def add_own_today(metric: str, lines: dict[str, list[float | None]], first: int, step: int, count: int) -> None:
+    """The ledger takes the numbers of this server from the graphs when the day is over. Until then those that only the graphs have are missing there, such as its network without Prometheus."""
+    last = min(count, LONG_AGO // step)
+    if metric not in OWN_NUMBERS or first + count * step <= time.time() - LONG_AGO:
+        return
+    begins = count - last
+    for name, cells in own_lines(metric, HISTORY.at(first + (begins + 1) * step, step, last)).items():
+        line = lines.setdefault(name if name in lines else name_in_ledger()(name), [None] * count)
+        for place, cell in enumerate(cells, begins):
+            if line[place] is None and cell is not None:
+                line[place] = round(cell, 2)
+
+
+def add_older(metric: str, lines: dict[str, list[float | None]], first: int, step: int, count: int) -> float | None:
+    """What Prometheus has forgotten comes from the ledger, one mean for each hour. Only before the first value of a server: later on a gap is a gap. Returns until when there are such values.
+
+    The hour in which the first value lies stays out: the number may have been measured from then on, and its mean would stand in the minutes before as well.
+    """
+    if metric not in IN_LEDGER:
+        return None
+    older = ledger_lines(metric, first - step, step, count)
+    called = name_in_ledger() if older.keys() - lines.keys() else str
+    names, last = {called(name): name for name in lines}, -1
+    for name, cells in older.items():
+        line = lines.setdefault(names.get(name, name), [None] * count)
+        begins = next((place for place, cell in enumerate(line) if cell is not None), count)
+        until = start_of_step(first + (begins - 0.5) * step, metrics_history.HOUR) if begins < count else math.inf
+        known = [place for place in range(begins) if cells[place] is not None and first + (place - 0.5) * step < until]
+        for place in known:
+            line[place] = cells[place]
+        last = max([last, *known])
+    return first + last * step if last >= 0 else None
 
 
 # How many servers told their power when it was written down for the last time.
@@ -4034,9 +4282,7 @@ def logs(hours: int = 24) -> dict[str, Any]:
     if hours not in {1, 6, 24, 168}:
         raise HTTPException(status_code=400, detail="지원하지 않는 항목입니다.")
     LOGS.take(4)
-    rows, hushed = WATCHER.problems.history(at_once=True), WATCHER.problems.hushed(time.time())
-    # As on the overview: what is paused, or was the first sign of what is worse by now, calls nobody. What only begins to get worse is not in the log yet. Until then the milder one counts.
-    calling = dict(alerts.without_milder((f"{row['kind']}:{row['place']}", row) for row in rows if row["ended"] is None and not hushed(row["server"])))
+    rows, calling = WATCHER.problems.history(at_once=True), WATCHER.problems.calling(WATCHER.time())
     return SERVER_LOGS.tell(hours, [{**row, "calm": f"{row['kind']}:{row['place']}" not in calling} for row in rows])
 
 
@@ -4759,6 +5005,14 @@ def request_approval(request: ApprovalRequest, username: str = Cookie(default=No
     return {"approval": approval}
 
 
+def save_if_possible() -> None:
+    """The job is in. Whoever reads that something failed would send it again."""
+    try:
+        save_runtime_config()
+    except OSError as exc:
+        log.warning("The settings could not be saved after a job was submitted (%s). The next setting that is saved takes it along.", exc)
+
+
 @app.post("/api/approvals/{approval_id}/decision")
 def decide_approval(approval_id: str, request: ApprovalDecisionRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     user = session_user(username)
@@ -4777,6 +5031,16 @@ def decide_approval(approval_id: str, request: ApprovalDecisionRequest, username
         approval["reviewer"] = user
         approval["comment"] = request.comment
         approval["decided_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+        try:
+            save_runtime_config()
+        except OSError:
+            for key in approval.keys() - before.keys():
+                approval.pop(key)
+            approval.update(before)
+            with suppress(OSError):
+                save_runtime_config()  # See changing_settings.
+            raise
+        # Only now. What Slurm has cannot be taken back, and a job whose approval nobody could write down would be asked for again after the next start.
         if request.action == "approve" and (RUNTIME_CONFIG.get("job_policy") or default_policy()).get("auto_submit_approved"):
             try:
                 submit_approved(approval)
@@ -4784,14 +5048,7 @@ def decide_approval(approval_id: str, request: ApprovalDecisionRequest, username
             except HTTPException as exc:
                 # Still approved, so the requester can submit it after fixing the cause.
                 approval["auto_submit_error"] = str(exc.detail)
-        try:
-            save_runtime_config()
-        except OSError:
-            if approval["status"] != "submitted":  # A job that Slurm has by now cannot be taken back.
-                for key in approval.keys() - before.keys():
-                    approval.pop(key)
-                approval.update(before)
-            raise
+            save_if_possible()
     audit("approval.decision", user, {"approval_id": approval_id, "action": request.action}, "ok")
     notify_event("approval.decision", approval)
     return {"approval": approval}
@@ -4806,8 +5063,9 @@ def submit_approval(approval_id: str, username: str = Cookie(default=None, alias
     with APPROVAL_LOCK:
         if approval.get("status") != "approved":
             raise HTTPException(status_code=409, detail="승인된 요청만 제출할 수 있습니다.")
+        save_runtime_config()  # A disk that is full by now must not find out after the job is in.
         submit_approved(approval)
-        save_runtime_config()
+        save_if_possible()
     return {"approval": approval}
 
 
@@ -5090,15 +5348,15 @@ ASKED_BOARDS = asker(BOARD_DISKS, power.BMC_FILE, power.boards)
 
 
 # What the timer on this server writes (scripts/setup-exporters.sh). Reading it here needs no Prometheus.
-OWN_DISKS = "/var/lib/d-aquila/metrics/d-aquila-disks.prom"
+OWN_DISKS, OWN_STATES = "/var/lib/d-aquila/metrics/d-aquila-disks.prom", "/var/lib/d-aquila/metrics/d-aquila-states.prom"
 METRIC_LINE = re.compile(r'(\w+)(?:\{(.*)\})?\s+(\S+)')
 METRIC_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
 
 
-def own_disks() -> list[dict[str, Any]] | None:
+def own_numbers(file: str) -> list[dict[str, Any]] | None:
     """None: nobody writes that down here."""
     try:
-        lines = Path(f"{accounts.host_root()}{OWN_DISKS}").read_text(encoding="utf-8").splitlines()
+        lines = Path(f"{accounts.host_root()}{file}").read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -5131,7 +5389,7 @@ def disks_of_servers(last: dict[str, list[dict[str, Any]]]) -> list[disks.Box]:
         labels = {key: value for key, value in row["metric"].items() if key not in {"instance", "job"}}
         fresh.setdefault(server, []).append({"metric": {**labels, "server": server}, "value": row["value"]})
     own = socket.gethostname().split(".")[0]
-    here = own_disks()
+    here = own_numbers(OWN_DISKS)
     if here:
         fresh[own] = [{**row, "metric": {**row["metric"], "server": own}} for row in here]
     elif here is None and own not in fresh:
@@ -5266,11 +5524,14 @@ def disk_sources() -> dict[str, Any]:
         found[box["source"]].add(box["host"] or box["name"])
     # The program that reads the disks is newer than the exporters of some installations. A server that has it says so, also when it has no disk.
     heard = {*DISKS_KNOWN.get("servers", {}), *found["bmc"]}
+    # The one that tells of the services came later still.
+    called, told = called_in_lists(), INSIDE["heard"]
+    dated = {*DISKS_HIDDEN["old"]} - found["bmc"] | ({name for name in DISKS_KNOWN.get("servers", {}) if called.get(name, name) not in told} if told is not None else set())
     return {
         "arrays": {**ASKED_ARRAYS.take(0), **ARRAYS.trouble()}, "boards": {**ASKED_BOARDS.take(0), **BOARD_DISKS.trouble()},
         "found": {source: sorted(names, key=hardware.natural) for source, names in found.items()},
         "unread": [server["name"] for server in storage_view()["servers"] if server["name"] not in heard] if MODE.collects and not IS_WINDOWS else [],
-        "hidden": hidden_disks(), "old": sorted({*DISKS_HIDDEN["old"]} - found["bmc"], key=hardware.natural),
+        "hidden": hidden_disks(), "old": sorted(dated, key=hardware.natural),
         "typed": [{key: row[key] for key in ("name", "address", "username")} for row in typed_arrays()],  # The password goes in, but never out again.
     }
 
@@ -5620,6 +5881,12 @@ def seconds_since(moment: Any) -> int | None:
 
 # Slurm has switched this node off to save power. It wakes it up when a job needs it.
 ASLEEP = re.compile(r"POWER(ED|ING)_DOWN|\bPOWER\b", re.I)
+
+
+def is_resting(state: str) -> bool:
+    return alerts.is_planned(state) or ASLEEP.search(state) is not None
+
+
 STARTING = re.compile(r"POWER(ING)?_UP|REBOOT_ISSUED", re.I)
 
 
@@ -5806,6 +6073,7 @@ def hardware_servers() -> list[dict[str, Any]]:
                 "boot_time": row.get("boot_time") or "",
                 "on": row.get("on"),
                 "uptime_seconds": row.get("uptime_seconds"),
+                "inside": inside_of(row),
                 "serial": fact.get("serial") or "",
                 "versions": {**(fact.get("versions") or {}), **({"slurm": row["version"]} if row.get("version") else {})},
                 "group": {"name": by_name[0], "from": "name"} if by_name else {"name": switch, "from": "switch"} if switch else None,
@@ -5877,11 +6145,11 @@ def short_box(box: disks.Box) -> dict[str, Any]:
 
 
 def without_secrets(view: dict[str, Any]) -> dict[str, Any]:
-    """The same racks for everybody who only looks: without the serial numbers of the disks."""
+    """The same racks for everybody who only looks: without the serial numbers of the disks, and without what goes on inside the servers."""
     def plain(box: dict[str, Any]) -> dict[str, Any]:
         return {**box, "slots": [{key: value for key, value in bay.items() if key != "serial"} for bay in box["slots"]]}
 
-    return {**view, "servers": [{**server, "boxes": [plain(box) for box in server["boxes"]]} for server in view["servers"]]}
+    return {**view, "servers": [{**server, "inside": None, "boxes": [plain(box) for box in server["boxes"]]} for server in view["servers"]]}
 
 
 class RackLayoutRequest(BaseModel):
@@ -6043,7 +6311,11 @@ def alert_events() -> dict[str, str]:
     others = connected_clusters()
     # Of the last switch that somebody takes out of the list, people still hear that its problem is over.
     devices_there = bool(typed_gear()) or any(gear.is_gear(item.get("server")) for item in list(WATCHER.problems.items.values()))
-    asked_for = {"cluster.silent": bool(others), "cluster.problem": any(row.get("tell") for row in others), **dict.fromkeys((gear.POWER_KIND, gear.FAILED_KIND, gear.DOWN_KIND), devices_there)}
+    still = {item["kind"] for item in list(WATCHER.problems.items.values())}
+    asked_for = {
+        "cluster.silent": bool(others), "cluster.problem": any(row.get("tell") for row in others), **dict.fromkeys((gear.POWER_KIND, gear.FAILED_KIND, gear.DOWN_KIND), devices_there),
+        **dict.fromkeys(services.KINDS, bool(typed_services() or still & set(services.KINDS))), **dict.fromkeys(tasks.KINDS, bool(typed_tasks() or still & set(tasks.KINDS))),
+    }
     return {kind: words for kind, words in events.items() if asked_for.get(kind, True)}
 
 
@@ -6103,11 +6375,16 @@ def problems_now(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> 
 
 
 def shown_problems(user: str | None) -> dict[str, Any]:
-    now = time.time()
+    now = WATCHER.time()
     rows, pauses, mine = WATCHER.problems.now(now), WATCHER.pauses.now(now), has_permission(user, "ops.view")
     if not mine:  # Who works here, and on what, is not for everybody.
         rows, pauses = [{**row, "taken": None} for row in rows if row["kind"] in FOR_EVERYBODY], []
-    return {"looked": WATCHER.looked, "problems": rows, "limits": asdict(alert_limits()), "pauses": pauses, "may": mine and has_permission(user, "alerts.care")}
+    # Which service or folder it is about: somebody can say that nobody has to watch it.
+    rows = [{**row, "thing": thing[0].what} if (thing := inside.thing_of(row["key"])) and thing[0].what else row for row in rows]
+    return {
+        "looked": WATCHER.looked, "problems": rows, "limits": asdict(alert_limits()), "pauses": pauses, "may": mine and has_permission(user, "alerts.care"),
+        "unwatched": [{"server": row["server"], "what": row["what"]} for row in unwatched()] if mine else [],
+    }
 
 
 def carer(username: str | None) -> str | None:
@@ -6123,7 +6400,7 @@ def take_problem(request: TakeRequest, username: str = Cookie(default=None, alia
     """Somebody looks after a problem, or does not any more. When two press at the same time, the first one has it."""
     user = carer(username)
     title = next((row["title"] for row in WATCHER.problems.now() if row["key"] == request.key), "")
-    if not WATCHER.problems.take(request.key, (user or "D-aquila") if request.on else None, time.time()):
+    if not WATCHER.problems.take(request.key, (user or "D-aquila") if request.on else None, WATCHER.time()):
         raise HTTPException(status_code=404, detail="이미 끝난 장애입니다.")
     audit("alerts.take" if request.on else "alerts.release", user, {"name": title, "key": request.key}, "ok")
     return shown_problems(user)
@@ -6151,7 +6428,8 @@ def pause_alerts(request: PauseRequest, username: str = Cookie(default=None, ali
     if not now < request.until <= now + care.LONGEST + 60:  # Not a number is neither.
         raise HTTPException(status_code=422, detail="알림은 최대 30일 동안 멈출 수 있습니다.")
     server = name_to_pause(request.server)
-    row = WATCHER.pauses.add(server, request.until, user or "D-aquila", request.why, now)
+    began = WATCHER.time()  # The page reckons by the clock of the server, however wrong that is.
+    row = WATCHER.pauses.add(server, began + request.until - now, user or "D-aquila", request.why, began)
     audit("alerts.pause", user, {"name": server, "until": datetime.fromtimestamp(row["until"]).astimezone().isoformat(timespec="minutes"), "why": row["why"]}, "ok")
     return shown_problems(user)
 
@@ -6160,9 +6438,44 @@ def pause_alerts(request: PauseRequest, username: str = Cookie(default=None, ali
 def resume_alerts(request: ResumeRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     """Whoever is second finds the pause ended already, and that is what they wanted."""
     user = carer(username)
-    row = WATCHER.pauses.end(request.id, time.time())
+    row = WATCHER.pauses.end(request.id, WATCHER.time())
     if row:
         audit("alerts.resume", user, {"name": row["server"]}, "ok")
+    return shown_problems(user)
+
+
+@app.post("/api/problems/ignore")
+def ignore_thing(request: IgnoreRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Somebody stopped a service on purpose, or took a folder away. Nobody has to hear of it from now on, at this server or at all of them."""
+    user, about = carer(username), inside.thing_of(request.key)
+    if not about or not about[0].what or request.key not in WATCHER.problems.items:
+        raise HTTPException(status_code=404, detail="이미 끝난 장애입니다.")
+    thing, server = about
+    if request.everywhere or inside.is_several(server):
+        server = ""
+    with changing_settings("unwatched"):
+        others = [row for row in unwatched() if row["what"] != thing.what or (server and care.one_name(row["server"]) != care.one_name(server))]
+        RUNTIME_CONFIG["unwatched"] = [*others, {"server": server, "what": thing.what}]
+        save_runtime_config()
+    # The next look finds the same. Until then the page would still show it.
+    known = {key: inside.thing_of(key) for key in WATCHER.problems.known({thing.kind})}
+    over = {key for key, its in known.items() if its and its[0] == thing and (inside.is_several(its[1]) and not server or is_unwatched(its[1], thing.what))}
+    WATCHER.problems.update(alerts.Findings(gone=over), WATCHER.time())
+    INSIDE["at"] = -math.inf
+    audit("alerts.ignore", user, {"name": " ".join(filter(None, [server, thing.what]))}, "ok")
+    return shown_problems(user)
+
+
+@app.post("/api/problems/watch")
+def watch_thing(request: WatchRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The other way round. Whoever is second finds it done already, and that is what they wanted."""
+    user, gone = carer(username), {"server": request.server, "what": request.what}
+    if gone in ({"server": row["server"], "what": row["what"]} for row in unwatched()):
+        with changing_settings("unwatched"):
+            RUNTIME_CONFIG["unwatched"] = [row for row in unwatched() if {"server": row["server"], "what": row["what"]} != gone]
+            save_runtime_config()
+        INSIDE["at"] = -math.inf
+        audit("alerts.watch", user, {"name": " ".join(filter(None, gone.values()))}, "ok")
     return shown_problems(user)
 
 
@@ -6640,6 +6953,223 @@ def search_gear(request: GearSearch, username: str = Cookie(default=None, alias=
 
 
 # ---------------------------------------------------------------------------
+# Services that have to answer, and tasks that have to say when they are done. See services.py and tasks.py.
+# ---------------------------------------------------------------------------
+
+
+def typed_services() -> list[dict[str, Any]]:
+    return [row for row in RUNTIME_CONFIG.get("services") or [] if isinstance(row, dict)]
+
+
+def typed_tasks() -> list[dict[str, Any]]:
+    return [row for row in RUNTIME_CONFIG.get("tasks") or [] if isinstance(row, dict)]
+
+
+def services_known_to_be_away() -> set[str]:
+    """The services on the list that have a problem of their own."""
+    return {key.partition(":")[2].removesuffix(" weak") for key, item in list(WATCHER.problems.items.items()) if item["kind"] == services.DOWN and not item.get("ended")}
+
+
+SERVICES = services.Services(typed_services, alone=services_known_to_be_away)
+TASKS = tasks.Tasks(typed_tasks, GENERATED_DIR / "tasks.json", keep_on_disk, lambda: LEDGER.zone)
+
+
+def own_address() -> str:
+    """Where people open D-aquila, as far as this server knows. Behind a tunnel only this server itself can."""
+    written = str((RUNTIME_CONFIG.get("alert_channels") or {}).get("page_url") or "")
+    if written or certificates.TLS.on:
+        return written or f"https://{socket.gethostname()}:{certificates.TLS.port}/"
+    return f"http://{'127.0.0.1' if MODE.local_only or IS_WINDOWS else socket.gethostname()}:{certificates.PLAIN_PORT}/"
+
+
+def services_to_add() -> list[dict[str, str]]:
+    """What could be watched, and is not yet. Nothing is added by itself."""
+    found = [("D-aquila", own_address()), ("Open OnDemand", ondemand_url()), *([] if IS_WINDOWS else services.used_here(server_file))]
+    known, names, rows = {services.place_of(row["address"]) for row in typed_services()}, {row["name"] for row in typed_services()}, []
+    for name, address in found:
+        try:
+            place = services.place_of(address)
+        except ValueError:
+            continue
+        if place not in known:
+            # One server can answer at two ports, and every name is there only once.
+            name = next(one for one in (name[:40], f"{name[:34]} {place.port}", *(f"{name[:30]} {place.port} {number}" for number in range(2, 100))) if one not in names)
+            known.add(place)
+            names.add(name)
+            rows.append({"name": name, "address": address})
+    return rows
+
+
+def services_view(user: str | None) -> dict[str, Any]:
+    """An address can hold more than others should read, so only whoever may change it gets to see it."""
+    now, mine = time.time(), has_permission(user, "admin.manage")
+    rows, heard = (sorted(book.rows(now), key=lambda row: hardware.natural(row["name"])) for book in (SERVICES, TASKS))
+    return {
+        "services": [{key: value for key, value in row.items() if mine or key not in {"address", "word"}} for row in rows], "tasks": heard, "cut_off": any(row["lost"] for row in rows), "found": services_to_add() if mine else [],
+        # For the line that goes into a script. A program cannot check the certificate that D-aquila made itself, so it takes the address without encryption.
+        "way": {"host": socket.gethostname(), "port": certificates.PLAIN_PORT, "encrypted": certificates.TLS.on, "local_only": MODE.local_only or IS_WINDOWS},
+    }
+
+
+class ServiceTry(BaseModel):
+    address: str = Field(min_length=1, max_length=500)
+    word: str = Field(default="", max_length=200)
+
+
+class ServiceRequest(ServiceTry):
+    id: str = Field(default="", max_length=40)
+    name: str = Field(min_length=1, max_length=40)
+    minutes: Literal[1, 3, 5, 10, 30, 60] = 3
+    urgent: bool = True
+    certificate: bool = True
+
+
+class TaskRequest(BaseModel):
+    id: str = Field(default="", max_length=40)
+    name: str = Field(min_length=1, max_length=40)
+    every: Literal[1, 3, 6, 12, 24, 168, 744] = 24  # Hours. A month is as long as the longest.
+    late: Literal[10, 30, 60, 180, 720, 1440] = 60  # Minutes.
+    urgent: bool = True
+
+
+class ListedRequest(BaseModel):
+    id: str = Field(min_length=1, max_length=40)
+
+
+def right_address(address: str) -> str:
+    try:
+        services.place_of(address)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return address.strip()
+
+
+def one_more(rows: list[dict[str, Any]], wanted: str, name: str, most: int) -> list[dict[str, Any]]:
+    """The others on the list. wanted: the id of the one that somebody changes, "" for a new one."""
+    others = [row for row in rows if row["id"] != wanted]
+    if wanted and len(others) == len(rows):
+        raise HTTPException(status_code=404, detail="목록에 없습니다. 다른 사람이 이미 뺐을 수 있습니다.")
+    if not name:
+        raise HTTPException(status_code=422, detail="이름을 적으세요.")
+    if name in {row["name"] for row in others}:
+        raise HTTPException(status_code=409, detail=f"같은 이름이 이미 있습니다: {name}. 다른 이름을 적으세요.")
+    if len(others) >= most:
+        raise HTTPException(status_code=422, detail=f"{most}개까지 지켜볼 수 있습니다. 쓰지 않는 것을 먼저 빼세요.")
+    return others
+
+
+@app.get("/api/services")
+def get_services(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "ops.view")
+    return services_view(user)
+
+
+@app.get("/api/services/history")
+def get_service_history(id: str, days: int = 1, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    require_permission(session_user(username), "ops.view")
+    if days not in service_days.STEPS:
+        raise HTTPException(status_code=422, detail="하루, 30일, 1년 중에서 고르세요.")
+    if id not in {row["id"] for row in typed_services()}:
+        raise HTTPException(status_code=404, detail="목록에 없습니다. 다른 사람이 이미 뺐을 수 있습니다.")
+    return service_days.history(LEDGER, id, days, time.time())
+
+
+@app.post("/api/services/try")
+def try_service(request: ServiceTry, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """What D-aquila sees there right now. Of the answer itself nothing is shown."""
+    require_permission(session_user(username), "admin.manage")
+    address = right_address(request.address)
+    seen = services.look(address, request.word.strip())
+    return {"ok": not seen["why"], "said": services.explain(seen["why"], seen["value"]) if seen["why"] else "", "ms": seen["ms"], "until": seen["ends"]}
+
+
+@app.post("/api/services")
+def add_service(request: ServiceRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Another service, or a change of one that is here. It is asked at once, but it is kept also while it does not answer: just then somebody may want to know when it is back."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    name = " ".join(request.name.split())
+    row = {"id": request.id or secrets.token_hex(6), "name": name, "address": right_address(request.address), **{key: getattr(request, key) for key in ("minutes", "urgent", "certificate")}, "word": request.word.strip()}
+    with changing_settings("services"):
+        RUNTIME_CONFIG["services"] = [*one_more(typed_services(), request.id, name, services.MOST), row]
+        save_runtime_config()
+    audit("services.change" if request.id else "services.add", user, {"name": name}, "ok")
+    SERVICES.take(row, SERVICES.ask(row), time.time())
+    return services_view(user)
+
+
+@app.post("/api/services/remove")
+def remove_service(request: ListedRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    with changing_settings("services"):
+        name, RUNTIME_CONFIG["services"] = without(typed_services(), request.id)
+        save_runtime_config()
+    audit("services.remove", user, {"name": name}, "ok")
+    return services_view(user)
+
+
+def without(rows: list[dict[str, Any]], wanted: str) -> tuple[str, list[dict[str, Any]]]:
+    gone = next((row for row in rows if row["id"] == wanted), None)
+    if not gone:
+        raise HTTPException(status_code=404, detail="목록에 없습니다. 다른 사람이 이미 뺐을 수 있습니다.")
+    return gone["name"], [row for row in rows if row is not gone]
+
+
+@app.post("/api/tasks")
+def add_task(request: TaskRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Another task, or a change of one that is here. The key of a new one is told this once and never again."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    name, key = " ".join(request.name.split()), "" if request.id else tasks.new_key()
+    with changing_settings("tasks"):
+        others = one_more(typed_tasks(), request.id, name, tasks.MOST)
+        before = next((row for row in typed_tasks() if row["id"] == request.id), {})
+        row = {"id": request.id or secrets.token_hex(6), "name": name, "every": request.every, "late": request.late, "urgent": request.urgent, "key": before["key"] if before else tasks.fingerprint(key)}
+        if before:
+            TASKS.changed(before, row, time.time())
+        RUNTIME_CONFIG["tasks"] = [*others, row]
+        save_runtime_config()
+    audit("tasks.change" if request.id else "tasks.add", user, {"name": name}, "ok")
+    return {**services_view(user), "made": {"id": row["id"], "name": name, "key": key} if key else None}
+
+
+@app.post("/api/tasks/key")
+def new_key_of_task(request: ListedRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The old address is worth nothing from now on."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    key = tasks.new_key()
+    with changing_settings("tasks"):
+        name, _others = without(typed_tasks(), request.id)
+        RUNTIME_CONFIG["tasks"] = [{**row, "key": tasks.fingerprint(key)} if row["id"] == request.id else row for row in typed_tasks()]
+        save_runtime_config()
+    audit("tasks.key", user, {"name": name}, "ok")
+    return {**services_view(user), "made": {"id": request.id, "name": name, "key": key}}
+
+
+@app.post("/api/tasks/remove")
+def remove_task(request: ListedRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    with changing_settings("tasks"):
+        name, RUNTIME_CONFIG["tasks"] = without(typed_tasks(), request.id)
+        save_runtime_config()
+    TASKS.forget()
+    audit("tasks.remove", user, {"name": name}, "ok")
+    return services_view(user)
+
+
+@app.api_route("/api/beat/{key}", methods=["GET", "HEAD", "POST"], include_in_schema=False)
+@app.api_route("/api/beat/{key}/{code}", methods=["GET", "HEAD", "POST"], include_in_schema=False)
+def task_is_done(key: str, code: str = "0") -> Response:
+    """A script calls this when it is done. Nobody signs in here: the key is known to that script only. What it sends beside the address is not read."""
+    known = TASKS.came(key, code, time.time())
+    return Response("ok\n" if known else "unknown\n", status_code=200 if known else 404, media_type="text/plain")
+
+
+# ---------------------------------------------------------------------------
 # Looking after the cluster: checks, versions and warranties. See upkeep.py.
 # ---------------------------------------------------------------------------
 
@@ -6691,6 +7221,9 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
         # A new installation has no entry yet, and nothing is wrong with that. A disk that became read-only is.
         check("audit-enabled", 1, [] if not AUDIT.trouble and os.access(AUDIT_LOG_PATH if AUDIT_LOG_PATH.exists() else AUDIT_LOG_PATH.parent, os.W_OK) else [AUDIT_LOG_PATH.name], last=last[0].get("time") if last else ""),
     ]
+    watched_rows = [*SERVICES.rows(time.time()), *TASKS.rows(time.time())]
+    if watched_rows:
+        found.append(check("services-fine", sum(row["state"] != "new" for row in watched_rows), [row["name"] for row in watched_rows if row["state"] in {"bad", "late", "failed"}]))
     if not IS_WINDOWS and AUTH_MODE != "disabled":
         way = certificates.TLS.view()
         private = way["on"] or BEHIND_HTTPS or MODE.local_only
@@ -6703,9 +7236,12 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
             asked, no_values = [], "prometheus" if "prometheus" in used else ""
         names = (hardware_names() if asked else None) or {}
         labels = {server["name"]: server["label"] for server in servers}
+        # Nobody is told of a program that stops with a node in maintenance or asleep, and it is no problem here either.
+        resting = {server["name"] for server in servers if server["kind"] == "slurm" and is_resting(server["state"])}
+        rests = lambda row: row["health"] != "up" and row.get("answered", True) and server_of(row, names) in resting  # noqa: E731
 
         def silent(rows: list[dict[str, Any]]) -> list[str]:
-            return sorted({labels.get(name, name) for name in (server_of(row, names) for row in rows if row["health"] != "up")}, key=hardware.natural)
+            return sorted({labels.get(name, name) for name in (server_of(row, names) for row in rows if row["health"] != "up" and not rests(row))}, key=hardware.natural)
 
         # The sensors have a check of their own, for whoever has none.
         sensors = [row for row in asked if "ipmi" in row["job"].lower()]
@@ -6717,14 +7253,14 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
         in_slurm = [server for server in servers if server["kind"] == "slurm"]
         all_of_them = [server for server in servers if server["kind"] != hardware.BOX]
         if slurm_here():
-            found.append(check("nodes-up", len(in_slurm), [server["label"] for server in in_slurm if server["condition"] in {"down", "warn"}], away="slurm" if "slurm" in used and not in_slurm else ""))
+            found.append(check("nodes-up", len(in_slurm), [server["label"] for server in in_slurm if server["condition"] in {"down", "warn"} and not alerts.is_planned(server["state"])], away="slurm" if "slurm" in used and not in_slurm else "", planned=sum(alerts.is_planned(server["state"]) for server in in_slurm)))
         elif len(all_of_them) > 1:  # One alone is the one that D-aquila runs on, so there is nothing to ask.
             found.append(check("nodes-up", len(all_of_them), [server["label"] for server in all_of_them if server["condition"] == "down"], of="servers"))
         storage = [server for server in servers if server.get("storage")]
         compared = max((sum(len(version["servers"]) for version in row["versions"]) for row in versions), default=0)
         found += [
-            check("prometheus-targets-up", len(programs), silent([row for row in programs if row.get("answered", True)]), away=no_values, missing=silent([row for row in programs if not row.get("answered", True)])),
-            check("ipmi-visible", len(sensors) + boards["count"] + mend, [boards["file"]] if mend else asleep, away="" if mend or boards["count"] else no_values, mend=mend),
+            check("prometheus-targets-up", len(programs), silent([row for row in programs if row.get("answered", True)]), away=no_values, missing=silent([row for row in programs if not row.get("answered", True)]), resting=sum(map(rests, programs))),
+            check("ipmi-visible", len(sensors) + boards["count"] + mend, [boards["file"]] if mend else asleep, away="" if mend or boards["count"] else no_values, mend=mend, resting=sum(map(rests, sensors))),
             # One server alone has nothing to differ from.
             check("versions-match", compared if compared > 1 else 0, upkeep.different(versions), away="" if compared > 1 else no_values),
         ]
@@ -6940,7 +7476,7 @@ def ledger_servers() -> list[dict[str, Any]]:
         asleep = bool(ASLEEP.search(state))
         if kind != "slurm":
             slurm = None
-        elif re.search("MAINT|REBOOT_ISSUED", state.upper()):
+        elif alerts.is_planned(state):
             slurm = "planned"
         else:
             slurm = {"down": "down", "warn": "drained"}.get(server["condition"], "usable")
@@ -7101,9 +7637,13 @@ NO_SLURM_HERE = "D-aquila Windows Edition에서는 Slurm을 쓰지 않습니다.
 KEEPER = ledger.Keeper(LEDGER, ledger.Sources(
     servers=lambda: ledger_servers(), troubles=lambda: own_troubles(), storage=lambda: storage_now(), disks=lambda: ledger_disks(), graphs=lambda day: past_of_graphs(day),
     prometheus=lambda day: {} if IS_WINDOWS else past_of_prometheus(day), old_storage=lambda begin, end: past_of_storage(begin, end), slurm=lambda command, timeout: ask_accounting(command, timeout),
-    stories=lambda: WATCHER.problems.stories(), beside={"gear": lambda now: GEAR_DAYS.look(gear_view(), now) if typed_gear() else None},
+    stories=lambda: WATCHER.problems.stories(), beside={
+        "gear": lambda now: GEAR_DAYS.look(gear_view(), now) if typed_gear() else None,
+        "services": lambda now: SERVICE_DAYS.look(SERVICES.rows(now), TASKS.rows(now), TASKS.counted(), now) if typed_services() or typed_tasks() else None,
+    },
 ))
 GEAR_DAYS = gear_days.Days(LEDGER)
+SERVICE_DAYS = service_days.Days(LEDGER)
 
 
 def report_settings() -> dict[str, Any]:
@@ -7127,7 +7667,7 @@ def report_facts(begin: float, end: float) -> dict[str, Any]:
     return {
         "cluster": message_writer().place, "servers": servers, "warranty": view["warranty"], "different": upkeep.different(view["versions"]),
         "disks": ledger_disks(), "hidden": with_hidden_disks(), "alarms": bool(alarms_in_use()), "audit": AUDIT_LOG_PATH, "price": report_settings()["price"], "hardware": hardware_for_report(begin, end),
-        "gear": [{**row, "rack": places.get(row["id"], "")} for row in gear_view()],
+        "gear": [{**row, "rack": places.get(row["id"], "")} for row in gear_view()], "services": SERVICES.rows(time.time()), "tasks": TASKS.rows(time.time()),
     }
 
 
@@ -7273,7 +7813,7 @@ def send_report(kind: str, when: str, begin: date, end: date, to: list[str], rea
         if last < made["past"]["begin"]:
             made = {**made, "past": inspection_past(made["days"], made["time"], last)}
         subject, text = inspection.short_form(made, place, reader, SERVER_ZONE)
-        messages.send_mail(channels, to, subject, text)
+        mail_report(channels, to, subject, subject, text, {"ok": "good", "bad": "bad"}.get(made["result"]["state"], "warn"), reader)
         return
     if kind == "devices":  # What is there now.
         begin = end = server_day()
@@ -7281,7 +7821,15 @@ def send_report(kind: str, when: str, begin: date, end: date, to: list[str], rea
     if made is None:
         raise messages.SendError("리포트를 만들지 못했습니다. 잠시 뒤 다시 시도하세요.")
     subject, text = report.short_form(made, LEDGER.note(begin, end), place, reader) if kind == "whole" else (report_mail.short_devices if kind == "devices" else report_mail.short_usage)(made, place, reader)
-    messages.send_mail(channels, to, f"[D-aquila] {subject}", text, {f"{report.file_name(begin, end, kind)}.xlsx": report.excel(made, reader, LEDGER.zone, kind)})
+    light = made["glance"]["light"] if kind == "whole" else ""
+    mail_report(channels, to, f"[D-aquila] {subject}", subject, text, light if light in mail_look.TONES else "plain", reader, {f"{report.file_name(begin, end, kind)}.xlsx": report.excel(made, reader, LEDGER.zone, kind)})
+
+
+def mail_report(channels: dict[str, Any], to: list[str], subject: str, title: str, text: str, tone: str, reader: str, files: dict[str, bytes] | None = None) -> None:
+    """With a button that opens the reports, when somebody has written down under which address people reach this page."""
+    page = str(channels.get("page_url") or "").strip().partition("#")[0]
+    link = (language.say("리포트 열기", reader), f"{page}#report" if page else "")
+    messages.send_mail(channels, to, subject, f"{text}\n\n{': '.join(link)}" if page else text, files, drawn=mail_look.drawn(title, text, tone, reader, link))
 
 
 @app.post("/api/report/test")
@@ -7464,6 +8012,10 @@ def gear_to_inspect() -> list[dict[str, Any]]:
     ]
 
 
+def services_to_inspect() -> list[dict[str, Any]]:
+    return [{key: row[key] for key in ("id", "name", "state")} for book in (SERVICES, TASKS) for row in book.rows(time.time())]
+
+
 def parts_to_inspect() -> list[dict[str, Any]] | None:
     servers = parts_view()
     if servers is None:
@@ -7503,24 +8055,26 @@ def inspection_facts() -> inspection.Facts:
             rows = targets()["targets"]
             facts.prometheus = "ok"
             names = hardware_names() or {}
-            facts.programs = [{"name": f"{server_of(row, names)} ({row['job']})", "up": row["health"] == "up", "answered": bool(row.get("answered", True))} for row in rows]
+            facts.programs = [{"server": name, "name": f"{name} ({row['job']})", "up": row["health"] == "up", "answered": bool(row.get("answered", True))} for row in rows for name in [server_of(row, names)]]
         except HTTPException:
             facts.prometheus = "away" if "prometheus" in seen else "none"
             facts.programs = None if facts.prometheus == "away" else []
     everything = asked("servers", upkeep_servers)
     if everything is not None:
         servers = [server for server in everything if server["kind"] != hardware.BOX]
+        resting = {server["name"] for server in servers if is_resting(server["state"])}
+        facts.programs = facts.programs and [{**row, "resting": not row["up"] and row["answered"] and row["server"] in resting} for row in facts.programs]
         facts.servers = [
             {
                 "name": server["name"], "label": server["label"], "on": server["on"], "own": server["name"].split(".")[0] == own, "virtual": server["virtual"], "gpu_total": server["gpu_total"], "gpus": len(server["gpus"]),
-                "asleep": bool(ASLEEP.search(server["state"])), "planned": bool(re.search("MAINT|REBOOT_ISSUED", server["state"].upper())),
+                "asleep": bool(ASLEEP.search(server["state"])), "planned": alerts.is_planned(server["state"]),
                 "hottest": max((card["temp"] for card in server["gpus"] if card["temp"] is not None), default=None),
             }
             for server in servers
         ]
         nodes_here = [server for server in servers if server["kind"] == "slurm"]
         facts.slurm = "ok" if nodes_here else "away" if "slurm" in seen else "none"
-        facts.nodes = [{"name": server["name"], "condition": server["condition"], "planned": bool(re.search("MAINT|REBOOT_ISSUED", server["state"].upper()))} for server in nodes_here if server["condition"] != "watched"]  # A login server that Slurm lists takes no jobs.
+        facts.nodes = [{"name": server["name"], "condition": server["condition"], "planned": alerts.is_planned(server["state"])} for server in nodes_here if server["condition"] != "watched"]  # A login server that Slurm lists takes no jobs.
         there = {name for server in servers for name in (server["name"], server["name"].split(".")[0])}
         facts.noted = [name for name, about in LEDGER.servers().items() if about["last"] > now - 86400 and not {name, name.split(".")[0]} & there]
         warranty = asked("warranty", lambda: upkeep.warranties(with_devices(everything), upkeep_settings()["warranty_inventory"], server_day()))
@@ -7530,6 +8084,12 @@ def inspection_facts() -> inspection.Facts:
         called = {name: node["name"] for node in LOOKED["nodes"] for name in names_of(node)}
         measured = {called.get(name, name) for name in list(SPACES["servers"])} if time.monotonic() - SPACES["at"] < 10 * SPACES_SECONDS else set()
         facts.spaces_of = {server["name"] for server in servers if {server["name"], server["name"].split(".")[0]} & measured}
+        if time.monotonic() - INSIDE["at"] < inspection.OLD_LOOK:
+            told = [(server["label"], inside_of(server)) for server in servers]
+            facts.inside = {
+                label: {part: [row[name] for row in about[part] if row["before"] and not row["ignored"]] for part, name in (("stopped", "unit"), ("missing", "folder"))}
+                for label, about in told if about and about["stopped"] is not None and about["missing"] is not None
+            }
     memory = devices.remembered(list(seen))
     facts.gpus = {server: int(count) for server, (count,) in memory["gpus"].items()}
     facts.links_known = len(memory["link"])
@@ -7543,6 +8103,7 @@ def inspection_facts() -> inspection.Facts:
     facts.tells = set(DISKS_HIDDEN["servers"])
     facts.parts = asked("parts", parts_to_inspect)
     facts.gear = asked("devices", gear_to_inspect)
+    facts.services = asked("services", services_to_inspect)
     facts.air = asked("air", lambda: {server["label"]: server["inlet"] for server in parts_view() or [] if server.get("inlet") is not None and now - (server.get("looked") or 0) < parts.Servers.GOOD_FOR})
     recent = asked("power", lambda: HISTORY.rows(now - 120))
     facts.watts = recent[-1][1].get("power") if recent else None
@@ -8068,7 +8629,7 @@ def disconnect_center(request: ClusterRequest, username: str = Cookie(default=No
     return cluster_settings()
 
 
-PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "hardware3d.js", "incident.js", "index.html", "inspection.js", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "pauses.js", "racks.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "settings.js", "space3d.js", "styles.css", "troubles.js", "wall.js"}
+PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "hardware3d.js", "incident.js", "index.html", "inspection.js", "jobs.js", "lang.js", "logs.js", "names.js", "parts.js", "pauses.js", "racks.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "troubles.js", "troubles_page.js", "wall.js"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -8113,16 +8674,19 @@ WATCHING = {
     "GET": {
         "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/accounts", "/api/accounts/check", "/api/admin",
         "/api/alert-channels", "/api/audit", "/api/backups", "/api/backups/{name}", "/api/clusters", "/api/clusters/curves", "/api/clusters/settings", "/api/clusters/summary", "/api/discovery",
-        "/api/gear", "/api/gear/{name:path}", "/api/hardware", "/api/history", "/api/history/nodes", "/api/incidents", "/api/incidents/{name}", "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs",
+        "/api/gear", "/api/gear/{name:path}", "/api/hardware", "/api/history", "/api/history/nodes", "/api/history/troubles", "/api/incidents", "/api/incidents/{name}", "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs",
         "/api/nodes", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/problems", "/api/report", "/api/report.xlsx", "/api/report/settings",
+        "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/services", "/api/services/history",
         "/api/summary", "/api/system", "/api/targets", "/api/tls", "/api/tls/authority",
     },
+    "HEAD": {"/api/beat/{key}", "/api/beat/{key}/{code}"},
     # These change D-aquila's own settings, and nothing else.
     "POST": {
         "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
         "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/backups/make", "/api/clusters/add", "/api/clusters/change", "/api/clusters/code",
         "/api/clusters/connect", "/api/clusters/disconnect", "/api/clusters/news", "/api/clusters/page", "/api/clusters/remove", "/api/gear", "/api/gear/accept", "/api/gear/remove", "/api/gear/search", "/api/hardware/layout",
-        "/api/incidents/{name}", "/api/ondemand", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/programs/forget", "/api/prometheus/address", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/site",
+        "/api/incidents/{name}", "/api/ondemand", "/api/problems/ignore", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/problems/watch", "/api/programs/forget", "/api/prometheus/address", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/site",
+        "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/services", "/api/services/remove", "/api/services/try", "/api/tasks", "/api/tasks/key", "/api/tasks/remove",
         "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/empty", "/api/storage/forget",
     },
 }

@@ -38,6 +38,7 @@ function openReportKind(key = reportKind) {
   const { open, host } = REPORT_KINDS.get(reportKind);
   open(host);
   showReportPages(currentView === "report");
+  tellAddress();
 }
 
 function resetReportKinds() {

@@ -399,7 +399,7 @@ class Pages(unittest.TestCase):
         def told(path, status=200, method="GET"):
             return serve.NotLive().filter(logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d', ("10.0.0.9:5", method, path, "1.1", status), None))
 
-        for path in ("/api/live?every=1", "/api/live/nodes?metric=cpu", "/api/nodes", "/api/summary?range=1h", "/api/health", "/api/jobs/7", "/api/backups", "/api/report?begin=2026-01-01"):
+        for path in ("/api/live?every=1", "/api/live/nodes?metric=cpu", "/api/nodes", "/api/summary?range=1h", "/api/health", "/api/jobs/7", "/api/backups", "/api/report?begin=2026-01-01", "/api/services"):
             self.assertEqual((told(path), told(path, 500), told(path, 401)), (False, True, True), path)
         self.assertFalse(told("/api/clusters/news", method="POST"))
         # What somebody did or took away stays readable.

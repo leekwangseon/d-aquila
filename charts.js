@@ -130,6 +130,9 @@ const Charts = (() => {
     return span > 86400 ? `${day} ${time}` : time;
   }
 
+  // A value that stands for hours says for which.
+  const cellTime = (time, step) => (step >= 3600 ? `${clock(time, 90000)} – ${clock(time + step, 90000)}` : clock(time, "full"));
+
   function timeTicks(start, end, width) {
     const steps = [10, 15, 20, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 432000, 864000, 1728000];
     const span = end - start;
@@ -370,6 +373,8 @@ const Charts = (() => {
     }
   }
 
+  const everyValue = ({ upper, peaks = [] }) => [...upper, ...peaks];
+
   // Lines over time. options: series [{key, name, color, below}], unit, stacked, min, max, limits [{value, name, color}]
   class LineChart extends TimedChart {
     constructor(host, options) {
@@ -388,7 +393,10 @@ const Charts = (() => {
       const first = !this.data || this.empty;
       const known = series.filter((item) => data.series[item.key]?.some((value) => value !== null));
       this.data = { start: data.start, step: data.step, count: data.count, end: data.start + (data.count - 1) * data.step };
-      this.lines = known.map((item) => ({ ...item, values: data.series[item.key] }));
+      // peaks: the highest values of long steps, where the line is their mean. Below each other they would add up to something that never was.
+      this.lines = known.map((item) => ({ ...item, values: data.series[item.key], peaks: this.options.stacked ? null : data.peaks?.[item.key] }));
+      write(this.head.children[1], data.past ? t("마지막") : t("최근"));
+      this.host.classList.remove("waits");
       this.empty = !known.length;
       if (!known.some((item) => item.key === this.alone)) this.alone = null;
       this.note.textContent = this.empty ? this.options.empty || t("이 구간에는 기록이 없습니다.") : "";
@@ -409,7 +417,8 @@ const Charts = (() => {
     layers() {
       const lines = this.shown();
       if (!this.options.stacked) {
-        return lines.map((line) => ({ line, upper: line.below ? line.values.map((value) => (value === null ? null : -value)) : line.values, lower: null }));
+        const turned = (line, values) => (line.below ? values.map((value) => (value === null ? null : -value)) : values);
+        return lines.map((line) => ({ line, upper: turned(line, line.values), lower: null, peaks: line.peaks ? turned(line, line.peaks) : [] }));
       }
       let floor = new Array(this.data.count).fill(0);
       return lines.map((line) => {
@@ -423,7 +432,7 @@ const Charts = (() => {
     // Where the scale ends, or nothing when the values decide.
     ceiling() {
       const { unit, max } = this.options;
-      return unit === "%" && max === 100 && !this.empty ? topFor(this.layers().flatMap((layer) => layer.upper)) : max;
+      return unit === "%" && max === 100 && !this.empty ? topFor(this.layers().flatMap(everyValue)) : max;
     }
 
     draw(part) {
@@ -436,7 +445,7 @@ const Charts = (() => {
       fit(this.top, width, height);
       const { unit = "", limits = [] } = this.options;
       const layers = this.empty ? [] : this.layers();
-      const values = layers.flatMap((layer) => layer.upper).filter((value) => value !== null);
+      const values = layers.flatMap(everyValue).filter((value) => value !== null);
       let high = this.ceiling() ?? Math.max(...values, 0);
       let low = this.options.min ?? Math.min(...values, 0);
       if (this.options.max === undefined) {
@@ -479,6 +488,7 @@ const Charts = (() => {
       context.rect(this.left - 1, 0, (width - PLOT.right - this.left + 8) * part, bottom + 3);
       context.clip();
       layers.slice().reverse().forEach((layer) => this.drawLayer(context, layer, yOf, layers.length));
+      layers.forEach((layer) => this.drawPeaks(context, layer, yOf));
       context.restore();
 
       limits.filter((limit) => limit.value <= high && limit.value >= low).forEach((limit) => {
@@ -504,19 +514,39 @@ const Charts = (() => {
       if (hover !== null) this.drawHover(false);
     }
 
-    drawLayer(context, { line, upper, lower }, yOf, total) {
-      const { start, step, count } = this.data;
-      const stacked = !!lower;
-      const zero = yOf(Math.max(0, this.options.min ?? 0));
+    // Where a line goes on without a gap.
+    partsOf(values) {
       const parts = [];
       let current = [];
-      for (let index = 0; index < count; index += 1) {
-        if (upper[index] === null || upper[index] === undefined) {
+      for (let index = 0; index < this.data.count; index += 1) {
+        if (values[index] === null || values[index] === undefined) {
           if (current.length) parts.push(current);
           current = [];
         } else current.push(index);
       }
       if (current.length) parts.push(current);
+      return parts;
+    }
+
+    // The highest values stand above their line, thin and pale.
+    drawPeaks(context, { line, peaks = [] }, yOf) {
+      const { start, step } = this.data;
+      context.save();
+      context.strokeStyle = fade(line.color, 0.45);
+      context.lineWidth = 1;
+      this.partsOf(peaks).forEach((indexes) => {
+        context.beginPath();
+        indexes.forEach((index) => context.lineTo(this.xOf(start + index * step), yOf(peaks[index])));
+        context.stroke();
+      });
+      context.restore();
+    }
+
+    drawLayer(context, { line, upper, lower }, yOf, total) {
+      const { start, step } = this.data;
+      const stacked = !!lower;
+      const zero = yOf(Math.max(0, this.options.min ?? 0));
+      const parts = this.partsOf(upper);
       const xAt = (index) => this.xOf(start + index * step);
       parts.forEach((indexes) => {
         const path = new Path2D();
@@ -576,9 +606,11 @@ const Charts = (() => {
         });
       }
       if (!owner || !this.pointer) return;
-      const rows = this.shown().map((line) => ({ name: line.name, color: line.color, number: line.values[index], value: format(line.values[index], line.unit || this.options.unit) }));
+      const say = (line, value) => format(value, line.unit || this.options.unit);
+      const both = (line) => (line.peaks && line.values[index] !== null ? t`${say(line, line.values[index])} (최고 ${say(line, line.peaks[index])})` : say(line, line.values[index]));
+      const rows = this.shown().map((line) => ({ name: line.name, color: line.color, number: line.values[index], value: both(line) }));
       if (this.options.sorted) rows.sort((a, b) => (b.number ?? -1) - (a.number ?? -1));
-      showTip(this.pointer.clientX, this.pointer.clientY, clock(start + index * step, "full"), rows.slice(0, 14));
+      showTip(this.pointer.clientX, this.pointer.clientY, cellTime(start + index * step, step), rows.slice(0, 14));
     }
 
     legendRow(key) {
@@ -614,7 +646,7 @@ const Charts = (() => {
         const average = values.reduce((sum, value) => sum + value, 0) / values.length;
         write(latest, format(line.values[line.values.length - 1] ?? line.values[line.values.length - 2], unit));
         write(mean, unit === "count" ? NUMBERS[1].format(average) : format(average, unit));
-        write(most, format(Math.max(...values), unit));
+        write(most, format(Math.max(...(line.peaks || values)), unit));
         return row;
       });
       const wanted = rows.length ? [this.head, ...rows] : [];
@@ -661,6 +693,7 @@ const Charts = (() => {
       this.rows = Object.entries(data.nodes || {}).sort(([a], [b]) => byName.compare(a, b));
       this.data = { start: data.start, step: data.step, count: data.count, end: data.start + (data.count - 1) * data.step };
       this.note.textContent = this.rows.length ? "" : this.options.empty || "";
+      this.host.classList.remove("waits");
       const all = this.rows.flatMap(([, values]) => values);
       const { unit, min = 0, max } = this.options;
       this.low = min;
@@ -733,7 +766,7 @@ const Charts = (() => {
       context.strokeRect(this.left + column * wide - 1, PLOT.top + row * cell - 1, Math.max(wide, 4) + 2, cell);
       const [name, values] = this.rows[row];
       showTip(this.pointer.clientX, this.pointer.clientY, name, [
-        { name: clock(start + column * step, "full"), value: format(values[column], this.options.unit), color: values[column] === null ? "" : ramp(this.options.ramp || "cool", (values[column] - this.low) / (this.high - this.low)) }
+        { name: cellTime(start + column * step, step), value: format(values[column], this.options.unit), color: values[column] === null ? "" : ramp(this.options.ramp || "cool", (values[column] - this.low) / (this.high - this.low)) }
       ]);
     }
   }

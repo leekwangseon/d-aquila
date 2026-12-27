@@ -45,6 +45,7 @@ FREE = 1 << 30  # So much of the disk stays free. The watching goes before the c
 NOT_FOLDERS = {FOLDER, "exporters", "tls"}
 NOT_FILES = {"last-seen", "new-address"}
 NOT_ENDS = (".tmp", ".new", ".part", ".broken", "-wal", "-shm", "-journal")
+LEFT_OUT = "left-out.json"  # Beside the copies: what each of them lacks. The end of a copy says it as well, but nobody reads through all of them for a page.
 RESTORE = ".restore"
 PIECE = 1 << 20
 log = logging.getLogger("uvicorn.error")
@@ -196,22 +197,45 @@ def make(folder: Path, kind: str, own: version.Version | None, zone: tzinfo | No
         shutil.rmtree(work, ignore_errors=True)
     older = [copy for copy in copies(folder) if copy["kind"] == kind and copy["name"] != target.name]
     spare = older[MOST[kind] - 1:]
-    if left_out and spare:  # Whoever mends that needs the last one that still has everything, however many nights ago it was made.
-        last = next((copy for copy in older if is_whole(kept / copy["name"])), None)
+    known = lacking(kept)
+    known[target.name] = left_out
+
+    def is_whole(copy: dict[str, Any]) -> bool:
+        if known.get(copy["name"]) is None:  # Also when the disk could not read it the last time.
+            known[copy["name"]] = missing_in(kept / copy["name"])
+        return known[copy["name"]] == []
+
+    if left_out:  # Whoever mends that needs the last one that still has everything, however many nights ago it was made.
+        last = next(filter(is_whole, older), None)
         spare = [copy for copy in spare if copy is not last]
     for old in spare:
         with suppress(OSError):
             (kept / old["name"]).unlink()
+    there = copies(folder)
+    if left_out:
+        next(filter(is_whole, there), None)  # So that the page can say which one it is.
+    with suppress(OSError):
+        write_sign(kept / LEFT_OUT, {copy["name"]: known[copy["name"]] for copy in there if known.get(copy["name"]) is not None})
     if damaged is not None:
         damaged += left_out
     return target
 
 
-def is_whole(copy: Path) -> bool:
-    """Whether nothing had to be left out of it. That stands at its end, so all of it is read."""
+def missing_in(copy: Path) -> list[str] | None:
+    """What had to be left out of it. That stands at its end, so all of it is read. None: it cannot be read."""
     with suppress(OSError, EOFError, zlib.error, tarfile.TarError, ValueError, AttributeError), tarfile.open(copy) as archive:
-        return any(member.name == ABOUT and not json.loads(archive.extractfile(member).read()).get("left_out") for member in archive)
-    return False
+        for member in archive:
+            if member.name == ABOUT:
+                return list(json.loads(archive.extractfile(member).read()).get("left_out") or [])
+    return None
+
+
+def lacking(kept: Path) -> dict[str, list[str] | None]:
+    with suppress(OSError, ValueError):
+        known = json.loads((kept / LEFT_OUT).read_text(encoding="utf-8"))
+        if isinstance(known, dict):
+            return {name: [str(one) for one in several] if isinstance(several, list) else None for name, several in known.items()}
+    return {}
 
 
 def clean_up(folder: Path) -> None:
@@ -224,13 +248,13 @@ def clean_up(folder: Path) -> None:
 
 
 def copies(folder: Path) -> list[dict[str, Any]]:
-    """Those that are there, the newest first."""
-    found = []
+    """Those that are there, the newest first. `without`: what each of them lacks. None: nobody wrote that down."""
+    found, known = [], lacking(folder / FOLDER)
     for path in (folder / FOLDER).glob("d-aquila-*"):
         name = NAME.fullmatch(path.name)
         with suppress(OSError):
             if name and path.is_file():
-                found.append({"name": path.name, "kind": name[3], "day": name[1], "time": path.stat().st_mtime, "size": path.stat().st_size})
+                found.append({"name": path.name, "kind": name[3], "day": name[1], "time": path.stat().st_mtime, "size": path.stat().st_size, "without": known.get(path.name)})
     return sorted(found, key=lambda copy: copy["name"], reverse=True)
 
 

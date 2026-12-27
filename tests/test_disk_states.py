@@ -1740,6 +1740,71 @@ class RaidControllers(Compared):
         wanted.insert(-5, document([], [("0x500093d012345678", "DELL", "MD1400", 1, 0, 1)]).splitlines(True)[1])
         self.assertSame(tree.look(), "".join(wanted))
 
+    def second_card(self, tree, driver, pci, **about):
+        """Another card, on which one of three disks has failed. Its tool begins to count at 0 as well."""
+        tree.disk("sdc", tree.card(5, driver, pci), "5:2:0:0", "MR9361-8i", "00aa", "", 1000, "AVAGO")
+        other = Perc(room=4, eid=8, groups=[("RAID6", "Dgrd")], product="VirtualSES", pci="00:" + pci[5:].replace(".", ":0"), older=True)
+        for slot in range(3):
+            other.drive(slot, serial="OTHER{:04}".format(slot), wwn="5000C500FFFF{:04X}".format(slot * 4))
+        other.drive(1, State="Offln")
+        return other
+
+    def found_at(self, tree, now):
+        """Name of a box -> how its disks are."""
+        tree.look(now)
+        return {box.id: [bay.state()[0] for _, bay in sorted(box.bays.items())] for box in tree.boxes}
+
+    def test_the_tools_of_two_makers(self):
+        """A card of Dell and one of Broadcom. The driver is the same, and each tool knows only the cards of its own maker."""
+        tree, _ = self.server()
+        well = ["ok"] * 10 + ["spare", "empty"]
+        other = self.second_card(tree, "megaraid_sas", "0000:af:00.0")
+        self.assertEqual((self.found_at(tree, NOW), [one["volumes"] for one in tree.hidden]), ({self.ENCLOSURE: well}, [["sdc"]]))
+        tree.answer("storcli64 /call show all J nolog", "")  # It is broken, and nobody has ever heard of that card. That is said once.
+        self.assertEqual((self.found_at(tree, NOW + MINUTE * 10), [one["why"] for one in tree.hidden], len(tree.notes), tree.short), ({self.ENCLOSURE: well}, ["silent"], 1, {}))
+        other.installed(tree, "storcli64")
+        both = {self.ENCLOSURE: well, "raid0-8": ["ok", "failed", "ok", "empty"]}
+        self.assertEqual((self.found_at(tree, NOW + HOUR), tree.hidden, tree.notes, tree.short), (both, [], [], {}))
+        # The second one does not answer. What it said counts for a while, and the first one is heard all the same.
+        tree.answer("storcli64 /call show all J nolog", "")
+        self.assertEqual((self.found_at(tree, NOW + HOUR + 10 * MINUTE), tree.hidden), (both, []))
+        found = self.found_at(tree, NOW + 3 * DAY)
+        self.assertEqual((found[self.ENCLOSURE], found["raid0-8"][0]), (well, "unknown"))
+        # One of the two only gets no answer from its card. That is no reason to forget the disks of the other one either.
+        busy = json.dumps({"Controllers": [{"Command Status": {"Controller": 0, "Status": "Failure", "Description": "busy"}}]})
+        for program, its, others in (("storcli64", "raid0-8", self.ENCLOSURE), ("perccli64", self.ENCLOSURE, "raid0-8")):
+            with self.subTest(program=program):
+                tree, perc = self.server()
+                self.second_card(tree, "megaraid_sas", "0000:af:00.0").installed(tree, "storcli64")
+                self.assertEqual(self.found_at(tree, NOW), both)
+                tree.answer(program + " /call show all J nolog", busy)
+                self.assertEqual((self.found_at(tree, NOW + 10 * MINUTE), tree.hidden, tree.notes), (both, [], []))
+                found = self.found_at(tree, NOW + 9 * DAY)
+                self.assertEqual((set(found), found[its][0]), (set(both), "unknown"))
+                if program == "storcli64":
+                    self.assertEqual(found[others], both[others])
+                perc.installed(tree)
+                self.second_card(tree, "megaraid_sas", "0000:af:00.0").installed(tree, "storcli64")
+                self.assertEqual(self.found_at(tree, NOW + 9 * DAY + HOUR), both)
+
+    def test_the_tools_of_two_generations(self):
+        """Both call their controller 0 and its array DG0. The array of one that misses a disk is no trouble of the other one."""
+        tree, _ = self.server()
+        other = self.second_card(tree, "mpi3mr", "0000:af:00.0")
+        tree.answer("perccli2 /call show J", other.answers(other.all()))
+        tree.answer("perccli2 /call/eall/sall show all J", other.answers(other.details()))
+        for now in (NOW, NOW + HOUR):
+            self.assertEqual(self.found_at(tree, now), {self.ENCLOSURE: ["ok"] * 10 + ["spare", "empty"], "raid0-8": ["ok", "failed", "ok", "empty"]})
+        pools = [{pool for bay in box.bays.values() for pool in bay.pools} for box in tree.boxes]
+        self.assertEqual((len(pools), pools[0] & pools[1]), (2, set()))
+        # A disk that was gone before anybody looked is missed at its own array.
+        del other.drives[1]
+        tree.memory = {}
+        tree.answer("perccli2 /call show J", other.answers(other.all()))
+        tree.answer("perccli2 /call/eall/sall show all J", other.answers(other.details()))
+        tree.look(NOW + DAY)
+        self.assertEqual([(one["name"], one["missing"]) for one in tree.short.values()], [("DG0 / RAID6", 1)])
+
     def test_two_tools_for_the_same_controller(self):
         """Somebody installed both. The second one is only asked when the first one does not know the controller."""
         tree, perc = self.server()

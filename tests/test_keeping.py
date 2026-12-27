@@ -139,6 +139,28 @@ class Making(WithAFolder):
         nightly.make("night")
         self.assertEqual((nightly.damaged, name(1).exists()), ([], False))
 
+    def test_the_list_says_what_a_copy_lacks(self):
+        """The settings page called the newest one good, also when the ledger was not in it any more."""
+        listed = lambda: [(copy["name"], copy["without"]) for copy in keeping.copies(self.folder)]  # noqa: E731
+        folder = self.folder / "backups"
+        old = keeping.make(self.folder, "night", OLD)
+        old = old.rename(folder / "d-aquila-20260101-030000-night.tar.gz")  # As a version left it that did not write this down.
+        self.assertEqual(listed(), [(old.name, None)])
+        for name in ("ledger.sqlite3", "metrics.sqlite3"):
+            (self.folder / name).write_bytes(b"no database at all" * 100)
+        with self.assertLogs(keeping.log, "WARNING"):
+            bad = keeping.make(self.folder, "night", OLD)
+        self.assertEqual(listed(), [(bad.name, ["ledger.sqlite3", "metrics.sqlite3"]), (old.name, [])])
+        with self.assertLogs(keeping.log, "WARNING"), mock.patch.object(keeping, "missing_in", side_effect=AssertionError("read again")):
+            keeping.make(self.folder, "hand", OLD)
+        (folder / "left-out.json").write_text("{", encoding="utf-8")
+        self.assertEqual({without for _, without in listed()}, {None})
+        for path in folder.glob("d-aquila-*"):
+            path.unlink()
+        (self.folder / "ledger.sqlite3").unlink(), (self.folder / "metrics.sqlite3").unlink()
+        good = keeping.make(self.folder, "night", OLD)
+        self.assertEqual((listed(), json.loads((folder / "left-out.json").read_text(encoding="utf-8"))), ([(good.name, [])], {good.name: []}))
+
     def test_without_room_nothing_is_left_behind(self):
         with mock.patch.object(keeping.shutil, "disk_usage", return_value=mock.Mock(free=5)), self.assertRaises(keeping.Trouble) as refused:
             keeping.make(self.folder, "night", OLD)

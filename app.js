@@ -28,6 +28,7 @@ const viewTitle = document.querySelector("#viewTitle");
 
 const viewTitles = {
   overview: t("운영 개요"),
+  troubles: t("장애"),
   clusters: t("클러스터"),
   resources: t("리소스 사용량"),
   graphs: t("그래프"),
@@ -158,6 +159,7 @@ function showLogin(message = "", comesBack = false) {
   coverWindows();
   loginScreen?.classList.remove("hidden");
   appShell?.classList.add("locked");
+  drawTroubleSign();
   if (loginMessage && message) loginMessage.textContent = message;
   hideLogs();
   closeFind();
@@ -234,25 +236,17 @@ function showApp(auth) {
   if (isNewUser) resetClusters();
   if (isNewUser) selectJobTab(onlyWatches() ? "queue" : "mine");
   if (isNewUser) {
-    openView(startView());
-    followIncidentLink(); // Somebody sent the address of a report about a trouble.
-    openWallFromAddress();
-  } else if (inLogs()) openLogs(); // They were taken off the page when the session ended.
+    followAddress(true);
+  } else {
+    if (inLogs()) openLogs(); // They were taken off the page when the session ended.
+    followAddress(); // Somebody may have gone back while the page to sign in was there.
+  }
   uncoverWindows(!isNewUser);
 }
 
-// Changing the language loads the page again. It opens where the reader was.
-function startView() {
-  const view = sessionStorage.getItem("openAgain");
-  sessionStorage.removeItem("openAgain");
-  if (view && document.querySelector(`.nav-item[data-view="${CSS.escape(view)}"]:not([hidden])`)) return view;
-  return can("ops.view") || onlyWatches() ? "overview" : "jobs";
-}
+const startView = () => (can("ops.view") || onlyWatches() ? "overview" : "jobs");
 
-document.querySelectorAll(".language").forEach((button) => button.addEventListener("click", () => {
-  if (currentUser.username) sessionStorage.setItem("openAgain", currentView);
-  switchLanguage(button.dataset.language);
-}));
+document.querySelectorAll(".language").forEach((button) => button.addEventListener("click", () => switchLanguage(button.dataset.language)));
 
 async function startSession(auth) {
   showApp(auth);
@@ -292,8 +286,8 @@ function isBusy() {
   return Boolean(typing || rackDraft || document.querySelector("dialog[open]") || !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
 }
 
+// It opens where the reader was, because the address says it.
 function loadAgain() {
-  if (currentUser.username) sessionStorage.setItem("openAgain", currentView);
   window.location.reload();
 }
 
@@ -657,6 +651,7 @@ async function refreshData() {
     loadWhere(!onlyWatches(), "/api/job-policy", { policy: {} }),
     loadWhere(!onlyWatches(), "/api/approvals", { approvals: [] }),
     loadOps("/api/parts?short=true", {}),
+    loadOps("/api/services", {}),
     askForTroubles()
   ]);
 
@@ -665,7 +660,7 @@ async function refreshData() {
   newestData = turnOfData;
   if (!answers.some((answer) => answer?.unreached)) missedSince = 0;
   else if (Date.now() - (missedSince ||= Date.now()) > 60000) tellUnreached();
-  const [summary, system, nodeData, jobData, targetData, ipmiData, policyData, approvalData, partsData] = answers;
+  const [summary, system, nodeData, jobData, targetData, ipmiData, policyData, approvalData, partsData, servicesData] = answers;
   serverAnswers = [summary, system, nodeData, jobData, targetData, ipmiData].some((answer) => !answer.unavailable);
   // One that did not come this time is no reason to show nothing: see answers.js.
   const [summaryNow, systemNow, serversNow] = [keepSummary(summary), keepAnswer("system", system), keepServers(nodeData)];
@@ -688,6 +683,7 @@ async function refreshData() {
   latestDisks = serversNow.disks || {};
   latestParts = keepAnswer("parts", partsData);
   latestGear = latestParts.gear || {};
+  latestServices = keepAnswer("services", servicesData);
   element("gearTab").hidden = !latestGear.count && !can("admin.manage"); // Whoever cannot add any has nothing to see there.
   latestNodeError = nodeData.error || "";
   learnNames(serversNow.labels);
@@ -741,6 +737,9 @@ const BIG_LISTS = {
 };
 
 function switchView(view) {
+  tellAddress();
+  nodeShown = "";
+  element("addressNote").hidden = true;
   if (view !== "logs") leaveLogs();
   if (view !== "overview") closeWall();
   document.querySelectorAll(".view").forEach((panel) => {
@@ -755,12 +754,10 @@ function switchView(view) {
   if (view === "settings") showCareList();
   if (view === "logs") openLogs();
   if (view === "report") openReportKind();
-  else {
-    showReportPages(false);
-    leaveIncident();
-  }
+  else showReportPages(false);
   drawFindNote();
   if (view === "clusters") openClusters();
+  if (view === "troubles") openTroublesPage();
   // There is nothing to list before the first answers.
   if (arrived) BIG_LISTS[view]?.();
 }
@@ -775,6 +772,181 @@ function openView(view) {
     row.scrollLeft += item.getBoundingClientRect().left - row.getBoundingClientRect().left - (row.clientWidth - item.offsetWidth) / 2;
   });
   switchView(view);
+}
+
+// --- addresses ---------------------------------------------------------------------------------
+
+// Every screen has an address behind the "#", so that back, forward, loading the page again and a link that somebody sent lead to it:
+//   #overview, #troubles, #nodes, ...   the screens of the menu, by their names in viewTitles
+//   #server/NAME                        one server, which for now is its card among the nodes
+//   #hardware/TAB                       a tab of HARD_TABS. #hardware/parts/NAME is one server there, #hardware/gear/NAME one device
+//   #report/KIND                        a kind of REPORT_KINDS. #report/incident/ID is the report about one trouble
+//   #settings/PAGE                      one page of the settings. On a phone #settings is the list of them, elsewhere the first one
+//   #wall                               the live picture on the whole screen (wall.js)
+// Nothing behind the "#" is the first screen. What stands there is only compared with names that the page knows, and never written into it.
+
+let nodeShown = ""; // the server among the nodes to which somebody was led
+let historyAt = 0; // Which entry of the browser is on the screen. Every entry keeps its number, so that a step back can be undone.
+let addressTurn = 0; // Goes up when somebody goes on, so that nobody is led away later by an address that still waits for names.
+let addressDue = null; // the new entry that is about to be written: { instead, top }
+let addressQuiet = false; // The screens are opened by an address, which stands there already.
+
+function addressNow() {
+  const more = {
+    nodes: () => nodeShown && ["server", nodeShown],
+    hardware: () => ["hardware", hardTab, (hardTab === "parts" && partServer?.name) || (hardTab === "gear" && gearOne?.name)],
+    report: () => ["report", reportKind !== "whole" && reportKind, reportKind === "incident" && incidentName],
+    // Where the list stands beside the page there is no button back to it.
+    settings: () => ["settings", (!isShown(element("careBack")) || element("care").classList.contains("open")) && carePage]
+  };
+  const parts = wall.open ? ["wall"] : more[currentView]?.() || [currentView];
+  return `#${parts.filter(Boolean).map((part) => encodeURIComponent(part)).join("/")}`;
+}
+
+// What this person or this installation does not have is hidden by an attribute or by styles.css. The menu around it may be hidden for other reasons.
+const isShown = (item) => getComputedStyle(item).display !== "none";
+
+const addressThere = () => window.location.hash || `#${startView()}`;
+
+// Another screen, or another part of it. One press often opens several things, and only the last one gets an address.
+// instead: it takes the place of the one before, to which nobody wants to go back.
+function tellAddress(instead = false) {
+  if (addressQuiet || !signedIn()) return;
+  addressTurn += 1;
+  if (!addressDue) {
+    addressDue = { instead: true, top: window.scrollY };
+    queueMicrotask(writeAddress);
+  }
+  addressDue.instead &&= instead;
+}
+
+function writeAddress() {
+  const { instead, top } = addressDue;
+  addressDue = null;
+  const address = addressNow();
+  if (address === addressThere()) return;
+  if (instead) return window.history.replaceState({ at: historyAt }, "", address);
+  window.history.replaceState({ at: historyAt, top }, "");
+  historyAt += 1;
+  return window.history.pushState({ at: historyAt }, "", address);
+}
+
+function sayAddress(text) {
+  setText("#addressNoteText", text);
+  element("addressNote").hidden = false;
+}
+
+// Back, forward, a link, or something that was typed. first: a person has just signed in, and no screen is open yet.
+async function followAddress(first = false) {
+  if (!signedIn()) return;
+  const [wanted, { at = historyAt + (first ? 0 : 1), top = 0 }] = [addressThere(), window.history.state || {}];
+  window.history.replaceState({ at, top }, ""); // One that was typed has no number yet.
+  if (!first && wanted === addressNow()) {
+    historyAt = at;
+    return;
+  }
+  const turn = ++addressTurn;
+  const stay = () => (at === historyAt ? window.history.replaceState({ at }, "", addressNow()) : window.history.go(historyAt - at));
+  // Back closes an open window first, as Escape does it: one with something unsaved in it asks before.
+  const dialog = [...document.querySelectorAll("dialog[open]")].pop();
+  if (dialog) {
+    stay();
+    if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) dialog.close();
+    return;
+  }
+  // The report about a trouble stays open while somebody looks at another screen, but not when the way leads out of it.
+  if (incidentName && !wanted.endsWith(`/${incidentName}`) && ((currentView === "report" && reportKind === "incident") || wanted.startsWith("#report/incident"))) {
+    if (!(await mayLeaveIncident())) {
+      stay();
+      return;
+    }
+    if (turn !== addressTurn) return;
+    forgetIncident();
+  }
+  historyAt = at;
+  if (wanted !== "#wall") quietly(closeWall);
+  const found = await openAddress(wanted, turn);
+  if (turn !== addressTurn) return;
+  if (!found) {
+    quietly(() => openView(startView()));
+    sayAddress(t("이 주소의 화면은 여기에 없거나 볼 권한이 없습니다. 그래서 첫 화면을 열었습니다."));
+  }
+  if (wanted === addressThere() && wanted !== addressNow()) window.history.replaceState({ at, top }, "", addressNow()); // Somebody may be on the way to another one already.
+  if (top) requestAnimationFrame(() => window.scrollTo({ top, behavior: "instant" }));
+}
+window.history.scrollRestoration = "manual"; // The browser would move the page before the other screen is there.
+window.addEventListener("hashchange", () => followAddress());
+
+function quietly(open) {
+  addressQuiet = true;
+  try {
+    open();
+  } finally {
+    addressQuiet = false;
+  }
+}
+
+function readAddress(address) {
+  try {
+    return address.slice(1).split("/").map(decodeURIComponent);
+  } catch (error) {
+    return [""];
+  }
+}
+
+// The lists with the names have to come first. False when somebody went on meanwhile.
+async function untilThere(isThere, turn) {
+  while (turn === addressTurn && signedIn() && !isThere()) await wait(0.2);
+  return turn === addressTurn && signedIn();
+}
+
+// False: there is no such screen here, or not for this person.
+async function openAddress(address, turn) {
+  const [first, place = "", name = ""] = readAddress(address);
+  const view = { server: "nodes", wall: "overview" }[first] || first;
+  if (!Object.hasOwn(viewTitles, view) || !canOpen(view) || (view === "jobs" && document.body.classList.contains("without-slurm"))) return false;
+  if (first === "wall") quietly(() => { openView("overview"); openWall(false); });
+  else if (view === "hardware") {
+    if (place && (!HARD_TABS.includes(place) || (place !== "racks" && !can("ops.view")))) return false;
+    quietly(() => {
+      [hardTab, partServer, partKind, gearOne, partTrouble] = [place || "racks", null, null, null, ""];
+      openView("hardware");
+    });
+    // Whether there are switches comes with the first answers.
+    if (place === "gear") {
+      if (!(await untilThere(() => arrived, turn))) return true;
+      if (!latestParts.unavailable && !isShown(element("gearTab"))) return false;
+    }
+    const [rows, open] = { parts: [() => partData?.servers, openPartServer], gear: [() => gearData?.devices, openGear] }[place] || [];
+    const isKnown = () => rows()?.some((row) => row.name === name);
+    if (!name || !open || !(await untilThere(() => isKnown() || partTrouble || (rows() && partData?.ready !== false), turn))) return true;
+    if (isKnown()) quietly(() => open(name));
+    else if (!partTrouble) sayAddress(t("이 주소의 서버나 장비를 지금은 찾을 수 없습니다."));
+  } else if (view === "report") {
+    if ((place && !REPORT_KINDS.has(place)) || (name && !(place === "incident" && INCIDENT_ID.test(name)))) return false;
+    quietly(() => {
+      reportKind = place || "whole";
+      if (name) openIncident(name);
+      else openView("report");
+    });
+  } else if (view === "settings") {
+    const item = [...document.querySelectorAll("[data-care]")].find(({ dataset }) => dataset.care === place);
+    if (place && !(item && isShown(item))) return false;
+    quietly(() => {
+      if (!place) carePage = "checks";
+      openView("settings");
+      if (place) openCare(place);
+    });
+    // Whether it is the Windows Edition comes with the first answers, too.
+    if (item?.classList.contains("slurm-only") && (await untilThere(() => arrived, turn))) return isShown(item);
+  } else {
+    quietly(() => openView(view));
+    if (first !== "server" || !(await untilThere(() => lastGood("nodes"), turn))) return true;
+    const server = serverCalled(place);
+    if (server) quietly(() => showNode(server.name));
+    else sayAddress(t("이 주소의 서버나 장비를 지금은 찾을 수 없습니다."));
+  }
+  return true;
 }
 
 document.querySelectorAll(".nav-item").forEach((button) => {
@@ -819,6 +991,7 @@ document.querySelector("#logoutButton")?.addEventListener("click", async () => {
   }
   showLogin(t("로그아웃되었습니다."));
   resetLogs();
+  window.history.replaceState({ at: historyAt }, "", window.location.pathname + window.location.search); // The next person does not begin where this one was.
 });
 
 checkAuth();

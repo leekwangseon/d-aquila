@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from backend import alerts, d_aquila, language, ledger, messages, metrics_history, report, report_mail
+from tests.test_mail_look import shown, words
 
 
 SEOUL = timezone(timedelta(hours=9))
@@ -270,6 +271,21 @@ class WhatWasWrong(Case):
 
     def trouble(self, kind, place, since, ended, **more):
         return {"kind": kind, "place": place, "server": place.split(" ")[0], "title": place, "detail": "", "since": since, "ended": ended, **more}
+
+    def test_a_clock_that_is_half_an_hour_off(self):
+        """India, and others. An hour there begins in the middle of one of the graphs, which keep hours of UTC."""
+        zone = ZoneInfo("Asia/Kolkata")
+        begin = ledger.start_of(BEGIN, zone)
+        book = ledger.Ledger(self.folder / "half.sqlite3", zone)
+        self.addCleanup(book.close)
+        book.keep_troubles([self.trouble("slurm.down", "slurm", begin + 10 * HOUR + 600, begin + 13 * HOUR + 900, server="")], NOW)
+        self.assertEqual(report.silent_slurm(book, begin, begin + 86400), {(BEGIN, 10): 50.0, (BEGIN, 11): 60.0, (BEGIN, 12): 60.0, (BEGIN, 13): 15.0})
+        # From 09:30 to 10:30 the servers draw 1000 W, and nothing before and after.
+        rows = [(int(begin) + hour * HOUR + 1800, {"power": 1000.0 if hour == 9 else 0.0, "cpu": 80.0 if hour == 9 else 0.0}) for hour in range(-1, 24)]
+        seen = report.Measured(book, BEGIN, BEGIN, lambda first, last: [row for row in rows if first <= row[0] < last])
+        self.assertEqual([seen.watts[BEGIN, hour] for hour in (0, 8, 9, 10, 11, 23)], [0.0, 0.0, 500.0, 500.0, 0.0, 0.0])
+        self.assertEqual([seen.hours[BEGIN, hour]["cpu"].value for hour in (8, 9, 10, 11)], [0.0, 40.0, 40.0, 0.0])
+        self.assertEqual((len(seen.watts), sum(seen.watts.values())), (24, 1000.0))
 
     def test_slurm_away_is_time_in_which_no_job_could_start(self):
         for number in range(10):
@@ -575,6 +591,8 @@ class Advice(Case):
         trouble = lambda kind, place, server, ended=None: {"kind": kind, "place": place, "server": server, "title": "", "detail": "", "since": ledger.start_of(END, SEOUL) + 60, "ended": ended}  # noqa: E731
         self.book.keep_troubles([
             trouble("gpu.failed", "n1", "n1"), trouble("gpu.failed", "n3:GPU-1 weak", "n3"), trouble("gpu.failed", "n2", "n2", ledger.start_of(END, SEOUL) + 900), trouble("room.hot", "room", "", ledger.start_of(END, SEOUL) + 900), trouble("link.down", "n2:eno1 weak", "n2"),
+            trouble("service.failed", "n4:lldpd.service weak", "n4"), {**trouble("storage.down", "* folder /data", ""), "title": "서버 3대에서 /data 연결 안 됨", "detail": "n5, n6, n7 · 빠져 있습니다."},
+            *({**trouble(kind, "n4", "n4", ledger.start_of(END, SEOUL) + hour * 3600 + 900), "since": ledger.start_of(END, SEOUL) + hour * 3600} for kind in ("server.restarted", "memory.out") for hour in range(3)),
         ], NOW)
         cut = ledger.start_of(END, SEOUL)
         self.book.write(lambda db: db.executemany("INSERT INTO gear VALUES (?, ?, ?)", [(END.isoformat(), f"gear:{name}", json.dumps({"ok": 9.0, "load": [810.0, 9.0, most]})) for name, most in (("ups-full", 91), ("pdu-full", 85), ("ups-old", 40))]))
@@ -583,14 +601,16 @@ class Advice(Case):
                 device("silent", reach="silent", level="unknown"), device("broken", level="bad", parts=[of_a_device("fan", "팬 1", "bad")]), device("sick", level="warn", parts=[of_a_device("temperature", "온도", "warn", "온도가 높음")]), device("fine"),
                 device("ups-old", "ups", level="warn", parts=[of_a_device("battery", "배터리", "warn", "배터리를 교체할 때")]), device("ups-cuts", "ups", cuts=[[cut + hour * 3600, cut + hour * 3600 + 9] for hour in range(3)]), device("ups-full", "ups"), device("pdu-full", "pdu"),
             ],
+            "services": [{"id": name, "name": name, "state": state, "until": until, "certificate": True} for name, state, until in (("portal", "bad", None), ("wiki", "ok", NOW + 86400), ("mail", "ok", NOW + 90 * 86400))],
+            "tasks": [{"id": name, "name": name, "state": state} for name, state in (("backup", "late"), ("copy", "failed"), ("clean", "ok"), ("later", "new"))],
             "servers": [server("n1", condition="down"), server("n2", condition="warn"), server("n3"), server("oss01", kind="storage", condition="warn", state="part"), server("oss02", kind="storage", condition="warn", state="back")], "different": ["n3"], "alarms": False,
             "disks": [{"name": "oss01", "slots": [bay(1, "failed"), bay(2, "warn"), bay(3), bay(4, "empty")]}], "hidden": ["n3"],
             "hardware": {"health": [{"server": "n1", "part": "fan", "name": "Fan 1", "level": "bad", "why": ""}, {"server": "n1", "part": "disk", "name": "Disk 1", "level": "bad", "why": ""}, {"server": "n2", "part": "memory", "name": "B3", "level": "warn", "why": ""}]},
             "warranty": {"servers": [{"name": "n1", "label": "n1", "tag": "ABC1234", "until": "2026-10-01", "days": -40}, {"name": "n2", "label": "n2", "tag": "", "until": "2026-12-01", "days": 20}, {"name": "n3", "label": "n3", "tag": "", "until": "2028-12-01", "days": 800}], "others": []},
         }
         self.assertEqual(self.codes(), [
-            ("gear.down", "now", ["silent"]), ("gear.bad", "now", ["broken"]), ("disk.failed", "now", ["oss01 #1"]), ("part.bad", "now", ["n1 Fan 1"]), ("gpu.failed", "now", ["n1"]), ("node.down", "now", ["n1"]), ("storage.part", "now", ["oss01"]), ("storage.full", "now", ["/full"]),
-            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("disk.hidden", "soon", ["n3"]), ("part.warn", "soon", ["n2 B3"]), ("node.often", "soon", ["n1"]), ("node.drained", "soon", ["n2"]), ("storage.back", "soon", ["oss02"]), ("gpu.hot", "soon", ["n1"]), ("room.hot", "soon", []), ("ups.old", "soon", ["ups-old"]), ("ups.cuts", "soon", ["ups-cuts"]), ("ups.full", "soon", ["ups-full"]), ("pdu.full", "soon", ["pdu-full"]), ("gear.warn", "soon", ["sick"]), ("link.down", "soon", ["n2"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
+            ("gear.down", "now", ["silent"]), ("gear.bad", "now", ["broken"]), ("disk.failed", "now", ["oss01 #1"]), ("part.bad", "now", ["n1 Fan 1"]), ("gpu.failed", "now", ["n1"]), ("node.down", "now", ["n1"]), ("folder.missing", "now", ["n5, n6, n7"]), ("service.down", "now", ["portal"]), ("task.bad", "now", ["backup", "copy"]), ("storage.part", "now", ["oss01"]), ("storage.full", "now", ["/full"]),
+            ("storage.soon", "soon", ["/soon"]), ("storage.grows", "soon", ["/grows"]), ("disk.warn", "soon", ["oss01 #2"]), ("disk.hidden", "soon", ["n3"]), ("part.warn", "soon", ["n2 B3"]), ("node.often", "soon", ["n1"]), ("server.restarted", "soon", ["n4"]), ("service.failed", "soon", ["n4"]), ("memory.out", "soon", ["n4"]), ("node.drained", "soon", ["n2"]), ("storage.back", "soon", ["oss02"]), ("gpu.hot", "soon", ["n1"]), ("room.hot", "soon", []), ("ups.old", "soon", ["ups-old"]), ("ups.cuts", "soon", ["ups-cuts"]), ("ups.full", "soon", ["ups-full"]), ("pdu.full", "soon", ["pdu-full"]), ("gear.warn", "soon", ["sick"]), ("link.down", "soon", ["n2"]), ("service.certificate", "soon", ["wiki"]), ("warranty.over", "soon", ["n1"]), ("alarms.none", "soon", []),
             ("warranty.ends", "plan", ["n2"]), ("gpu.idle", "plan", ["n1"]), ("versions.differ", "plan", ["n3"]),
         ])
         # With other limits for the alarms, the report speaks of these. The kept numbers stay the same.
@@ -604,7 +624,7 @@ class Advice(Case):
         self.assertEqual((made["glance"]["light"], made["glance"]["because"][0], made["storage"]["disks"]["count"]), ("bad", "gear.down", 3))
         self.assertFalse([row for row in made["advice"] if "{" in row["what"] + row["why"]])
         # Months later nobody can say what was broken then, only what the numbers of that time say.
-        self.assertEqual([code for code, *_ in self.codes(now=NOW + 60 * 86400)], ["storage.full", "storage.soon", "storage.grows", "node.often", "gpu.hot", "room.hot", "ups.cuts", "ups.full", "pdu.full", "gpu.idle"])
+        self.assertEqual([code for code, *_ in self.codes(now=NOW + 60 * 86400)], ["storage.full", "storage.soon", "storage.grows", "node.often", "server.restarted", "memory.out", "gpu.hot", "room.hot", "ups.cuts", "ups.full", "pdu.full", "gpu.idle"])
 
     def test_only_bays_with_a_disk_count(self):
         """Of a server that is off nobody knows which bays are empty."""
@@ -866,9 +886,10 @@ class Addresses(Case):
             for kind, start, files in (("check", "[", []), ("devices", "[D-aquila] ", ["D-aquila-devices-2026-11-11.xlsx"]), ("usage", "[D-aquila] ", ["D-aquila-usage-2026-10.xlsx"])):
                 answer = self.ask("POST", "/api/report/test", json={"recipients": ["a@example.com"], "kind": kind, "language": "en"})
                 self.assertEqual(answer.json(), {"sent": True, "partly": False, "detail": "a@example.com"}, kind)
-                _, to, subject, text, *more = send.call_args.args
-                self.assertEqual((to, subject.startswith(start), list(more[0]) if more else []), (["a@example.com"], True, files), kind)
+                _, to, subject, text, more = send.call_args.args
+                self.assertEqual((to, subject.startswith(start), list(more or [])), (["a@example.com"], True, files), kind)
                 self.assertFalse([char for char in subject + text if "가" <= char <= "힣"], text)
+                self.assertLessEqual(words(text), shown(send.call_args.kwargs["drawn"]), kind)
         with mock.patch.object(d_aquila, "send_report") as send:  # An inspection to try looks back from today, and not from the first of last month.
             self.ask("POST", "/api/report/test", json={"recipients": ["a@example.com"], "kind": "check"})
         self.assertEqual(send.call_args.args[2:4], (NOW_DAY, NOW_DAY))
@@ -892,6 +913,15 @@ class Addresses(Case):
             self.assertEqual(self.ask("POST", "/api/report/test", json=body).json(), {"sent": True, "partly": False, "detail": "a@example.com"})
         _, to, subject, text, files = send.call_args.args
         self.assertEqual((to, subject.startswith("[D-aquila] "), list(files), next(iter(files.values()))[:2]), (["a@example.com"], True, ["D-aquila-report-2026-10.xlsx"], b"PK"))
+        self.assertLessEqual(words(text), shown(send.call_args.kwargs["drawn"]))
+
+    def test_a_mail_leads_to_the_reports(self):
+        """Only when somebody wrote down under which address people reach D-aquila."""
+        with mock.patch.object(messages, "mail_ready", return_value=True), mock.patch.object(messages, "send_mail") as send:
+            for page, there in (("", False), ("https://aquila:8443/#old", True)):
+                with mock.patch.dict(d_aquila.RUNTIME_CONFIG["alert_channels"], page_url=page):
+                    self.ask("POST", "/api/report/test", json={"recipients": ["a@example.com"]})
+                self.assertEqual(("리포트 열기: https://aquila:8443/#report" in send.call_args.args[3], 'href="https://aquila:8443/#report"' in send.call_args.kwargs["drawn"]), (there, there), page)
 
     def test_a_mail_to_try_that_some_got(self):
         """The mail server refuses one address for good. The others have the mail, so the way works again."""

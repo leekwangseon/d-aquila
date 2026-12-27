@@ -278,7 +278,7 @@ const CHECKS = {
   "nodes-up": {
     name: t("노드 상태"), go: ["view:nodes", t("노드 보기")],
     // of: "servers" where there is no Slurm that could say more about them.
-    ok: ({ count, of }) => (of ? t`서버 ${count}대가 모두 켜져 있습니다.` : t`노드 ${count}대가 모두 정상입니다.`),
+    ok: ({ count, of, planned }) => (of ? t`서버 ${count}대가 모두 켜져 있습니다.` : planned ? t`노드 ${count}대에 문제가 없습니다. 그중 ${planned}대는 계획된 점검 중입니다.` : t`노드 ${count}대가 모두 정상입니다.`),
     warn: ({ wrong, of }) => (of ? t`꺼졌거나 답하지 않는 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}` : t`꺼졌거나 점검 중인 노드가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`),
     todo: () => t("Slurm에서 받은 노드 정보가 없습니다. Slurm을 쓰지 않으면 이 점검을 끄세요.")
   },
@@ -286,6 +286,12 @@ const CHECKS = {
     name: t("저장소 (Lustre)"), go: ["care:links", t("연결 보기")],
     ok: ({ count }) => t`저장소 서버 ${count}대에 문제가 없습니다.`,
     warn: ({ wrong }) => t`연결이 끊겼거나 제대로 답하지 않습니다: ${manyNames(wrong)}`
+  },
+  "services-fine": {
+    name: t("서비스와 정기 작업"), go: ["care:services", t("서비스 보기")],
+    ok: ({ count }) => t`서비스와 정기 작업 ${count}개에 문제가 없습니다.`,
+    warn: ({ wrong }) => t`답하지 않거나 제때 끝나지 않은 것이 ${wrong.length}개 있습니다: ${someOf(wrong)}`,
+    todo: () => t("확인하는 중입니다.")
   },
   "disks-fine": {
     name: t("디스크"), go: ({ state, missing }) => (state === "todo" && missing.length ? ["care:links", t("연결 보기")] : ["view:hardware:racks", t("랙에서 보기")]),
@@ -301,13 +307,13 @@ const CHECKS = {
   },
   "prometheus-targets-up": {
     name: t("측정 프로그램"), go: ["care:links", t("연결 보기")],
-    ok: ({ count }) => t`서버의 값을 보내 주는 프로그램 ${count}개가 모두 답합니다.`,
+    ok: ({ count, resting }) => (resting ? t`서버의 값을 보내 주는 프로그램 ${count}개에 문제가 없습니다. 그중 ${resting}개는 점검 중이거나 절전으로 꺼 둔 노드에 있어 지금은 답하지 않습니다.` : t`서버의 값을 보내 주는 프로그램 ${count}개가 모두 답합니다.`),
     warn: ({ wrong }) => t`값을 보내지 않는 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`,
     todo: ({ missing }) => (missing.length ? t`측정 프로그램이 아직 없는 서버가 ${missing.length}대 있습니다: ${manyNames(missing)}` : t("Prometheus에서 받은 값이 없습니다."))
   },
   "ipmi-visible": {
     name: t("전원과 온도 센서"), go: ["view:power", t("전력/온도 보기")],
-    ok: ({ count }) => t`서버 ${count}대의 센서(IPMI)가 모두 답합니다.`,
+    ok: ({ count, resting }) => (resting ? t`서버 ${count}대의 센서(IPMI)에 문제가 없습니다. 그중 ${resting}대는 점검 중이거나 절전으로 꺼 두어 지금은 답하지 않습니다.` : t`서버 ${count}대의 센서(IPMI)가 모두 답합니다.`),
     warn: ({ wrong, mend }) => (mend ? t("서버의 전력을 읽는 데 고칠 것이 있습니다. 전력/온도 화면의 알림에 자세히 나옵니다.") : t`센서(IPMI)가 답하지 않는 서버가 ${wrong.length}대 있습니다: ${manyNames(wrong)}`),
     todo: () => t("서버의 전력을 읽는 방법을 아직 정하지 않았습니다. 필요 없으면 이 점검을 끄세요.")
   },
@@ -680,8 +686,8 @@ function drawDiskLink() {
   const without = new Set(serversToEquip());
   const dated = [...unread.filter((name) => !without.has(name)), ...old];
   if (dated.length) rows.push(careRow({
-    tone: "todo", title: t`디스크를 읽는 프로그램을 새로 설치할 서버 ${dated.length}대`,
-    detail: t`${manyNames(dated, 8)}. 이 프로그램이 없거나 예전 것이면 고장 난 디스크나 RAID 컨트롤러 뒤에 가려진 디스크를 알려 드리지 못합니다. D-aquila가 설치된 서버에서 다음 명령을 한 번 더 실행하세요.`
+    tone: "todo", title: t`디스크와 서비스를 읽는 프로그램을 새로 설치할 서버 ${dated.length}대`,
+    detail: t`${manyNames(dated, 8)}. 이 프로그램이 없거나 예전 것이면 고장 난 디스크, RAID 컨트롤러 뒤에 가려진 디스크, 멈춘 서비스를 알려 드리지 못합니다. D-aquila가 설치된 서버에서 다음 명령을 한 번 더 실행하세요.`
   }) + deployCommand(dated));
   put("diskLink", careRow(diskLink()) + rows.join(""));
 }
@@ -964,6 +970,9 @@ const PROBLEM_NOTES = {
   "node.drain": t("관리자나 Slurm이 노드를 쉬게 했을 때"),
   "slurm.down": t("작업을 나눠 주는 Slurm이 답하지 않을 때"),
   "server.down": t("Slurm을 쓰지 않는 서버가 꺼졌거나 네트워크가 끊겼을 때"),
+  "service.failed": t("돌고 있던 서비스가 오류로 멈추거나 꺼졌을 때. 로그인, Slurm, 저장소에 필요한 서비스만 급한 장애로 알립니다."),
+  "server.restarted": t("서버가 정상으로 끈 기록 없이 다시 켜졌을 때. 사람이 끄거나 다시 켠 것은 알리지 않습니다."),
+  "memory.out": t("메모리가 바닥나 Linux가 프로그램을 강제로 끝냈을 때. 정한 메모리보다 많이 써서 끝난 작업은 알리지 않습니다."),
   "gpu.failed": t("GPU가 하드웨어 오류를 알리거나, 있던 GPU가 보이지 않을 때"),
   "gpu.hot": t("냉각이나 먼지를 의심할 만큼 뜨거울 때"),
   "room.hot": t("서버로 들어가는 공기가 여러 서버에서 뜨거울 때. 에어컨을 확인해야 합니다."),
@@ -975,6 +984,10 @@ const PROBLEM_NOTES = {
   "ups.power": t("정전으로 UPS가 배터리를 쓸 때, 배터리나 UPS에 이상이 있을 때, 전기를 한계까지 쓸 때"),
   "gear.failed": t("스위치나 전원 장치의 팬, 전원, 온도 등에 이상이 있을 때"),
   "gear.down": t("스위치, UPS, 랙 전원 장치가 답하지 않을 때"),
+  "service.down": t("'서비스 감시'에 더한 웹 화면이나 포트가 답하지 않거나 오류를 낼 때"),
+  "service.certificate": t("'서비스 감시'에 더한 서비스의 인증서가 끝나기 30일, 14일, 7일, 1일 전과 끝났을 때"),
+  "task.late": t("백업 같은 정기 작업이 끝났다는 신호가 제때 오지 않을 때"),
+  "task.failed": t("정기 작업이 실패했다고 알려 왔을 때"),
   "clock.wrong": t("서버의 시각이 30초 넘게 어긋날 때. 작업과 로그인이 안 될 수 있습니다."),
   "target.down": t("서버나 GPU의 값이 더 들어오지 않을 때"),
   "aquila.trouble": t("D-aquila가 기록이나 사본을 남기지 못할 때, 서버나 저장소를 확인하지 못하고 있을 때, 알림이나 리포트가 나가지 못할 때, 접속 암호화가 꺼지거나 인증서 기간이 끝날 때"),
@@ -1181,7 +1194,6 @@ function quietVerdict(ways) {
 }
 
 function drawAlarms() {
-  drawOpenTroubles();
   const { alert_channels: channels, in_use: used, status, failed } = careData.alarms || {};
   if (!channels) {
     put("alarmVerdict", careVerdict("off", failed ? t("알림 설정을 불러오지 못했습니다") : t("확인하는 중"), failed || t("잠시만 기다리세요.")));
@@ -1426,17 +1438,23 @@ function drawPeoplePage() {
 }
 
 // Names to choose from. A large directory does not list them, and then they are typed.
+let accountsNext = 0;
 async function loadAccounts() {
-  if (careData.accounts) return;
-  careData.accounts = { users: [], groups: [] };
-  careData.accounts = await apiGet("/api/accounts", 15000).catch(() => null); // Then it is asked again when somebody opens this the next time.
-  offerNames();
+  if (performance.now() < accountsNext) return;
+  accountsNext = performance.now() + 300_000; // A directory (LDAP) that was away for a moment gives a short list, and nobody would think of loading the page again.
+  try {
+    careData.accounts = await apiGet("/api/accounts", 15000);
+    offerNames();
+  } catch {
+    accountsNext = performance.now() + 60_000; // The names from before stay.
+  }
 }
 
 function offerNames() {
   const kind = element("personKind").value;
   element("personName").placeholder = kind === "group" ? t("서버의 그룹 이름") : t("서버의 계정 이름");
-  element("personNames").innerHTML = (careData.accounts?.[`${kind}s`] || []).map(({ name, full_name: fullName }) => `<option value="${escapeHtml(name)}">${escapeHtml(fullName || "")}</option>`).join("");
+  const names = (careData.accounts?.[`${kind}s`] || []).map(({ name, full_name: fullName }) => `<option value="${escapeHtml(name)}">${escapeHtml(fullName || "")}</option>`).join("");
+  if (element("personNames").innerHTML !== names) element("personNames").innerHTML = names; // Somebody may be choosing from it.
 }
 
 addField("personName", "personAdd", addPerson);
@@ -1686,6 +1704,9 @@ element("templateList").addEventListener("click", async ({ target }) => {
 // --- copies of everything, and which D-aquila this is ----------------------------------------
 
 const BACKUP_KINDS = { night: t("밤에 자동으로 만든 사본"), hand: t("버튼으로 만든 사본"), before: t("되살리기 전의 상태") };
+// The files that hold the records of D-aquila, in words. One that a later version adds has no name here yet.
+const RECORDS = { "ledger.sqlite3": t("리포트의 기록"), "metrics.sqlite3": t("그래프의 기록"), "clusters.sqlite3": t("다른 클러스터의 소식") };
+const missingIn = (copy) => [...new Set((copy?.without || []).map((file) => RECORDS[file] || t("다른 기록")))].join(", ");
 const backupTime = (copy) => formatWhen(copy.time * 1000);
 const backupLink = (name) => `/api/backups/${encodeURIComponent(name)}`;
 
@@ -1693,18 +1714,21 @@ function drawBackups() {
   const { copies, trouble, folder, keeps, failed } = careData.backups || {};
   if (!copies) return put("backupVerdict", failed ? careVerdict("off", t("확인할 수 없음"), failed) : "");
   const [newest] = copies;
+  const missing = missingIn(newest);
+  const whole = missing && copies.find((copy) => copy.without?.length === 0); // null: from a version that did not write it down.
   put("backupVerdict", trouble ? careVerdict("warn", t("밤에 사본을 만들지 못했습니다"), `${fromServer(trouble)} ${t("한 시간마다 자동으로 다시 시도합니다.")}`)
-    : newest ? careVerdict("ok", t`마지막 사본: ${backupTime(newest)}`, t`매일 밤 자동으로 만들고, 마지막 ${keeps}개를 남깁니다.`)
+    : missing ? careVerdict("warn", t("마지막 사본에 빠진 기록이 있습니다"), `${t`파일이 손상되어 넣지 못한 것: ${missing}.`} ${whole ? t`모두 들어 있는 마지막 사본은 ${backupTime(whole)}에 만든 것이고, 지우지 않고 남겨 둡니다. 아래 방법으로 되살리면 설정도 그때로 돌아갑니다.` : t("모두 들어 있는 사본은 이 서버에 없습니다. 따로 내려받아 둔 사본이 있는지 찾아보세요.")}`)
+      : newest ? careVerdict("ok", t`마지막 사본: ${backupTime(newest)}`, t`매일 밤 자동으로 만들고, 마지막 ${keeps}개를 남깁니다.`)
       : careVerdict("off", t("아직 사본이 없습니다"), t("오늘 밤부터 자동으로 만듭니다. 지금 하나 만들려면 아래 버튼을 누르세요.")));
   put("backupRows", copies.map((copy) => careRow({
-    tone: "ok", title: backupTime(copy), detail: `${BACKUP_KINDS[copy.kind] || copy.kind} · ${formatBytes(copy.size)}`,
+    tone: missingIn(copy) ? "warn" : "ok", title: backupTime(copy), detail: `${BACKUP_KINDS[copy.kind] || copy.kind} · ${formatBytes(copy.size)}${missingIn(copy) ? ` · ${t`빠진 것: ${missingIn(copy)}`}` : ""}`,
     after: `<a class="ghost-action" href="${backupLink(copy.name)}" download aria-label="${escapeHtml(t`${backupTime(copy)} 사본 내려받기`)}">${t("내려받기")}</a>`
   })).join("") || `<p class="care-hint">${t("아직 없습니다.")}</p>`);
   put("backupReturn", `
     <h3>${t("사본으로 되살리기")}</h3>
     <p class="care-hint">${!onWindows() ? t("서버를 바꿨거나 설정을 잘못 고쳤을 때 씁니다. 새 서버라면 먼저 D-aquila를 설치하세요. 사본 파일을 그 서버에 옮기고, D-aquila를 내려받은 폴더에서 다음 명령을 실행합니다. 지금 있는 내용도 사본으로 남깁니다.")
     : t`서버를 바꿨거나 설정을 잘못 고쳤을 때 씁니다. D-aquila를 끄고, 다음 폴더의 내용을 다른 곳에 옮긴 뒤, 사본 파일을 그 폴더에 풀고 다시 켜세요: ${escapeHtml(folder)}`}</p>
-    ${!onWindows() ? `<div class="command"><code>sudo bash scripts/install.sh --restore ${escapeHtml(newest?.name || "FILE.tar.gz")}</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>
+    ${!onWindows() ? `<div class="command"><code>sudo bash scripts/install.sh --restore ${escapeHtml((whole || newest)?.name || "FILE.tar.gz")}</code><button class="ghost-action" type="button" data-copy>${t("복사")}</button></div>
     <p class="care-hint">${t`이 서버에 있는 사본의 위치: ${escapeHtml(folder)}`}</p>` : ""}`);
 }
 
@@ -1842,9 +1866,10 @@ function careStates() {
   }
   if (way?.names) states.private = way.on ? (way.trouble || way.until - Date.now() / 1000 < 14 * 86400 ? ["warn", t("인증서 확인")] : ["ok", t("켜짐")]) : way.wanted ? ["bad", t("켜지 못함")] : way.proxy || way.local_only || location.protocol === "https:" ? ["ok", t("암호화됨")] : ["todo", t("꺼져 있음")];
   if (clusterSetup?.clusters) states.clusters = clusterCareState(clusterSetup);
+  if (careData.services?.services) states.services = servicesCareState(careData.services);
   if (backups?.copies) {
     const [newest] = backups.copies;
-    states.backup = backups.trouble ? ["warn", t("만들지 못함")] : newest ? ["ok", backupTime(newest)] : ["off", t("아직 없음")];
+    states.backup = backups.trouble ? ["warn", t("만들지 못함")] : missingIn(newest) ? ["warn", t("빠진 기록 있음")] : newest ? ["ok", backupTime(newest)] : ["off", t("아직 없음")];
   }
   if (policy?.policy) {
     const waiting = latestApprovals.filter((item) => item.status === "pending").length;
@@ -1854,11 +1879,11 @@ function careStates() {
 }
 
 // Which answer each part lives on.
-const CARE_ANSWERS = { checks: "admin", versions: "admin", warranty: "admin", place: "admin", links: "links", alarms: "alarms", people: "access", private: "way", clusters: "clusterSetup", jobs: "policy", backup: "backups" };
+const CARE_ANSWERS = { checks: "admin", versions: "admin", warranty: "admin", place: "admin", links: "links", alarms: "alarms", people: "access", private: "way", clusters: "clusterSetup", services: "services", jobs: "policy", backup: "backups" };
 
 const CARE_PAGES = {
   checks: drawChecks, versions: drawVersions, warranty: () => { drawWarrantyNews(); fillForm(careForms.warrantyForm); }, links: drawLinks, alarms: drawAlarms,
-  people: drawPeoplePage, private: drawPrivate, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings, backup: drawBackups
+  people: drawPeoplePage, private: drawPrivate, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings, backup: drawBackups, services: () => drawServicesPage()
 };
 
 function drawCare() {
@@ -1886,6 +1911,7 @@ function turnCarePage(page) {
 
 // On a phone there is room for the list or for one part.
 function openCare(page) {
+  tellAddress();
   turnCarePage(page);
   element("care").classList.add("open");
   showCareTop();
@@ -1906,12 +1932,14 @@ function showCareList() {
 function resetCare() {
   careTurn += 1;
   Object.keys(careData).forEach((name) => { delete careData[name]; });
+  accountsNext = 0;
   Object.values(careForms).forEach((entry) => {
     entry.form.reset();
     Object.assign(entry, { source: "", saved: null, filled: null });
     setClashes(entry, []);
     showChange(entry);
   });
+  resetServices();
   [watched, openedTemplate] = [{}, null];
   [careAsked, careLate].forEach((names) => Object.keys(names).forEach((name) => { delete names[name]; }));
   put("careOld", "");
@@ -1921,7 +1949,7 @@ function resetCare() {
   element("centerForm").reset();
   element("pauseForm").hidden = true;
   setText("#troubleSays", "");
-  put("troubleRows", "");
+  ["pauseRows", "alarmTroubles"].forEach((id) => put(id, ""));
   [alarmPeople, telegramChats] = [[], []];
   put("aliveState", "");
   ["warrantyNews", "warrantyServers", "warrantyOthers", "diskLink", "arrayResult", "watchedLists", "alarmPeople", "alarmChats", "alarmProblems", "alarmEvents", "alarmTestResult", "peopleList", "roleTable", "policyPartitions", "clusterSentRows", "privateState", "backupVerdict", "backupRows", "backupSay"].forEach((id) => {
@@ -1955,7 +1983,7 @@ async function loadCare(again = false) {
     return own.answer;
   };
   await Promise.all([
-    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("problems", "/api/problems"), ask("clusterSetup", "/api/clusters/settings"), ask("backups", "/api/backups", can("admin.manage")), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux), ask("way", "/api/tls", linux),
+    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("clusterSetup", "/api/clusters/settings"), ask("services", "/api/services"), ask("backups", "/api/backups", can("admin.manage")), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux), ask("way", "/api/tls", linux),
     ask("watched", "/api/prometheus/config", linux && installed.collects), ask("policy", "/api/job-policy", jobsHere), ask("partitions", "/api/partitions", jobsHere), ask("templates", "/api/job-templates", jobsHere)
   ]);
 }
@@ -1974,10 +2002,9 @@ document.querySelector(".main").addEventListener("click", ({ target }) => {
   if (part && place === "logs") logTab = part;
   if (part && place === "hardware") [hardTab, partServer] = [part, null];
   if (kind === "view") openView(place);
-  // At once: the live picture above it would hold up a long movement.
-  if (part && place === "overview") element(part)?.scrollIntoView({ block: "center", behavior: "instant" });
 });
 element("careBack").addEventListener("click", () => {
+  tellAddress();
   element("care").classList.remove("open");
   showCareTop();
 });

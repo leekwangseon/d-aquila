@@ -9,6 +9,7 @@ let troubleSum = null; // { level, count, title, detail } of the rows that were 
 let troublesOpen = false; // whether the whole list is shown
 let troubleSaid = ""; // why somebody could not take one
 let troubleBusy = "";
+let troubleIgnores = ""; // the row at which somebody is choosing where a service or folder is not watched any more
 let troubleRowsNow = new Map();
 let serverAhead = 0; // Seconds. The clock of a phone or PC may be wrong, and all times of the problems are those of the server.
 
@@ -38,7 +39,7 @@ const storageLimit = () => Number(troubleAnswer?.limits?.storage) || 90;
 
 function resetTroubles() {
   troubleTurn += 1;
-  [troubleAnswer, troubleSum, troublesOpen, troubleSaid, troubleBusy] = [null, null, false, "", ""];
+  [troubleAnswer, troubleSum, troublesOpen, troubleSaid, troubleBusy, troubleIgnores] = [null, null, false, "", "", ""];
   troubleRowsNow = new Map();
   put("alerts", "");
   drawTroubleSign();
@@ -122,11 +123,13 @@ function troubleWay({ kind, place, server }) {
   if (kind === "part.failed") return toView("hardware", t("부품 상태 보기"), () => openPartServer(first, second || null));
   if (isGearName(server)) return toView("hardware", t("장비 보기"), () => openGear(server.slice(5)));
   if (kind === "target.down") return toSettings("links");
+  if (/^(service\.(down|certificate)|task\.)/.test(kind)) return toSettings("services"); // What stopped inside a server (service.failed) belongs to that server.
   if (kind === "aquila.trouble" && place.startsWith("sight ")) return toSettings("links");
   if (kind === "aquila.trouble") return toSettings({ certificate: "checks", copy: "backup" }[mildestKey(place)] || "alarms");
   if (kind === "slurm.down") return toSettings("checks") || toView("nodes", t("노드에서 보기"));
   if (kind === "room.hot") return toView("power", t("전력/온도 보기"));
   if (server) return toServer(server);
+  if (place.startsWith("*")) return toView("nodes", t("노드에서 보기")); // Several servers have the same.
   if (kind === "disk.full" || kind === "storage.down") return toStorage();
   return kind.startsWith("gpu.") ? toView("power", t("전력/온도 보기")) : null;
 }
@@ -137,6 +140,9 @@ function troubleNext({ kind, title, place, detail, server }) {
   return {
     "node.down": /Slurm에서만/.test(title) ? t("그 서버에서 slurmd 서비스가 돌고 있는지 확인하세요.") : t("서버의 전원과 네트워크부터 확인하세요."),
     "server.down": t("서버의 전원과 네트워크부터 확인하세요."),
+    "service.failed": t("이유를 고친 뒤 서비스를 다시 켜세요."),
+    "server.restarted": t("전원과 온도를 확인하고, 되풀이되면 서버 제조사에 점검을 문의하세요."),
+    "memory.out": t("어느 작업이나 프로그램이 메모리를 많이 쓰는지 확인하세요."),
     "storage.down": /읽기 전용으로 바뀜$/.test(title) ? t("이 서버에 새 작업을 보내지 말고, 디스크 상태와 로그를 확인하세요.") : /연결 안 됨$/.test(title) ? t("디스크나 저장소 서버가 켜져 있는지 확인하고, 이 서버에 다시 연결(마운트)하세요.") : t("저장소 서버의 전원과 네트워크부터 확인하세요."),
     "node.drain": t("점검이 끝났으면 Slurm에서 다시 작업을 받게 하세요."),
     "slurm.down": t("Slurm을 관리하는 서버에서 slurmctld 서비스가 돌고 있는지 확인하세요."),
@@ -150,6 +156,10 @@ function troubleNext({ kind, title, place, detail, server }) {
     "ups.power": /배터리로 동작 중$/.test(title) ? t("정전인지, 차단기가 내려갔는지 바로 확인하세요. 전기가 곧 돌아오지 않으면 서버를 안전하게 끄세요.") : /과부하$|부하가 높음$|한계에 가까움$/.test(title) ? t("서버 몇 대의 전원선을 여유가 있는 다른 전원으로 옮기세요.") : t("UPS 화면에서 이유를 확인하고, 그대로면 제조사에 문의하세요."),
     "gear.failed": /온도/.test(title) ? cooler : t("장비를 확인하고, 그대로면 제조사에 점검이나 교체를 문의하세요."),
     "target.down": t("서버가 켜져 있는지, 그 서버의 측정 프로그램이 돌고 있는지 확인하세요."),
+    "service.down": place.startsWith("every") ? "" : t("그 서비스가 돌고 있는지, 이 서버에서 그 주소로 갈 수 있는지 확인하세요."),
+    "service.certificate": t("그 서비스의 인증서를 새것으로 바꾸세요. 자동으로 바뀌게 해 두었다면 그 프로그램이 돌고 있는지 확인하세요."),
+    "task.late": t("작업이 도는 서버와 작업 일정(cron 등)을 확인하세요. 작업은 끝났는데 신호만 못 왔을 수도 있습니다."),
+    "task.failed": t("그 작업의 로그에서 실패한 이유를 확인하세요."),
     "cluster.problem": t("그 클러스터의 D-aquila에서 자세히 확인하세요.")
   }[kind] || "";
 }
@@ -166,7 +176,7 @@ function readTrouble(row) {
   const by = plainText(row?.taken?.by);
   return {
     key, report: plainText(row?.report), kind: key.slice(0, cut), place: key.slice(cut + 1), server: plainText(row?.server), title: plainText(row?.title) || key, detail: plainText(row?.detail),
-    since: Number.isFinite(since) && since > 0 ? since : null, bad: row?.urgent === true, sure: row?.sure !== false, paused: row?.paused === true, takenBy: by
+    since: Number.isFinite(since) && since > 0 ? since : null, bad: row?.urgent === true, sure: row?.sure !== false, paused: row?.paused === true, takenBy: by, thing: plainText(row?.thing)
   };
 }
 
@@ -216,11 +226,11 @@ function toldTroubles() {
     const together = also.length ? t`함께: ${also.slice(0, 3).join(", ") + (also.length > 3 ? " …" : "")}` : "";
     const next = !can("ops.view") || /세요\.?$/.test(first.detail) ? "" : troubleNext(first);
     return {
-      id, level: first.bad ? "bad" : "warn", title: others.length ? t`${title} 외 ${others.length}건` : title,
+      id, kind: first.kind, level: first.bad ? "bad" : "warn", title: others.length ? t`${title} 외 ${others.length}건` : title,
       short: title, detail: inSentences([troubleDetail(first.detail), fillsUp(first), together].filter(Boolean)),
       next, raw: `${first.title}\n${first.detail}`, since: first.since, sure: first.sure, paused: all.every(({ paused }) => paused), server: first.server,
       hurry: all.some(({ key, kind, bad }) => bad && kind === "ups.power" && /:output:| severe$/.test(key)), names: all.map(({ title: name }) => name),
-      takenBy: all.every(({ takenBy }) => takenBy) ? first.takenBy : "", keys: all.map(({ key }) => key), report: first.sure ? first.report : "", way: troubleWay(first)
+      takenBy: all.every(({ takenBy }) => takenBy) ? first.takenBy : "", keys: all.map(({ key }) => key), things: all.filter(({ thing }) => thing), report: first.sure ? first.report : "", way: troubleWay(first)
     };
   });
 }
@@ -242,13 +252,16 @@ function whenFull(days) {
   return days < 1 ? t("이 속도면 하루 안에 가득 찹니다") : t`이 속도면 약 ${Math.round(days)}일 뒤에 가득 찹니다`;
 }
 
+// The kinds under which the alarms would have them.
+const OWN_KINDS = { cut: "storage.down", silent: "storage.down", storage: "storage.down", full: "disk.full", ost: "disk.full", files: "disk.full", disk: "disk.failed", part: "part.failed", target: "target.down", slurm: "slurm.down" };
+
 // What the page sees by itself. The alarms look only every half minute, and sometimes nobody knows what they saw: then these stand in for them.
 function ownTroubles(fresh) {
   const told = new Set((troubleAnswer?.problems || []).map((row) => String(row?.key ?? "")));
   const isTold = (...keys) => keys.some((key) => [key, `${key} weak`, `${key} severe`].some((one) => told.has(one)));
   const kindIsTold = (kind) => [...told].some((key) => key.startsWith(`${kind}:`));
   const rows = [];
-  const add = (id, level, title, detail, way = null, more = {}) => rows.push({ id: `own ${id}`, level, title, detail, way, ...more });
+  const add = (id, level, title, detail, way = null, more = {}) => rows.push({ id: `own ${id}`, kind: OWN_KINDS[id.split(" ")[0]], level, title, detail, way, ...more });
   troubleNodes(add, isTold);
   troubleStorage(add, isTold);
   troubleSpace(add, isTold);
@@ -288,7 +301,7 @@ function troubleNodes(add, isTold) {
   troubled.filter((node) => !isPlanned(node)).forEach((node) => {
     const [name, isDown] = [shownName(node.name), conditionOf(node) === "down"];
     const title = isDown && !downInSlurmOnly(node) ? t`${name} 꺼짐` : `${name} ${slurmWord(node.state, node.on)[0]}`;
-    add(`node ${node.name}`, isDown ? "bad" : "warn", title, slurmMeans(node), toServer(node.name), { raw: node.state });
+    add(`node ${node.name}`, isDown ? "bad" : "warn", title, slurmMeans(node), toServer(node.name), { raw: node.state, server: node.name, kind: isDown ? "node.down" : "node.drain" });
   });
 }
 
@@ -306,7 +319,7 @@ function troubleStorage(add, isTold) {
       part: ["bad", t`${name} 저장소 서버의 일부만 응답`, rolesOf({ storage: server })],
       back: ["warn", t`${name} 저장소 서버에 다시 연결하는 중`, t("끝나면 멈춰 있던 작업이 이어집니다.")]
     }[server.state];
-    if (say) add(`storage ${server.name}`, ...say, toServer(server.name));
+    if (say) add(`storage ${server.name}`, ...say, toServer(server.name), { server: server.name });
   });
 }
 
@@ -340,7 +353,7 @@ function troubleSilent(add, isTold) {
     if (!isDown && !isTold(`target.down:${host}`)) silent.set(host, [...(silent.get(host) || []), target.job || "exporter"]);
   });
   silent.forEach((programs, host) => {
-    add(`target ${host}`, "warn", t`${shownName(host) || "Prometheus"} 측정 프로그램 응답 없음`, [...new Set(programs)].join(", "), toSettings("links"));
+    add(`target ${host}`, "warn", t`${shownName(host) || "Prometheus"} 측정 프로그램 응답 없음`, [...new Set(programs)].join(", "), toSettings("links"), { server: host });
   });
 }
 
@@ -405,7 +418,8 @@ const TROUBLE_BADGES = { ok: t("정상"), warn: t("주의"), bad: t("확인 필�
 
 function drawTroubleSign() {
   const sign = element("overviewSign");
-  sign.hidden = currentView !== "overview" || !troubleSum;
+  drawTab();
+  sign.hidden = !signedIn() || !troubleSum || currentView === "troubles"; // This page has the numbers itself.
   if (sign.hidden) return;
   sign.className = `health-badge ${troubleSum.level}`;
   setText("#overviewSign", troubleSum.sign);
@@ -413,6 +427,11 @@ function drawTroubleSign() {
 }
 
 element("overviewSign").addEventListener("click", () => {
+  if (currentView !== "overview" && canOpen("troubles")) {
+    openView("troubles");
+    return;
+  }
+  if (currentView !== "overview") openView("overview");
   const panel = element("alerts").closest(".panel");
   // At once: on a phone it is a long way, and what is drawn meanwhile would stop a slow one.
   panel.scrollIntoView({ block: "start" });
@@ -429,11 +448,24 @@ function whenTrouble({ since, sure }) {
 
 function pausedUntil({ server }) {
   const pauses = Array.isArray(troubleAnswer?.pauses) ? troubleAnswer.pauses : [];
-  const ends = pauses.filter((pause) => pause && (!pause.server || pause.server === server)).map((pause) => Number(pause.until)).filter((until) => until > 0);
-  return ends.length ? t`${formatWhen(Math.max(...ends) * 1000)}까지 알림 멈춤` : t("알림 멈춤");
+  const ends = pauses.filter((pause) => pause && (!pause.server || oneName(pause.server) === oneName(server))).map((pause) => Number(pause.until)).filter((until) => until > 0);
+  return ends.length ? t`${formatWhen(Math.max(...ends) * 1000)}까지 알림 멈춤` : t("Slurm의 점검 예약 동안에는 알리지 않습니다");
 }
 
-function troubleLine(row) {
+// A unit of systemd is called sssd.service there, and sssd by everybody.
+const thingCalled = (thing) => (thing.startsWith("/") ? thing : thing.replace(/\.service$/, ""));
+
+// Somebody stopped a service on purpose, or took a folder away. Where shall nobody hear of it any more?
+function ignoreChoice(row) {
+  const lines = row.things.map(({ key, thing, server }) => `
+    <p>${escapeHtml(t`${thingCalled(thing)}: 어디에서 지켜보지 않을까요?`)}</p>
+    <div>${server ? `<button type="button" class="ghost-action" data-ignore-here="${escapeHtml(key)}">${escapeHtml(t`${shownName(server)}에서만`)}</button>` : ""}
+      <button type="button" class="ghost-action" data-ignore-all="${escapeHtml(key)}">${t("모든 서버에서")}</button></div>`);
+  return `<div class="event-ignore">${lines.join("")}<small>${t("나중에 관리/설정의 '장애 알림'에서 다시 지켜보게 할 수 있습니다.")}</small></div>`;
+}
+
+// place: in front of the names of the buttons, because the same row stands on two screens.
+function troubleLine(row, place = "") {
   const mine = row.takenBy && row.takenBy === currentUser.username;
   const tags = [row.paused && pausedUntil(row), row.takenBy && (mine ? t("내가 보는 중") : t`${row.takenBy} 님이 보는 중`)].filter(Boolean);
   const takes = troubleAnswer?.may === true && row.keys && !row.paused && (!row.takenBy || mine);
@@ -446,15 +478,24 @@ function troubleLine(row) {
       ${row.next ? `<small class="event-next">${escapeHtml(row.next)}</small>` : ""}
       ${way ? `<em>${escapeHtml(way)}</em>` : ""}`;
   const id = escapeHtml(row.id);
-  const text = row.way ? `button type="button" id="trouble ${id}" data-trouble="${id}"` : "div";
+  const text = row.way ? `button type="button" id="${place}trouble ${id}" data-trouble="${id}"` : "div";
   const why = mine ? "" : t("맡으면 이름이 함께 보이고, 같은 장애를 다시 알리지 않습니다.");
+  const chooses = row.things?.length && troubleAnswer?.may === true, choosing = chooses && troubleIgnores === row.id;
+  const links = [
+    // The graphs are those of this cluster.
+    row.since && hasGraphsOf(row.since) && canOpen("graphs") && !row.kind?.startsWith("cluster.") && `<button type="button" class="event-report" data-then="${id}">${t("그때의 그래프")} ›</button>`,
+    row.report && can("ops.view") && `<button type="button" class="event-report" data-incident="${escapeHtml(row.report)}">${t("보고서 쓰기")} ›</button>`,
+    place && mayCare() && row.server && !row.paused && `<button type="button" class="event-report" data-pause="${escapeHtml(row.server)}">${t("알림 멈추기")} ›</button>`,
+    chooses && `<button type="button" class="event-report" data-ignore="${id}" aria-expanded="${choosing}">${choosing ? t("취소") : `${t("지켜보지 않기")} ›`}</button>`
+  ].filter(Boolean).join("");
   return `
     <div class="event ${row.level} ${row.paused ? "paused" : ""}">
       <span></span>
       <${text} class="event-text" title="${escapeHtml(about)}">${inside}</${row.way ? "button" : "div"}>
-      ${takes ? `<button type="button" class="ghost-action" id="take ${id}" data-take="${id}" title="${why}" ${troubleBusy === row.id ? "disabled" : ""}>
+      ${takes ? `<button type="button" class="ghost-action" id="${place}take ${id}" data-take="${id}" title="${why}" ${troubleBusy === row.id ? "disabled" : ""}>
         ${mine ? t("맡기 취소") : t("제가 볼게요")}</button>` : ""}
-      ${row.report && can("ops.view") ? `<button type="button" class="event-report" data-incident="${escapeHtml(row.report)}">${t("보고서 쓰기")} ›</button>` : ""}
+      ${links ? `<div class="event-links">${links}</div>` : ""}
+      ${choosing ? ignoreChoice(row) : ""}
     </div>`;
 }
 
@@ -464,11 +505,12 @@ function drawTroubles() {
   troubleSum = sumTroubles(rows);
   drawTroubleSign();
   const shown = troublesOpen ? rows : rows.slice(0, TROUBLES_SHOWN);
-  const lines = shown.map(troubleLine).join("");
+  const lines = shown.map((row) => troubleLine(row)).join("");
   const more = troublesOpen ? t("접기") : t`외 ${rows.length - TROUBLES_SHOWN}건 모두 보기`;
   put("alerts", (lines || eventRows([{ level: "ok", title: t("확인할 것 없음"), detail: troubleSum.detail }]))
     + (rows.length > TROUBLES_SHOWN ? `<button class="more-events" id="troublesMore" type="button" aria-expanded="${troublesOpen}">${more}</button>` : "")
     + (troubleSaid ? `<p class="form-error" role="alert">${escapeHtml(troubleSaid)}</p>` : ""));
+  drawTroublesPage();
   drawWall();
 }
 
@@ -491,7 +533,22 @@ async function takeTrouble(row) {
   drawTroubles();
 }
 
-element("alerts").addEventListener("click", ({ target }) => {
+async function ignoreTrouble(key, everywhere) {
+  if (troubleBusy) return;
+  [troubleBusy, troubleSaid] = [key, ""];
+  try {
+    const answer = await apiPost("/api/problems/ignore", { key, everywhere });
+    troubleTurn += 1; // A question from before knows nothing of this.
+    keepTroubles(answer);
+    troubleIgnores = "";
+  } catch (error) {
+    troubleSaid = t`바꾸지 못했습니다: ${error.message}`;
+  }
+  troubleBusy = "";
+  drawTroubles();
+}
+
+function pressTrouble({ target }) {
   const button = target.closest("button");
   if (!button) return;
   if (button.id === "troublesMore") {
@@ -501,11 +558,19 @@ element("alerts").addEventListener("click", ({ target }) => {
     return;
   }
   if (button.dataset.incident) openIncident(button.dataset.incident);
-  const row = troubleRowsNow.get(button.dataset.trouble ?? button.dataset.take);
+  const { ignore, ignoreHere, ignoreAll } = button.dataset;
+  if (ignoreHere || ignoreAll) ignoreTrouble(ignoreHere || ignoreAll, !!ignoreAll);
+  if (ignore) {
+    troubleIgnores = troubleIgnores === ignore ? "" : ignore;
+    drawTroubles();
+  }
+  const row = troubleRowsNow.get(button.dataset.trouble ?? button.dataset.take ?? button.dataset.then);
   if (!row) return;
-  if (button.dataset.take !== undefined) takeTrouble(row);
+  if (button.dataset.then !== undefined) showMoment(row.since, row.title, row.id.startsWith("gpu.hot:") ? "gpu_temp" : "");
+  else if (button.dataset.take !== undefined) takeTrouble(row);
   else row.way?.[1]();
-});
+}
+element("alerts").addEventListener("click", pressTrouble);
 
 // --- the words of Slurm --------------------------------------------------------------------------
 

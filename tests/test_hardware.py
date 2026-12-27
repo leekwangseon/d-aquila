@@ -414,7 +414,7 @@ class SomebodyElsesPrometheus(unittest.TestCase):
     def setUp(self):
         self.known, self.last, self.values = [], [], {}
         for name, value in (
-            ("prometheus", self.prometheus), ("BOARDS_AT", {"servers": {}}), ("own_disks", list), ("READINGS", mock.Mock(watts=lambda: {})), ("BOARDS", mock.Mock(take=lambda wait: d_aquila.NO_BOARDS)),
+            ("prometheus", self.prometheus), ("BOARDS_AT", {"servers": {}}), ("own_numbers", lambda _file: []), ("READINGS", mock.Mock(watts=lambda: {})), ("BOARDS", mock.Mock(take=lambda wait: d_aquila.NO_BOARDS)),
             ("WATCHER", mock.Mock(problems=mock.Mock(seen=set()))), ("METERED", {"count": 0, "own": set(), "servers": 0}), ("STARTED", time.monotonic() - 100),
         ):
             patch = mock.patch.object(d_aquila, name, value)

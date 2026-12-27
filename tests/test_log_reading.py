@@ -575,7 +575,8 @@ class PageTests(WithServer):
         """n2 is paused, and n3 stands there under a worse name already."""
         places = [("node.down", "n1"), ("node.down", "n2"), ("disk.failed", "n3/box:3 weak"), ("disk.failed", "n3/box:3")]
         rows = [{"kind": kind, "place": place, "server": place[:2], "title": place, "detail": "", "since": NOW - 7200, "ended": None} for kind, place in places]
-        with mock.patch.multiple(d_aquila.WATCHER.problems, history=lambda at_once: rows, hushed=lambda now: lambda server: server == "n2"):
+        items = {f"{row['kind']}:{row['place']}": {**row, "opened": row["since"]} for row in rows}
+        with mock.patch.multiple(d_aquila.WATCHER.problems, items=items, past=[], hushed=lambda now: lambda server: server == "n2"):
             answer = d_aquila.logs()
         found = {event["facts"]["title"]: (event["host"], event["level"], event["over"]) for event in answer["events"]}
         self.assertEqual(found, {"n1": ("n1", "bad", False), "n2": ("n2", "warn", False), "n3/box:3 weak": ("n3", "warn", False), "n3/box:3": ("n3", "bad", False)})

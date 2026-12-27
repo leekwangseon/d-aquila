@@ -407,7 +407,7 @@ class OutOfReach(WithMailServer):
             watcher.jobs.items[str(job)].update(ended=1000.0, lost=True)
         tries = []
 
-        def away(_settings, to, *_):
+        def away(_settings, to, *_, **_more):
             tries.append(to)
             raise messages.NoWay("no answer")
 

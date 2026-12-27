@@ -75,6 +75,32 @@ class Hours(Book):
         self.look(T0 - 600, 20, row())
         self.assertEqual([(day.day, round(cells["up"][23] or 0), round(cells["up"][0] or 0)) for day, _, cells in self.book.hours(DAY - timedelta(days=1), DAY)], [(9, 10, 0), (10, 0, 10)])
 
+    def test_one_number_of_every_server_for_a_long_graph(self):
+        self.look(T0, 180, row(cpu=20.0, gpu_heat=60), row("n2", cpu=5.0))
+        self.look(T0 + 4 * 3600, 60, row(cpu=80.0, gpu_heat=91))
+        # Two hours in each step. The first has both of its hours, the second one of them, and in the last nobody looked.
+        self.assertEqual(self.book.lines("cpu", T0, 7200, 4), {"n1": [20.0, 20.0, 80.0, None], "n2": [5.0, 5.0, None, None]})
+        self.assertEqual(self.book.lines("gpu_heat", T0, 4 * 3600, 2), {"n1": [60.0, 91.0]})
+        self.assertEqual(self.book.lines("memory", T0, 7200, 4), {})
+
+    def test_steps_shorter_than_an_hour_have_the_number_of_their_hour(self):
+        self.look(T0, 60, row(cpu=20.0))
+        self.look(T0 + 3600, 30, row(cpu=40.0))
+        self.look(T0 + 5400, 30, row(cpu=None, on=False))
+        # Nobody knows any more in which half of the second hour it was on, so there is a gap and no number that was never there.
+        self.assertEqual(self.book.lines("cpu", T0 - 1800, 1800, 6)["n1"], [None, 20.0, 20.0, None, None, None])
+
+    def test_a_long_graph_on_the_days_when_the_clock_changes(self):
+        zone = ZoneInfo("Europe/Berlin")
+        book = ledger.Ledger(self.path.with_name("berlin.sqlite3"), zone)
+        self.addCleanup(book.close)
+        for day, length in ((date(2026, 3, 29), 23), (date(2026, 10, 25), 25)):
+            begin = ledger.start_of(day, zone)
+            book.fill(day, {"n1": {"cpu": [None if length == 23 and hour == 2 else float(hour) for hour in range(24)]}})
+            line = book.lines("cpu", begin, 3600, length)["n1"]
+            self.assertEqual((line[0], line[-1], len(line)), (0.0, 23.0, length))
+            self.assertLessEqual(line.count(None), 1)
+
     def test_nobody_knows_whether_it_is_on(self):
         self.look(T0, 10, row(on=None, slurm=None, cpu=float("nan"), memory="much"))
         cells = self.cells()
@@ -336,6 +362,7 @@ class Troubles(Book):
             ("gpu.hot", "gpu01", "gpu01 GPU 90°C", "gpu01"), ("target.down", "10.0.0.3", "node03 수집 중단", "node03"), ("disk.failed", "0x5:3", "oss01 3번 디스크 고장", "oss01"),
             ("disk.full", "/home", "/home 저장 공간 91% 사용", ""), ("storage.down", "/scratch", "/scratch 연결 끊김", ""), ("slurm.down", "slurm", "Slurm 응답 없음", ""),
             ("server.down", "10.0.0.5", "nas01 서버 응답 없음", "nas01"), ("storage.down", "share nas01:/home", "nas01:/home 저장소 응답 없음", ""),
+            ("service.failed", "*:munge.service", "서버 3대에서 munge 서비스 멈춤", ""), ("storage.down", "gpu01 folder /home", "gpu01 /home 연결 안 됨", "gpu01"), ("storage.down", "* folder /home", "서버 3대에서 /home 연결 안 됨", ""),
         ):
             self.assertEqual(ledger.server_in_trouble({"kind": kind, "place": place, "title": title}), server)
         self.assertEqual(ledger.server_in_trouble({"kind": "disk.full", "place": "gpu02:/var", "title": "gpu02 /var 저장 공간 93% 사용", "server": "gpu02"}), "gpu02")

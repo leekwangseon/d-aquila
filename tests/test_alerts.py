@@ -3,6 +3,7 @@
 import email
 import http.server
 import json
+import math
 import os
 import socketserver
 import sys
@@ -11,7 +12,7 @@ import threading
 import time
 import unittest
 from datetime import date, datetime
-from email.policy import default as mail_policy
+from email import contentmanager, policy
 from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
@@ -22,6 +23,17 @@ from fastapi import HTTPException  # noqa: E402
 
 from backend import alerts, d_aquila, language, ledger, messages, upkeep  # noqa: E402
 from backend.alerts import Findings, Problem  # noqa: E402
+
+
+class OldProgram(contentmanager.ContentManager):
+    """Reads a mail like a program that knows no drawn form: get_content() of a mail that has both is its text."""
+
+    def get_content(self, msg, *args, **more):
+        plain = msg.get_body(("plain",)) if msg.get_content_type() == "multipart/alternative" else None
+        return contentmanager.raw_data_manager.get_content(plain or msg, *args, **more)
+
+
+mail_policy = policy.default.clone(content_manager=OldProgram())
 
 
 class MailServer(socketserver.ThreadingTCPServer):
@@ -116,6 +128,9 @@ class WithMailServer(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+        patient = mock.patch.object(alerts, "SLOW_WAY", 60)  # On a slow PC as well these tests see the outcome at once.
+        patient.start()
+        self.addCleanup(patient.stop)
 
     @property
     def subjects(self):
@@ -151,6 +166,17 @@ class MailTests(WithMailServer):
         mail = self.server.mails[0][1]
         text, file = mail.iter_parts()
         self.assertEqual((text.get_content().strip(), file.get_filename(), file.get_content()), ("본문", "report-2026-11.xlsx", b"PK\x03\x04"))
+
+    def test_the_drawn_form_goes_beside_the_text(self):
+        """A program shows the last form that it knows, so the text has to stand first. A file belongs to both."""
+        for files in (None, {"report-2026-11.xlsx": b"PK\x03\x04"}):
+            messages.send_mail(self.server.settings(), ["a@example.com"], "장애", "본문", files, drawn="<p>본문</p>")
+            mail = self.server.mails[-1][1]
+            if files:
+                self.assertEqual(mail.get_content_type(), "multipart/mixed")
+                mail, file = mail.iter_parts()
+                self.assertEqual((file.get_filename(), file.get_content()), ("report-2026-11.xlsx", b"PK\x03\x04"))
+            self.assertEqual((mail.get_content_type(), [(part.get_content_type(), part.get_content().strip()) for part in mail.iter_parts()]), ("multipart/alternative", [("text/plain", "본문"), ("text/html", "<p>본문</p>")]))
 
     def test_a_long_subject_keeps_its_spaces(self):
         for length in range(1, 60):
@@ -201,8 +227,8 @@ class MessengerTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def send(self, channel, event="alert.started", text=LINES, **settings):
-        messages.send(channel, settings, "장애: n1 <꺼짐> 외 1건", text, event, {"problems": [1]})
+    def send(self, channel, event="alert.started", text=LINES, solved=True, **settings):
+        messages.send(channel, settings, "장애: n1 <꺼짐> 외 1건", text, event, {"problems": [{"solved": solved}]})
         return self.web.heard[-1][1]
 
     def reason(self, channel, **settings):
@@ -233,7 +259,19 @@ class MessengerTests(unittest.TestCase):
         self.assertEqual((parts[1], parts[-1]), ("*n1 &lt;꺼짐&gt;*\nSlurm 상태 DOWN &amp; away\n시작: 2026-12-24 10:00", "<http://aquila:8000|Open D-aquila>"))
 
     def test_another_program_gets_the_values(self):
-        self.assertEqual(self.send("webhook", webhook_url=f"{self.web.url}/hook"), {"event": "alert.started", "payload": {"problems": [1]}})
+        self.assertEqual(self.send("webhook", webhook_url=f"{self.web.url}/hook"), {"event": "alert.started", "payload": {"problems": [{"solved": True}]}})
+
+    def test_the_end_of_an_alarm_is_green_only_when_it_was_solved(self):
+        """What nobody watches any more was not repaired."""
+        for solved, mark, style, color in ((True, "🟢 ", "good", "#2e9e44"), (False, "", "emphasis", "#0a69b8")):
+            slack = self.send("slack", "alert.ended", solved=solved, slack_webhook_url=f"{self.web.url}/slack")
+            self.assertEqual((slack["text"].partition("장애")[0], slack["attachments"][0]["color"]), (mark, color))
+            card = self.send("teams", "alert.ended", solved=solved, teams_webhook_url=f"{self.web.url}/teams")
+            self.assertEqual(card["attachments"][0]["content"]["body"][0]["style"], style)
+            self.assertTrue(self.send("telegram", "alert.ended", solved=solved, **self.telegram("1"))["text"].startswith(f"{mark}<b>장애"))
+            with mock.patch.object(messages, "send_mail") as mail:
+                messages.send("mail", {}, "해결: n1", LINES, "alert.ended", {"problems": [{"solved": solved}]})
+            self.assertIn(f"border-left:5px solid {color}", mail.call_args.kwargs["drawn"])
 
     def telegram(self, *chats, **more):
         return {"telegram_token": TOKEN, "telegram_chats": [{"id": chat, "name": f"room {chat}"} for chat in chats], **more}
@@ -572,6 +610,109 @@ class WatchTests(WithMailServer):
         self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 해결: n1 꺼짐"])
         self.assertEqual(len(web.heard), 2)
 
+    def hanging(self):
+        """The mail server takes the sign-in and then says nothing until this gate is opened. Returns it, and what it was given."""
+        gate, asked, send = threading.Event(), [], messages.send
+        self.addCleanup(gate.set)
+
+        def hang(channel, settings, subject, *rest):
+            if channel == "mail":
+                asked.append(subject)
+                gate.wait(20)
+            send(channel, settings, subject, *rest)
+
+        for where, name, value in ((messages, "send", hang), (alerts, "SLOW_WAY", 1)):
+            patch = mock.patch.object(where, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        return gate, asked
+
+    def arrive(self):
+        """Wait until everything that was on its way has an answer."""
+        for thread in list(self.watcher.retry.on_the_way.values()):
+            thread.join(20)
+
+    def test_a_way_that_hangs_holds_up_nothing_else(self):
+        """It held the round for two minutes, again and again, and nobody looked at the cluster in that time."""
+        web, (gate, asked), began = self.messenger(), self.hanging(), time.monotonic()
+        self.run_for(0, 300, [NODE("n1")])
+        self.assertLess(time.monotonic() - began, 15)
+        self.assertEqual(([asked["text"] for _, asked in web.heard], asked), (["🔴 장애: n1 꺼짐"], ["장애: n1 꺼짐"]))  # Once, however many rounds went by.
+        self.run_for(300, 600, [NODE("n2")], {"node.down:n1"})
+        self.assertEqual(([asked["text"] for _, asked in web.heard][1:], asked[1:], self.subjects), (["🔴 장애: n2 꺼짐", "🟢 해결: n1 꺼짐"], [], []))
+        gate.set()
+        self.arrive()
+        self.run_for(600, 900, [NODE("n2")])
+        self.arrive()
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 장애: n2 꺼짐", "[D-aquila] 해결: n1 꺼짐"])
+        self.watcher = self.make()
+        self.run_for(900, 1200, [NODE("n2")])
+        self.assertEqual(len(self.subjects), 3)
+
+    def test_what_a_hanging_way_did_not_take_comes_later(self):
+        """What began and ended while it hung is told as well, and what it was given counts as told only when it is out."""
+        (gate, asked), refuse = self.hanging(), self.server.refuse
+        refuse.add("ops@example.com")
+        self.run_for(0, 300, [NODE("n1")])
+        self.run_for(300, 600, [NODE("n2")], {"node.down:n1"})
+        gate.set()
+        self.arrive()
+        self.assertFalse(self.watcher.retry.last["mail"]["ok"])
+        refuse.clear()
+        self.run_for(600, 1200, good={"node.down:n1", "node.down:n2"})
+        self.arrive()
+        self.assertEqual(self.subjects, ["[D-aquila] 해결: n1 꺼짐", "[D-aquila] 해결: n2 꺼짐"])
+
+    def test_a_restart_while_a_way_hangs(self):
+        """What is on its way was never answered for, so it is told again. What was answered in the meantime is not, even when no round came after it."""
+        gate, asked = self.hanging()
+        self.run_for(0, 300, [NODE("n1")])
+        gate.set()
+        self.arrive()
+        self.watcher = self.make()
+        self.run_for(300, 600, [NODE("n1")])
+        self.arrive()
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐"])
+        gate.clear()
+        self.run_for(600, 900, good={"node.down:n1"})
+        self.watcher = self.make()
+        self.run_for(900, 1200, good={"node.down:n1"})
+        self.assertEqual(asked[1:], ["해결: n1 꺼짐"] * 2)
+
+    def test_new_settings_do_not_wait_for_a_way_that_hangs(self):
+        gate, asked = self.hanging()
+        self.server.refuse = {"ops@example.com"}
+        self.run_for(0, 300, [NODE("n1")])
+        old = list(self.watcher.retry.on_the_way.values())
+        self.watcher.retry.start_over(["mail"])
+        gate.set()
+        [thread.join(20) for thread in old]
+        self.assertEqual((self.watcher.retry.last, self.watcher.retry.failing), ({}, {}))  # The answer of the old server says nothing about the new one.
+        self.server.refuse = set()
+        self.run_for(300, 400, [NODE("n1")])
+        self.arrive()
+        self.assertEqual(self.subjects, ["[D-aquila] 장애: n1 꺼짐"])
+
+    def test_what_somebody_did_waits_its_turn_behind_a_way_that_hangs(self):
+        """It is told from another thread, and nothing of it gets lost or comes twice."""
+        web, (gate, asked) = self.messenger(), self.hanging()
+        self.run_for(0, 300, [NODE("n1")])
+        told = threading.Thread(target=self.watcher.tell_event, args=("approval.request", "승인 요청: x", "", {}, self.options, 1_000_300))
+        told.start()
+        self.run_for(300, 420, [NODE("n1")])
+        self.assertEqual(asked, ["장애: n1 꺼짐"])
+        gate.set()
+        told.join(20)
+        self.run_for(420, 600, [NODE("n1")])
+        self.arrive()
+        self.assertEqual((self.subjects, [asked["text"] for _, asked in web.heard]), (["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 승인 요청: x"], ["🔴 장애: n1 꺼짐", "승인 요청: x"]))
+
+    def test_a_server_without_a_thread_left_still_tells(self):
+        said = []
+        with mock.patch.object(alerts.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            self.assertTrue(self.watcher._send("mail", 1_000_000, lambda: said.append("a")))
+        self.assertEqual((said, self.watcher.retry.on_the_way), (["a"], {}))
+
     def test_an_unsteady_node_does_not_flood_the_mailbox(self):
         for turn in range(12):
             self.run_for(turn * 600, turn * 600 + 300, [NODE("n1")])
@@ -763,6 +904,110 @@ class WatchTests(WithMailServer):
         self.assertEqual({key: item["since"] for key, item in self.watcher.problems.items.items() if not item["ended"]}, {"node.down:n0": 1_000_000, "gear.down:sw1": right - 40})
         self.assertEqual(self.watcher.right(right - 40), right - 40)
 
+    def start_with_a_clock_behind(self, behind, off, right_after, begins_after, until=1800, again=None):
+        """The server was off for so long, and its clock is behind for so long after the start. n1 breaks then, and what a look has to say about n2 has a time of the clock. again: when D-aquila itself starts once more. Returns when the server was switched on, in the right time."""
+        boot = 1_001_000 + off
+        self.run_for(0, 1020)
+        self.watcher = self.make()
+        for later in range(60, until, 30):
+            clock = boot + later - (behind if later < right_after else 0)
+            if later == again:
+                self.watcher = self.make()
+            self.started = clock - later
+            self.found = Findings([NODE("n1"), Problem("link.down", "n2", "n2 1번 포트 끊김", since=boot + begins_after - behind)] if begins_after <= later < right_after else [NODE("n1")] if begins_after <= later else [], {"node.down:n1", "link.down:n2"})
+            self.found.good -= {problem.key for problem in self.found.bad}
+            self.watcher.step(clock, passed=30)
+            self.ledger and self.ledger.keep_troubles(self.watcher.problems.history(), clock)
+        return boot
+
+    ledger = None
+
+    def test_what_begins_while_the_clock_is_behind_gets_its_right_time(self):
+        """Also when people have heard of it by then, and when the clock came past the last look by itself before it was put right."""
+        for behind, off in ((600, 0), (600, 1200), (1200, 1200), (1560, 1200), (2400, 120), (2400, 7200), (86400, 1200), (900_000, 7200)):
+            with self.subTest(behind=behind, off=off), tempfile.TemporaryDirectory() as folder:
+                self.folder = Path(folder)
+                self.watcher = self.make()
+                boot = self.start_with_a_clock_behind(behind, off, 900, 120)
+                since = {(row["place"], row["since"] - boot, row["ended"] and row["ended"] - boot) for row in self.watcher.problems.history() if row["kind"] != "aquila.off"}
+                self.assertEqual(since, {("n1", 120, None), ("n2", 120, 900)})
+
+    def test_the_long_memory_has_it_only_once(self):
+        """The report would count the same trouble twice, once with a time at which nothing was wrong."""
+        self.ledger = ledger.Ledger(self.folder / "ledger.sqlite3", ZoneInfo("Asia/Seoul"))
+        self.addCleanup(self.ledger.close)
+        boot = self.start_with_a_clock_behind(2400, 7200, 900, 120)
+        self.assertEqual([(row["place"], row["since"] - boot) for row in self.ledger.troubles(0, 2_000_000) if row["kind"] == "node.down"], [("n1", 120)])
+
+    def test_a_message_on_its_way_while_the_clock_is_put_right(self):
+        """Its outcome belongs to the time at which it came. By the old clock the way would have failed since before the power failure."""
+        for refuse in ({"ops@example.com"}, set()):
+            with self.subTest(refuse=refuse), tempfile.TemporaryDirectory() as folder:
+                self.folder, self.server.refuse, right = Path(folder), refuse, 2_000_000
+                self.watcher = self.make()
+                self.run_for(0, 300)
+                self.watcher, (gate, asked) = self.make(), self.hanging()
+                self.found = Findings([NODE("n1")])
+                for now in (*range(100_000, 100_300, 30), *range(right, right + 90, 30)):
+                    self.started = now - 100
+                    self.watcher.step(now, passed=30)
+                self.assertEqual(asked, ["장애: n1 꺼짐"])
+                gate.set()
+                self.arrive()
+                retry, (item,) = self.watcher.retry, self.watcher.problems.items.values()
+                self.assertGreater(retry.last["mail"]["time"], right - 300)
+                self.assertEqual([since > right - 300 for since in retry.failing.values()], [True] if refuse else [])
+                self.assertEqual([when >= item["opened"] for when in item.get("heard", {}).values()], [] if refuse else [True])
+                self.assertEqual([step["what"] for step in sorted(item["story"], key=lambda step: step["time"])], ["noticed"] if refuse else ["noticed", "told"])
+
+    def test_what_somebody_did_while_no_thread_can_start(self):
+        """The round sends by itself then, and its message has a thread that never ran. Nobody can wait for that one."""
+        (gate, asked), start = self.hanging(), threading.Thread.start
+
+        def none_left(thread):
+            if thread.name == "message":
+                raise RuntimeError("can't start new thread")
+            start(thread)
+
+        with mock.patch.object(threading.Thread, "start", none_left):
+            rounds = threading.Thread(target=self.run_for, args=(0, 300, [NODE("n1")]))
+            rounds.start()
+            while not asked:
+                time.sleep(0.01)
+            told = threading.Thread(target=self.watcher.tell_event, args=("approval.request", "승인 요청: x", "", {}, self.options, 1_000_300))
+            told.start()
+            told.join(0.3)
+            gate.set()
+            told.join(20), rounds.join(20)
+        self.assertEqual((self.subjects, self.watcher.late.items), (["[D-aquila] 장애: n1 꺼짐", "[D-aquila] 승인 요청: x"], []))
+
+    def test_what_waits_does_not_grow_old_when_the_clock_is_put_right(self):
+        """The server was off for a week. What was asked for right after it is no news of last week, and people hear of it when the mail server is back."""
+        self.run_for(0, 300)
+        self.watcher, self.server.refuse, right = self.make(), {"ops@example.com"}, 1_000_000 + 7 * 86400
+        for now in (100_000, 100_030, right, right + 30):
+            self.started = now - 100
+            self.watcher.step(now, passed=30)
+            if now == 100_030:
+                self.watcher.jobs.add("7", "train", "alice", "a@example.com")
+                self.watcher.jobs.items["7"].update(ended=self.watcher.looked, failed={"7": {"id": "7", "status": "failed"}})
+                self.watcher.tell_event("approval.request", "승인 요청: x", "", {}, self.options, self.watcher.looked)
+        [item] = self.watcher.late.items
+        self.assertEqual((item["time"], self.watcher.jobs.items["7"]["ended"]), (right - 30, right - 30))
+        self.server.refuse = set()
+        self.watcher.step(right + 300, passed=270)
+        self.assertIn("[D-aquila] 승인 요청: x", self.subjects)
+
+    def test_a_clock_that_is_a_little_behind_is_no_absence(self):
+        """While nobody knows the right time D-aquila watches all the same. What it tells later must not count that."""
+        for off, right_after, again in ((60, math.inf, None), (120, math.inf, None), (120, 2400, None), (120, 900, None), (7200, 2400, None), (120, math.inf, 1800)):
+            with self.subTest(off=off, right_after=right_after, again=again), tempfile.TemporaryDirectory() as folder:
+                self.folder = Path(folder)
+                self.watcher = self.make()
+                boot = self.start_with_a_clock_behind(300 if off < 300 else 86400, off, right_after, math.inf, until=5400, again=again)
+                away = [(row["since"], row["ended"] - boot) for row in self.watcher.problems.history() if row["kind"] == "aquila.off"]
+                self.assertEqual(away, [(1_000_990, 60)] if right_after < math.inf else [])
+
     def test_a_clock_that_was_ahead_before_the_start_is_put_right_in_the_end(self):
         self.run_for(86400, 87000, [NODE("n1")])
         self.watcher, self.started = self.make(), 1_000_600
@@ -864,15 +1109,35 @@ class JobTests(WithMailServer):
         self.add(), self.add("8", "b@example.com")
         send = messages.send_mail
 
-        def cut(settings, to, *rest):
+        def cut(settings, to, *rest, **more):
             if to == ["b@example.com"]:
                 raise KeyboardInterrupt
-            send(settings, to, *rest)
+            send(settings, to, *rest, **more)
 
         with mock.patch.object(messages, "send_mail", cut), self.assertRaises(KeyboardInterrupt):
             self.look([row("7", "failed"), row("8", "failed")])
         again = alerts.Watcher(self.folder, [], dict, lambda: alerts.Writer("Demo"))
         self.assertEqual((len(self.subjects), list(again.jobs.news())), (1, ["b@example.com"]))
+
+    def test_a_mail_server_that_hangs_does_not_hold_up_the_watching(self):
+        gate, asked = threading.Event(), []
+        self.addCleanup(gate.set)
+        self.add(), self.add("8", "b@example.com")
+
+        def hang(settings, to, *rest, **more):
+            asked.append(to)
+            gate.wait(20)
+
+        with mock.patch.object(messages, "send_mail", hang), mock.patch.object(alerts, "SLOW_WAY", 0.05):
+            began = time.monotonic()
+            self.look([row("7", "failed"), row("8", "failed")])
+            self.assertLess(time.monotonic() - began, 15)
+            self.assertEqual(asked, [["a@example.com"]])
+            gate.set()
+            for thread in list(self.watcher.retry.on_the_way.values()):
+                thread.join(20)
+            self.look([])
+        self.assertEqual((asked, self.watcher.jobs.items, self.watcher.retry.last), ([["a@example.com"], ["b@example.com"]], {}, {}))
 
     def test_success_and_cancel_are_not_told(self):
         for status in ("completed", "cancelled"):
@@ -1284,6 +1549,37 @@ class LookTests(unittest.TestCase):
         found = self.look_at([node("n1", "DOWN*"), *nodes[1:]], away, dict(away))
         self.assertIn("server.down:n1", found.gone)
         self.assertEqual([item.key for item in found.bad], ["node.down:n1", "node.down:n2"])
+
+    def test_a_restart_in_a_maintenance_while_slurm_is_silent(self):
+        """Whoever works on a node has often stopped Slurm as well. What is wrong with the node is no news then, but a node must not stay silent for good."""
+        node = {"name": "n1", "hostname": "n1", "addr": "10.0.0.1", "state": "IDLE+MAINT", "reason": ""}
+        folder, now = d_aquila.WATCHER.problems.path.parent, 1_800_000_000.0
+
+        def start_again():
+            d_aquila.WATCHER.problems.save()
+            d_aquila.WATCHER = alerts.Watcher(folder, [], dict, lambda: alerts.Writer("Demo"))
+            d_aquila.recall_resting()
+
+        hushed = lambda: d_aquila.WATCHER.problems.hushed(now)("n1.cluster")  # noqa: E731
+        with mock.patch.object(d_aquila.time, "time", lambda: now):
+            self.look([[node]], self.gone)
+            start_again()
+            self.assertTrue(hushed())  # Before the first look: what was open already would be told right after it.
+            now += d_aquila.RESTING_KEPT - 3600
+            self.look(self.gone, self.gone)
+            self.assertTrue(hushed())
+            now += 2 * 3600 + 1
+            self.look(self.gone, self.gone)
+            self.assertFalse(hushed())
+            self.look([[node]], self.gone)
+            start_again()
+            self.look([[{**node, "state": "IDLE"}]], self.gone)
+            self.assertFalse(hushed())
+            start_again()
+            self.assertFalse(hushed())
+            self.look([[node]], self.gone)
+            d_aquila.give_up("slurm")
+            self.assertFalse(hushed())
 
     def test_a_server_that_is_off_for_long_keeps_its_name(self):
         self.look_at([], {"gone1": True}, {})

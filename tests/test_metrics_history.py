@@ -1,5 +1,6 @@
 """Checks of the numbers kept for the graphs."""
 
+import json
 import sys
 import tempfile
 import unittest
@@ -154,6 +155,30 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual((old["step"], set(old["series"]["cpu"]) - {None}), (300, {30.0}))
         new = self.history.read(NOW - 3600, NOW - 2700, 60, now=NOW)
         self.assertEqual((new["step"], set(new["series"]["cpu"]), new["count"]), (15, {70.0}, 60))
+
+    def test_a_long_step_keeps_its_highest_value(self):
+        """The mean of six hours says nothing of the ten minutes in which everything stood still."""
+        begin = NOW - 20 * 86400
+        self.history._open().executemany("INSERT INTO coarse VALUES (?, ?)", ((t, json.dumps({"cpu": 98.0 if t == begin + 600 else 10.0, "gpu_temp": 91.0 if t == begin + 900 else 50.0, "jobs_running": 3.0})) for t in range(begin, begin + 4 * 3600, 300)))
+        found = self.history.read(begin - 3600, begin + 82800, 24, now=NOW)
+        self.assertEqual((found["step"], round(found["series"]["cpu"][0], 1), found["peaks"]["cpu"][:5]), (3600, 17.3, [98.0, 10.0, 10.0, 10.0, None]))
+        # A temperature is always the highest one, as on every other screen, and nobody needs the peak of what is only counted.
+        self.assertEqual((found["series"]["gpu_temp"][:2], set(found["peaks"])), ([91.0, 50.0], {"cpu"}))
+
+    def test_where_every_value_is_drawn_there_is_no_other_peak(self):
+        self.fill(NOW - 900, 900)
+        self.assertNotIn("peaks", self.history.read(NOW - 900, NOW, now=NOW))
+
+    def test_since_when_there_are_records(self):
+        self.assertIsNone(self.history.since())
+        self.history.add({"cpu": 1.0}, now=NOW)
+        self.assertEqual(self.history.since(), NOW)
+        self.history._db.execute("INSERT INTO coarse VALUES (?, '{}')", (NOW - 30 * 86400,))
+        self.assertEqual(self.history.since(), NOW - 30 * 86400)
+
+    def test_no_graph_has_more_than_four_hundred_points(self):
+        for span in (300, 86400, 3 * 86400, 7 * 86400, 30 * 86400, 92 * 86400):
+            self.assertLessEqual(self.history.read(NOW - span, NOW, now=NOW)["count"], 400, span)
 
     def test_periods(self):
         self.assertEqual(mh.period("1h", None, None, NOW), (NOW - 3600, NOW))

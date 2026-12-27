@@ -300,9 +300,26 @@ bash() {{ echo "asked: $D_AQUILA_WATCH_DISKS" >&3; [ -z "{python}" ] || : > "$DI
     @unittest.skipIf(os.name == "nt", "needs bash")
     def test_a_timer_that_nobody_wants_any_more_leaves_no_old_news(self):
         """D-aquila would call the disks silent for a week, and send people to look whether the server is on."""
-        there = 'watch_disks "$FOLDER/lib/metrics"; : > "$FOLDER/lib/metrics/d-aquila-disks.prom"; : > "$FOLDER/lib/metrics/other.prom"; rm "$FOLDER/calls"'
+        there = 'watch_disks "$FOLDER/lib/metrics"; : > "$FOLDER/lib/metrics/d-aquila-disks.prom"; : > "$FOLDER/lib/metrics/d-aquila-states.prom"; : > "$FOLDER/lib/metrics/other.prom"; rm "$FOLDER/calls"'
         said = self.on_a_server(there, "export D_AQUILA_WATCH_DISKS=false", 'watch_disks ""', 'cat "$FOLDER/calls"', 'ls "$FOLDER/lib/metrics"')
-        self.assertEqual(said, ["The disks of this server are not watched any more.", "disable --now d-aquila-disks.timer", "stop d-aquila-disks.service", "other.prom"])
+        self.assertEqual(said, [
+            "The disks of this server are not watched any more, and neither are its services and folders.",
+            "disable --now d-aquila-disks.timer", "stop d-aquila-look.service", "stop d-aquila-disks.service", "stop d-aquila-states.service", "other.prom",
+        ])
+
+    @unittest.skipIf(os.name == "nt", "needs bash")
+    def test_one_timer_starts_two_programs_that_do_not_wait_for_each_other(self):
+        """A disk that hangs must not silence what the other one tells, and the other way round. A timer does not fire while the service that it starts still runs, so that one has to end at once."""
+        units = 'cd "$FOLDER/units"; grep -H -e ^Wants -e ^ExecStart -e ^After -e ^Type -e ^Unit= -e ^TimeoutStartSec *.service *.timer; ls'
+        python = shutil.which("python3", path="/usr/bin:/bin")
+        self.assertEqual(self.on_a_server('watch_disks "$FOLDER/lib/metrics"', units, 'ls "$FOLDER/programs"'), [
+            "d-aquila-disks.service:Type=oneshot",
+            f"d-aquila-disks.service:ExecStart={python} -I /programs/disk-states.py --out /lib/metrics/d-aquila-disks.prom --memory /lib/disks.json", "d-aquila-disks.service:TimeoutStartSec=120",
+            "d-aquila-look.service:Wants=d-aquila-disks.service d-aquila-states.service", "d-aquila-look.service:Type=oneshot", "d-aquila-look.service:ExecStart=/bin/true",
+            "d-aquila-states.service:Type=oneshot", f"d-aquila-states.service:ExecStart={python} -I /programs/server-states.py --out /lib/metrics/d-aquila-states.prom --memory /run/d-aquila-states.json",
+            "d-aquila-states.service:TimeoutStartSec=60", "d-aquila-disks.timer:Unit=d-aquila-look.service",
+            "d-aquila-disks.service", "d-aquila-disks.timer", "d-aquila-look.service", "d-aquila-states.service", "disk-states.py", "server-states.py",
+        ])
 
     @unittest.skipIf(os.name == "nt", "needs bash")
     def test_a_server_without_the_timer_is_left_alone(self):
@@ -1025,6 +1042,10 @@ class Exporters(unittest.TestCase):
         # Servers that somebody added with another port say nothing about the nodes.
         (lists / "node-exporter.json").write_text(json.dumps([{"labels": {"job": "node-exporter"}, "targets": ["n1:9100", "nas1:9200", "nas2:9200"]}], indent=2), encoding="utf-8")
         self.assertEqual(ports(), [{"9100"}, {"9500"}])
+        # And the nodes keep theirs, however many others there are, and also where the list holds an address for a node.
+        by_address = {"labels": {"job": "node-exporter", "instance": "N1:9200"}, "targets": ["10.0.0.1:9200"]}
+        (lists / "node-exporter.json").write_text(json.dumps([{"labels": {"job": "node-exporter"}, "targets": ["gpu1:9200", "gpun1:9100", "nas1:9100", "nas2:9100", "nas3:9100"]}, by_address], indent=2), encoding="utf-8")
+        self.assertEqual(ports(), [{"9200"}, {"9500"}])
         (self.folder / ".env").write_text("D_AQUILA_NODE_EXPORTER_PORT='9300'\n", encoding="utf-8")
         self.assertEqual(ports(), [{"9300"}, {"9500"}])
         self.assertEqual(ports(D_AQUILA_NODE_EXPORTER_PORT="9100"), [{"9100"}, {"9500"}])
@@ -1128,8 +1149,9 @@ echo "ufw $*" >> "$(dirname "$0")/changed"
     def test_the_disks_are_watched_as_well(self):
         self.run_mode("generate-scripts")
         script = self.reports / "scripts" / "install-node-exporter-remote.sh"
-        text, program = script.read_text(encoding="utf-8"), (SCRIPTS / "disk-states.py").read_text(encoding="utf-8")
-        self.assertEqual(text.count(program), 1)
+        text = script.read_text(encoding="utf-8")
+        for program in ("disk-states.py", "server-states.py"):
+            self.assertEqual(text.count((SCRIPTS / program).read_text(encoding="utf-8")), 1, program)
         self.assertEqual(subprocess.run(["bash", "-n", str(script)], capture_output=True, timeout=30).returncode, 0)
         self.assertIn("--collector.textfile.directory=$METRICS", text)
         # A node_exporter of somebody else has a folder of its own for this, or none.

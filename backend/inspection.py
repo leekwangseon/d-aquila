@@ -13,7 +13,7 @@ from datetime import datetime, tzinfo
 from statistics import median
 from typing import Any
 
-from backend import alerts, gear, language, upkeep
+from backend import alerts, gear, inside, language, services, tasks, upkeep
 from backend.hardware import natural
 
 
@@ -29,10 +29,12 @@ OLD_COPY = 2 * 86400
 # In the order of the paper: part of the paper, name, and what is looked at.
 AREAS = {
     "servers": ("cluster", "서버 상태", "서버마다 켜져 있고 응답하는지"),
+    "inside": ("cluster", "서비스와 폴더", "멈춘 서비스, 빠진 폴더, 저절로 다시 켜진 서버가 없는지"),
     "slurm": ("cluster", "작업 관리 (Slurm)", "작업을 나누어 주는 프로그램과 그 노드가 일할 수 있는지"),
     "gpus": ("cluster", "GPU", "있던 GPU가 모두 보이고 고장이나 과열이 없는지"),
     "links": ("cluster", "네트워크 연결", "케이블이 이어져 있고 원래 속도가 나오는지"),
     "clocks": ("cluster", "서버 시계", "서버들의 시계가 서로 맞는지"),
+    "services": ("cluster", "서비스와 정기 작업", "지켜보는 서비스가 답하고 정기 작업이 제때 끝났는지"),
     "space": ("storage", "남은 저장 공간", "가득 찬 곳이 없는지"),
     "storage": ("storage", "저장소 서버", "파일을 나누어 주는 서버가 답하는지"),
     "disks": ("storage", "디스크", "고장 났거나 이상 징후가 있는 디스크가 없는지"),
@@ -49,6 +51,7 @@ GROUPS = {"cluster": "서버와 작업", "storage": "저장 장치", "room": "�
 
 NO_ANSWER = "Prometheus가 답하지 않아 물어보지 못했습니다. Prometheus가 돌고 있는지 확인하세요."
 NEEDS_EXPORTER = "그 서버에서 node_exporter가 돌고 있고 Prometheus가 그 값을 모아야 볼 수 있습니다."
+NEEDS_PROGRAM = "그 서버에 디스크와 서비스를 읽는 프로그램이 있어야 볼 수 있습니다. 설치 명령은 관리/설정의 '연결'에 나옵니다."
 BOARD_SILENT = "서버 관리 보드가 답하지 않습니다. 그 보드의 주소, 계정, 네트워크를 확인하세요."
 IN_A_MOMENT = "2분 뒤에 이 보고서를 다시 만드세요."
 DEVICE_REFUSES = "관리/설정의 '연결'에서 그 장비의 계정을 다시 적으세요."
@@ -67,6 +70,7 @@ class Facts:
     noted: list[str] = field(default_factory=list)  # Servers that were there before, and that nobody names now.
     windows: bool = False
     prometheus: str = "none"  # "ok", "away" (it used to answer) or "none"
+    inside: dict[str, dict[str, list[str]]] | None = None  # Server -> the services that had "stopped" and the folders that were "missing" before D-aquila looked for the first time. Only servers that could tell about both just now.
     slurm: str = "none"
     nodes: list[Row] | None = None  # name, condition, planned
     gpus: dict[str, int] = field(default_factory=dict)  # Server -> how many it used to have.
@@ -81,10 +85,11 @@ class Facts:
     tells: set[str] = field(default_factory=set)  # The servers that say themselves whether they see all their disks. One of them that is neither above nor has any disk has none.
     parts: list[Row] | None = None  # name, label, count, old, bad and warn (lists of names)
     gear: list[Row] | None = field(default_factory=list)  # server, label, kind, reach, load, wrong (titles and levels). Nothing where nobody asks such a device.
+    services: list[Row] | None = field(default_factory=list)  # id, name, state: the services and the tasks on the lists, see services.py and tasks.py
     air: dict[str, float] | None = None
     watts: float | None = None
     limits: alerts.Limits = field(default_factory=alerts.Limits)
-    programs: list[Row] | None = None  # name, up, answered
+    programs: list[Row] | None = None  # name, up, answered, resting (silent because its node is in maintenance or asleep)
     ways: list[str] | None = None  # The ways in which somebody hears of a problem.
     ways_last: dict[str, Row] = field(default_factory=dict)
     copies: list[Row] | None = None  # The newest first.
@@ -214,6 +219,21 @@ class Sheet:
         if dark or not facts.servers:
             says = f"서버 {len(dark)}대가 켜져 있는지 알 수 없습니다: {in_order(dark)}" if dark else "켜져 있는지 볼 수 있는 서버가 없습니다."
             self.unseen("servers", says, NO_ANSWER if self.away else NEEDS_EXPORTER, lost=self.away)
+
+    def inside(self) -> None:
+        facts = self.facts
+        wrong = [trouble(problem) for problem in self.take(lambda problem: inside.thing_of(problem["key"]) is not None)]
+        heard = facts.inside or {}
+        stopped, missing = ([f"{server} {name}" for server, about in heard.items() for name in about[part]] for part in ("stopped", "missing"))
+        if heard or wrong:
+            notes = [
+                f"D-aquila가 살펴보기 전부터 멈춰 있던 서비스가 {len(stopped)}개 있습니다: {in_order(stopped)}" if stopped else "",
+                f"D-aquila가 살펴보기 전부터 빠져 있던 폴더가 {len(missing)}개 있습니다: {in_order(missing)}" if missing else "",
+            ]
+            self.judged("inside", f"서버 {len(heard)}대에 새로 멈춘 서비스나 빠진 폴더가 없습니다.", f"서버 {len(heard)}대의 서비스와 폴더를 확인했습니다.", wrong, notes)
+        dark = [server["label"] for server in facts.servers or [] if server["on"] is True and server["label"] not in heard]
+        if dark and not facts.windows:
+            self.unseen("inside", f"서버 {len(dark)}대의 서비스와 폴더는 알 수 없습니다: {in_order(dark)}", NO_ANSWER if self.away else NEEDS_PROGRAM, lost=self.away)
 
     def slurm(self) -> None:
         facts = self.facts
@@ -406,6 +426,20 @@ class Sheet:
             if names := [device["label"] for device in of(reach)]:
                 self.unseen("gear", says.format(len(names), in_order(names)), needs, lost=True)
 
+    def services(self) -> None:
+        told, rows = self.of(*services.KINDS, *tasks.KINDS), self.facts.services
+        wrong, named = [trouble(problem) for problem in told], {problem["key"].partition(":")[2].removesuffix(" weak") for problem in told}
+        if rows is None:
+            self.unseen("services", *NOT_READ, lost=True)
+            return
+        if "every" not in named:  # The alarms wait a little before they speak of it.
+            wrong += [found_here(f"{row['name']} 서비스 이상") for row in rows if row["state"] == "bad" and row["id"] not in named]
+        fine = sum(row["state"] == "ok" for row in rows)
+        if fine or wrong:
+            self.judged("services", f"서비스와 정기 작업 {fine}개가 모두 정상입니다.", f"서비스와 정기 작업 {len(rows)}개를 확인했습니다.", wrong)
+        if names := [row["name"] for row in rows if row["state"] == "new"]:
+            self.unseen("services", f"아직 확인하지 못한 서비스와 정기 작업이 {len(names)}개 있습니다: {in_order(names)}", "정기 작업은 끝났다는 신호가 처음 온 뒤부터 확인합니다.", lost=False)
+
     def room(self) -> None:
         facts = self.facts
         wrong = [trouble(problem) for problem in self.of("room.hot")]
@@ -465,13 +499,16 @@ class Sheet:
         if not facts.programs:
             self.unseen("collecting", "다른 서버의 값을 모으지 않고 있습니다.", "Prometheus와 node_exporter가 있어야 모을 수 있습니다. 이 서버의 값은 그것이 없어도 볼 수 있습니다.")
             return
-        answered = [row for row in facts.programs if row["answered"]]
+        # One that stops with its node is still set up, but nobody waits for its answer.
+        resting = sum(bool(row.get("resting")) for row in facts.programs)
+        answered = [row for row in facts.programs if row["answered"] and not row.get("resting")]
         silent = [row["name"] for row in answered if not row["up"]]
         never = [row["name"] for row in facts.programs if not row["answered"]]
         if silent and not wrong:
             wrong = [found_here(f"측정 프로그램 {len(silent)}개 응답 없음", in_order(silent))]
-        if answered:
-            self.judged("collecting", f"측정 프로그램 {len(answered)}개가 모두 답합니다.", f"측정 프로그램 {len(answered)}개 중 {len(answered) - len(silent)}개가 답합니다.", wrong)
+        if answered or resting or wrong:
+            rest = f"점검 중이거나 절전으로 꺼 둔 노드의 측정 프로그램 {resting}개는 지금 답하지 않습니다. 고장이 아닙니다." if resting else ""
+            self.judged("collecting", f"측정 프로그램 {len(answered)}개가 모두 답합니다." if answered else "", f"측정 프로그램 {len(answered)}개 중 {len(answered) - len(silent)}개가 답합니다." if answered else "", wrong, [rest])
         if never:
             self.unseen("collecting", f"한 번도 답한 적이 없는 측정 프로그램이 있습니다: {in_order(never)}", "그 서버에 측정 프로그램을 설치했는지 확인하세요.")
 

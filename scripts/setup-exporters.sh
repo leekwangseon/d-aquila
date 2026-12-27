@@ -13,16 +13,18 @@ SSH_USER="${D_AQUILA_EXPORTER_SSH_USER:-root}"
 SSH_OPTS="${D_AQUILA_EXPORTER_SSH_OPTS:--o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new}"
 NODE_EXPORTER_VERSION="${D_AQUILA_NODE_EXPORTER_VERSION:-1.8.2}"
 # Another port than usual is said once, to the installer. Every later run has to go by it, or nobody would answer any more. It stands in the
-# settings, or after an older version only in the list, where all servers have it.
+# settings, or after an older version only in the list. There the nodes of the last run have it, and what somebody added may have another one.
 port_of() {
   local port
   port="$(sed -n "s/^$1=//p" "${D_AQUILA_INSTALL_DIR:-/opt/d-aquila}/.env" 2>/dev/null | tr -d "\"'" | tail -n 1 || true)"
+  [ -n "$port" ] || port="$(sed -n 's/^ *\("instance": \)\{0,1\}"\([^"]*:[0-9][0-9]*\)",\{0,1\}$/\2/p' "$FILE_SD_DIR/$2.json" 2>/dev/null |
+    awk -F: 'NR == FNR { node[tolower($1)]; next } tolower($1) in node { count[$2]++ } END { for (port in count) print count[port], port }' "$REPORT_DIR/$4" - 2>/dev/null | sort -k 1,1nr -k 2,2n | sed -n '1s/.* //p' || true)"
   [ -n "$port" ] || port="$(sed -n 's/^ *"[^"]*:\([0-9][0-9]*\)",\{0,1\}$/\1/p' "$FILE_SD_DIR/$2.json" 2>/dev/null | sort -u || true)"
   case "$port" in ""|*[!0-9]*) port="$3" ;; esac
   printf '%s' "$port"
 }
-NODE_EXPORTER_PORT="${D_AQUILA_NODE_EXPORTER_PORT:-$(port_of D_AQUILA_NODE_EXPORTER_PORT node-exporter 9100)}"
-DCGM_EXPORTER_PORT="${D_AQUILA_DCGM_EXPORTER_PORT:-$(port_of D_AQUILA_DCGM_EXPORTER_PORT dcgm-exporter 9400)}"
+NODE_EXPORTER_PORT="${D_AQUILA_NODE_EXPORTER_PORT:-$(port_of D_AQUILA_NODE_EXPORTER_PORT node-exporter 9100 all-nodes.txt)}"
+DCGM_EXPORTER_PORT="${D_AQUILA_DCGM_EXPORTER_PORT:-$(port_of D_AQUILA_DCGM_EXPORTER_PORT dcgm-exporter 9400 gpu-nodes.txt)}"
 DCGM_EXPORTER_IMAGE="${D_AQUILA_DCGM_EXPORTER_IMAGE:-nvcr.io/nvidia/k8s/dcgm-exporter:3.3.8-3.6.0-ubuntu22.04}"
 OPEN_FIREWALL="${D_AQUILA_OPEN_FIREWALL:-true}"
 # What the installer was told once counts for every server, also for one that is added later.
@@ -63,11 +65,12 @@ Modes:
   deploy            Generate everything and SSH deploy exporters to detected nodes.
   deploy SERVER...  Install them on these servers only, for example on those of the storage: deploy mds01 oss01 oss02
                     이름을 적은 서버에만 설치합니다. 다른 서버와 수집 목록은 바꾸지 않습니다.
-  disks             Only watch the disks of the server on which this runs. The installer does that by itself.
+  disks             Only watch the disks and the services of the server on which this runs. The installer does that by itself.
 
-With node_exporter comes a small program that looks at the disks once a minute (scripts/disk-states.py), so that D-aquila
-can show which one is broken. It only reads. To leave it away, set D_AQUILA_WATCH_DISKS=false.
-node_exporter와 함께, 1분마다 디스크 상태를 읽는 작은 프로그램이 들어갑니다. 읽기만 합니다.
+With node_exporter come two small programs that look at the server once a minute: at its disks (scripts/disk-states.py), and at its
+services, its folders and its last start (scripts/server-states.py). So D-aquila can show which disk is broken and what stopped. They
+only read. To leave both away, set D_AQUILA_WATCH_DISKS=false.
+node_exporter와 함께, 1분마다 디스크와 서비스의 상태를 읽는 작은 프로그램 두 개가 들어갑니다. 읽기만 합니다.
 
 A server with a firewall (firewalld or ufw) lets this one in, and nobody else. To leave the firewalls alone, set
 D_AQUILA_OPEN_FIREWALL=false.
@@ -314,16 +317,19 @@ textfile_folder() {
 
 # An earlier run may have added the timer. What it wrote last goes with it, or it would look like news that stay away.
 leave_disks() {
-  local units=/etc/systemd/system wrote
+  local units=/etc/systemd/system name wrote
   [ -e "$units/d-aquila-disks.timer" ] || return 0
-  wrote="$(sed -n 's/^ExecStart=.* --out \([^ ]*\) .*/\1/p' "$units/d-aquila-disks.service" 2>/dev/null || true)"
   systemctl disable --now d-aquila-disks.timer >/dev/null 2>&1 || true
-  systemctl stop d-aquila-disks.service >/dev/null 2>&1 || true
-  [ -z "$wrote" ] || rm -f "$wrote"
-  echo "The disks of this server are not watched any more."
+  for name in d-aquila-look d-aquila-disks d-aquila-states; do
+    [ -e "$units/$name.service" ] || continue
+    wrote="$(sed -n 's/^ExecStart=.* --out \([^ ]*\) .*/\1/p' "$units/$name.service" 2>/dev/null || true)"
+    systemctl stop "$name.service" >/dev/null 2>&1 || true
+    [ -z "$wrote" ] || rm -f "$wrote"
+  done
+  echo "The disks of this server are not watched any more, and neither are its services and folders."
 }
 
-# Once a minute a timer writes down how the disks are, and node_exporter passes it on. It only reads.
+# Once a minute a timer writes down how the disks are and what goes on inside the server, and node_exporter passes it on. It only reads.
 watch_disks() {
   local folder="$1" python programs=/opt/d-aquila-exporters
   if [ "${D_AQUILA_WATCH_DISKS:-true}" != "true" ]; then
@@ -346,6 +352,22 @@ EOF
   cat "$SCRIPT_DIR/disk-states.py"
   cat <<'EOF'
 D_AQUILA_DISK_STATES
+  cat > "$programs/server-states.py" <<'D_AQUILA_SERVER_STATES'
+EOF
+  cat "$SCRIPT_DIR/server-states.py"
+  cat <<'EOF'
+D_AQUILA_SERVER_STATES
+  # The timer waits until what it started has ended, and a disk that hangs can take minutes. So it starts something that ends at once and
+  # brings the two along. Neither waits for the other: a disk that hangs must not silence the rest.
+  cat > /etc/systemd/system/d-aquila-look.service <<SERVICE
+[Unit]
+Description=D-aquila: once a minute
+Wants=d-aquila-disks.service d-aquila-states.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+SERVICE
   cat > /etc/systemd/system/d-aquila-disks.service <<SERVICE
 [Unit]
 Description=D-aquila: how the disks of this server are
@@ -357,11 +379,23 @@ Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=120
 SERVICE
+  cat > /etc/systemd/system/d-aquila-states.service <<SERVICE
+[Unit]
+Description=D-aquila: what goes on inside this server
+
+[Service]
+Type=oneshot
+ExecStart=$python -I $programs/server-states.py --out $folder/d-aquila-states.prom --memory /run/d-aquila-states.json
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=60
+SERVICE
   cat > /etc/systemd/system/d-aquila-disks.timer <<TIMER
 [Unit]
-Description=D-aquila: look at the disks once a minute
+Description=D-aquila: look at the disks and into the server once a minute
 
 [Timer]
+Unit=d-aquila-look.service
 OnActiveSec=1
 OnUnitActiveSec=60
 AccuracySec=5

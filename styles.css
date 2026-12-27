@@ -515,6 +515,23 @@ button.brand small {
   color: var(--accent);
 }
 
+/* How many things are wrong now. */
+.nav-number {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: var(--pill);
+  background: var(--warn-fill);
+  color: #1b1500;
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.nav-number.bad {
+  background: var(--bad-fill);
+  color: #fff;
+}
+
 .nav-item:focus-visible {
   outline-offset: -3px;
 }
@@ -602,7 +619,7 @@ button.brand small {
   margin-left: auto;
 }
 
-/* How the whole is doing, beside the title. It leads to the list. */
+/* How the whole is doing, beside the title of every screen. It leads to the list. */
 #overviewSign {
   min-height: 30px;
   padding: 0 13px;
@@ -821,6 +838,133 @@ button.brand small {
 .moment.wrong small {
   color: var(--bad);
   font-weight: 600;
+}
+
+.moment .ghost-action {
+  min-height: 34px;
+}
+
+/* The chart still holds the lines of another time. */
+.chart.waits {
+  visibility: hidden;
+}
+
+/* While the graphs show the past, this says of the rest that it does not. */
+.looking-back [data-now]:is(h2)::after,
+.looking-back div[data-now]::before {
+  content: var(--now-sign);
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--accent-deep);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.looking-back [data-now]:is(h2)::after {
+  margin-left: 8px;
+  vertical-align: 1px;
+}
+
+.looking-back div[data-now]::before {
+  margin-bottom: 8px;
+}
+
+.past-button {
+  min-height: 34px;
+}
+
+.past-button::after {
+  content: "▾";
+  margin-left: 6px;
+}
+
+.past-button[aria-expanded="true"]::after {
+  content: "▴";
+}
+
+.past-button.on {
+  border-color: var(--accent);
+  background: var(--chosen);
+  color: var(--chosen-ink);
+}
+
+.past-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 12px;
+  margin: -6px 0 16px;
+}
+
+.past-picker[hidden],
+.troubles-then[hidden] {
+  display: none;
+}
+
+.past-picker label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.past-picker input {
+  width: auto;
+}
+
+.past-picker input,
+.past-picker > button {
+  min-height: 34px;
+}
+
+.past-picker small,
+.troubles-then p {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.troubles-then {
+  margin: -6px 0 16px;
+}
+
+.troubles-then p {
+  margin: 0;
+}
+
+/* What was wrong in the time of the graphs: from its begin to its end. */
+#troublesThenBars {
+  position: relative;
+  height: 22px;
+  margin-top: 6px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+  background: var(--field);
+}
+
+#troublesThenBars[hidden] {
+  display: none;
+}
+
+#troublesThenBars > * {
+  position: absolute;
+  inset: 0 auto 0 0;
+  padding: 0;
+  border: 0;
+  border-left: 3px solid var(--tone);
+  background: color-mix(in srgb, var(--tone) 40%, transparent);
+}
+
+#troublesThenBars .warn { --tone: var(--warn-fill); }
+#troublesThenBars .bad { --tone: var(--bad-fill); }
+
+#troublesThenBars button:is(:hover, :focus-visible) {
+  background: var(--tone);
 }
 
 .no-lines :is(#clusterUsageChart, #allocationChart, #nodeStateChart, #jobCountChart, #wattsChart),
@@ -3322,13 +3466,13 @@ fieldset[data-manage]:disabled .chip {
 
 /* --- settings: alarms --- */
 
-.trouble-now {
+.trouble-now,
+#unwatchedRows:not(:empty) {
   margin-bottom: 18px;
 }
 
 .trouble-head,
-.trouble-does,
-.care-does {
+.trouble-does {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -3341,11 +3485,10 @@ fieldset[data-manage]:disabled .chip {
 
 .trouble-does {
   justify-content: flex-end;
-  margin-top: 14px;
 }
 
-.care-does {
-  flex: none;
+#pauseForm .trouble-does {
+  margin-top: 14px;
 }
 
 #pauseForm .care-field {
@@ -6327,10 +6470,44 @@ button.log-head:hover {
   max-width: 240px;
 }
 
+.incident-urgent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+}
+
+.incident-urgent input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+}
+
+.incident-rows:empty {
+  display: none;
+}
+
+#troublesNow + .incident-rows {
+  margin-top: 14px;
+}
+
+.incident-rows .event {
+  background: var(--panel);
+}
+
+.incident-rows .event.bad {
+  background: linear-gradient(rgba(var(--bad-rgb), 0.06), rgba(var(--bad-rgb), 0.06)) var(--panel);
+}
+
 .incident-rows {
   display: grid;
   gap: 8px;
   max-width: 1090px;
+}
+
+#troublesHost .incident-rows {
+  max-width: none;
 }
 
 .incident-rows h2 {
@@ -6708,10 +6885,15 @@ button.log-head:hover {
   border-top: 1px solid var(--line);
 }
 
-.event > .event-report {
+.event > .event-links {
   grid-column: 2;
-  justify-self: start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
   margin-top: -8px;
+}
+
+.event-report {
   padding: 0;
   border: 0;
   background: none;
@@ -6719,7 +6901,24 @@ button.log-head:hover {
   font-size: 12px;
 }
 
-.event > .event-report:hover {
+.event > .event-ignore {
+  grid-column: 2;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.event-ignore p {
+  margin: 0;
+}
+
+.event-ignore > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.event-report:hover {
   text-decoration: underline;
 }
 
@@ -6774,9 +6973,18 @@ button.log-head:hover {
     font-size: 19px;
   }
 
-  .event > .event-report {
-    min-height: 34px;
+  .event > .event-links {
     margin-top: -6px;
+  }
+
+  .event-report {
+    min-height: 34px;
+  }
+
+  .incident-kind {
+    flex: 1 1 40%;
+    min-width: 0;
+    max-width: none;
   }
 
   .incident-paper .report-pair {
@@ -9165,6 +9373,38 @@ tr.warn .part-what b { color: var(--warn); }
   cursor: pointer;
 }
 
+.service-history {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin-top: 14px;
+}
+
+.service-history > #serviceChart {
+  width: 100%;
+}
+
+#serviceAway {
+  margin: 0;
+  padding-left: 18px;
+}
+
+#serviceAway:empty {
+  display: none;
+}
+
+#serviceFound > .care-hint {
+  margin: 0;
+}
+
+#serviceForm,
+#taskForm {
+  margin-top: 20px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+:is(#serviceForm, #taskForm) :is(.care-buttons, .switch-row, .advanced-fields),
 #gearForm .care-buttons {
   margin-top: 14px;
 }
@@ -10094,7 +10334,36 @@ button.file-name:hover strong {
   }
 
   .range {
+    flex-wrap: wrap;
     width: 100%;
+  }
+
+  .looking-back .hero-title h2::after { /* The buttons over the picture leave no room for it, and "live" says the same. */
+    display: none;
+  }
+
+  .past-picker {
+    justify-content: flex-start;
+    margin-top: 0;
+  }
+
+  /* The bar stays in sight, so it must not take half of the screen. */
+  .moment {
+    padding: 8px 12px;
+  }
+
+  .moment > div {
+    flex-basis: 100%;
+  }
+
+  .moment > .icon,
+  #momentNote {
+    display: none;
+  }
+
+  .moment button {
+    min-height: 34px;
+    padding: 0 10px;
   }
 
   .range-picker {
@@ -10476,13 +10745,14 @@ button.file-name:hover strong {
     margin-left: 42px;
   }
 
-  .care-row .care-does {
+  .care-row > .gear-buttons {
     order: 1;
-    flex: 1 1 100%;
-    padding-left: 42px;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    margin-left: 42px;
   }
 
-  .care-does .ghost-action {
+  .care-row .gear-buttons .ghost-action {
     margin-left: 0;
   }
 

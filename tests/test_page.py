@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +14,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from backend import alerts, d_aquila, report, slurm_jobs
+from backend import alerts, d_aquila, report, services, slurm_jobs, tasks
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -209,6 +212,22 @@ class LateAnswers(unittest.TestCase):
         self.assertRegex(settings, r'put\("careOld", careLate\[')
         self.assertIn('id="careOld"', (ROOT / "index.html").read_text(encoding="utf-8"))
 
+    def test_the_backup_card_names_every_kind_of_record(self):
+        """A copy without one of them is not a good one, and people read what it lacks, not the name of a file."""
+        settings, backend = (ROOT / "settings.js").read_text(encoding="utf-8"), "".join(path.read_text(encoding="utf-8") for path in (ROOT / "backend").glob("*.py"))
+        named = re.search(r"const RECORDS = \{(.*?)\}", settings).group(1)
+        self.assertEqual(set(re.findall(r'"(\w+\.sqlite3)"', named)), set(re.findall(r'GENERATED_DIR / "(\w+\.sqlite3)"', backend)))
+        draw = re.search(r"^function drawBackups\(.*?^\}", settings, re.M | re.S).group(0)
+        self.assertLess(draw.index('missing ? careVerdict("warn"'), draw.index('newest ? careVerdict("ok"'))
+        self.assertRegex(settings, r'missingIn\(newest\) \? \["warn"')
+
+    def test_the_names_of_the_accounts_are_asked_for_again(self):
+        """While LDAP was away the list was short, and stayed so until somebody loaded the page again."""
+        load = re.search(r"^async function loadAccounts\(\) {\n(.*?)^}", (ROOT / "settings.js").read_text(encoding="utf-8"), re.M | re.S).group(1)
+        self.assertNotIn("if (careData.accounts) return", load)
+        self.assertRegex(load, r"if \(performance\.now\(\) < accountsNext\) return;\n\s*accountsNext = performance\.now\(\) \+ 300_000;")
+        self.assertRegex(load, r"(?s)catch {\n\s*accountsNext = performance\.now\(\) \+ 60_000;[^\n]*\n\s*}\s*$")
+
     def test_the_next_name_stays_while_the_one_before_is_checked(self):
         add = re.search(r"^async function addPerson\(\) \{\n(.*?)^\}", (ROOT / "settings.js").read_text(encoding="utf-8"), re.M | re.S).group(1)
         self.assertRegex(add, r'(?s) await .*\n  if \(input\.value\.trim\(\) === typed\) input\.value = "";')
@@ -304,6 +323,124 @@ class Keyboard(unittest.TestCase):
         self.assertNotIn('sumOf(running, "gpus")', self.all)
 
 
+class LookingBack(unittest.TestCase):
+    """Nothing old may be taken for now."""
+
+    page, script, charts, styles = ((ROOT / name).read_text(encoding="utf-8") for name in ("index.html", "dashboards.js", "charts.js", "styles.css"))
+
+    def part(self, name: str) -> str:
+        return re.search(rf"^(?:async )?function\*? {name}\(.*?^}}", self.script, re.M | re.S).group(0)
+
+    def run_page(self, names: str, commands: str):
+        """These functions of the page, with the little that they need of the rest."""
+        parts = [re.search(rf"^(?:async )?function {name}\(.*?^}}", self.script, re.M | re.S).group(0) for name in names.split()]
+        source = """
+          const t = (texts, ...values) => (typeof texts === "string" ? texts : texts.raw.reduce((all, text, index) => all + values[index - 1] + text));
+          const MOMENT_DAYS = 90; let [moment, graphRange, moved] = [null, null, null]; const [serverSeconds, moveMoment] = [() => 100 * 86400, (then) => { moved = then; }];
+          const looksBack = () => true; const fromServer = (text) => text; const roughSpan = (seconds) => `${seconds / 3600}h`; const formatWhen = (time) => time / 1000;
+          const tell = (value) => console.log(JSON.stringify(value));
+        """
+        done = subprocess.run(["node", "-"], input="\n".join([source, *parts, commands]), capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        return json.loads(done.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_troubles_that_began_together_are_one_bar_and_the_short_ones_lie_on_top(self):
+        self.assertEqual(self.run_page("barsThen", """
+          const row = (title, since, ended, urgent = false) => ({ title, since, ended, urgent });
+          const isInReach = () => true;
+          tell(barsThen({ start: 1000, end: 2000, troubles: [row("old", 200, 1300), row("a", 1500, 1501), row("b", 1505, null, true), row("last", 2000, null)] }).map(({ place, rows, wide, urgent }) => [place, rows.length, wide, urgent]));
+        """), [[50, 2, 50, True], [0, 1, 30, False], [99, 1, 1, False]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_a_bar_leads_to_a_trouble_whose_graphs_are_still_there(self):
+        """One that began before the oldest graphs would swallow every press, and with it those that began soon after the first day shown."""
+        self.assertEqual(self.run_page("barsThen", """
+          const isInReach = (time) => time >= 1000;
+          const row = (title, since) => ({ title, since, ended: null, urgent: false });
+          const leads = (...troubles) => barsThen({ start: 1000, end: 2000, troubles }).map(({ rows, lead }) => [rows.length, lead?.title ?? null]);
+          tell([leads(row("old", 200)), leads(row("old", 200), row("new", 1005)), barsThen({ start: 1500, end: 2000, troubles: [row("before", 1200)] })[0].lead.title]);
+        """), [[[1, None]], [[2, "new"]], "before"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_only_a_bar_that_leads_somewhere_can_be_pressed(self):
+        shown = self.run_page("barsThen drawTroublesThen", """
+          const isInReach = (time) => time >= 1000, escapeHtml = (text) => text, shown = {}, parts = {};
+          const element = (id) => (parts[id] ||= {}), setText = (id, text) => { shown[id] = text; }, put = (id, html) => { shown[id] = html; };
+          const row = (title, since) => ({ title, since, ended: null, urgent: false });
+          const draw = (more, ...troubles) => { moment = { troubles: { start: 1000, end: 2000, number: troubles.length, troubles, ...more } }; drawTroublesThen(); return [shown["#troublesThenText"], (shown.troublesThenBars.match(/<(button|span) /g) || []).join("")]; };
+          tell([draw({}, row("old", 200)), draw({}, row("old", 200), row("new", 1500)), draw({ unread: "voll" }), draw({ unread: "voll" }, row("new", 1500)), draw({})]);
+        """)
+        press = " 막대를 누르면 그때의 그래프가 나옵니다."
+        self.assertEqual(shown, [
+            ["이 기간의 장애 1건입니다.", "<span "], [f"이 기간의 장애 2건입니다.{press}", "<span <button "], ["이 기간의 장애를 불러오지 못했습니다. voll", ""],
+            [f"이 기간의 장애 1건입니다.{press} 빠진 기록이 있을 수 있습니다. voll", "<button "], ["이 기간에 기록된 장애가 없습니다.", ""]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_what_could_not_be_read_is_asked_for_again(self):
+        """The answer comes also while Prometheus is away, with what the ledger knows. It must not stay for good, and the bar has to say that something is missing."""
+        self.assertEqual(self.run_page("fetchGraphs lackOf", """
+          let [graphRequest, currentView, graphsSettled, graphData, pastData, recordsSince, answer] = [0, "graphs", "", null, null, null, null];
+          const RANGE_VIEWS = new Set(["graphs"]), nodeGraphs = new Map(), document = { querySelector: () => ({ classList: { remove() {} } }) };
+          const graphsAreLive = () => false, nodeMetrics = () => ["cpu"], sayGraphTrouble = () => {}, drawMoment = () => {};
+          let [asked, again] = [0, 0]; const askTroublesThen = () => { again += 1; };
+          const apiGet = async (path) => { asked += path.includes("/nodes"); return path.includes("/nodes") ? answer : { since: 5 }; };
+          (async () => {
+            [graphRange, moment] = [{ start: 86400, end: 2 * 86400 }, { trouble: "", troubles: { failed: "x" } }];
+            const seen = [];
+            for (answer of [{ nodes: {}, error: "weg", away: true }, { nodes: {}, unread: "voll" }, { nodes: {}, error: "nie da" }, { nodes: { a: [1] } }, { nodes: { a: [2] } }]) { await fetchGraphs(); seen.push([asked, moment.trouble]); }
+            tell([seen, again, nodeGraphs.get("cpu").nodes.a]);
+          })();
+        """), [[[1, "Prometheus가 답하지 않아 빠진 기록이 있을 수 있습니다. 답하면 저절로 채워집니다."], [2, "빠진 기록이 있을 수 있습니다. voll"], [3, ""], [4, ""], [4, ""]], 5, [1]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_time_before_and_after_ends_where_the_records_do(self):
+        self.assertEqual(self.run_page("stepMoment", """
+          const day = 86400; const step = (begin, end, way) => { graphRange = { start: begin * day, end: end * day }; stepMoment(way); return [moved.begin / day, moved.end / day]; };
+          tell([step(93, 100, -1), step(93, 100, 1), step(15, 45, -1), step(80, 95, 1)]);
+        """), [[86, 93], [93, 100], [10, 40], [85, 100]])
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_picture_of_all_servers_says_what_a_cell_is_and_since_when(self):
+        self.assertEqual(self.run_page("aboutCells", """
+          tell([[{ start: 0, step: 14400, count: 4, nodes: { a: [null, null, 1, 2] } }, false], [{ start: 0, step: 14400, count: 2, nodes: { a: [1, 2] } }, true], [{ start: 0, step: 540, count: 2, hourly: 540, nodes: {} }, false]].map((all) => aboutCells(...all)));
+        """), ["한 칸은 4h의 평균입니다. 여기에는 28800부터의 값이 있습니다.", "한 칸은 4h 가운데 가장 높은 값입니다.", "540까지는 한 시간에 값이 하나씩이고, 그 바로 뒤는 한 시간까지 비어 있을 수 있습니다."])
+
+    def test_the_live_buttons_come_first_and_stay_the_choice_of_the_browser(self):
+        self.assertLess(self.page.index('id="rangePicker"'), self.page.index('id="pastButton"'))
+        self.assertRegex(self.page, r'<form class="past-picker" id="pastPicker" hidden>')
+        self.assertEqual(re.findall(r'data-days="(\d+)"', self.page), ["1", "7", "30", "90"])
+        self.assertEqual(re.findall(r'localStorage\.setItem\("graphRange", [^\n]*', self.script), ['localStorage.setItem("graphRange", name);'])
+        self.assertIn('if (!moment) localStorage.setItem("graphRange", name);', self.part("setRange"))
+
+    def test_a_chosen_time_is_asked_for_by_its_begin_and_its_end(self):
+        self.assertIn("start=${graphRange.start}&end=${graphRange.end}", self.part("fetchGraphs"))
+        self.assertIn("/api/history/troubles?start=${range.start}&end=${range.end}", self.part("askTroublesThen"))
+
+    def test_a_bar_says_from_when_to_when_and_leads_back(self):
+        bar = re.search(r'<div class="moment" id="moment" hidden>.*?\n        </div>', self.page, re.S).group(0)
+        self.assertEqual(re.findall(r'<button[^>]* id="(\w+)"', bar), ["momentEarlier", "momentLater", "momentBack", "momentNow"])
+        self.assertIn("t`지난 기록: ${day(graphRange.start)} ~ ${day(Math.min(graphRange.end, serverSeconds()))}`", self.part("drawMoment"))
+        self.assertIn("if (!RANGE_VIEWS.has(view)) leaveMoment();", self.part("openDashboard"))
+
+    def test_lines_of_another_time_are_out_of_sight_until_the_new_ones_are_there(self):
+        self.assertIn('chart.classList.add("waits")', self.part("forgetGraphs"))
+        self.assertRegex(self.styles, r"\.chart\.waits \{\s*visibility: hidden;")
+        self.assertEqual(self.charts.count('this.host.classList.remove("waits");'), 2)  # Lines, and the picture of all servers.
+
+    def test_what_only_knows_now_says_so(self):
+        for name in ("overview", "resource", "node", "power"):
+            # The tiles are a grid. In it the sign would be a tile of its own, as large as the others.
+            self.assertIn(f'<div data-now><div id="{name}Stats"></div></div>', self.page)
+        self.assertEqual(len(re.findall(r"<div[^>]* data-now", self.page)), 4)
+        views = dict(re.findall(r'data-view-panel="(\w+)">(.*?)(?=<section class="view|\Z)', self.page, re.S))
+        self.assertEqual({view: text.count("<h2 data-now>") for view, text in views.items() if "<h2 data-now>" in text}, {"overview": 6, "resources": 2, "nodes": 2, "power": 5})
+        self.assertEqual(self.page.count("<h2 data-now>"), 15)
+        self.assertRegex(self.styles, r"\.looking-back \[data-now\]:is\(h2\)::after,\n\.looking-back div\[data-now\]::before \{\n  content: var\(--now-sign\);")
+        self.assertIn("points: []", re.search(r"^const tiles = .*$", self.script, re.M).group(0))
+        self.assertEqual(re.findall(r'Charts\.stats\(document\.querySelector\("#(\w+)"\)', self.script), ["jobStats"])  # That screen has no past.
+
+
 class CodesOfTheReport(unittest.TestCase):
     """The server sends codes and report.js has the words. A code without words would leave a gap on paper."""
 
@@ -334,9 +471,15 @@ class Troubles(unittest.TestCase):
     script = (ROOT / "troubles.js").read_text(encoding="utf-8")
 
     def test_only_kinds_that_there_are(self):
-        named = set(re.findall(r'"((?:node|slurm|server|gpu|room|disk|part|storage|link|clock|target|aquila|cluster)\.[a-z]+)"', self.script))
+        named = set(re.findall(r'"((?:node|slurm|server|service|memory|gpu|room|disk|part|storage|link|clock|target|aquila|cluster)\.[a-z]+)"', self.script))
         self.assertGreater(len(named), 10)
+        self.assertLessEqual({"service.failed", "server.restarted", "memory.out"}, named)
         self.assertEqual(named - set(alerts.PROBLEMS), set())
+
+    def test_what_stopped_inside_a_server_leads_to_that_server(self):
+        """The page about services has only those that somebody chose to watch."""
+        pattern = re.search(r'if \(/(.*)/\.test\(kind\)\) return toSettings\("services"\);', self.script)[1]
+        self.assertEqual({kind for kind in alerts.PROBLEMS if re.match(pattern, kind)}, {*services.KINDS, *tasks.KINDS})
 
     def test_the_sentence_that_the_page_takes_apart(self):
         pattern = re.search(r"const found = /(\^.*\$)/s\.exec\(detail\)", self.script)[1]

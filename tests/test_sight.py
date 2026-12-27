@@ -142,7 +142,7 @@ class ClocksOfServers(unittest.TestCase):
             ]
 
         last = {}
-        with mock.patch.object(d_aquila, "hardware_names", return_value={}), mock.patch.object(d_aquila, "own_disks", return_value=[]), mock.patch.object(d_aquila, "prom_series_value", side_effect=answer):
+        with mock.patch.object(d_aquila, "hardware_names", return_value={}), mock.patch.object(d_aquila, "own_numbers", return_value=[]), mock.patch.object(d_aquila, "prom_series_value", side_effect=answer):
             d_aquila.disks_of_servers(last)
         rows, = last.values()
         return round(now - next(row["value"] for row in rows if row["metric"]["__name__"].endswith("read_seconds")))
@@ -299,6 +299,8 @@ class HiddenDisks(WithWatcher):
         self.assertEqual(d_aquila.with_hidden_disks(), ["hpc", "Login", "n3"])
         self.assertEqual((d_aquila.disks_in_short()["hidden"], d_aquila.disk_sources()["hidden"]), (3, d_aquila.hidden_disks()))
         self.assertEqual(d_aquila.disk_sources()["old"], ["n4"], "its program does not know yet that it has to look for such cards")
+        with mock.patch.dict(d_aquila.INSIDE, heard={"hpc", "n2", "n3"}):
+            self.assertEqual(d_aquila.disk_sources()["old"], ["n1", "n4"], "nor does the one of n1 look at the services")
         for text in (big["why"], big["todo"], boot["todo"]):
             self.assertIsNone(d_aquila.language.KOREAN.search(d_aquila.language.say(text, "en")), text)
 

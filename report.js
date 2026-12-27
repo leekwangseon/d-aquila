@@ -14,19 +14,25 @@ const REPORT_REASONS = {
   "disk.failed": t("고장 난 디스크", "reason"), "part.bad": t("고장 난 부품"), "node.down": t("꺼져 있는 서버"), "storage.full": t("거의 다 찬 저장 공간"), "storage.soon": t("많이 찬 저장 공간"), "storage.grows": t("빨리 차는 저장 공간"), "storage.part": t("일부가 끊긴 저장소"), "storage.back": t("연결을 되찾고 있는 저장소"),
   "disk.warn": t("이상 징후가 있는 디스크"), "disk.hidden": t("볼 수 없는 디스크", "reason"), "part.warn": t("주의가 필요한 부품"), "node.often": t("자주 멈추는 서버"), "node.drained": t("점검 상태로 남은 노드"), "gpu.hot": t("뜨거워지는 GPU"), "gpu.failed": t("고장 난 GPU"), "room.hot": t("더웠던 서버실"), "link.down": t("끊긴 네트워크 연결"),
   "gear.down": t("응답이 없는 스위치·전원 장치"), "gear.bad": t("고장을 알린 스위치·전원 장치"), "gear.warn": t("주의가 필요한 스위치·전원 장치"), "ups.old": t("교체할 때가 된 UPS 배터리"), "ups.cuts": t("잦은 정전"), "ups.full": t("부하가 높은 UPS"), "pdu.full": t("한계에 가까운 랙 전원"),
+  "folder.missing": t("빠진 폴더"), "server.restarted": t("저절로 다시 켜지는 서버"), "service.failed": t("멈춘 서비스"), "memory.out": t("메모리가 모자라는 서버"),
+  "service.down": t("응답하지 않는 서비스"), "service.certificate": t("인증서가 곧 끝나는 서비스"), "task.bad": t("끝나지 않은 정기 작업"),
   "warranty.over": t("보증이 끝난 장비"), "alarms.none": t("받는 사람이 없는 장애 알림"), availability: t("낮은 가동률")
 };
 const REPORT_URGENT = { now: ["bad", t("바로")], soon: ["warn", t("곧")], plan: ["todo", t("계획")] };
 const REPORT_TROUBLES = {
   "node.down": t("서버 꺼짐"), "node.drain": t("점검 상태"), "slurm.down": t("Slurm 응답 없음"), "gpu.hot": t("GPU 과열"), "disk.full": t("저장 공간 부족"),
   "disk.failed": t("디스크 고장과 이상 징후"), "part.failed": t("부품 고장"), "storage.down": t("저장소 끊김"), "target.down": t("측정 중단"), "aquila.off": t("D-aquila 서버 꺼짐"),
-  "server.down": t("서버 응답 없음"), "gpu.failed": t("GPU 고장"), "room.hot": t("더운 서버실"), "link.down": t("네트워크 연결 끊김"), "ups.power": t("정전과 UPS 이상"), "gear.failed": t("스위치·전원 장치 고장"), "gear.down": t("스위치·전원 장치 응답 없음"), "clock.wrong": t("틀린 서버 시계"), "aquila.trouble": t("D-aquila 자체의 문제")
+  "service.failed": t("서버의 서비스 멈춤"), "server.restarted": t("저절로 다시 켜짐"), "memory.out": t("메모리 부족"),
+  "server.down": t("서버 응답 없음"), "gpu.failed": t("GPU 고장"), "room.hot": t("더운 서버실"), "link.down": t("네트워크 연결 끊김"), "ups.power": t("정전과 UPS 이상"), "gear.failed": t("스위치·전원 장치 고장"), "gear.down": t("스위치·전원 장치 응답 없음"), "clock.wrong": t("틀린 서버 시계"),
+  "service.down": t("감시하는 서비스 이상"), "service.certificate": t("서비스 인증서 기간이 끝남"), "task.late": t("정기 작업 소식 없음"), "task.failed": t("정기 작업 실패"), "aquila.trouble": t("D-aquila 자체의 문제"),
+  "cluster.silent": t("다른 클러스터의 소식 끊김"), "cluster.problem": t("다른 클러스터의 장애")
 };
 const REPORT_OUTCOMES = [["done", t("성공"), TONE.completed], ["failed", t("실패"), TONE.failed], ["timeout", t("제한 시간 초과"), "#f0a30a"], ["memory", t("메모리 부족"), "#7a55d6"], ["cancelled", t("취소", "state"), "#a3adb8"]];
 const REPORT_DISKS = {
   failed: ["bad", t("고장")], "failed-already": ["bad", t("처음 볼 때 이미 고장")], warn: ["warn", t("이상 징후")], "warn-already": ["warn", t("처음 볼 때 이미 이상 징후")],
   replaced: ["ok", t("교체됨")], "taken-out": ["off", t("빼냄")], well: ["ok", t("다시 정상")], rebuild: ["warn", t("복구 중")]
 };
+const REPORT_SERVICES = { ok: ["ok", t("정상")], bad: ["bad", t("문제 있음")], late: ["bad", t("늦음")], failed: ["bad", t("실패")], new: ["off", t("모름")] };
 const REPORT_DEVICES = { bad: ["bad", t("문제 있음")], warn: ["warn", t("주의")], ok: ["ok", t("정상")], note: ["ok", t("정상")] };
 const REPORT_LEVELS = { bad: ["bad", t("고장")], warn: ["warn", t("주의")], info: ["off", t("정보")] };
 const REPORT_PARTS = {
@@ -59,6 +65,7 @@ const REPORT_MISSING = {
   "some-meters": ({ known, of }) => t`전력을 재는 서버는 ${of}대 가운데 ${known}대뿐입니다. 실제로는 더 많이 씁니다.`,
   "some-meters-gpus": ({ known, of }) => t`전력을 재는 서버는 ${of}대 가운데 ${known}대뿐이라서, 모든 GPU가 쓴 전력이 그보다 많은 시간에는 대신 GPU의 전력을 더했습니다. 실제로는 더 많이 씁니다.`,
   "some-hours": ({ known, of }) => t`${of}시간 가운데 ${known}시간만 전력을 쟀습니다. 재지 못한 시간은 더하지 않았습니다.`,
+  "services-later": ({ since }) => t`서비스와 정기 작업의 기록은 ${reportDate(since)}부터 있습니다.`,
   "devices-later": ({ since }) => t`스위치와 전원 장치의 기록은 ${reportDate(since)}부터 있습니다.`,
   "no-parts": () => t("팬, 전원 장치, 메모리 같은 부품의 상태를 알 수 없습니다. 서버의 관리 보드(BMC)의 계정이 있어야 합니다."),
   "long-ago": () => t("디스크와 부품의 상태는 지금 것만 알 수 있어서, 오래전 기간의 리포트에는 적지 않습니다."),
@@ -353,7 +360,7 @@ function reportSpread(title, rows, say) {
 const REPORT_CHAPTERS = {
   glance: [t("한눈에 보기"), reportGlance], note: [t("담당자 의견"), reportOpinion], advice: [t("할 일"), reportAdvice], availability: [t("가동률"), reportAvailability],
   troubles: [t("장애"), reportTroubles], use: [t("사용률"), reportUse], jobs: [t("작업"), reportJobs], storage: [t("저장 공간과 디스크"), reportStorage], power: [t("전력과 온도"), reportPower],
-  hardware: [t("하드웨어 상태"), reportHardware], devices: [t("스위치와 전원 장치"), reportDevices], equipment: [t("장비 목록"), reportEquipment], changes: [t("바뀐 것"), reportChanges], measured: [t("어떻게 쟀는지"), reportMeasured]
+  hardware: [t("하드웨어 상태"), reportHardware], devices: [t("스위치와 전원 장치"), reportDevices], services: [t("서비스와 정기 작업"), reportServices], equipment: [t("장비 목록"), reportEquipment], changes: [t("바뀐 것"), reportChanges], measured: [t("어떻게 쟀는지"), reportMeasured]
 };
 
 function reportCover({ range, cover, made, cluster }) {
@@ -648,6 +655,28 @@ function reportDevices({ devices: { rows, cuts } }) {
     ${reportPart(t("스위치", "many"), switches.length && reportTable([name, ...answered(switches), [t("쓰는 포트"), (row) => (isKnown(row.used) ? `${row.used} / ${row.sockets}` : ""), "number"], [t("끊긴 연결"), (row) => (row.links ? t`${row.links}번` : t("없음")), "number"], [t("다시 시작"), (row) => (row.restarts ? t`${row.restarts}번` : t("없음")), "number"], ...now], switches))}`;
 }
 
+function reportServices({ services: { services, tasks } }) {
+  if (!services.length && !tasks.length) return "";
+  const name = [t("이름"), (row) => `${escapeHtml(row.label)}${row.watched ? "" : `<small>${t("지금은 지켜보지 않음")}</small>`}`, "wide"];
+  const now = (rows) => (rows.some(({ state }) => state) ? [[t("지금 상태"), (row) => (row.state ? reportSign(REPORT_SERVICES[row.state] || ["off", t("모름")]) : "")]] : []);
+  const [away, wrong] = [services.filter((row) => row.times).length, tasks.filter((row) => row.failed || row.late).length];
+  // Nothing is said of what nobody looked at in this time.
+  const [seen, heard] = [services.filter((row) => isKnown(row.times)).length, tasks.filter((row) => isKnown(row.came)).length];
+  const times = (value) => (!isKnown(value) ? "–" : value ? t`${reportNumber(value)}번` : t("없음"));
+  return `
+    ${reportSay(
+    seen ? (away ? t`서비스 ${seen}개 가운데 ${away}개가 답하지 않은 때가 있었습니다.` : t`서비스 ${seen}개 모두 답하지 않은 때가 없었습니다.`) : "",
+    heard ? (wrong ? t`정기 작업 ${heard}개 가운데 ${wrong}개가 늦거나 실패한 때가 있었습니다.` : t`정기 작업 ${heard}개 모두 늦거나 실패한 때가 없었습니다.`) : ""
+  )}
+    ${reportPart(t("서비스", "many"), services.length && reportTable([name, [t("응답한 시간"), (row) => reportPercent(row.share, 2), "number"],
+    [t("답하지 않은 때"), (row) => `${times(row.times)}${row.times ? `<small>${t`가장 길게 ${reportLasted(row.longest)}`}</small>` : ""}`, "number"],
+    [t("평균 응답 속도"), (row) => (isKnown(row.ms) ? `${reportNumber(row.ms)} ms` : ""), "number"],
+    ...(services.some((row) => row.until) ? [[t("인증서 끝"), (row) => (row.until ? `${row.days < 30 ? '<b class="report-hot">' : ""}${escapeHtml(row.until)}${row.days < 30 ? "</b>" : ""}` : ""), "number"]] : []), ...now(services)], services))}
+    ${services.length ? `<p class="report-gap">${t("D-aquila가 설치된 서버에서 1분마다 확인한 결과입니다. 모든 서비스에 한꺼번에 닿지 않은 때는 그 서버의 네트워크 문제로 보고 세지 않습니다.")}</p>` : ""}
+    ${reportPart(t("정기 작업"), tasks.length && reportTable([name, [t("끝났다는 신호"), (row) => (isKnown(row.came) ? t`${reportNumber(row.came)}번` : "–"), "number"], [t("실패"), (row) => times(row.failed), "number"],
+    [t("늦음"), (row) => times(row.late), "number"], ...(tasks.some((row) => row.last) ? [[t("마지막 신호"), (row) => (row.last ? reportTime(row.last) : "")]] : []), ...now(tasks)], tasks))}`;
+}
+
 function reportEquipment({ equipment: { servers, others, ending, sums }, devices }) {
   const watched = devices.rows.filter(({ watched: here }) => here).map((row) => ({ ...row, vendor: row.maker }));
   if (!servers.length && !others.length && !watched.length) return reportSay(t("아직 찾은 장비가 없습니다."));
@@ -756,7 +785,7 @@ function drawReport(wide = element("reportPaper").clientWidth >= 600) {
       body = `<p class="report-gap">${t("이 장은 만들지 못했습니다.")}</p>`;
     }
     const gaps = name === "measured" ? "" : reportGaps(name);
-    const nothing = (name === "note" && !can("admin.manage") && !body) || (name === "jobs" && !reportData.slurm) || (name === "devices" && !reportData.devices.rows.length);
+    const nothing = (name === "note" && !can("admin.manage") && !body) || (name === "jobs" && !reportData.slurm) || (name === "devices" && !reportData.devices.rows.length) || (name === "services" && !reportData.services.services.length && !reportData.services.tasks.length);
     // An opinion that nobody wrote is only there for the one who can write it.
     const quiet = name === "note" && !(reportDrafts.get(reportDays.join()) ?? reportData.note?.text ?? "").trim();
     return nothing ? "" : `<section class="report-chapter${quiet ? " screen-only" : ""}" id="report-${name}" data-chapter="${name}"><h2>${title}</h2>${body}${gaps || (body.trim() ? "" : `<p class="report-gap">${t("이 기간의 기록이 없습니다.")}</p>`)}</section>`;
