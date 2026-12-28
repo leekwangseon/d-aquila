@@ -124,22 +124,24 @@ def reason_to_tell(said: str) -> str:
     return said if WORDS_OF_SLURM.fullmatch(said) else "(적어 둔 이유는 뺐습니다)"
 
 
-def cleaner(secrets: Iterable[str], keep: Iterable[str] = (), people: Iterable[str] = ()) -> Callable[[str], str]:
+def cleaner(secrets: Iterable[str], keep: Iterable[str] = (), people: Iterable[str] = (), units: Iterable[str] = ()) -> Callable[[str], str]:
     """secrets: what must not be in the text wherever it comes from. keep: names and addresses of servers, which are no secret here even where somebody typed them.
-    people: accounts. There can be thousands of them."""
-    kept = {name.lower() for name in keep}
+    people: accounts. There can be thousands of them. units: services of the servers. What stands in front of the @ in "postgresql@15-main" is a program."""
+    kept, programs = {name.lower() for name in keep}, {unit.partition("@")[0] for unit in units if "@" in unit}
     # A short or a plain word such as "true" stands in other places as well, and there is nothing to learn from it.
     words = sorted({word for word in map(str.strip, secrets) if len(word) >= 3 and word.lower() not in kept and word.lower() not in {"true", "false", "none", "root"}}, key=len, reverse=True)
     pattern = re.compile("|".join(rf"(?<![A-Za-z0-9_-]){re.escape(word)}(?![A-Za-z0-9_-])" for word in words)) if words else None
     # Out of a directory they may come as "CAMPUS\kim" or "kim@campus.example".
     names = {name for one in people for name in (one, one.rpartition("\\")[2].partition("@")[0]) if len(name) > 1 and name.lower() not in kept | {"root"}}
     nameless = lambda found: HIDDEN if found[0] in names else found[0]  # noqa: E731
+    account = lambda found: found[0] if found[0].partition("@")[0] in programs else f"{HIDDEN}@"  # noqa: E731
+    mail = lambda found: found[0] if found[0].partition("@")[0] in programs and UNIT.fullmatch(found[0]) else HIDDEN  # noqa: E731
 
     def clean(text: str) -> str:
         text = REASON.sub(lambda found: found[1] + reason_to_tell(found[2]), text)
         text = pattern.sub(HIDDEN, text) if pattern else text
         text = KEY.sub(rf"\1{HIDDEN}", IN_ADDRESS.sub(f"{HIDDEN}@", BEHIND_ADDRESS.sub(rf"\1{HIDDEN}", text)))
-        text = HOME.sub(rf"\1{HIDDEN}", AT_SERVER.sub(f"{HIDDEN}@", MAIL.sub(HIDDEN, text)))
+        text = HOME.sub(rf"\1{HIDDEN}", AT_SERVER.sub(account, MAIL.sub(mail, text)))
         return WORD.sub(nameless, UNIT.sub(lambda unit: PIECE.sub(nameless, unit[0]), text)) if names else text
 
     return clean

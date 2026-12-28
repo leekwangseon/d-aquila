@@ -121,6 +121,37 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(asked, [[0, 300, 360, 420, 720], [1] * 7 + [2] * 6])
         self.assertIn("accountsNext = 0", part(script("settings.js"), "function resetCare("))
 
+    def test_two_changes_right_after_each_other(self):
+        """The first answer may well be the slower one, and it knows nothing of the second change."""
+        drawn, sent, together, controls, said = self.run_page(("lastChange", "changesWaiting", "changeAtOnce"), """
+          const [saved, drawn, sent, said] = [{ a: 1, b: 1, c: 1 }, [], [], []];
+          let [now, together] = [0, 0];
+          Object.assign(globalThis, {
+            careTurn: 0, alert: (text) => said.push(text), drawCare: () => drawn.push(careData.admin),
+            apiPost: async (path, { name, value }) => {
+              now += 1;
+              together = Math.max(together, now);
+              sent.push(name);
+              if (value) saved[name] = value;
+              const answer = { ...saved };
+              await new Promise((done) => setTimeout(done, name === "a" ? 60 : 5));
+              now -= 1;
+              if (!value) throw Object.assign(new Error("no"), value === null ? { answer: { clash: [{}], now: { ...answer, c: 7 } } } : {});
+              return answer;
+            }
+          });
+          const controls = [{}, {}, {}, {}];
+          const press = (index, name, value) => changeAtOnce(controls[index], { value: 1 }, "/x", { name, value });
+          await Promise.all([press(0, "a", 2), press(1, "b", 0), press(2, "b", 2)]);
+          await press(3, "c", null);
+          console.log(JSON.stringify([drawn, sent, together, controls, said]));
+        """)
+        self.assertEqual(drawn, [{"a": 2, "b": 2, "c": 1}, {"a": 2, "b": 2, "c": 7}])
+        self.assertEqual((sent, together), (["a", "b", "b", "c"], 1))
+        self.assertEqual(controls, [{"disabled": False}, {"disabled": False, "value": 1}, {"disabled": False}, {"disabled": False, "value": 1}])
+        self.assertEqual([("바꾸지 못했습니다" in text, "다른 사람" in text) for text in said], [(True, False), (True, True)])
+        self.assertIn("changesWaiting", part(script("settings.js"), "async function loadCare("))  # Nor may what came meanwhile be drawn.
+
     def test_the_card_of_the_copies(self):
         def shown(*lacks):
             """The verdict and the command for copies that lack these files, the newest first."""

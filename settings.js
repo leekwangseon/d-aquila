@@ -380,23 +380,31 @@ const newKernels = (rows) => (rows.length ? careRow({
   tone: "off", title: t("새 커널"), detail: t`지금보다 새로운 커널이 설치된 서버가 ${rows.length}대 있습니다: ${manyNames(rows.map(({ label }) => label))}. 서버를 다시 켜면 바뀔 수 있습니다. 일부러 지금 커널을 쓰고 있으면 그대로 두어도 됩니다.`, go: ["care:versions", t("버전 비교")]
 }) : "");
 
-async function changeAtOnce(control, before, path, payload) {
+// Several may be pressed quickly. They are sent one after the other: of two at once, the older answer could come last and put back on the screen
+// what was just changed. It is drawn when the last one is through, so that the ones that still wait stay as they were chosen.
+let lastChange = Promise.resolve();
+let changesWaiting = 0;
+
+function changeAtOnce(control, before, path, payload) {
   control.disabled = true;
-  careTurn += 1;
-  try {
-    careData.admin = await apiPost(path, payload);
-    careTurn += 1;
-    drawCare();
-  } catch (error) {
-    Object.assign(control, before);
-    if (error.answer?.clash) {
-      careTurn += 1;
-      careData.admin = error.answer.now;
-      drawCare();
+  careTurn += 1; // An answer that is on its way was asked before this change.
+  changesWaiting += 1;
+  lastChange = lastChange.then(async () => {
+    let [answer, failed] = [null, null];
+    try {
+      answer = await apiPost(path, payload);
+    } catch (error) {
+      failed = error;
+      Object.assign(control, before);
     }
-    alert(t`바꾸지 못했습니다: ${error.answer?.clash ? t("그사이에 다른 사람이 바꿨습니다. 이제 바뀐 내용이 보입니다. 확인하고 다시 고르세요.") : error.message}`);
-  }
-  control.disabled = false;
+    careTurn += 1; // So was one that was asked while this was on its way.
+    careData.admin = answer || failed.answer?.now || careData.admin; // Where somebody else changed the same, the server says what stands there now.
+    changesWaiting -= 1;
+    control.disabled = false;
+    if (!changesWaiting) drawCare();
+    if (failed) alert(t`바꾸지 못했습니다: ${failed.answer?.clash ? t("그사이에 다른 사람이 바꿨습니다. 이제 바뀐 내용이 보입니다. 확인하고 다시 고르세요.") : failed.message}`);
+  }).catch(console.error);
+  return lastChange;
 }
 
 element("checkRows").addEventListener("change", ({ target }) => {
@@ -2022,7 +2030,7 @@ async function loadCare(again = false) {
     own.answer = apiGet(path, 30000).catch((error) => ({ failed: error.message })).then((answer) => {
       if (careAsked[name] !== own) return;
       delete careAsked[name];
-      if (own.turn !== careTurn) return;
+      if (own.turn !== careTurn || changesWaiting) return;
       // One answer that got lost is no reason to take away what is on the screen. But the screen says that it is not from now.
       const stays = answer.failed && careData[name] && !careData[name].failed;
       careLate[name] = stays ? answer.failed : "";

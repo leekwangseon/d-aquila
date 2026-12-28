@@ -102,6 +102,15 @@ class Allowed(unittest.TestCase):
         }.items():
             self.assertEqual(clean(text), wanted)
 
+    def test_the_names_of_services(self):
+        """What stands in front of the @ is a program there, and no account. Without it nobody knows which service it is."""
+        clean = support.cleaner((), people=["lee"], units=["getty@tty1", "postgresql@15-main", "code@lee", "sshd"])
+        for text, wanted in {
+            "login01 getty@tty1, postgresql@15-main.service": "login01 getty@tty1, postgresql@15-main.service", "code@lee": "code@(…)",
+            "root@gpu01, getty@mail.example.org, sshd@gpu01": "(…)@gpu01, (…), (…)@gpu01",
+        }.items():
+            self.assertEqual(clean(text), wanted)
+
     def test_the_way_to_a_chat(self):
         """Where nobody gave it a name, the answer of Telegram begins with the number."""
         chats = [{"id": "-1001234567890", "name": ""}]
@@ -236,6 +245,14 @@ class TheFile(unittest.TestCase):
         self.assertIn("== 점검 결과\n  ValueError", said)
         self.assertIn("버전: ", said)
         self.assertNotIn("S3CRET", said)
+
+    def test_which_service_it_is(self):
+        there = [{"title": "n8 서비스 멈춤: postgresql@15-main", "detail": "root@n8"}]
+        with (
+            mock.patch.object(d_aquila, "inspect", side_effect=ValueError), mock.patch.object(d_aquila.WATCHER.problems, "now", return_value=there),
+            mock.patch.dict(d_aquila.INSIDE, {"servers": {"n8": {"stopped": [{"unit": "postgresql@15-main"}]}, "n9": {"stopped": None}}}),
+        ):
+            self.assertIn("  - n8 서비스 멈춤: postgresql@15-main | (…)@n8\n", d_aquila.support_text("ko"))
 
     def test_nobody_is_named(self):
         """The file says so of itself. Accounts stand in the reasons of nodes, and in the names of folders and services."""

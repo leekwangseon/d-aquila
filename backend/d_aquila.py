@@ -9071,7 +9071,8 @@ def support_text(reader: str) -> str:
     typed = [row for name in ("storage_arrays", "gear", "services", "tasks", "clusters", "centers") for row in RUNTIME_CONFIG.get(name) or []]
     known = {socket.gethostname(), *(str(row.get("name") or "") for row in typed), *(str(row.get("address") or "") for row in [*typed_arrays(), *typed_gear()])}
     known |= {name for server in LOOKED["nodes"] for name in names_of(server)} | {name for plan in planned.checked(RUNTIME_CONFIG.get("planned_work")) for name in plan["servers"]}
-    clean = support.cleaner(support.typed(RUNTIME_CONFIG, complete_settings({})) | set(MODE.admin_users), known, people_known() | (people if isinstance(people, set) else set()))
+    units = {str(row["unit"]) for about in list(INSIDE["servers"].values()) for row in about["stopped"] or []}
+    clean = support.cleaner(support.typed(RUNTIME_CONFIG, complete_settings({})) | set(MODE.admin_users), known, people_known() | (people if isinstance(people, set) else set()), units)
     return support.text([("만든 때", [("", inspection.moment(time.time(), SERVER_ZONE))]), *parts], [title for title in questions if title not in answers], clean, lambda one: language.say(one, reader))
 
 

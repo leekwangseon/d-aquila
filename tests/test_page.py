@@ -221,7 +221,7 @@ class LateAnswers(unittest.TestCase):
                 if re.match(r"\s*careData\.(?!accounts)[\w.]+ = ", line) and "take: (answer) => {" not in near:
                     self.assertIn("careTurn += 1", near, f"{file}:{number + 1}")
                     found += 1
-        self.assertGreater(found, 7)
+        self.assertGreater(found, 6)
 
     def test_the_settings_say_when_nothing_newer_came(self):
         """Somebody presses "다시 점검" and the check fails. What stands there from before must not pass for its result."""
