@@ -38,7 +38,7 @@ const REPORT_POOLS = {
   unchecked: ["off", t("60일 넘게 검사 안 함")], ok: ["ok", t("정상")], unknown: ["off", t("모름")]
 };
 const REPORT_SERVICES = { ok: ["ok", t("정상")], bad: ["bad", t("문제 있음")], late: ["bad", t("늦음")], failed: ["bad", t("실패")], new: ["off", t("모름")] };
-const REPORT_DEVICES = { bad: ["bad", t("문제 있음")], warn: ["warn", t("주의")], ok: ["ok", t("정상")], note: ["ok", t("정상")] };
+const REPORT_DEVICES = { bad: ["bad", t("문제 있음")], warn: ["warn", t("주의")], ok: ["ok", t("정상")], note: ["todo", t("참고")] };
 const REPORT_ROOM = { enough: ["ok", t("넉넉함")], tight: ["warn", t("빠듯함")], short: ["bad", t("모자람")], unknown: ["off", t("모름")] };
 const REPORT_LEVELS = { bad: ["bad", t("고장")], warn: ["warn", t("주의")], info: ["off", t("정보")] };
 const REPORT_PARTS = {
@@ -683,7 +683,7 @@ function reportPower({ power, use }) {
   ], servers, { most: 15 }), air)}`;
 }
 
-function reportHardware({ hardware: { health, events, inventory, looked, unknown } }) {
+function reportHardware({ hardware: { health, noted, events, inventory, looked, unknown } }) {
   if (!health && !events && !inventory) return "";
   const models = new Map();
   (inventory || []).forEach((row) => {
@@ -697,14 +697,16 @@ function reportHardware({ hardware: { health, events, inventory, looked, unknown
     return [...found].sort((a, b) => b[1].length - a[1].length).map(([version, names]) => (found.size > 1 ? `<div>${escapeHtml(version)} <small>${escapeHtml(names.length > 3 ? t`${names.length}대` : reportNames(names))}</small></div>` : escapeHtml(version))).join("") || "–";
   };
   const bad = (health || []).filter((row) => row.level === "bad").length;
+  const remarks = noted || []; // What no alarm speaks of, as it was never different.
   // What servers write down every day, like a cover that was opened, is in the Excel file only.
   const told = (events || []).filter((row) => row.level !== "info").sort((a, b) => b.time - a.time);
   const daily = (events || []).length - told.length;
+  const called = [[t("서버"), (row) => reportServer(row.server)], [t("종류"), (row) => escapeHtml(REPORT_PARTS[row.part] || row.part)], [t("부품"), (row) => escapeHtml(fromServer(row.name))]];
+  const why = [t("이유"), (row) => escapeHtml(fromServer(row.why)), "wide"];
   return `
-    ${health ? reportSay(health.length ? t`확인할 부품이 ${health.length}개 있고, 그 가운데 ${bad}개는 고장입니다.` : t("모든 부품이 정상입니다."), t`서버 ${looked}대의 관리 보드(BMC)가 알려 준 것입니다.`, unknown ? t`나머지 ${unknown}대의 부품은 알 수 없습니다.` : "") : ""}
-    ${reportPart(t("확인할 부품"), reportTable([
-    [t("서버"), (row) => reportServer(row.server)], [t("종류"), (row) => escapeHtml(REPORT_PARTS[row.part] || row.part)], [t("부품"), (row) => escapeHtml(row.name)], [t("상태"), (row) => reportSign(REPORT_LEVELS[row.level] || REPORT_LEVELS.info)], [t("이유"), (row) => escapeHtml(fromServer(row.why)), "wide"]
-  ], health || []), t("리포트를 만든 시점의 상태입니다."))}
+    ${health ? reportSay(health.length ? t`확인할 부품이 ${health.length}개 있고, 그 가운데 ${bad}개는 고장입니다.` : remarks.length ? t("고장 난 부품이 없습니다.") : t("모든 부품이 정상입니다."), remarks.length ? t`고장은 아니지만 알아 둘 부품이 ${remarks.length}개 있습니다.` : "", t`서버 ${looked}대의 관리 보드(BMC)가 알려 준 것입니다.`, unknown ? t`나머지 ${unknown}대의 부품은 알 수 없습니다.` : "") : ""}
+    ${reportPart(t("확인할 부품"), reportTable([...called, [t("상태"), (row) => reportSign(REPORT_LEVELS[row.level] || REPORT_LEVELS.info)], why], health || []), t("리포트를 만든 시점의 상태입니다."))}
+    ${reportPart(t("알아 둘 부품"), reportTable([...called, why], remarks), t("고장이 아니어서 알리지 않습니다. 대부분 D-aquila가 살펴보기 전부터 그랬던 것입니다."))}
     ${events ? reportPart(t("서버가 남긴 하드웨어 기록"), reportTable([
     [t("시각"), (row) => reportTime(row.time)], [t("서버"), (row) => reportServer(row.server)], [t("정도"), (row) => reportSign(REPORT_LEVELS[row.level] || REPORT_LEVELS.info)], [t("종류"), (row) => escapeHtml(REPORT_PARTS[row.part] || row.part)], [t("내용"), (row) => escapeHtml(row.text), "wide"]
   ], told) || `<p class="report-gap">${daily ? t("이 기간에 문제를 알린 기록이 없습니다.") : t("이 기간에 남긴 기록이 없습니다.")}</p>`, daily ? t`문제를 알린 것만 적었습니다. 평소 기록 ${daily}개는 Excel 파일에 있습니다.` : "") : ""}
@@ -721,7 +723,8 @@ function reportDevices({ devices: { rows, cuts } }) {
   const watts = (key) => (row) => (isKnown(row[key]) ? `${reportNumber(row[key])} W` : "");
   const name = [t("이름"), (row) => `${escapeHtml(row.label)}<small>${escapeHtml([row.maker, row.model].filter(Boolean).join(" "))}</small>`, "wide"];
   const answered = (some) => (some.some((row) => isKnown(row.share) || row.planned_minutes || !row.watched) ? [[t("응답한 시간"), (row) => `${isKnown(row.share) ? reportPercent(row.share, 2) : ""}${row.planned_minutes ? `<small>${t`계획된 작업 ${reportLasted(row.planned_minutes * 60)}`}</small>` : ""}${row.watched ? "" : `<small>${t("지금은 지켜보지 않음")}</small>`}`, "number"]] : []);
-  const now = rows.some(({ level }) => level) ? [[t("지금 상태"), (row) => (row.level ? `${reportSign(REPORT_DEVICES[row.level] || ["off", t("모름")])}${row.wrong.length ? `<small>${escapeHtml(row.wrong.slice(0, 3).map(fromServer).join(", "))}${row.wrong.length > 3 ? " …" : ""}</small>` : ""}` : ""), "wide"]] : [];
+  const says = ({ wrong, noted = [] }) => [...wrong, ...noted];
+  const now = rows.some(({ level }) => level) ? [[t("지금 상태"), (row) => (row.level ? `${reportSign(REPORT_DEVICES[row.level] || ["off", t("모름")])}${says(row).length ? `<small>${escapeHtml(says(row).slice(0, 3).map(fromServer).join(", "))}${says(row).length > 3 ? " …" : ""}</small>` : ""}` : ""), "wide"]] : [];
   const used = (some) => (some.some(has("kwh")) ? [[t("평균 전력"), watts("watts"), "number"], [t("전력량"), (row) => (isKnown(row.kwh) ? `${reportNumber(row.kwh)} kWh` : ""), "number"]] : []);
   const [ups, units, switches] = [of("ups"), of("pdu", "ats"), of("switch", "other")];
   const lasted = (seconds) => (seconds < 90 ? t`${seconds}초` : reportLasted(seconds));

@@ -115,6 +115,17 @@ class DraftTests(unittest.TestCase):
         self.assertEqual(made["todo"][0]["detail"], "bad sectors")
         self.assertIn("서버 부품", [row["area"] for row in made["unseen"]])
 
+    def test_a_cord_that_nobody_plugged_in_is_left_to_do(self):
+        """It is no trouble and no alarm speaks of it. But whoever takes the machines over has to know."""
+        from backend import parts as hardware_parts
+        given = facts()
+        given.parts[0]["noted"] = [{"kind": "power", "name": "PSU 1", "why": hardware_parts.NO_CURRENT}, {"kind": "power", "name": hardware_parts.SPARES["power"], "why": hardware_parts.NOT_SPARE}]
+        made = paper(given=given)
+        self.assertEqual(made["todo"], [{"title": "전원 코드가 모두 꽂혀 있는지 확인하세요.", "detail": "D-aquila가 살펴보기 전부터 전원이 들어오지 않던 전원 장치가 1개 있습니다: n1 PSU 1", "state": "warn", "area": "서버 부품"}])
+        self.assertEqual((made["result"]["state"], made["result"]["says"][1]), ("ok", "고장은 아니지만 알아 둘 것이 있습니다: 서버 부품"))
+        for text in made["todo"][0].values():
+            self.assertNotRegex(language.say(text, "en"), language.KOREAN)
+
     def test_a_picture_for_the_head(self):
         self.assertTrue(handover.is_a_picture(PICTURE))
         for wrong in ("https://example.com/logo.png", "data:image/svg+xml;base64,PHN2Zz4=", "data:image/png;base64,PHN2Zz4=", "data:image/png;base64,!", PICTURE + '" onerror="x'):

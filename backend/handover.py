@@ -140,10 +140,11 @@ def unseen_numbers(servers: list[Row], gear: list[Row], parts: Mapping[str, Row]
 
 
 def left_to_do(book: Row, groups: list[Row], different: list[str], open_login: bool) -> list[Row]:
-    """Every thing that is wrong, by its name, and with the words of the inspection where it has some."""
+    """Every thing that is wrong, by its name, and with the words of the inspection where it has some. And what was so from the beginning, as no alarm will ever speak of it."""
     said = {one["title"]: one["detail"] for group in groups for row in group["rows"] for one in row["wrong"]}
     found = [{"title": thing["title"], "detail": said.get(thing["title"], ""), "state": thing["state"], "area": inspection.AREAS[thing["area"]][1]} for thing in book["things"] if not thing.get("once")]
     found.sort(key=lambda row: row["state"] != "bad")
+    found += [{"title": one["todo"], "detail": one["says"], "state": "warn", "area": inspection.AREAS[one["area"]][1]} for one in book["noted"] if one["todo"]]
     if different:
         found.append({"title": "서버들의 버전을 맞추세요.", "detail": f"{inspection.in_order(different)}: 운영체제, 드라이버, 펌웨어 가운데 하나라도 버전이 나머지 서버와 다른 서버가 {len(different)}대 있습니다.", "state": "warn", "area": "버전 비교"})
     if open_login:

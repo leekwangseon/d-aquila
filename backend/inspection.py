@@ -13,7 +13,7 @@ from datetime import datetime, tzinfo
 from statistics import median
 from typing import Any
 
-from backend import alerts, care, drill, equals, gear, inside, language, services, signs, spaces, tasks, upkeep
+from backend import alerts, care, drill, equals, gear, inside, language, parts, services, signs, spaces, tasks, upkeep
 from backend.hardware import natural
 
 
@@ -60,6 +60,24 @@ IN_A_MOMENT = "2분 뒤에 이 보고서를 다시 만드세요."
 DEVICE_REFUSES = "관리/설정의 '연결'에서 그 장비의 계정을 다시 적으세요."
 NEEDS_BOARD = "서버 관리 보드(BMC: iDRAC, iLO 등)의 계정을 D-aquila 서버의 파일에 적으면 볼 수 있습니다. 적는 방법은 설명서(README)의 '전력'에 있습니다."
 
+# What was not well when D-aquila looked for the first time, and is not to this day: the sentence with the number and the names, what to do, and why. No alarm speaks of it, because somebody
+# may want it like this. But whoever signs that all is fine has to read it.
+CORDS = "전원 코드가 모두 꽂혀 있는지 확인하세요."
+BAD_SUPPLY = ("D-aquila가 살펴보기 전부터 정상이 아니던 전원 장치가 {}개 있습니다: {}", CORDS, "코드가 꽂혀 있는데도 그러면 전원 장치가 고장 났을 수 있습니다.")
+NEVER_FINE = {
+    ("power", parts.NO_CURRENT): ("D-aquila가 살펴보기 전부터 전원이 들어오지 않던 전원 장치가 {}개 있습니다: {}", CORDS, "지금은 전원 장치가 하나만 고장 나도 서버가 꺼질 수 있습니다."),
+    ("power", parts.BROKEN): BAD_SUPPLY, ("power", parts.ODD): BAD_SUPPLY,
+    ("power", parts.NOT_SPARE): ("예비 전원 장치 없이 돌아가는 서버가 {}대 있습니다: {}", "", ""),
+    ("fan", parts.NOT_SPARE): ("예비 팬 없이 돌아가는 서버가 {}대 있습니다: {}", "", ""),
+    ("intrusion", parts.OPEN): ("D-aquila가 살펴보기 전부터 덮개가 열린 것으로 나오던 서버가 {}대 있습니다: {}", "서버 덮개가 닫혀 있는지 확인하세요.", ""),
+}
+OF_A_SERVER = {parts.NOT_SPARE, parts.OPEN}  # These are told by the name of the server alone.
+ALL_NAMES = 30  # Somebody may have to go to every one of them. A sentence with more names than this nobody reads.
+NEVER_FINE_GEAR = {
+    "supply": BAD_SUPPLY,
+    "fan": ("D-aquila가 살펴보기 전부터 정상이 아니던 팬이 {}개 있습니다: {}", "팬이 돌고 있는지 확인하세요.", ""),
+}
+
 ASKING = "저장소 장비와 서버 관리 보드에 처음 묻는 중입니다."
 # By how the last look at a storage unit ended, see disks.Sources.
 ARRAY_SAYS = {
@@ -104,8 +122,8 @@ class Facts:
     arrays: dict[str, str] = field(default_factory=dict)  # Storage units that never told of their disks since the start -> how the last look ended, "" while the first one is under way.
     arrays_locked: bool = False  # Whether the file with their accounts could not be read.
     boards: dict[str, str] = field(default_factory=dict)  # The same for the disks that the boards of the servers know.
-    parts: list[Row] | None = None  # name, label, count, old, bad and warn (lists of kind and name)
-    gear: list[Row] | None = field(default_factory=list)  # server, label, kind, reach, load, wrong (titles, levels and the keys that the alarms have). Nothing where nobody asks such a device.
+    parts: list[Row] | None = None  # name, label, count, old, bad and warn (lists of kind and name), noted (see parts.noted()), unused (the names of ports)
+    gear: list[Row] | None = field(default_factory=list)  # server, label, kind, reach, load, wrong (titles, levels and the keys that the alarms have), noted (see gear.never_fine()). Nothing where nobody asks such a device.
     services: list[Row] | None = field(default_factory=list)  # id, name, state: the services and the tasks on the lists, see services.py and tasks.py
     air: dict[str, float] | None = None
     watts: float | None = None
@@ -165,8 +183,8 @@ def moment(seconds: float, zone: tzinfo | None) -> str:
     return datetime.fromtimestamp(seconds, zone).strftime("%Y-%m-%d %H:%M")
 
 
-def in_order(names: Iterable[str]) -> str:
-    return alerts.listed(sorted(set(names), key=natural))
+def in_order(names: Iterable[str], most: int = 6) -> str:
+    return alerts.listed(sorted(set(names), key=natural), most)
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +219,7 @@ class Sheet:
         self.rows: list[Row] = []
         self.things: dict[str, Row] = {}
         self.known: dict[str, set[str]] = {}
+        self.noted: list[Row] = []  # See remark().
         self.waits: set[str] = set()  # See equals().
         self.on = {care.one_name(server["name"]) for server in facts.servers or [] if server["on"] is True}
 
@@ -252,7 +271,13 @@ class Sheet:
             "things": list(self.things.values()), "known": self.known, "dark": dark, "seen": {row["id"] for row in self.rows} - dark, "sure": "watching" not in dark, "there": self.there(),
             # The folders or the disks of these are not on the list, and may be there all the same.
             "unmeasured": {care.one_name(server["name"]) for server in self.facts.servers or [] if server["name"] not in self.facts.spaces_of} | set(map(care.one_name, self.facts.noted)) | self.facts.arrays.keys() | self.facts.boards.keys(),
+            "noted": self.noted,  # Not compared, but the paper about a handover needs it.
         }
+
+    def remark(self, area: str, says: str, todo: str = "", why: str = "") -> list[str]:
+        """Something that is no trouble, but that whoever signs the paper has to know. Its sentences stand beside those of the area, the top of the paper names the area, and what is to do stands on the paper about a handover too."""
+        self.noted.append({"area": area, "says": says, "todo": todo})
+        return [says, todo, why]
 
     def judged(self, *args: Any) -> None:
         self.rows.append(judged(*args))
@@ -317,8 +342,8 @@ class Sheet:
         stopped, missing = ([f"{server} {name}" for server, about in heard.items() for name in about[part]] for part in ("stopped", "missing"))
         if heard or wrong:
             notes = [
-                f"D-aquila가 살펴보기 전부터 멈춰 있던 서비스가 {len(stopped)}개 있습니다: {in_order(stopped)}" if stopped else "",
-                f"D-aquila가 살펴보기 전부터 빠져 있던 폴더가 {len(missing)}개 있습니다: {in_order(missing)}" if missing else "",
+                *(self.remark("inside", f"D-aquila가 살펴보기 전부터 멈춰 있던 서비스가 {len(stopped)}개 있습니다: {in_order(stopped)}") if stopped else ()),
+                *(self.remark("inside", f"D-aquila가 살펴보기 전부터 빠져 있던 폴더가 {len(missing)}개 있습니다: {in_order(missing)}") if missing else ()),
             ]
             self.judged("inside", f"서버 {len(heard)}대에 새로 멈춘 서비스나 빠진 폴더가 없습니다.", f"서버 {len(heard)}대의 서비스와 폴더를 확인했습니다.", wrong, notes)
         dark = [server["label"] for server in facts.servers or [] if server["on"] is True and server["label"] not in heard]
@@ -562,14 +587,34 @@ class Sheet:
         if not seen and facts.counted:
             self.judged("parts", f"서버 {facts.counted}대의 메모리 오류 기록에 고장 징후가 없습니다.", f"서버 {facts.counted}대의 메모리 오류 기록을 확인했습니다.", wrong)
         elif seen:
-            count = sum(server["count"] for server in seen)
-            self.judged("parts", f"서버 {len(seen)}대의 부품 {count}개가 모두 정상입니다.", f"서버 {len(seen)}대의 부품 {count}개를 확인했습니다.", wrong, [f"서버 {facts.counted}대의 메모리 오류 기록도 확인했습니다."] if facts.counted else [])
+            count, noted = sum(server["count"] for server in seen), sum(one["why"] != parts.NOT_SPARE for server in seen for one in server.get("noted", ()))  # That there is no spare one is no part.
+            fine = f"서버 {len(seen)}대의 부품 {count}개 가운데 {count - noted}개가 정상입니다." if noted else f"서버 {len(seen)}대의 부품 {count}개가 모두 정상입니다."
+            counted = f"서버 {facts.counted}대의 메모리 오류 기록도 확인했습니다." if facts.counted else ""
+            self.judged("parts", fine, f"서버 {len(seen)}대의 부품 {count}개를 확인했습니다.", wrong, [*self.never_fine(seen), counted])
         elif wrong:
             self.judged("parts", "", known, wrong)
         if lost:
             self.unseen("parts", f"서버 {len(lost)}대의 부품이 지금 어떤지 알 수 없습니다: {in_order(lost)}", BOARD_SILENT, lost=True)
         if never:
             self.unseen("parts", f"서버 {len(never)}대의 부품에 고장이 있는지 볼 수 없습니다: {in_order(never)}", NEEDS_BOARD)
+
+    def never_fine(self, servers: list[Row]) -> list[str]:
+        """The sentences about the parts that no alarm speaks of, each with the names of all servers that have it."""
+        names: dict[tuple[str, str, str], list[str]] = {about: [] for about in NEVER_FINE.values()}
+        others: dict[str, list[str]] = {}  # By the reason.
+        for server in servers:
+            for one in server.get("noted", ()):
+                about = NEVER_FINE.get((one["kind"], one["why"]))
+                (names[about] if about else others.setdefault(one["why"], [])).append(server["label"] if one["why"] in OF_A_SERVER else f"{server['label']} {one['name']}")
+        said = []
+        for (says, todo, why), found in names.items():
+            if found:
+                said += self.remark("parts", says.format(len(found), in_order(found, ALL_NAMES)), todo, why)
+        for reason, found in others.items():
+            said += self.remark("parts", f"고장은 아니지만 알아 둘 부품이 {len(found)}개 있습니다({reason}): {in_order(found, ALL_NAMES)}")
+        # A port without a cable is nothing to know, but whoever compares the numbers may ask where it is.
+        ports = [f"{server['label']} {name}" for server in servers for name in server.get("unused", ())]
+        return [*said, f"D-aquila가 살펴본 뒤로 연결된 적이 없는 네트워크 포트 {len(ports)}개는 세지 않았습니다: {in_order(ports)}" if ports else ""]
 
     def equals(self) -> None:
         """Not a word of it where no four servers are of the same model. What an alarm says of a server is not said twice."""
@@ -605,8 +650,12 @@ class Sheet:
                     wrong.append(found_here(f"{device['label']} {title}", state=level))
         seen, loads = of("ok"), [device["load"] for device in of("ok") if device["kind"] == gear.UPS and device.get("load") is not None]
         if seen or wrong:
-            count = len(seen) + len(of("silent"))
-            self.judged("gear", f"장비 {count}대가 모두 답하고 고장이나 정전이 없습니다.", f"장비 {count or len(wrong)}대를 확인했습니다.", wrong, [f"부하가 가장 높은 UPS는 {max(loads):.0f}%입니다."] if loads else [])
+            count, notes = len(seen) + len(of("silent")), []
+            for kind, (says, todo, why) in NEVER_FINE_GEAR.items():
+                if found := [f"{device['label']} {one['name']}" for device in seen for one in device.get("noted", ()) if one["kind"] == kind]:
+                    notes += self.remark("gear", says.format(len(found), in_order(found, ALL_NAMES)), todo, why)
+            fine = f"장비 {count}대가 모두 답하고 새로 생긴 고장이나 정전이 없습니다." if notes else f"장비 {count}대가 모두 답하고 고장이나 정전이 없습니다."
+            self.judged("gear", fine, f"장비 {count or len(wrong)}대를 확인했습니다.", wrong, [*notes, f"부하가 가장 높은 UPS는 {max(loads):.0f}%입니다." if loads else ""])
         for reach, says, needs in (("refused", "계정을 거절하는 장비가 {}대 있습니다: {}", DEVICE_REFUSES), ("new", "아직 읽지 못한 장비가 {}대 있습니다: {}", IN_A_MOMENT)):
             if names := [device["label"] for device in of(reach)]:
                 self.unseen("gear", says.format(len(names), in_order(names)), needs, lost=True)
@@ -771,8 +820,11 @@ class Sheet:
 # ---------------------------------------------------------------------------
 
 
-def result_of(rows: list[Row]) -> Row:
-    """The sentence at the top. "unknown": nothing is known to be wrong, but something that could be seen before cannot be seen now, so nobody can say that all is well."""
+def result_of(rows: list[Row], noted: Iterable[str] = ()) -> Row:
+    """The sentence at the top. "unknown": nothing is known to be wrong, but something that could be seen before cannot be seen now, so nobody can say that all is well.
+
+    noted: the areas in which something is no trouble but has to be known, see Sheet.remark(). Many read only these few words.
+    """
     bad, warn = sum(row["bad"] for row in rows), sum(row["count"] - row["bad"] for row in rows)
     dark, fine = sum(row["state"] == "unknown" for row in rows), sum(row["state"] == "ok" for row in rows)
     lost = any(row["lost"] for row in rows)
@@ -785,6 +837,8 @@ def result_of(rows: list[Row]) -> Row:
         says = [f"확인할 수 있는 {fine}가지는 모두 정상입니다.", f"{dark}가지는 볼 방법이 아직 없습니다."]
     else:
         says = [f"{fine}가지를 확인했고 모두 정상입니다."]
+    if names := " · ".join(AREAS[area][1] for area in AREAS if area in {*noted}):
+        says.append(f"고장은 아니지만 알아 둘 것이 있습니다: {names}")
     return {"state": "bad" if bad else "warn" if warn else "unknown" if lost or not fine else "ok", "says": [text for text in says if text], "bad": bad, "warn": warn, "unknown": dark, "ok": fine}
 
 
@@ -814,7 +868,7 @@ def make(facts: Facts) -> Row:
     sheet = Sheet(facts)
     rows = sheet.make()
     groups = [{"id": group, "name": name, "rows": [row for row in rows if row["group"] == group]} for group, name in GROUPS.items()]
-    return {"time": facts.now, "result": result_of(rows), "groups": [group for group in groups if group["rows"]], "book": sheet.book()}
+    return {"time": facts.now, "result": result_of(rows, [one["area"] for one in sheet.noted]), "groups": [group for group in groups if group["rows"]], "book": sheet.book()}
 
 
 # ---------------------------------------------------------------------------

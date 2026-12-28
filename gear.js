@@ -28,8 +28,10 @@ const GEAR_REACH = {
   silent: ["bad", t("응답 없음")], refused: ["warn", t("계정을 거절함")], new: ["unknown", t("읽는 중")]
 };
 const gearLevel = (device) => (GEAR_REACH[device.reach] || [partLevel(device.level)])[0];
+// The power supplies and fans that were not well when D-aquila looked for the first time, and are not to this day. The racks do not bring them.
+const gearNoted = (device) => (device.reach === "ok" && device.noted) || [];
 // A UPS during a power cut is not broken itself.
-const gearWord = (device) => (GEAR_REACH[device.reach] || ["", { bad: t("문제 있음"), warn: t("확인 필요"), unknown: t("알 수 없음") }[device.level] || t("정상")])[1];
+const gearWord = (device) => (GEAR_REACH[device.reach] || ["", { bad: t("문제 있음"), warn: t("확인 필요"), unknown: t("알 수 없음") }[device.level] || (gearNoted(device).length ? partWord("note") : t("정상"))])[1];
 const gearSince = (device) => (device.since ? t`${roughSpan(Math.max(serverSeconds() - device.since, 60))} 전부터` : "");
 
 // What somebody has to know about it at once.
@@ -78,14 +80,15 @@ function drawGearAll() {
   const { devices } = gearData;
   const at = (level) => devices.filter((device) => gearLevel(device) === level).length;
   const [bad, warn, unknown] = ["bad", "warn", "unknown"].map(at);
-  const detail = t`장비 ${devices.length}대를 지켜보고 있습니다. (${gearCounts(devices)})`;
+  const noted = devices.flatMap((device) => gearNoted(device).map((one) => `${device.label} ${fromServer(one.name)}`));
+  const detail = [t`장비 ${devices.length}대를 지켜보고 있습니다. (${gearCounts(devices)})`, notedSays(noted.length, noted)].filter(Boolean).join(" ");
   const add = can("admin.manage") ? `<button class="ghost-action" type="button" data-go="care:links">${devices.length ? t("장비 더하기·바꾸기") : t("설정에서 더하기")}</button>` : "";
   put("gearTop", partVerdict(
     !devices.length ? { level: "note", title: t("아직 더한 장비가 없습니다"), detail: t("스위치, UPS, 랙 전원 장치의 관리 주소를 더하면 고장과 정전을 바로 알려 드립니다."), after: add }
       : bad ? { level: "bad", title: warn ? t`문제가 있는 장비 ${bad}대, 확인할 장비 ${warn}대` : t`문제가 있는 장비 ${bad}대`, detail, after: add }
         : warn ? { level: "warn", title: t`확인할 장비 ${warn}대`, detail, after: add }
           : unknown === devices.length ? { level: "unknown", title: t("장비의 상태를 읽고 있습니다"), detail, after: add }
-            : { level: "ok", title: unknown ? t("상태를 아는 장비는 모두 정상입니다") : t("모든 장비가 정상입니다"), detail, after: add }
+            : { level: "ok", title: unknown ? (noted.length ? t("상태를 아는 장비 가운데 고장은 없습니다") : t("상태를 아는 장비는 모두 정상입니다")) : noted.length ? t("고장 난 장비가 없습니다") : t("모든 장비가 정상입니다"), detail, after: add }
   ));
   const rows = ["bad", "warn"].flatMap((level) => devices.flatMap((device) => gearTroubles(device).filter((one) => one.level === level).map((one) => ({ device, ...one }))));
   const shown = partOpened.has("gear") ? rows : rows.slice(0, 6);
@@ -233,7 +236,7 @@ function drawGearOne() {
   const meant = (one) => (one?.meant && can("admin.manage") ? `<button class="ghost-action" type="button" data-gear-meant="${escapeHtml(one.meant.kind)}" data-gear-part="${escapeHtml(one.meant.part)}" title="${t("일부러 그렇게 했다면 누르세요. 알림이 바로 끝나고, 지금 상태를 정상으로 봅니다.")}">${one.meant.word}</button>` : "");
   put("gearOneTop", partVerdict({
     level, title: troubles.length > 1 ? t`확인할 곳 ${troubles.length}군데` : troubles.length ? troubles[0].called : gearWord(data),
-    detail: troubles.length === 1 ? troubles[0].text : fine ? (gearTells(data) ? t("장비가 알려 준 값이 모두 정상입니다.") : t("장비가 제때 답하고 있습니다.")) : "", after: (troubles.length === 1 ? meant(troubles[0]) : "") + buttons
+    detail: troubles.length === 1 ? troubles[0].text : fine ? notedSays(gearNoted(data).length, gearNoted(data).map((one) => fromServer(one.name))) || (gearTells(data) ? t("장비가 알려 준 값이 모두 정상입니다.") : t("장비가 제때 답하고 있습니다.")) : "", after: (troubles.length === 1 ? meant(troubles[0]) : "") + buttons
   }) + (troubles.length > 1 ? troubles.slice(0, 12).map((one) => careRow({ tone: one.level, title: one.called, detail: one.text, after: meant(one) })).join("") : ""));
   drawGearFacts(data);
   const face = data.reach === "ok" ? gearFace(data, true) : "";

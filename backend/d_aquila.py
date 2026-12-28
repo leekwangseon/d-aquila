@@ -6010,6 +6010,12 @@ def part_boards() -> dict[str, Any]:
     return NO_BOARDS if IS_WINDOWS else {**ASKED_PARTS.take(0), **BOARD_PARTS.trouble()}
 
 
+def noted_in_short(servers: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """How many parts are no trouble but not fine either, see parts.noted(), and the names of the first ones: (server, part)."""
+    found = [(server["label"], one["name"]) for server in servers for one in parts.noted(server["parts"])]
+    return {"count": len(found), "first": found[:5]}
+
+
 def parts_in_short() -> dict[str, Any]:
     """For the overview, which asks every 15 seconds: how many parts there are, and the servers where somebody has to look at some. It has the disks from elsewhere."""
     servers = parts_view(0) or []
@@ -6020,7 +6026,7 @@ def parts_in_short() -> dict[str, Any]:
         levels = {level: sum(one["level"] == level for one in several) for level in parts.TROUBLES}
         found += [{"name": server["name"], "label": server["label"], **levels, "parts": several[:parts.MOST_NAMED]}] if several else []
     unseen = bool(servers) and not PARTS.is_new(ANSWER_OLD)
-    return {"count": count, "troubles": found, "gear": gear.counted(gear_view()), **({"unseen": True} if unseen else {})}
+    return {"count": count, "troubles": found, "noted": noted_in_short(servers)["count"], "gear": gear.counted(gear_view()), **({"unseen": True} if unseen else {})}
 
 
 @app.get("/api/parts")
@@ -6035,7 +6041,7 @@ def get_parts(inventory: bool = False, short: bool = False, username: str = Cook
         for row, server in zip(shown, servers or []):
             store = parts.in_store(server)
             row.update(store, numbered=store["numbered"] + drives.get(disks.short(server["name"]), []))
-    return {"ready": servers is not None, "boards": part_boards(), "kinds": [*parts.KINDS, "disk"], "servers": shown, "hidden": hidden_disks()}
+    return {"ready": servers is not None, "boards": part_boards(), "kinds": [*parts.KINDS, "disk"], "servers": shown, "noted": noted_in_short(servers or []), "hidden": hidden_disks()}
 
 
 @app.get("/api/parts/{server}")
@@ -7867,9 +7873,10 @@ def upkeep_checks(servers: list[dict[str, Any]], versions: list[dict[str, Any]],
             count, given = sum(disks.has_disk(bay) and not bay.get("silent") for box in boxes for bay in box["slots"]), rack_layout()[3]
             broken = [f"{name_of_box(box, given)} {bay.get('called') or '#%s' % bay['slot']}" for state in ("failed", "warn") for box in boxes for bay in box["slots"] if bay["state"] == state]
             found.append(check("disks-fine", count, broken, missing=blind))
-        looked_at = [(server["label"], one) for server in parts_view() or [] for several in server["parts"].values() for one in several if one["level"] not in {"empty", "unknown"} and not one.get("quiet")]
+        with_parts = parts_view() or []
+        looked_at = [(server["label"], one) for server in with_parts for several in server["parts"].values() for one in several if one["level"] not in {"empty", "unknown"} and not one.get("quiet")]
         if looked_at:
-            found.append(check("parts-fine", sum(not one.get("spare") for _, one in looked_at), [f"{label} {one['name']}" for level in parts.TROUBLES for label, one in looked_at if one["level"] == level]))
+            found.append(check("parts-fine", sum(one["level"] != "note" and not one.get("spare") for _, one in looked_at), [f"{label} {one['name']}" for level in parts.TROUBLES for label, one in looked_at if one["level"] == level], noted=noted_in_short(with_parts)))
         if storage:
             cut_off = [item["folder"] or item["name"] for item in storage_view()["filesystems"] if item["connected"] is False and not item.get("waiting")]
             found.append(check("storage-up", len(storage), cut_off + [server["label"] for server in storage if STORAGE_CONDITIONS.get(server["storage"]["state"]) in {"warn", "down"}]))
@@ -8258,11 +8265,11 @@ def report_settings() -> dict[str, Any]:
 
 
 def hardware_for_report(begin: float, end: float) -> dict[str, Any]:
-    """What the board management of the servers says: {"events", "health", "inventory"}. Nothing where none of them ever answered."""
+    """What the board management of the servers says: {"events", "health", "noted", "inventory"}. Nothing where none of them ever answered."""
     looked = sum(bool(server["parts"]) for server in parts.BOOK.servers)
     if not looked:
         return {}
-    return {"events": parts.events(begin, end), "health": parts.health(), "inventory": parts.inventory(), "looked": looked, "unknown": len(parts.BOOK.servers) - looked}
+    return {"events": parts.events(begin, end), "health": parts.health(), "noted": parts.never_fine(), "inventory": parts.inventory(), "looked": looked, "unknown": len(parts.BOOK.servers) - looked}
 
 
 def report_facts(begin: float, end: float) -> dict[str, Any]:
@@ -8704,6 +8711,7 @@ def gear_to_inspect() -> list[dict[str, Any]]:
             "server": row["id"], "label": row["label"], "kind": row["kind"], "reach": row["reach"], "load": row.get("load"),
             "wrong": [(gear.in_a_title(row["kind"], one), one["level"], f"{gear.kind_of(row, one)}:{row['name']}:{one['kind']}:{one['name']}") for one in row["parts"] if one["level"] in gear.TROUBLES]
             + [(gear.of_a_port(port), port["level"], f"{gear.LINK_KIND}:{row['name']}:port {port['name']}") for port in row["ports"].values() if port["level"] in gear.TROUBLES],
+            "noted": gear.never_fine(row),
         }
         for row in gear_view()
     ]
@@ -8719,10 +8727,11 @@ def parts_to_inspect() -> list[dict[str, Any]] | None:
         return None
     rows = []
     for server in servers:
-        its = [one for several in server["parts"].values() for one in several if one["level"] not in {"empty", "unknown"}]
+        its, unused = [one for several in server["parts"].values() for one in several if one["level"] not in {"empty", "unknown"} and not one.get("spare")], parts.unused(server["parts"])
         if server["reach"] != "virtual" or its:
             rows.append({
-                "name": server["name"], "label": server["label"], "count": len(its), "old": server["old"] or server["reach"] not in {"ok", "virtual", "none"},
+                "name": server["name"], "label": server["label"], "count": len(its) - len(unused), "old": server["old"] or server["reach"] not in {"ok", "virtual", "none"},
+                "noted": parts.noted(server["parts"]), "unused": unused,
                 # With its kind, because a processor and its temperature can have the same name.
                 **{level: [(kind, one["name"]) for kind, several in server["parts"].items() for one in several if one["level"] == level and not one.get("quiet")] for level in ("bad", "warn")},
             })

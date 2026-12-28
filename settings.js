@@ -301,8 +301,8 @@ const CHECKS = {
   },
   "parts-fine": {
     name: t("서버 부품"), go: ["view:hardware:parts", t("부품 상태 보기")],
-    ok: ({ count }) => t`서버 부품 ${count}개에 이상이 없습니다.`,
-    warn: ({ wrong }) => t`고장 났거나 살펴볼 부품이 ${wrong.length}개 있습니다: ${someOf(wrong)}`,
+    ok: ({ count, noted }) => [t`서버 부품 ${count}개에 이상이 없습니다.`, notedParts(noted)].filter(Boolean).join(" "),
+    warn: ({ wrong }) => t`고장 났거나 살펴볼 부품이 ${wrong.length}개 있습니다: ${someOf(wrong.map(fromServer))}`,
     todo: () => t("상태를 알려 주는 부품이 아직 없습니다.")
   },
   "prometheus-targets-up": {

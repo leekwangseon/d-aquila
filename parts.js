@@ -179,6 +179,10 @@ const partWaiting = () => partVerdict(partTrouble
   ? { level: "warn", title: t("부품 상태를 불러오지 못했습니다"), after: `<button class="ghost-action" type="button" data-part-again>${t("다시 시도")}</button>` }
   : { level: "unknown", title: t("부품 상태를 읽고 있습니다"), detail: t("서버의 관리 보드는 답이 느립니다. 처음에는 몇 분 걸릴 수 있습니다.") });
 
+// No alarm speaks of these parts, as they were never different. So a page that says how many are fine has to name them. first: the names of the first ones.
+const notedSays = (count, first) => (count ? t`고장은 아니지만 알아 둘 부품이 ${count}개 있습니다: ${first.slice(0, 5).join(", ") + (count > 5 ? t` 외 ${count - 5}개` : "")}` : "");
+const notedParts = ({ count, first } = { count: 0, first: [] }) => notedSays(count, first.map(([server, name]) => `${server} ${fromServer(name)}`));
+
 // Two parts of a server can have the same trouble in two rows: a broken fan, and that there is no spare one any more.
 const loudParts = (server, level) => server[level] - server.troubles.filter((part) => part.quiet && part.level === level).length;
 const isKnownServer = (server) => server.source !== "" && !server.old;
@@ -198,16 +202,16 @@ function drawPartTable() {
     ["partTroubles", "partNotes"].forEach((id) => put(id, ""));
     return;
   }
-  const { servers, hidden } = partData;
+  const { servers, hidden, noted } = partData;
   const known = servers.filter(isKnownServer);
   const [bad, warn] = ["bad", "warn"].map((level) => servers.reduce((sum, server) => sum + loudParts(server, level), 0));
   const count = servers.reduce((sum, server) => sum + Object.values(server.kinds).reduce((all, cell) => all + cell.count, 0), 0);
-  const detail = [t`서버 ${servers.length}대에서 부품 ${Charts.format(count, "count")}개를 살펴보고 있습니다.`, known.length < servers.length ? t`${servers.length - known.length}대는 부품 상태를 알 수 없습니다.` : ""].filter(Boolean).join(" ");
+  const detail = [t`서버 ${servers.length}대에서 부품 ${Charts.format(count, "count")}개를 살펴보고 있습니다.`, known.length < servers.length ? t`${servers.length - known.length}대는 부품 상태를 알 수 없습니다.` : "", notedParts(noted)].filter(Boolean).join(" ");
   put("partTop", partVerdict(
     !some ? { level: "unknown", title: t("살펴볼 서버가 없습니다") }
       : bad ? { level: "bad", title: warn ? t`고장 난 부품 ${bad}개, 확인할 부품 ${warn}개` : t`고장 난 부품 ${bad}개`, detail }
         : warn ? { level: "warn", title: t`확인할 부품 ${warn}개`, detail }
-          : known.length ? { level: "ok", title: known.length < servers.length || hidden.length ? t("상태를 아는 부품은 모두 정상입니다") : t("모든 부품이 정상입니다"), detail }
+          : known.length ? { level: "ok", title: known.length < servers.length || hidden.length ? (noted?.count ? t("상태를 아는 부품 가운데 고장은 없습니다") : t("상태를 아는 부품은 모두 정상입니다")) : noted?.count ? t("고장 난 부품이 없습니다") : t("모든 부품이 정상입니다"), detail }
             : { level: "unknown", title: t("아직 부품 상태를 알 수 없습니다"), detail }
   ));
   drawPartTroubles(servers);
