@@ -2,7 +2,6 @@
 // every page says so at its top, and the next one stands on the overview. All of it comes with /api/problems (backend/planned.py), and the times are those
 // of the clock at the server. Loaded after pauses.js, whose pieces it uses.
 
-const PLANS_SHOWN = 5;
 const PLAN_NTH = { 1: t("첫째"), 2: t("둘째"), 3: t("셋째"), 4: t("넷째"), 5: t("마지막", "nth") };
 let planEdited = ""; // the id of the plan that somebody changes
 
@@ -44,10 +43,11 @@ function planRow(plan) {
   });
 }
 
+// The problems stand below the plans, and they matter more: above them is only what goes on now, or the next one.
 function planRows(plans) {
   if (!plans.length) return "";
-  const rows = plans.map(planRow), rest = rows.slice(PLANS_SHOWN);
-  return `<h3>${t("점검 일정")}</h3>${rows.slice(0, PLANS_SHOWN).join("")}${rest.length ? `<details class="advanced-fields"><summary>${t`점검 ${rest.length}개 더 보기`}</summary><div class="care-rows">${rest.join("")}</div></details>` : ""}`;
+  const rows = plans.map(planRow), first = Math.max(plans.filter(({ now }) => now).length, 1), rest = rows.slice(first);
+  return `<h3>${t("점검 일정")}</h3>${rows.slice(0, first).join("")}${rest.length ? `<details class="advanced-fields"><summary>${t`점검 ${rest.length}개 더 보기`}</summary><div class="care-rows">${rest.join("")}</div></details>` : ""}`;
 }
 
 // What stands at the top of every page while a plan goes on. Whoever may not see the servers learns only that somebody works on them.
@@ -188,7 +188,10 @@ element("planForm").addEventListener("submit", async (event) => {
   const button = event.target.querySelector('[type="submit"]');
   const done = await careFor("/api/plans", plan, button, "#planSays");
   button.disabled = false;
-  if (done) closeForm(element("planForm"));
+  if (!done) return;
+  closeForm(element("planForm"));
+  const more = element("planRows").querySelector("details"); // What was just saved may stand there.
+  if (more) more.open = true;
 });
 element("planRows").addEventListener("click", ({ target }) => {
   const button = target.closest("[data-plan]"), { plan: what, id, key } = button?.dataset || {};

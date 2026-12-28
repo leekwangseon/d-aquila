@@ -1,12 +1,5 @@
 [
   {
-    "id": "2026-12-28-own-limit",
-    "day": "2026-12-28",
-    "go": "care:alarms",
-    "ko": {"title": "저장 공간마다 알림 기준을 따로 정할 수 있습니다", "text": "늘 거의 차 있는 저장 공간은 그 줄의 '알림 기준'을 눌러 더 높이거나 알리지 않게 하세요. 따로 정한 곳은 '장애 알림'에 모여 있습니다."},
-    "en": {"title": "Every storage can have an alert limit of its own", "text": "For storage that is always nearly full, press 'Alert limit' beside it to raise the limit or to get no alerts. What differs is listed under 'Problem alerts'."}
-  },
-  {
     "id": "2026-12-28-measure-again",
     "day": "2026-12-28",
     "go": "care:links",
@@ -28,6 +21,20 @@
     "en": {"title": "An urgent problem that nobody takes can be sent once more", "text": "This does not switch itself on. To use it, switch it on under 'Problem alerts' and choose who is told."}
   },
   {
+    "id": "2026-12-28-ways-of-alerts",
+    "day": "2026-12-28",
+    "go": "care:alarms",
+    "ko": {"title": "저장소 장애는 저장소 담당자에게만 보내는 것처럼, 장애 종류마다 받는 곳을 나눌 수 있습니다", "text": "알림이 정말 나가는지도 하루에 한 번 확인하고, 마지막으로 보낸 때를 보여 줍니다. 서버가 꺼진 것처럼 꾸며 연습도 할 수 있습니다."},
+    "en": {"title": "Each kind of problem can go to different people, for example storage problems only to the storage team", "text": "Once a day it also checks whether alerts would get out, and shows when the last one did. A drill lets you practise with a made-up failure of a server."}
+  },
+  {
+    "id": "2026-12-28-papers",
+    "day": "2026-12-28",
+    "go": "view:report",
+    "ko": {"title": "점검 보고서를 번호를 붙여 보관하고, 인수인계서를 만들 수 있습니다", "text": "보관해 두면 다음 점검 때 무엇이 새로 생기고 무엇이 해결됐는지 나옵니다. '리포트'의 '점검 보고서'와 '인수인계서'에 있습니다."},
+    "en": {"title": "Inspections can be kept with a number, and a handover document can be made", "text": "Once one is kept, the next inspection says what is new and what is solved. See 'Inspection report' and 'Handover document' under 'Report'."}
+  },
+  {
     "id": "2026-12-28-planned-work",
     "day": "2026-12-28",
     "go": "view:troubles",
@@ -42,13 +49,6 @@
     "en": {"title": "Web pages and regular tasks can be watched as well", "text": "Add services that always have to answer, and tasks such as backups that have to finish on time, under 'Service checks'."}
   },
   {
-    "id": "2026-12-28-papers",
-    "day": "2026-12-28",
-    "go": "view:report",
-    "ko": {"title": "점검 보고서를 번호를 붙여 보관하고, 인수인계서를 만들 수 있습니다", "text": "보관해 두면 다음 점검 때 무엇이 새로 생기고 무엇이 해결됐는지 나옵니다. '리포트'의 '점검 보고서'와 '인수인계서'에 있습니다."},
-    "en": {"title": "Inspections can be kept with a number, and a handover document can be made", "text": "Once one is kept, the next inspection says what is new and what is solved. See 'Inspection report' and 'Handover document' under 'Report'."}
-  },
-  {
     "id": "2026-12-28-one-server",
     "day": "2026-12-28",
     "go": "view:nodes",
@@ -56,17 +56,17 @@
     "en": {"title": "Click a server to see everything about it on one page", "text": "How it is now, the graphs of the past, its problems and the parts that were replaced. Write down in the note who looks after it: the first line goes out with the messages about its problems."}
   },
   {
+    "id": "2026-12-28-own-limit",
+    "day": "2026-12-28",
+    "go": "care:alarms",
+    "ko": {"title": "저장 공간마다 알림 기준을 따로 정할 수 있습니다", "text": "늘 거의 차 있는 저장 공간은 그 줄의 '알림 기준'을 눌러 더 높이거나 알리지 않게 하세요. 따로 정한 곳은 '장애 알림'에 모여 있습니다."},
+    "en": {"title": "Every storage can have an alert limit of its own", "text": "For storage that is always nearly full, press 'Alert limit' beside it to raise the limit or to get no alerts. What differs is listed under 'Problem alerts'."}
+  },
+  {
     "id": "2026-12-28-readers",
     "day": "2026-12-28",
     "go": "care:links",
     "ko": {"title": "Prometheus, Grafana, Zabbix가 D-aquila의 숫자를 읽을 수 있습니다", "text": "쓰려면 '연결'의 맨 아래에서 프로그램마다 키를 만드세요. 키를 만들기 전에는 닫혀 있습니다."},
     "en": {"title": "Prometheus, Grafana and Zabbix can read the numbers of D-aquila", "text": "To use it, make a key for each program at the end of 'Connections'. It is closed until there is a key."}
-  },
-  {
-    "id": "2026-12-28-ways-of-alerts",
-    "day": "2026-12-28",
-    "go": "care:alarms",
-    "ko": {"title": "저장소 장애는 저장소 담당자에게만 보내는 것처럼, 장애 종류마다 받는 곳을 나눌 수 있습니다", "text": "알림이 정말 나가는지도 하루에 한 번 확인하고, 마지막으로 보낸 때를 보여 줍니다. 서버가 꺼진 것처럼 꾸며 연습도 할 수 있습니다."},
-    "en": {"title": "Each kind of problem can go to different people, for example storage problems only to the storage team", "text": "Once a day it also checks whether alerts would get out, and shows when the last one did. A drill lets you practise with a made-up failure of a server."}
   }
 ]

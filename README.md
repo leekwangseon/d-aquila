@@ -13,107 +13,14 @@ Slurm, GPU, 병렬 저장소, 서버의 관리 보드(BMC)는 있으면 스스�
 - Slurm 클러스터와 Linux 서버: [설치](#설치)
 - Windows 서버 한 대: [Windows 설치 파일](#windows-설치-파일)
 
-## Windows 설치 파일
+| | |
+| --- | --- |
+| ![라이브 클러스터가 있는 개요 화면](docs/overview.jpg) | ![지금 있는 장애와 지난 장애 화면](docs/troubles.jpg) |
+| **개요.** 서버와 작업이 실시간으로 움직입니다. | **장애.** 무엇이 잘못됐고 무엇을 하면 되는지 나옵니다. |
+| ![3D 랙 화면](docs/racks.jpg) | ![한 달을 정리한 리포트](docs/report.jpg) |
+| **3D 랙.** 서버와 디스크를 스스로 찾아 그립니다. | **리포트.** 한 달을 정리해 인쇄하거나 메일로 받습니다. |
 
-> **GitHub Releases에 있는 설치 파일은 2026년 7월의 오래된 버전입니다. 새로 설치할 때 쓰지 마세요.** 그 뒤에 더한 기능과 고친 보안 문제가 들어 있지 않고, 로그인이 없으며, 프로그램을 끄면 저장한 설정이 사라집니다. 이미 설치했다면 `127.0.0.1`(그 PC 안)에서만 여세요.
-
-지금은 다음 둘 중 하나로 설치하세요. 둘 다 이 저장소의 코드를 씁니다.
-
-- Python으로 바로 실행: [Windows 설치](#windows-설치)
-- 설치 파일을 직접 만들어서 쓰기: [Windows 단일 설치 파일 배포](#windows-단일-설치-파일-배포)
-
-## Windows 단일 설치 파일 배포
-
-아래 명령으로 만든 `D-aquila-Windows-Setup.exe` 파일 하나를 최종 사용자에게 주면 됩니다.
-
-1. `D-aquila-Windows-Setup.exe` 더블클릭
-2. 설치 위치 확인
-3. 바탕화면/시작 메뉴 아이콘 선택
-4. 설치
-5. 설치 완료 후 D-aquila Windows Edition 자동 실행
-
-이 단일 EXE 안에 설치 마법사와 D-aquila 실행 런처가 함께 들어 있습니다. 사용자는 Python, PowerShell 스크립트, Inno Setup 같은 별도 도구를 설치할 필요가 없습니다.
-
-배포자는 Windows 빌드 PC에서 다음 명령으로 GitHub Release용 단일 설치 파일을 만듭니다.
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\package-windows-setup.ps1
-```
-
-완료 후 생성되는 파일:
-
-```text
-dist\release\D-aquila-Windows-Setup.exe
-```
-
-## D-aquila Windows Edition
-
-Windows 서버 단독 관제를 위한 Windows Edition을 제공합니다. 이 모드는 Slurm 클러스터 관리가 아니라, Windows 서버에 직접 설치해서 해당 서버의 자원을 확인하는 용도입니다.
-
-### Windows Edition에서 수집하는 항목
-
-- CPU 사용률, 코어 수, 부팅 시간, 업타임
-- 메모리 사용률, 사용량, 가용량
-- 디스크 사용률, 파일시스템/드라이브별 용량
-- 디스크 I/O, 네트워크 송수신량
-- NVIDIA GPU가 있으면 `nvidia-smi`로 읽은 GPU 사용률, 온도, 전력, GPU 메모리
-- Windows 이벤트 로그(System, Security, Application)에 있었던 일
-- Windows 서버 한 대를 노드 하나로 보여 주는 화면
-
-`관리/설정`에는 점검 결과, 장비 보증, 장애 알림(GPU 고장과 과열, 저장 공간 부족, 장비 보증 등), 이름과 위치, 여러 클러스터, 백업이 있습니다.
-
-### Windows 설치
-
-관리자 PowerShell에서 실행합니다.
-
-```powershell
-cd C:\path\to\d-aquila
-powershell -ExecutionPolicy Bypass -File .\scripts\install-windows.ps1 -CreateDesktopShortcut
-```
-
-설치 후 실행:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\start-windows.ps1 -Port 8000
-```
-
-브라우저에서 접속:
-
-```text
-http://localhost:8000
-```
-
-Windows Edition에는 로그인이 없습니다. 그래서 그 PC 안에서만 열립니다(`127.0.0.1`). 다른 PC에서도 열려면 `start-windows.ps1 -HostAddress 0.0.0.0`으로 실행하고 `install-windows.ps1 -OpenFirewall`로 포트를 엽니다. 그러면 그 PC에 접속할 수 있는 사람은 누구나 상태와 이벤트 로그를 볼 수 있으므로, 방화벽에서 필요한 PC만 허용하세요. 로그인이 없는 동안에는 `localhost`, 서버의 IP, 서버의 이름으로만 열립니다. 다른 이름으로 열려면 `D_AQUILA_ALLOWED_HOSTS`에 그 이름을 적으세요.
-
-실행 파일(EXE)로 만든 것은 설정과 기록을 `C:\ProgramData\D-aquila`에 저장합니다. 여기에 쓸 수 없으면 실행 파일 옆의 `D-aquila-data` 폴더에 저장합니다. 스크립트로 실행한 것은 설치 폴더의 `generated`에 저장합니다.
-
-### Windows 실행 파일 패키징
-
-납품용 Windows 서버에서 Python 실행 명령 대신 실행 파일 형태가 필요하면 PyInstaller 패키징 스크립트를 사용할 수 있습니다.
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\package-windows.ps1
-```
-
-완료 후 다음 실행 파일이 생성됩니다.
-
-```text
-dist\D-aquila-Windows\D-aquila-Windows.exe
-```
-
-### Windows 설치 마법사 만들기
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\package-windows-setup.ps1
-```
-
-완료 후 다음 설치 파일이 생성됩니다.
-
-```text
-dist\release\D-aquila-Windows-Setup.exe
-```
-
-사용자는 이 파일 하나만 더블클릭해서 설치 마법사를 진행하면 됩니다. 설치 후 시작 메뉴와 선택한 경우 바탕화면 아이콘에서 D-aquila Windows Edition을 실행할 수 있습니다. Inno Setup은 다른 방식의 설치 파일을 만들 때만 쓰고, 보통은 필요 없습니다.
+화면의 클러스터는 시험용으로 만든 것입니다.
 
 ## 주요 기능
 
@@ -1960,6 +1867,108 @@ D-aquila 서버가 꺼졌다 켜졌다는 알림과 살아 있다는 신호는 �
 - 서버의 시계가 틀려도 됩니다.
 - 중앙보다 예전 버전이거나 더 새 버전인 클러스터에는 그 버전이 함께 나옵니다.
 - 연결은 `generated/d-aquila-config.json`에, 마지막 소식과 일주일의 추이는 `generated/clusters.sqlite3`에 저장합니다. 두 파일 모두 root만 읽을 수 있습니다.
+
+## Windows 설치 파일
+
+> **GitHub Releases에 있는 설치 파일은 2026년 7월의 오래된 버전입니다. 새로 설치할 때 쓰지 마세요.** 그 뒤에 더한 기능과 고친 보안 문제가 들어 있지 않고, 로그인이 없으며, 프로그램을 끄면 저장한 설정이 사라집니다. 이미 설치했다면 `127.0.0.1`(그 PC 안)에서만 여세요.
+
+지금은 다음 둘 중 하나로 설치하세요. 둘 다 이 저장소의 코드를 씁니다.
+
+- Python으로 바로 실행: [Windows 설치](#windows-설치)
+- 설치 파일을 직접 만들어서 쓰기: [Windows 단일 설치 파일 배포](#windows-단일-설치-파일-배포)
+
+## Windows 단일 설치 파일 배포
+
+아래 명령으로 만든 `D-aquila-Windows-Setup.exe` 파일 하나를 최종 사용자에게 주면 됩니다.
+
+1. `D-aquila-Windows-Setup.exe` 더블클릭
+2. 설치 위치 확인
+3. 바탕화면/시작 메뉴 아이콘 선택
+4. 설치
+5. 설치 완료 후 D-aquila Windows Edition 자동 실행
+
+이 단일 EXE 안에 설치 마법사와 D-aquila 실행 런처가 함께 들어 있습니다. 사용자는 Python, PowerShell 스크립트, Inno Setup 같은 별도 도구를 설치할 필요가 없습니다.
+
+배포자는 Windows 빌드 PC에서 다음 명령으로 GitHub Release용 단일 설치 파일을 만듭니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\package-windows-setup.ps1
+```
+
+완료 후 생성되는 파일:
+
+```text
+dist\release\D-aquila-Windows-Setup.exe
+```
+
+## D-aquila Windows Edition
+
+Windows 서버 단독 관제를 위한 Windows Edition을 제공합니다. 이 모드는 Slurm 클러스터 관리가 아니라, Windows 서버에 직접 설치해서 해당 서버의 자원을 확인하는 용도입니다.
+
+### Windows Edition에서 수집하는 항목
+
+- CPU 사용률, 코어 수, 부팅 시간, 업타임
+- 메모리 사용률, 사용량, 가용량
+- 디스크 사용률, 파일시스템/드라이브별 용량
+- 디스크 I/O, 네트워크 송수신량
+- NVIDIA GPU가 있으면 `nvidia-smi`로 읽은 GPU 사용률, 온도, 전력, GPU 메모리
+- Windows 이벤트 로그(System, Security, Application)에 있었던 일
+- Windows 서버 한 대를 노드 하나로 보여 주는 화면
+
+`관리/설정`에는 점검 결과, 장비 보증, 장애 알림(GPU 고장과 과열, 저장 공간 부족, 장비 보증 등), 이름과 위치, 여러 클러스터, 백업이 있습니다.
+
+### Windows 설치
+
+관리자 PowerShell에서 실행합니다.
+
+```powershell
+cd C:\path\to\d-aquila
+powershell -ExecutionPolicy Bypass -File .\scripts\install-windows.ps1 -CreateDesktopShortcut
+```
+
+설치 후 실행:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\start-windows.ps1 -Port 8000
+```
+
+브라우저에서 접속:
+
+```text
+http://localhost:8000
+```
+
+Windows Edition에는 로그인이 없습니다. 그래서 그 PC 안에서만 열립니다(`127.0.0.1`). 다른 PC에서도 열려면 `start-windows.ps1 -HostAddress 0.0.0.0`으로 실행하고 `install-windows.ps1 -OpenFirewall`로 포트를 엽니다. 그러면 그 PC에 접속할 수 있는 사람은 누구나 상태와 이벤트 로그를 볼 수 있으므로, 방화벽에서 필요한 PC만 허용하세요. 로그인이 없는 동안에는 `localhost`, 서버의 IP, 서버의 이름으로만 열립니다. 다른 이름으로 열려면 `D_AQUILA_ALLOWED_HOSTS`에 그 이름을 적으세요.
+
+실행 파일(EXE)로 만든 것은 설정과 기록을 `C:\ProgramData\D-aquila`에 저장합니다. 여기에 쓸 수 없으면 실행 파일 옆의 `D-aquila-data` 폴더에 저장합니다. 스크립트로 실행한 것은 설치 폴더의 `generated`에 저장합니다.
+
+### Windows 실행 파일 패키징
+
+납품용 Windows 서버에서 Python 실행 명령 대신 실행 파일 형태가 필요하면 PyInstaller 패키징 스크립트를 사용할 수 있습니다.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\package-windows.ps1
+```
+
+완료 후 다음 실행 파일이 생성됩니다.
+
+```text
+dist\D-aquila-Windows\D-aquila-Windows.exe
+```
+
+### Windows 설치 마법사 만들기
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\package-windows-setup.ps1
+```
+
+완료 후 다음 설치 파일이 생성됩니다.
+
+```text
+dist\release\D-aquila-Windows-Setup.exe
+```
+
+사용자는 이 파일 하나만 더블클릭해서 설치 마법사를 진행하면 됩니다. 설치 후 시작 메뉴와 선택한 경우 바탕화면 아이콘에서 D-aquila Windows Edition을 실행할 수 있습니다. Inno Setup은 다른 방식의 설치 파일을 만들 때만 쓰고, 보통은 필요 없습니다.
 
 ## 사전 점검
 

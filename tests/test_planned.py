@@ -564,11 +564,12 @@ class ScreenTests(unittest.TestCase):
           const kinds = []; const look = () => { drawPlans(); kinds.push(whats()); }; look();
           Object.assign(one, { repeat: "month", days: [6], nth: 1, last: "2027-07-01", left_out: one.next, next: time("2026-08-02T02:00", 2) }); look(); const monthly = text(shown.planRows);
           clock = seoul("2026-07-05T03:00"); one.now = { ...one.left_out, until: one.left_out.end + 900 }; one.left_out = null; look(); clock = one.now.end; look();
-          troubleAnswer.may = false; look(); troubleAnswer.plans = Array.from({ length: 8 }, () => one); drawPlans(); tell([kinds, monthly, text(shown.planRows).includes("점검 3개 더 보기"), parts.planAdd.hidden]);
+          troubleAnswer.may = false; look(); troubleAnswer.plans = [one, one, ...Array.from({ length: 6 }, () => ({ ...one, now: null }))]; drawPlans(); const above = text(shown.planRows.split("<details")[0]);
+          tell([kinds, monthly, text(shown.planRows).includes("점검 6개 더 보기"), parts.planAdd.hidden, above.split("계산 1").length - 1]);
         """)
         self.assertEqual(found[0], [["edit", "remove"], ["skip", "unskip", "edit", "remove"], ["end", "skip", "edit", "remove"], ["skip", "edit", "remove"], []])
         self.assertRegex(found[1], r"8월 2일 \(일\) 02:00부터 04:00까지 · 계산 1.* · 매달 첫째 일요일 · 7월 5일 .*은 건너뜀 · 2027-07-01까지 되풀이 · kim")
-        self.assertEqual(found[2:], [True, True])
+        self.assertEqual(found[2:], [True, True, 2])
 
     def test_what_the_form_sends(self):
         plans = self.seen("""
@@ -587,15 +588,15 @@ class ScreenTests(unittest.TestCase):
         """The list of the servers may not have come. Then the form asks as if there were several."""
         found = self.seen("""
           for (const id of ["planForm", "planNames", "planDays", "planName"]) Object.assign(element(id), { reset: () => {}, scrollIntoView: () => {}, focus: () => {}, querySelectorAll: () => [] });
-          const chosen = { some: {}, all: {} }, form = element("planForm");
+          const chosen = { some: {}, all: {} }, form = element("planForm"), rest = {}; element("planRows").querySelector = () => rest;
           form.querySelector = (what) => (what.includes(":checked") ? { value: chosen.all.checked ? "all" : "some" } : what.includes("submit") ? {} : chosen[what.match(/value="(\\w+)"/)[1]]);
           const open = async (list, names, repeat = "") => {
             [came, here, chosen.some.checked, chosen.all.checked] = [list, names, false, false]; openPlan(); const asks = [element("planWhere").hidden, isForAll()];
             [chosen.all.checked, element("planRepeat").value, confirms.length] = [true, repeat, 0]; await heard["planForm submit"]({ preventDefault: () => {}, target: form }); return [...asks, confirms.length];
           };
-          (async () => tell([await open(null, []), await open({}, ["n1"]), await open({}, ["n1"], "week"), await open({}, ["n1", "n2"]), await open({}, [])]))();
+          (async () => tell([await open(null, []), await open({}, ["n1"]), await open({}, ["n1"], "week"), await open({}, ["n1", "n2"]), await open({}, []), rest.open]))();
         """)
-        self.assertEqual(found, [[False, False, 1], [True, True, 0], [True, True, 1], [False, False, 1], [False, False, 1]])
+        self.assertEqual(found, [[False, False, 1], [True, True, 0], [True, True, 1], [False, False, 1], [False, False, 1], True])  # And what was saved can be seen.
 
     def test_the_servers_come_while_somebody_fills_in_the_form(self):
         first, kept, second = self.seen("""

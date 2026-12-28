@@ -137,6 +137,13 @@ class OnTheScreen(unittest.TestCase):
         ])
         self.assertEqual((sent, views), ([["/api/news"], ["/api/news", {"read": ["c", "b"]}]], ["overview"]))
 
+    def test_one_press_is_for_all_of_them(self):
+        first, folded, sent, everything = self.run_page("""
+          answer = { entries: Array.from({ length: 7 }, (_, index) => ({ ...rows().entries[0], id: `n${index}` })) }; resetNews(); await 0; await 0; await 0;
+          const count = (html) => (html.match(/[abc] 새 일/g) || []).length, [open, fold] = pieces.newsRows.html.split("<details"), said = fold.includes("2개 더 보기") && count(fold);
+          await heard["newsDone click"](); const names = sent.at(-1)[1].read; heard["newsAgain click"](); return [count(open), said, names, [count(pieces.newsRows.html), pieces.newsRows.html.includes("<details")]];""")
+        self.assertEqual((first, folded, sent, everything), (5, 2, [f"n{number}" for number in range(7)], [7, False]))
+
     def test_why_it_could_not_be_written_down(self):
         failed, again = self.run_page("""
           answer = rows("a"); resetNews(); await 0; await 0; await 0;
