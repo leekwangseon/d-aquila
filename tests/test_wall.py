@@ -32,6 +32,7 @@ PAGE = """
   globalThis.setInterval = () => 1; globalThis.clearInterval = () => {}; globalThis.setTimeout = (then) => later.push(then); globalThis.clearTimeout = () => {};
   const setText = (id, text) => { shown[id.slice(1)] = text; }, put = (id, html) => { shown[id] = html; };
   let past = false; const backToNow = () => { past = false; };
+  let onTelevision = false, parted = 0; const isScreen = () => onTelevision, disconnectScreen = () => { parted += 1; };
   const setNaming = () => {}, drawInPieces = () => { drawn += 1; }, openView = (view) => { currentView = view; if (view !== "overview") closeWall(); };
   const serverSeconds = () => clock / 1000, formatClock = (value) => new Date(value).toISOString().slice(11, 16);
   const escapeHtml = (text) => String(text).replaceAll("<", "&lt;"), isOpen = (row) => !row.paused && ["bad", "warn"].includes(row.level), whenTrouble = (row) => row.since || "";
@@ -65,6 +66,14 @@ class OnTheWall(unittest.TestCase):
           currentView = "nodes"; openWall(false);
           const after = [wall.open, currentView, whole]; openView("logs"); tell([after, wall.open, window.location.hash]);
         """), [[True, "overview", 0], False, "#logs"])
+
+    def test_a_television_stays_there(self):
+        """Nobody could bring it back: its key opens nothing else."""
+        self.assertEqual(self.run_page("""
+          onTelevision = true; openWall(false); later.pop()(); const still = classes.has("wall-still");
+          press("keydown", { key: "Escape" }); press("fullscreenchange"); closeWall(); const shows = !classes.has("wall-still");
+          press("wallButton click"); tell([wall.open, still, shows, parts.wallButton.textContent, parted]);
+        """), [True, True, True, "TV 연결 끊기", 1])
 
     def test_it_never_shows_the_past(self):
         self.assertEqual(self.run_page("past = true; openWall(true); tell([wall.open, past]);"), [True, False])

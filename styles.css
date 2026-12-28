@@ -9850,6 +9850,39 @@ tr.warn .part-what b { color: var(--warn); }
   font-size: 14px;
 }
 
+button.login-link {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button.login-link:hover {
+  text-decoration: underline;
+}
+
+/* The number has to be read from where the administrator stands. */
+.screen-card {
+  width: min(720px, 100%);
+  justify-items: center;
+  font-size: 16px;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.screen-card .login-message {
+  font-size: inherit;
+}
+
+.screen-number {
+  font-size: clamp(52px, 15vmin, 128px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
 .login-card input {
   min-height: 46px;
 }

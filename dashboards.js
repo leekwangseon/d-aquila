@@ -743,6 +743,7 @@ function pointAt(item, block = "center") {
 
 // Whoever looks after the servers gets the page of this one (server.js), everybody else its card in the list.
 function showNode(name) {
+  if (isScreen()) return undefined;
   if (can("ops.view")) {
     openView("server");
     nodeShown = name;

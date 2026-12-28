@@ -56,6 +56,13 @@
     "en": {"title": "Click a server to see everything about it on one page", "text": "How it is now, the graphs of the past, its problems and the parts that were replaced. Write down in the note who looks after it: the first line goes out with the messages about its problems."}
   },
   {
+    "id": "2026-12-28-wall-tv",
+    "day": "2026-12-28",
+    "go": "care:people",
+    "ko": {"title": "벽에 거는 TV는 번호로 한 번만 연결하면 다시 로그인하지 않아도 됩니다", "text": "TV의 로그인 화면에서 '벽에 거는 TV로 쓰기'를 누르고, 나온 번호를 '사람과 권한'에 적으세요. TV에서는 라이브 화면만 볼 수 있습니다."},
+    "en": {"title": "Connect a TV on the wall once with a number, and it never has to sign in again", "text": "Press 'Use this screen as a TV on the wall' on its sign-in page, and type the number that it shows under 'People and roles'. The TV sees the live picture and nothing else."}
+  },
+  {
     "id": "2026-12-28-own-limit",
     "day": "2026-12-28",
     "go": "care:alarms",

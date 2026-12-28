@@ -1938,7 +1938,7 @@ const CARE_ANSWERS = { checks: "admin", versions: "admin", warranty: "admin", pl
 
 const CARE_PAGES = {
   checks: drawChecks, versions: drawVersions, warranty: () => { drawWarrantyNews(); fillForm(careForms.warrantyForm); }, links: () => { drawLinks(); drawReaders(); }, alarms: drawAlarms,
-  people: drawPeoplePage, private: drawPrivate, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings, backup: () => { drawBackups(); drawAway(); }, services: () => drawServicesPage()
+  people: () => { drawPeoplePage(); drawScreens(); }, private: drawPrivate, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings, backup: () => { drawBackups(); drawAway(); }, services: () => drawServicesPage()
 };
 
 function drawCare() {
@@ -1997,6 +1997,7 @@ function resetCare() {
   resetServices();
   resetSupport();
   resetReaders();
+  resetScreens();
   [watched, openedTemplate] = [{}, null];
   [careAsked, careLate].forEach((names) => Object.keys(names).forEach((name) => { delete names[name]; }));
   put("careOld", "");
@@ -2040,7 +2041,7 @@ async function loadCare(again = false) {
     return own.answer;
   };
   await Promise.all([
-    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("clusterSetup", "/api/clusters/settings"), ask("services", "/api/services"), ask("readers", "/api/readers", linux && can("admin.manage")), ask("backups", "/api/backups", can("admin.manage")), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux), ask("way", "/api/tls", linux),
+    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("clusterSetup", "/api/clusters/settings"), ask("services", "/api/services"), ask("readers", "/api/readers", linux && can("admin.manage")), ask("screens", "/api/screens", linux && can("admin.manage")), ask("backups", "/api/backups", can("admin.manage")), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux), ask("way", "/api/tls", linux),
     ask("watched", "/api/prometheus/config", linux && installed.collects), ask("policy", "/api/job-policy", jobsHere), ask("partitions", "/api/partitions", jobsHere), ask("templates", "/api/job-templates", jobsHere)
   ]);
 }

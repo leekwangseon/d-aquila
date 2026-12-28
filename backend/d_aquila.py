@@ -44,7 +44,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from backend import accounts, alerts, care, certificates, clusters, copy_away, devices, disk_words, disks, drill, exchanged, file_transfer, filling, forms, gear, gear_days, gpu_makers, handover, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, kept, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, news, one_server, own_files, papers, parts, patience, planned, power, reach, readers, report, report_mail, request_origin, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, support, tasks, upkeep, version, watched, ways
+from backend import accounts, alerts, care, certificates, clusters, copy_away, devices, disk_words, disks, drill, exchanged, file_transfer, filling, forms, gear, gear_days, gpu_makers, handover, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, kept, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, news, one_server, own_files, papers, parts, patience, planned, power, reach, readers, report, report_mail, request_origin, screens, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, support, tasks, upkeep, version, watched, ways
 from backend.language import Language
 from backend.mode import MODE, web_address
 from backend.own_files import keep_private, write_whole
@@ -127,6 +127,7 @@ OPS_PATHS = {
     "/api/report",
     "/api/report.xlsx",
     "/api/report/settings",
+    "/api/screens",
     "/api/servers/{name}",
     "/api/servers/{name}/past",
     "/api/services",
@@ -182,10 +183,12 @@ def page_asked_for(scope: dict[str, Any]) -> str:
     return next((route.path for route in app.router.routes if route.matches(scope)[0] == Match.FULL), "")
 
 
-def refuse_reader(page: str, token: str | None) -> JSONResponse | None:
-    user = session_user(token)
+def refuse_reader(page: str, token: str | None, method: str = "GET") -> JSONResponse | None:
+    user = looker(token)
     if not user:
         return JSONResponse({"detail": "로그인이 필요합니다."}, status_code=401)
+    if screens.is_screen(user) and not (method in {"GET", "HEAD"} and page in screens.PAGES):
+        return JSONResponse({"detail": "벽에 거는 TV에서는 볼 수 없습니다."}, status_code=403)
     if page in OPS_PATHS and not has_permission(user, "ops.view"):
         return JSONResponse({"detail": "운영 담당자만 볼 수 있습니다."}, status_code=403)
     return None
@@ -214,10 +217,10 @@ async def auth_middleware(request: Request, call_next):
     if changes and not request_origin.same_origin(request.headers):
         return JSONResponse({"detail": request_origin.REFUSAL, "message": request_origin.REFUSAL}, status_code=403)
     # The news of another cluster is signed, and the address of a task has a key in it. Both are checked where they arrive.
-    public_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me", clusters.PATH}
+    public_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me", "/api/auth/screen", clusters.PATH}
     if path.startswith("/api/"):
         # Asks the server for the groups of this person. An LDAP server that is slow must not hold up everybody else.
-        refusal = None if path in public_paths or path.startswith(tasks.PATH) else await run_in_threadpool(refuse_reader, page_asked_for(request.scope), request.cookies.get(SESSION_COOKIE))
+        refusal = None if path in public_paths or path.startswith(tasks.PATH) else await run_in_threadpool(refuse_reader, page_asked_for(request.scope), request.cookies.get(SESSION_COOKIE), request.method)
         response = refusal or await call_next(request)
         response.headers["X-Aquila-Page"] = PAGE_MARK
         return response
@@ -240,7 +243,7 @@ def longest_body(path: str) -> int | None:
     if path in {"/api/files/content", clusters.PATH} or path.startswith("/jupyter/"):
         return None
     # The places of some thousand servers in the racks are the longest that the page ever sends.
-    return 64 * 1024 if path == "/api/auth/login" else 4 * 1024 * 1024
+    return 64 * 1024 if path in {"/api/auth/login", "/api/auth/screen"} else 4 * 1024 * 1024
 
 
 app.add_middleware(shorter.Shorter)
@@ -788,6 +791,7 @@ def load_runtime_config() -> dict[str, Any]:
             "services": [],
             "tasks": [],
             "readers": [],
+            "screens": [],
             "planned_work": [],
             "report": default_report(),
             "clusters": [],
@@ -826,6 +830,7 @@ def complete_settings(data: dict[str, Any]) -> dict[str, Any]:
         "services": data.get("services") or [],
         "tasks": data.get("tasks") or [],
         "readers": data.get("readers") or [],
+        "screens": data.get("screens") or [],
         "planned_work": data.get("planned_work") or [],
         "report": {**default_report(), **(data.get("report") or {})},
         "clusters": clusters.kept_rows(data.get("clusters")),
@@ -924,6 +929,8 @@ def user_groups(username: str | None) -> set[str]:
 
 
 def user_role(username: str | None) -> str:
+    if screens.is_screen(username):
+        return screens.ROLE
     model = RUNTIME_CONFIG.get("access_model") or default_access_model()
     groups = user_groups(username)
     if username in {*model.get("admin_users", []), *MODE.admin_users} or groups.intersection([*model.get("admin_groups", []), *MODE.admin_groups]):
@@ -950,6 +957,8 @@ def role_allows(username: str | None, permission: str) -> bool:
     role = user_role(username)
     if role == "admin":
         return True
+    if role == screens.ROLE:  # Nobody can give it more in the settings.
+        return permission in screens.RIGHTS
     return role in permission_matrix().get(permission, [])
 
 
@@ -1176,6 +1185,22 @@ def session_user(token: str | None) -> str | None:
     return username if may_enter(username) else None
 
 
+def typed_screens() -> list[dict[str, Any]]:
+    return [row for row in RUNTIME_CONFIG.get("screens") or [] if isinstance(row, dict)]
+
+
+SCREENS = screens.Screens(typed_screens)
+
+
+def looker(token: str | None) -> str | None:
+    """Who asks for something that the wall shows: a person, or a television. To everything else a television is nobody, because that asks session_user()."""
+    return session_user(token) or SCREENS.who(token)
+
+
+def give_cookie(response: Response, token: str, seconds: int) -> None:
+    response.set_cookie(SESSION_COOKIE, token, httponly=True, samesite="lax", secure=certificates.TLS.on or BEHIND_HTTPS, max_age=seconds)
+
+
 def require_user(d_aquila_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> str:
     username = session_user(d_aquila_session)
     if not username:
@@ -1214,14 +1239,7 @@ def login(request: LoginRequest, response: Response, connection: Request) -> dic
         "username": username,
         "expires_at": time.time() + AUTH_SESSION_SECONDS,
     }
-    response.set_cookie(
-        SESSION_COOKIE,
-        token,
-        httponly=True,
-        samesite="lax",
-        secure=certificates.TLS.on or BEHIND_HTTPS,
-        max_age=AUTH_SESSION_SECONDS,
-    )
+    give_cookie(response, token, AUTH_SESSION_SECONDS)
     audit("auth.login", username, {"auth_mode": AUTH_MODE, "from": peer})
     return {"authenticated": True, "username": username, "auth_mode": AUTH_MODE}
 
@@ -1231,6 +1249,8 @@ def logout(response: Response, d_aquila_session: str | None = Cookie(default=Non
     username = session_user(d_aquila_session)
     if d_aquila_session:
         SESSIONS.pop(d_aquila_session, None)
+    if not username and (screen := SCREENS.who(d_aquila_session)):
+        drop_screen(screen.removeprefix(screens.MARK), None)  # Its key leaves the browser, so nobody could ever use that place on the list again.
     response.delete_cookie(SESSION_COOKIE, secure=certificates.TLS.on, httponly=True, samesite="lax")
     if username:  # Everybody can ask for this, and must not be able to fill the log.
         audit("auth.logout", username, {})
@@ -1238,22 +1258,25 @@ def logout(response: Response, d_aquila_session: str | None = Cookie(default=Non
 
 
 @app.get("/api/auth/me")
-def me(d_aquila_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+def me(response: Response, d_aquila_session: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     username = session_user(d_aquila_session)
+    screen = None if username else SCREENS.who(d_aquila_session)
+    if screen:
+        give_cookie(response, str(d_aquila_session), screens.KEPT)
     return {
-        "authenticated": bool(username),
-        "username": username,
+        "authenticated": bool(username or screen),
+        "username": SCREENS.name(screen) if screen else username,
         "auth_mode": AUTH_MODE,
         "mode": MODE.name,
         "collects": MODE.collects,
         "admins_only": MODE.admins_only and AUTH_MODE != "disabled",
         "ondemand_url": ondemand_url(),
-        "role": user_role(username),
+        "role": user_role(username or screen),
         "clusters": has_permission(username, "ops.view") and bool(connected_clusters()),
-        "slurm": bool(username) and slurm_here(),
+        "slurm": bool(username or screen) and slurm_here(),
         "https_port": certificates.TLS.port if certificates.TLS.on else 0,
         "as_root": works_as_root(username),
-        "permissions": [key for key in permission_matrix() if has_permission(username, key)] if username else [],
+        "permissions": [key for key in permission_matrix() if has_permission(username or screen, key)],
     }
 
 
@@ -4542,7 +4565,9 @@ def partitions() -> dict[str, Any]:
 def jobs(user: str | None = None, state: str | None = None, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     if IS_WINDOWS:
         return {"jobs": [], "edition": "windows", "message": "D-aquila Windows Edition에서는 Slurm을 쓰지 않습니다."}
-    viewer = session_user(username)
+    viewer = looker(username)
+    if screens.is_screen(viewer):
+        return {"jobs": [{key: row[key] for key in screens.OF_A_JOB if key in row} for row in slurm_jobs.queue(None)]}
     require_permission(viewer, "jobs.view")
     own_name = accounts.process_account().name if AUTH_MODE == "disabled" else viewer
     own_account = accounts.find(str(own_name))
@@ -6662,14 +6687,15 @@ FOR_EVERYBODY = {"node.down", "node.drain", "slurm.down", "server.down", "storag
 @app.get("/api/problems")
 def problems_now(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
     """What is wrong now, as the alarms see it: the screens and the alarms speak of the same. looked is None before the first look at the cluster."""
-    return shown_problems(session_user(username))
+    return shown_problems(looker(username))
 
 
 def shown_problems(user: str | None) -> dict[str, Any]:
     now = WATCHER.time()
-    rows, pauses, mine = WATCHER.problems.now(now), WATCHER.pauses.now(now), has_permission(user, "ops.view")
+    rows, mine = WATCHER.problems.now(now), has_permission(user, "ops.view")
+    staff = mine and not screens.is_screen(user)  # A television shows every problem, but not who planned or paused what.
     if not mine:  # Who works here, and on what, is not for everybody.
-        rows, pauses = [{**row, "taken": None} for row in rows if row["kind"] in FOR_EVERYBODY], []
+        rows = [{**row, "taken": None} for row in rows if row["kind"] in FOR_EVERYBODY]
     plans = planned.shown(RUNTIME_CONFIG.get("planned_work"), now, SERVER_ZONE)
     works = [plan for plan in plans if plan["now"] and now < plan["now"]["end"]]
     # Which service or folder it is about: somebody can say that nobody has to watch it.
@@ -6679,10 +6705,10 @@ def shown_problems(user: str | None) -> dict[str, Any]:
     places = limits.places if change else {place: limit for place, limit in limits.places.items() if seen_now(place)}
     return {
         "looked": WATCHER.looked, "problems": rows, "limits": {**limits.numbers(), "places": places},
-        "own_limits": own_limits(limits) if limits.places and change else [], "pauses": pauses, "may": mine and has_permission(user, "alerts.care"),
-        "unwatched": [{"server": row["server"], "what": row["what"]} for row in unwatched()] if mine else [],
-        "drill": WATCHER.drill.shown() if mine and WATCHER.drill else None,  # No row among the problems, so that nothing counts it.
-        "plans": plans if mine else [], "zone": time_zone_name(),
+        "own_limits": own_limits(limits) if limits.places and change else [], "pauses": WATCHER.pauses.now(now) if staff else [], "may": mine and has_permission(user, "alerts.care"),
+        "unwatched": [{"server": row["server"], "what": row["what"]} for row in unwatched()] if staff else [],
+        "drill": WATCHER.drill.shown() if staff and WATCHER.drill else None,  # No row among the problems, so that nothing counts it.
+        "plans": plans if staff else [], "zone": time_zone_name(),
         # Everybody may know that somebody works on the servers, so that nobody wonders why one is away.
         "work": {"until": max(plan["now"]["end"] for plan in works), "all": any(not plan["servers"] for plan in works)} if works else None,
     }
@@ -9578,7 +9604,7 @@ def disconnect_center(request: ClusterRequest, username: str = Cookie(default=No
     return cluster_settings()
 
 
-PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "handover.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "keep.js", "lang.js", "limits.js", "logs.js", "names.js", "news.js", "papers.js", "parts.js", "pauses.js", "plans.js", "racks.js", "ranges.js", "readers.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "server.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "together.js", "troubles.js", "troubles_page.js", "wall.js", "ways.js"}
+PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "handover.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "keep.js", "lang.js", "limits.js", "logs.js", "names.js", "news.js", "papers.js", "parts.js", "pauses.js", "plans.js", "racks.js", "ranges.js", "readers.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "screens.js", "server.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "together.js", "troubles.js", "troubles_page.js", "wall.js", "ways.js"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -9632,6 +9658,73 @@ def read_news(request: NewsRequest, username: str = Cookie(default=None, alias=S
     require_permission(session_user(username), "admin.manage")
     NEWS.read(request.read)
     return news_view()
+
+
+# ---------------------------------------------------------------------------
+# Televisions on the wall. See screens.py.
+# ---------------------------------------------------------------------------
+
+
+def screens_view() -> dict[str, Any]:
+    return {"screens": sorted(SCREENS.rows(), key=lambda row: hardware.natural(row["name"]))}
+
+
+def drop_screen(wanted: str, user: str | None) -> None:
+    with changing_settings("screens"):
+        name, RUNTIME_CONFIG["screens"] = without(typed_screens(), wanted)
+        save_runtime_config()
+    audit("screens.remove", user, {"name": name})
+
+
+@app.post("/api/auth/screen")
+def ask_for_screen(response: Response, connection: Request) -> dict[str, Any]:
+    """A television wants to stay on the wall. It gets its key at once, which counts for nothing until an administrator has typed in the number."""
+    if AUTH_MODE == "disabled":
+        raise HTTPException(status_code=404, detail="로그인 없이 쓰는 D-aquila에서는 필요하지 않습니다.")
+    asked = SCREENS.ask(connection.client.host if connection.client else "")
+    if not asked:
+        raise HTTPException(status_code=429, detail=f"번호를 받은 TV가 너무 많습니다. {screens.MINUTES}분 뒤에 다시 하세요.")
+    give_cookie(response, asked[1], screens.KEPT)
+    return {"number": asked[0], "minutes": screens.MINUTES}
+
+
+class ScreenRequest(BaseModel):
+    number: str = Field(min_length=1, max_length=20)
+    name: str = Field(min_length=1, max_length=40)
+
+
+@app.get("/api/screens")
+def get_screens(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    require_permission(session_user(username), "admin.manage")
+    return screens_view()
+
+
+@app.post("/api/screens")
+def add_screen(request: ScreenRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """The television that shows this number may stay from now on."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    name, number = " ".join(request.name.split()), "".join(request.number.split())
+    with changing_settings("screens"):
+        shown = SCREENS.shows(number)
+        if not shown:
+            raise HTTPException(status_code=404, detail=f"이 번호가 나온 TV가 없습니다. 번호는 {screens.MINUTES}분 동안만 쓸 수 있으니, TV에 지금 나온 번호를 확인하세요.")
+        if len(typed_screens()) >= screens.MOST:
+            raise HTTPException(status_code=422, detail=f"TV는 {screens.MOST}대까지 연결할 수 있습니다. 쓰지 않는 것을 먼저 빼세요.")
+        row = {"id": secrets.token_hex(6), "name": name, "made": round(time.time()), "from": shown["from"], "key": shown["key"]}
+        RUNTIME_CONFIG["screens"] = [*one_more(typed_screens(), "", name, screens.MOST), row]
+        save_runtime_config()
+        SCREENS.settled(number)
+    audit("screens.add", user, {"name": name, "from": shown["from"]})
+    return {**screens_view(), "made": row["id"]}
+
+
+@app.post("/api/screens/remove")
+def remove_screen(request: ListedRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    drop_screen(request.id, user)
+    return screens_view()
 
 
 # ---------------------------------------------------------------------------
@@ -9729,16 +9822,16 @@ WATCHING = {
         "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/gear", "/api/gear/{name:path}", "/api/handover", "/api/hardware", "/api/history", "/api/history/nodes", "/api/history/troubles", "/api/incidents", "/api/incidents/{name}",
         "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs", "/api/news", "/api/nodes", "/api/papers/handover/{number}/changes",
         "/api/papers/handover/{number}/excel", "/api/papers/{kind}", "/api/papers/{kind}/{number}", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/problems", "/api/readers", "/api/report", "/api/report.xlsx",
-        "/api/report/settings", "/api/servers/{name}", "/api/servers/{name}/past", "/api/services", "/api/services/history", "/api/summary", "/api/support", "/api/system", "/api/targets", "/api/tls", "/api/tls/authority", readers.PATH,
+        "/api/report/settings", "/api/screens", "/api/servers/{name}", "/api/servers/{name}/past", "/api/services", "/api/services/history", "/api/summary", "/api/support", "/api/system", "/api/targets", "/api/tls", "/api/tls/authority", readers.PATH,
     },
     "HEAD": {"/api/beat/{key}", "/api/beat/{key}/{code}"},
     # These change D-aquila's own settings, and nothing else.
     "POST": {
-        "/api/auth/login", "/api/auth/logout", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
+        "/api/auth/login", "/api/auth/logout", "/api/auth/screen", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
         "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/alert-channels/test-next", "/api/backups/make", "/api/clusters/add", "/api/clusters/change", "/api/clusters/code",
         "/api/clusters/connect", "/api/clusters/disconnect", "/api/clusters/news", "/api/clusters/page", "/api/clusters/remove", "/api/drill", "/api/drill/stop", "/api/drill/take", "/api/gear", "/api/gear/accept", "/api/gear/remove", "/api/gear/search", "/api/hardware/layout",
         "/api/incidents/{name}", "/api/news", "/api/ondemand", "/api/papers/check", "/api/papers/handover", "/api/problems/ignore", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/problems/watch",
-        "/api/programs/forget", "/api/prometheus/address", "/api/readers", "/api/readers/remove", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/servers/name", "/api/servers/note", "/api/site",
+        "/api/programs/forget", "/api/prometheus/address", "/api/readers", "/api/readers/remove", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/screens", "/api/screens/remove", "/api/servers/name", "/api/servers/note", "/api/site",
         "/api/plans", "/api/plans/end", "/api/plans/remove", "/api/plans/skip",
         "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/services", "/api/services/remove", "/api/services/try", "/api/tasks", "/api/tasks/key", "/api/tasks/remove",
         "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/empty", "/api/storage/forget", "/api/storage/limit",

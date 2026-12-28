@@ -13,7 +13,7 @@ function openWall(onTheWholeScreen) {
   Object.assign(wall, { open: true, came: Date.now(), clock: setInterval(drawWallClock, 1000) });
   setNaming(false);
   document.body.classList.add("wall");
-  element("wallButton").textContent = t("원래 크기로");
+  nameWallButton();
   tellAddress(true); // #wall: the page may load itself again after an update, and somebody may open it at the wall with this address.
   // The whole page and not only the picture, so that signing in again is seen as well. Without it, as on an iPhone, the picture fills the window.
   if (onTheWholeScreen) document.documentElement.requestFullscreen?.({ navigationUI: "hide" }).catch(() => {});
@@ -25,16 +25,20 @@ function openWall(onTheWholeScreen) {
 }
 
 function closeWall() {
-  if (!wall.open) return;
+  if (!wall.open || isScreen()) return; // A television on the wall has no other screen.
   clearInterval(wall.clock);
   clearTimeout(wall.still);
   wall.open = false;
   document.body.classList.remove("wall", "wall-still", "wall-old");
-  element("wallButton").textContent = t("크게 보기");
+  nameWallButton();
   tellAddress(true);
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   wall.awake?.release();
   if (arrived) drawInPieces();
+}
+
+function nameWallButton() {
+  element("wallButton").textContent = isScreen() ? t("TV 연결 끊기") : wall.open ? t("원래 크기로") : t("크게 보기");
 }
 
 // Only pages that were opened with https may do this.
@@ -79,10 +83,10 @@ function drawWallClock() {
   setText("#wallLate", late ? t`${formatClock(new Date(wall.came + serverAhead * 1000))}부터 새 값이 오지 않습니다` : "");
 }
 
-element("wallButton").addEventListener("click", () => (wall.open ? closeWall() : openWall(true)));
+element("wallButton").addEventListener("click", () => (isScreen() ? disconnectScreen() : wall.open ? closeWall() : openWall(true)));
 document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) closeWall(); });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !document.querySelector("dialog[open]")) closeWall();
+  if (event.key === "Escape" && !isScreen() && !document.querySelector("dialog[open]")) closeWall();
   else showWallButtons();
 });
 document.addEventListener("pointermove", showWallButtons, { passive: true });

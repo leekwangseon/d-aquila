@@ -82,6 +82,7 @@ SETTINGS: dict[str, tuple[str, Callable[[Any], str]] | None] = {
     "planned_work": ("점검 일정", count),
     "server_notes": None,  # People, and how to reach them.
     "readers": ("숫자를 읽는 다른 프로그램", count),
+    "screens": ("벽에 거는 TV", count),
     "report": None,  # The customer and the people who get it.
     "clusters": ("소식을 받는 클러스터", count),
     "centers": ("소식을 보내는 곳", count),

@@ -35,9 +35,20 @@
         <button class="primary-action" type="submit" disabled>로그인</button>
         <small class="login-message" id="loginMessage">Loading. If this stays, load the page again. / 여는 중입니다. 계속 이대로면 페이지를 새로 여세요.</small>
         <a class="login-link" id="loginOndemand" target="_blank" rel="noopener" hidden>작업 제출은 Open OnDemand에서 합니다</a>
+        <button class="login-link" type="button" id="screenAsk">벽에 거는 TV로 쓰기</button>
         <button class="ghost-action language" type="button" data-language="en" lang="en" title="Switch to English"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>EN</button>
         <button class="ghost-action language" type="button" data-language="ko" lang="ko" title="한국어로 보기"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>한국어</button>
       </form>
+      <section class="login-card screen-card" id="screenCard" aria-labelledby="screenTitle" hidden>
+        <div>
+          <h1 id="screenTitle">벽에 거는 TV 연결</h1>
+          <p>다른 PC나 휴대폰에서 관리자로 로그인한 뒤, 관리/설정의 '사람과 권한'에 있는 '벽에 거는 TV'에 이 번호를 적으세요.</p>
+        </div>
+        <strong class="screen-number" id="screenNumber"></strong>
+        <small class="login-message" id="screenLeft" role="status"></small>
+        <button class="primary-action" type="button" id="screenAgain" hidden>새 번호 받기</button>
+        <button class="ghost-action" type="button" id="screenCancel">취소</button>
+      </section>
     </section>
 
     <div class="app-shell locked" id="appShell">
@@ -1759,6 +1770,19 @@
                     </details>
                   </fieldset>
                 </form>
+                <section class="care-card" id="screensCard" hidden>
+                  <h3>벽에 거는 TV</h3>
+                  <p class="care-hint">TV를 한 번만 연결하면 다시 로그인하지 않아도 라이브 화면이 계속 나옵니다. TV의 로그인 화면에서 '벽에 거는 TV로 쓰기'를 누르고, 나온 번호를 여기에 적으세요. TV에서는 이 화면만 볼 수 있습니다.</p>
+                  <div class="care-rows" id="screenRows"></div>
+                  <form id="screenForm" novalidate>
+                    <div class="add-row">
+                      <input id="screenTyped" inputmode="numeric" maxlength="9" autocomplete="off" placeholder="TV에 나온 번호" aria-label="TV에 나온 번호" />
+                      <input id="screenName" maxlength="40" autocomplete="off" spellcheck="false" placeholder="TV 이름 (예: 서버실 입구)" aria-label="TV 이름" />
+                      <button class="primary-action" type="submit" id="screenSubmit">TV 연결</button>
+                    </div>
+                    <p class="care-hint" id="screenSays" role="status"></p>
+                  </form>
+                </section>
               </article>
 
               <article class="panel" data-care-page="private" hidden>
@@ -2284,6 +2308,7 @@ date</textarea>
     <script src="./news.js?v=20261227-hidden"></script>
     <script src="./services.js?v=20261227-hidden"></script>
     <script src="./readers.js?v=20261227-hidden"></script>
+    <script src="./screens.js?v=20261227-hidden"></script>
     <script src="./logs.js?v=20261227-hidden"></script>
     <script src="./parts.js?v=20261227-hidden"></script>
     <script src="./gear.js?v=20261227-hidden"></script>

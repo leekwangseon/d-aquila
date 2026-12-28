@@ -207,9 +207,11 @@ function showSubmitButtons(submitsHere) {
 }
 
 function showApp(auth) {
-  const isNewUser = auth.username !== currentUser.username;
+  const isNewUser = auth.username !== currentUser.username || (auth.role === "screen") !== isScreen(); // A television may have the name of a person.
   learnInstallation(auth);
   currentUser = { username: auth.username || "", role: auth.role || "", permissions: auth.permissions || [] };
+  leaveNumber();
+  nameWallButton();
   loginScreen?.classList.add("hidden");
   appShell?.classList.remove("locked");
   loginForm?.reset();
@@ -341,7 +343,7 @@ async function apiGet(path, timeoutMs = 5000) {
     timeout = setTimeout(() => controller.abort(), Math.max(timeoutMs, 10000));
     checkPage(response);
     if (response.status === 401) {
-      showLogin(t("로그인 시간이 끝났습니다. 다시 로그인하세요."), true);
+      showLogin(isScreen() ? t("이 TV의 연결이 끊겼습니다. 다시 걸려면 번호를 새로 받으세요.") : t("로그인 시간이 끝났습니다. 다시 로그인하세요."), true);
       throw new Error(t("로그인이 필요합니다."));
     }
     if (!response.ok) {
@@ -405,8 +407,9 @@ async function loadWhere(there, path, fallback, timeoutMs) {
   return there ? loadOptional(path, fallback, timeoutMs) : { ...fallback, unavailable: true, absent: true };
 }
 
+// Not for a television, which gets only what the wall shows.
 async function loadOps(path, fallback) {
-  return loadWhere(can("ops.view"), path, fallback);
+  return loadWhere(can("ops.view") && !isScreen(), path, fallback);
 }
 
 function nodeHealthType(node) {
@@ -663,8 +666,8 @@ async function refreshData() {
     loadWhere(usesSlurm(), "/api/jobs", { jobs: [] }, 11000),
     loadOps("/api/targets", { targets: [] }),
     loadOps("/api/ipmi", { targets: [], sensors: [], inlet_temperatures: [], power_readings: [], servers: [], boards: {}, summary: {} }),
-    loadWhere(!onlyWatches(), "/api/job-policy", { policy: {} }),
-    loadWhere(!onlyWatches(), "/api/approvals", { approvals: [] }),
+    loadWhere(!onlyWatches() && !isScreen(), "/api/job-policy", { policy: {} }),
+    loadWhere(!onlyWatches() && !isScreen(), "/api/approvals", { approvals: [] }),
     loadOps("/api/parts?short=true", {}),
     loadOps("/api/services", {}),
     askForTroubles()
@@ -779,6 +782,7 @@ function switchView(view) {
 }
 
 function openView(view) {
+  if (isScreen() && view !== "overview") return; // A television stays on the wall.
   document.querySelectorAll(".nav-item").forEach((item) => {
     const chosen = item.dataset.view === (view === "server" ? "nodes" : view);
     item.classList.toggle("active", chosen);
@@ -875,7 +879,7 @@ function sayAddress(text) {
 // Back, forward, a link, or something that was typed. first: a person has just signed in, and no screen is open yet.
 async function followAddress(first = false) {
   if (!signedIn()) return;
-  const [wanted, { at = historyAt + (first ? 0 : 1), top = 0 }] = [addressThere(), window.history.state || {}];
+  const [wanted, { at = historyAt + (first ? 0 : 1), top = 0 }] = [isScreen() ? "#wall" : addressThere(), window.history.state || {}];
   window.history.replaceState({ at, top }, ""); // One that was typed has no number yet.
   if (!first && wanted === addressNow()) {
     historyAt = at;

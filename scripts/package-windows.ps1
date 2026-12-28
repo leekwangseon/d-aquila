@@ -54,6 +54,7 @@ $addData = @(
   "news.js;.",
   "ranges.js;.",
   "readers.js;.",
+  "screens.js;.",
   "services.js;.",
   "settings.js;.",
   "scene-kit.js;.",

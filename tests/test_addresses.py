@@ -49,7 +49,8 @@ PAGE = """
   const setText = (id, text) => { said.push(text); };
   const viewTitles = Object.fromEntries("overview clusters graphs hardware jobs nodes logs report settings".split(" ").map((name) => [name, name]));
   const hidden = new Set(["clusters"]), canOpen = (view) => !hidden.has(view);
-  let inside = true, rights = true, answers = { nodes: true };
+  let inside = true, rights = true, answers = { nodes: true }, onTelevision = false;
+  const isScreen = () => onTelevision;
   const signedIn = () => inside, can = () => rights, startView = () => (rights ? "overview" : "jobs"), wait = () => new Promise((done) => setTimeout(done)), lastGood = (name) => answers[name];
   let currentView = "overview";
   const wall = { open: false }, openWall = () => { wall.open = true; tellAddress(true); }, closeWall = () => { if (wall.open) { wall.open = false; tellAddress(true); } };
@@ -199,6 +200,11 @@ class Addresses(unittest.TestCase):
         self.assertEqual(self.run_page("""
           followAddress(true); openView("logs"); await settle(); openView("overview"); openWall(); await settle(); const on = there(); back(); await settle(); tell([on, there(), wall.open]);
         """), [["overview", "#wall"], ["logs", "#logs"], False])
+
+    def test_a_television_opens_the_wall_whatever_the_address_says(self):
+        self.assertEqual(self.run_page("""
+          onTelevision = true; type("#logs"); followAddress(true); await settle(); const first = [currentView, wall.open]; type("#settings/people"); await settle(); tell([first, [currentView, wall.open], said]);
+        """), [["overview", True], ["overview", True], []])
 
     def test_nobody_is_led_anywhere_before_signing_in(self):
         self.assertEqual(self.run_page("""

@@ -182,7 +182,7 @@ class Ways(unittest.TestCase):
         self.assertEqual((done.stderr, json.loads(done.stdout)), ("", ["n1.a", "n1.b", "n2", "n2", None, None]))
 
     def test_every_list_leads_to_the_page(self):
-        self.assertRegex(DASHBOARDS, r'function showNode\(name\) \{\n  if \(can\("ops\.view"\)\) \{\n    openView\("server"\);')
+        self.assertRegex(DASHBOARDS, r'function showNode\(name\) \{\n  if \(isScreen\(\)\) return undefined;\n  if \(can\("ops\.view"\)\) \{\n    openView\("server"\);')
         self.assertIn("showNode(server.name)", re.search(r"^function toServer\(.*?^\}", TROUBLES, re.M | re.S).group(0))
         for name, sign in (("racks.js", "data-whole-server"), ("parts.js", "data-part-whole"), ("logs.js", "data-log-server"), ("find.js", "showNode(server.name)"), ("app.js", "showNode(card.dataset.node)")):
             self.assertIn(sign, (ROOT / name).read_text(encoding="utf-8"), name)
