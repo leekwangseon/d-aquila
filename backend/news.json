@@ -3,8 +3,8 @@
     "id": "2026-12-28-measure-again",
     "day": "2026-12-28",
     "go": "care:links",
-    "ko": {"title": "디스크, 메모리, 케이블, GPU 드라이버의 이상 징후까지 보려면 서버에 측정 프로그램을 한 번 더 설치하세요", "text": "전에 설치한 서버는 이런 값과 SSD의 쓴 수명, RAID와 ZFS의 검사 결과를 보내지 않습니다. 이제 여러 대에 나란히 설치하고, 안 된 서버만 다시 할 수 있습니다. 예전 프로그램이 남은 서버와 그 서버에 실행할 명령은 '연결'에 나옵니다."},
-    "en": {"title": "Install the measuring program once more to see early signs on disks, memory, cables and GPU drivers", "text": "Servers where it was installed before do not send these values, nor how worn their SSDs are and what the checks of RAID and ZFS found. It now goes onto many servers side by side, and can be repeated only where it did not work. 'Connections' names the servers that still have the older program, with the command for them."}
+    "ko": {"title": "멈춘 서비스, 메모리 부족, SSD의 수명까지 알려면 서버에 측정 프로그램을 한 번 더 설치하세요", "text": "전에 설치한 서버는 이런 것과 빠진 폴더, 저절로 다시 켜진 일, RAID와 ZFS의 검사 결과, GPU 드라이버의 상태를 알려 주지 않습니다. 이제 여러 대에 나란히 설치하고, 안 된 서버만 다시 할 수 있습니다. 예전 프로그램이 남은 서버와 그 서버에 실행할 명령은 '연결'에 나옵니다."},
+    "en": {"title": "Install the measuring program once more to hear of stopped services, servers out of memory and worn SSDs", "text": "Servers where it was installed before tell nothing of these, nor of missing folders, servers that restarted by themselves, the checks of RAID and ZFS, and GPU drivers. It now goes onto many servers side by side, and can be repeated only where it did not work. 'Connections' names the servers that still have the older program, with the command for them."}
   },
   {
     "id": "2026-12-28-copies",
@@ -24,8 +24,8 @@
     "id": "2026-12-28-ways-of-alerts",
     "day": "2026-12-28",
     "go": "care:alarms",
-    "ko": {"title": "저장소 장애는 저장소 담당자에게만 보내는 것처럼, 장애 종류마다 받는 곳을 나눌 수 있습니다", "text": "알림이 정말 나가는지도 하루에 한 번 확인하고, 마지막으로 보낸 때를 보여 줍니다. 서버가 꺼진 것처럼 꾸며 연습도 할 수 있습니다."},
-    "en": {"title": "Each kind of problem can go to different people, for example storage problems only to the storage team", "text": "Once a day it also checks whether alerts would get out, and shows when the last one did. A drill lets you practise with a made-up failure of a server."}
+    "ko": {"title": "저장소 담당자에게는 저장소 장애만 보내는 것처럼, 장애 종류를 골라 받는 곳을 더할 수 있습니다", "text": "알림이 정말 나가는지도 하루에 한 번 확인하고, 마지막으로 보낸 때를 보여 줍니다. 서버가 꺼진 것처럼 꾸며 연습도 할 수 있습니다."},
+    "en": {"title": "Further people can get only some kinds of problems, for example the storage team only those of the storage", "text": "Once a day it also checks whether alerts would get out, and shows when the last one did. A drill lets you practise with a made-up failure of a server."}
   },
   {
     "id": "2026-12-28-papers",
