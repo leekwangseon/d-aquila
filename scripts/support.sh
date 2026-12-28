@@ -9,7 +9,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOLD=" D_AQUILA_MODE D_AQUILA_PROMETHEUS_URL D_AQUILA_PROMETHEUS_PORT D_AQUILA_PROMETHEUS_BIND D_AQUILA_PROMETHEUS_DAYS D_AQUILA_PROMETHEUS_MOST D_AQUILA_BUNDLED_PROMETHEUS D_AQUILA_COMMAND_TIMEOUT
   D_AQUILA_AUTH_MODE D_AQUILA_AUTH_SESSION_SECONDS D_AQUILA_COOKIE_SECURE COMPOSE_FILE D_AQUILA_COLLECT D_AQUILA_ENABLE_SUBMIT D_AQUILA_HOME_DIR D_AQUILA_HOME_PROPAGATION D_AQUILA_MAX_UPLOAD_GB D_AQUILA_BIND
   D_AQUILA_TLS D_AQUILA_TLS_PORT D_AQUILA_LOGIN D_AQUILA_EXPORTER_MODE D_AQUILA_LOGIN_MAX_FAILURES D_AQUILA_LOGIN_BLOCK_MINUTES D_AQUILA_ENABLE_JUPYTER D_AQUILA_JUPYTER_SETUP D_AQUILA_JUPYTER_PORTS
-  D_AQUILA_WATCH_DISKS D_AQUILA_HOST_SLURM_FALLBACK D_AQUILA_NODE_EXPORTER_PORT D_AQUILA_DCGM_EXPORTER_PORT D_AQUILA_COPY_DIR "
+  D_AQUILA_WATCH_DISKS D_AQUILA_HOST_SLURM_FALLBACK D_AQUILA_NODE_EXPORTER_PORT D_AQUILA_DCGM_EXPORTER_PORT D_AQUILA_COPY_DIR D_AQUILA_RUN_DIRS "
 
 # A file system or a Docker that hangs must not take this along.
 ask() {
@@ -42,20 +42,33 @@ people() {
   timeout -k 2 5 getent passwd 2>/dev/null | awk -F: '$3 >= 1000 && $3 < 4000000000 { print $1 }'
 }
 
-# Mail addresses, passwords in addresses, what follows the name of a server in one, homes, and people.
+# Mail addresses, accounts, passwords and keys, what follows the name of a server in an address, homes, and people. The page does the same (cleaner in backend/support.py).
 clean() {
-  awk '
+  tr -d '\000-\010\013-\037\177' | awk '
     names { if (length($0) > 2 && $0 != "root" && $0 != "nobody") person[$0] = 1; next }
-    {
-      gsub(/:\/\/[^\/@ ]+@/, "://(...)@")
-      gsub(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/, "(...)")
-      out = ""; rest = $0
-      while (match(rest, /https?:\/\/[^\/ "\047)]+\/[^ "\047)]+/)) {
-        found = substr(rest, RSTART, RLENGTH); host = found; sub(/^https?:\/\//, "", host); sub(/\/.*/, "/", host)
-        out = out substr(rest, 1, RSTART - 1) substr(found, 1, index(found, "://") + 2) host "(...)"; rest = substr(rest, RSTART + RLENGTH)
+    # Hides whatever looks like this. Its beginning stays, as far as "first" goes.
+    function hide(line, look, first,   out, found) {
+      out = ""
+      while (match(tolower(line), look)) {
+        found = substr(line, RSTART, RLENGTH); out = out substr(line, 1, RSTART - 1); line = substr(line, RSTART + RLENGTH)
+        match(tolower(found), first); out = out substr(found, 1, RLENGTH) "(...)"
       }
-      rest = out rest; out = ""
-      gsub(/\/home\/[^\/ "\047:]+/, "/home/(...)", rest)
+      return out line
+    }
+    {
+      key = "(authorization: *([a-z]+ +)?|bearer +|(password|passwd|pwd|secret|token|api[_-]?key|community) *= *)"
+      home = "/(home[a-z0-9_-]*|users?|people)/"
+      rest = hide($0, "https?://([^/ ]+@)?[^/ \"\047)]+/[^ \"\047)]+", "^https?://[^/]*/")
+      gsub(/:\/\/[^\/ ]+@/, "://(...)@", rest)
+      rest = hide(rest, key "[^ \"\047,;&(][^ \"\047,;&]*", "^" key)
+      gsub(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+/, "(...)", rest)
+      out = ""
+      while (match(rest, /[A-Za-z0-9._%+-]+@[A-Za-z0-9]/)) {
+        # An account in front of a server. What Lustre writes so (10.0.0.1@o2ib) is the address of one.
+        word = substr(rest, RSTART, RLENGTH - 2)
+        out = out substr(rest, 1, RSTART - 1) (word ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ ? word : "(...)") "@"; rest = substr(rest, RSTART + RLENGTH - 1)
+      }
+      rest = hide(out rest, home "[^/ \"\047:]+", "^" home); out = ""
       while (match(rest, /[A-Za-z0-9_.-]+/)) {
         word = substr(rest, RSTART, RLENGTH); bare = word; sub(/\.+$/, "", bare)
         out = out substr(rest, 1, RSTART - 1) (bare in person ? "(...)" substr(word, length(bare) + 1) : word); rest = substr(rest, RSTART + RLENGTH)
@@ -118,7 +131,8 @@ everything() {
   for unit in d-aquila-disks d-aquila-copy; do
     echo "$unit: $(systemctl is-active "$unit.timer" 2>/dev/null || true), last run $(systemctl show -p Result --value "$unit.service" 2>/dev/null || true)"
   done
-  head -c 2000 "$INSTALL_DIR/generated/copy-away.json" 2>/dev/null
+  # D-aquila can write in that folder, so root goes where no link leads and waits for nobody there.
+  timeout -k 2 8 dd if="$INSTALL_DIR/generated/copy-away.json" iflag=nofollow,nonblock bs=2000 count=1 2>/dev/null
 
   part "Settings"
   settings
@@ -142,7 +156,7 @@ if ! everything 2>&1 | clean > "$FILE"; then
   exit 1
 fi
 # Whoever typed sudo wants to read it.
-[ -z "${SUDO_UID:-}" ] || chown "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$FILE" 2>/dev/null || true
+[ -z "${SUDO_UID:-}" ] || chown -h "$SUDO_UID:${SUDO_GID:-$SUDO_UID}" "$FILE" 2>/dev/null || true
 echo "Made: $FILE"
 echo "Read it before you pass it on. The names and addresses of servers are in it, passwords and account names are not. Nothing was sent anywhere."
 echo "넘기기 전에 읽어 보세요. 서버의 이름과 주소가 들어 있고, 비밀번호와 계정 이름은 없습니다. 아무 데도 보내지 않았습니다."

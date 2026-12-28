@@ -80,6 +80,28 @@ class Heard(unittest.TestCase):
         self.came(code="1", now=NOW + 60)
         self.assertEqual((self.tasks.counted(), self.tasks.counted()), ({"backup": [3, 2]}, {}))
 
+    def test_one_that_calls_without_end_does_not_keep_the_disk_busy(self):
+        written = []
+        self.tasks.save = lambda path, text: written.append(json.loads(text)) or write(path, text)
+        for call in range(201):
+            self.came(code=str(call % 2), now=NOW + call / 50)  # Each time with another code, so none is the same as the one before.
+        self.assertEqual((len(written), self.state(NOW + 4)), (1, "ok"))
+        self.came(code="7", now=NOW + 4.5)
+        self.came("copy", now=NOW + 4.5)  # Another task does not wait for this one, and takes along what is there.
+        self.assertEqual([len(written), written[-1]["backup"]["code"], written[-1]["copy"]["code"]], [2, 7, 0])
+        # What came last is on the disk soon, also when nothing comes any more.
+        self.came(code="0", now=NOW + 4.8)
+        self.assertEqual((self.state(NOW + 5), len(written)), ("ok", 2))
+        self.assertEqual((self.state(NOW + 30), self.state(NOW + 60), len(written)), ("ok", "ok", 3))
+        self.start()
+        self.assertEqual(self.state(NOW + 60), "ok")
+        self.came(code="1", now=NOW + 60)  # One by itself is written at once.
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["backup"]["code"], 1)
+        self.came(now=NOW + 61)
+        self.tasks.settle()  # D-aquila goes off.
+        self.start()
+        self.assertEqual(self.state(NOW + 61), "ok")
+
     def test_a_restart_forgets_nothing(self):
         self.came(code="2")
         self.came("copy")

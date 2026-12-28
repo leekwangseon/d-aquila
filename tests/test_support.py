@@ -13,13 +13,15 @@ import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from unittest import mock
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from backend import d_aquila, support
+from backend import d_aquila, language, support
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -86,8 +88,36 @@ class Allowed(unittest.TestCase):
             "kim이 만든 작업, kimchi": "(…)이 만든 작업, kimchi", "ab true node01": "ab true node01", "보낸 사람 a.b+c@mail.example.org 거절": "보낸 사람 (…) 거절",
             "http://admin:pw@10.0.0.1:9090": "http://(…)@10.0.0.1:9090", "https://hooks.example.com/services/T0/B0/xyz 오류": "https://hooks.example.com/(…) 오류",
             "/home/lee/run.sh 없음": "/home/(…)/run.sh 없음", "정답은 여름": "(…)", "http://localhost:9090": "http://localhost:9090",
+            "http://a:p@ss@prom:9090/x 거절": "http://(…)@prom:9090/(…) 거절", "/home2/lee, /Users/lee/x, share nas01:/people/lee": "/home2/(…) /Users/(…)/x, share nas01:/people/(…)",
+            "root@gpu01: Permission denied, lee@[fe80::1]": "(…)@gpu01: Permission denied, (…)@[fe80::1]", "10.0.0.1@o2ib 응답 없음": "10.0.0.1@o2ib 응답 없음",
+            "Authorization: Basic bGVlOng=, bearer eyJhb.x-Y_z": "Authorization: Basic (…), bearer (…)", "invalid bearer token": "invalid bearer token", "x?token=abc&user=1 password = abc": "x?token=(…)&user=1 password = (…)",
         }.items():
             self.assertEqual(clean(text), wanted)
+
+    def test_the_accounts_of_the_server(self):
+        clean = support.cleaner((), keep={"gpu01", "bora"}, people=["lee", "hj", "kim.minji", "CAMPUS\\park", "choi@campus.example", "gpu01", "bora", "root"])
+        for text, wanted in {
+            "jupyter-lee.service 멈춤, home-kim_x.mount": "jupyter-(…).service 멈춤, home-kim_x.mount", "/scratch/hj/x, hj가 쓰는 /data/kim.minji.": "/scratch/(…)/x, (…)가 쓰는 /data/(…).",
+            "park, choi, CAMPUS\\park": "(…), (…), CAMPUS\\(…)", "sleeping, lee-01, root, gpu01, bora": "sleeping, lee-01, root, gpu01, bora",
+        }.items():
+            self.assertEqual(clean(text), wanted)
+
+    def test_the_way_to_a_chat(self):
+        """Where nobody gave it a name, the answer of Telegram begins with the number."""
+        chats = [{"id": "-1001234567890", "name": ""}]
+        for channels in ({"telegram_chats": chats}, {"next_chats": chats}, {"places": {"way:abcdefgh": {"name": "", "way": "telegram", "chats": chats, "groups": ["storage"]}}}):
+            clean = support.cleaner(support.typed({"alert_channels": channels, "services": [{"id": "3f2a11", "name": "portal"}]}, {}), keep={"portal"})
+            self.assertEqual(clean("-1001234567890: chat not found, 3f2a11 portal"), "(…): chat not found, 3f2a11 portal", channels)
+
+    def test_why_a_node_gets_no_jobs(self):
+        """What Slurm says there helps. What a person wrote does not have to, and may be anything."""
+        clean, hidden = support.cleaner(()), "Slurm 상태 DOWN*, 사유: (적어 둔 이유는 뺐습니다)"
+        for said in ("Not responding", "Low RealMemory (reported:250000 < 100.00% of configured:515000)", "gres/gpu count reported lower than configured (3 < 4)", "Low socket*core*thread count, Low CPUs", "Reboot ASAP : reboot issued"):
+            for by in ("", " [slurm@2026-12-20T10:00:00]"):
+                self.assertEqual(clean(f"Slurm 상태 DOWN*, 사유: {said}{by}"), f"Slurm 상태 DOWN*, 사유: {said}")
+        for said in ("fan, call Minji 010-1234-5678 [drhana@2026-12-20T10:00:00]", "Not responding [CAMPUS\\han a@2026-12-20T10:00:00] ask Minji", "Not responding, ask Minji", "NHC: 'drhana' has processes", "rack 3\nMinji"):
+            self.assertEqual(clean(f"Slurm 상태 DOWN*, 사유: {said}"), hidden)
+        self.assertEqual(language.say(hidden, "en"), "Slurm state DOWN*, reason: (left out of this file)")
 
 
 class Errors(unittest.TestCase):
@@ -207,6 +237,23 @@ class TheFile(unittest.TestCase):
         self.assertIn("버전: ", said)
         self.assertNotIn("S3CRET", said)
 
+    def test_nobody_is_named(self):
+        """The file says so of itself. Accounts stand in the reasons of nodes, and in the names of folders and services."""
+        there, people = [
+            {"title": "n7 점검 상태", "detail": "Slurm 상태 IDLE+DRAIN, 사유: fan, call Minji 010-1234-5678 [drhana@2026-12-20T10:00:00]"},
+            {"title": "n8 서비스 멈춤: jupyter-lee.service", "detail": "/data1/kim_x, /scratch/seo"},
+        ], {"users": [{"name": "lee"}, {"name": "root"}], "groups": []}
+        jobs = {date(2026, 12, 20): {"rows": [["kim_x", "lab", "gpu", "completed", 1, 0, 0, 0, 0, 0]]}}
+        with (
+            mock.patch.object(d_aquila.accounts, "choices", return_value=people), mock.patch.object(d_aquila.LEDGER, "jobs", return_value=jobs), mock.patch.dict(d_aquila.SESSIONS, {"t": {"username": "seo", "expires_at": 0}}),
+            mock.patch.object(d_aquila, "inspect", side_effect=ValueError), mock.patch.object(d_aquila.WATCHER.problems, "now", return_value=there),
+        ):
+            said = d_aquila.support_text("ko")
+            d_aquila.accounts.choices.side_effect = HTTPException(status_code=503)  # The directory is away.
+            self.assertIn("/data1/(…), /scratch/(…)", d_aquila.support_text("ko"))
+        self.assertIn("  - n7 점검 상태 | Slurm 상태 IDLE+DRAIN, 사유: (적어 둔 이유는 뺐습니다)\n  - n8 서비스 멈춤: jupyter-(…).service | /data1/(…), /scratch/(…)\n", said)
+        self.assertNotIn("accounts of this server", said)
+
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class TheWindow(unittest.TestCase):
@@ -249,12 +296,15 @@ LOG = """INFO:     10.0.0.7:5000 - "GET /api/files?path=/home/kim HTTP/1.1" 200 
 WARNING:  Could not send a message (mail): 535 kim.lee@example.org refused
 WARNING:  Could not send a message (slack): https://hooks.example.com/services/T0/B0/xyz said 404
 ERROR:    Could not write /home/kim/x: Permission denied, asked by kim. (bora)
-OSError: [Errno 98] address already in use ('0.0.0.0', 8000)"""
+OSError: [Errno 98] address already in use ('0.0.0.0', 8000)
+ERROR:    Could not ask http://reader:S3CRET-7@S3CRET-8@10.0.0.6:9090/S3CRET-9 (Authorization: Bearer S3CRET-10)
+ERROR:    Could not ask kim@gpu01 and 10.0.0.7@o2ib: \033[31m/home2/minji/x is not there"""
 SETTINGS = """D_AQUILA_MODE=monitor
 D_AQUILA_PROMETHEUS_URL=http://reader:S3CRET-1@10.0.0.5:9090
 D_AQUILA_ADMIN_USERS='bora, root'
 D_AQUILA_SITE_NAME=S3CRET-2
 D_AQUILA_SMTP_PASSWORD=S3CRET-3
+D_AQUILA_RUN_DIRS='/run/nslcd'
 D_AQUILA_TLS_KEY='/etc/ssl/S3CRET-4.key'
 # S3CRET-5"""
 
@@ -263,7 +313,7 @@ D_AQUILA_TLS_KEY='/etc/ssl/S3CRET-4.key'
 class TheScript(unittest.TestCase):
     """install.sh --support, for the day on which the pages do not open."""
 
-    def made(self, docker: str, installed: bool = True) -> str:
+    def made(self, docker: str, installed: bool = True, prepare: Callable[[Path], object] = lambda _place: None, **env: str) -> str:
         with tempfile.TemporaryDirectory() as folder:
             place = Path(folder)
             for name, does in {"docker": docker, "getent": "echo 'kim:x:1500:1500::/home/kim:/bin/bash'; echo 'daemon:x:1:1::/:/bin/sh'", "curl": "printf 000", "ss": ":", "systemctl": "echo inactive; exit 3"}.items():
@@ -276,9 +326,10 @@ class TheScript(unittest.TestCase):
                 (place / "app/.env").write_text(SETTINGS, encoding="utf-8")
                 (place / "app/VERSION").write_text("2026-12-27 6d3e437c\n", encoding="utf-8")
                 (place / "app/generated/audit.log").write_text("S3CRET-6", encoding="utf-8")
+            prepare(place)
             done = subprocess.run(
                 ["bash", str(ROOT / "scripts/install.sh"), "--support"], cwd=folder, capture_output=True, encoding="utf-8", timeout=100,
-                env={"PATH": f"{place / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin", "D_AQUILA_INSTALL_DIR": str(place / "app")},
+                env={"PATH": f"{place / 'bin'}:/usr/bin:/bin:/usr/sbin:/sbin", "D_AQUILA_INSTALL_DIR": str(place / "app"), **env},
             )
             self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
             [file] = place.glob("d-aquila-support-*.txt")
@@ -288,11 +339,25 @@ class TheScript(unittest.TestCase):
 
     def test_nothing_of_people_and_all_of_the_trouble(self):
         said = self.made(f"case \"$*\" in logs*prometheus) ;; logs*) cat <<'LOG'\n{LOG}\nLOG\n;; *) echo 27.1 ;; esac")
-        for text in ("2026-12-27 6d3e437c", "D_AQUILA_MODE=monitor", "http://(...)@10.0.0.5:9090", "D_AQUILA_ADMIN_USERS=(set, value left out)", "D_AQUILA_SMTP_PASSWORD=(set, value left out)", "address already in use",
-                     "https://hooks.example.com/(...) said 404", "/home/(...)/x: Permission denied, asked by (...). ((...))", "audit.log", "8000: nobody listens"):
+        for text in ("2026-12-27 6d3e437c", "D_AQUILA_MODE=monitor", "http://(...)@10.0.0.5:9090", "D_AQUILA_ADMIN_USERS=(set, value left out)", "D_AQUILA_SMTP_PASSWORD=(set, value left out)", "D_AQUILA_RUN_DIRS='/run/nslcd'", "address already in use",
+                     "https://hooks.example.com/(...) said 404", "/home/(...)/x: Permission denied, asked by (...). ((...))", "audit.log", "8000: nobody listens",
+                     "Could not ask http://(...)@10.0.0.6:9090/(...) (Authorization: Bearer (...)", "Could not ask (...)@gpu01 and 10.0.0.7@o2ib: [31m/home2/(...)/x is not there"):
             self.assertIn(text, said)
-        for text in ("S3CRET", "kim", "bora", "example.org", "GET /api", "T0/B0"):
+        for text in ("S3CRET", "kim", "bora", "minji", "example.org", "GET /api", "T0/B0", "\033"):
             self.assertNotIn(text, said)
+
+    def test_root_follows_no_link(self):
+        """D-aquila itself can write in its folder, and the folder where somebody types the command may belong to anybody."""
+        note = lambda place: place / "app/generated/copy-away.json"  # noqa: E731
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8") as other:
+            other.write("S3CRET-11")
+            other.flush()
+            self.assertNotIn("S3CRET", self.made("exit 1", prepare=lambda place: note(place).symlink_to(other.name)))
+            self.made("exit 1", prepare=lambda place: os.mkfifo(note(place)))  # Nobody ever writes into this one.
+            self.assertIn('"folder": "/mnt/copies"', self.made("exit 1", prepare=lambda place: note(place).write_text('{"folder": "/mnt/copies"}', encoding="utf-8")))
+            # A link takes the place of the file while that is being written.
+            self.made(f'for f in d-aquila-support-*.txt; do mv "$f" away; ln -s {other.name} "$f"; done; exit 1', SUDO_UID="1500", SUDO_GID="1500")
+            self.assertEqual(os.stat(other.name).st_uid, 0)
 
     def test_without_docker_and_without_an_installation(self):
         said = self.made("exit 1", installed=False)

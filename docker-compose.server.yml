@@ -1,0 +1,31 @@
+# What the container sees of the server below /run, /proc, /sys and /dev. docker-compose.yml and docker-compose.monitor.yml both take this over.
+#
+# D-aquila reads the files of the server through /host. These four folders hold something else: what the programs that run on the server use among
+# themselves. D-aquila has no business there. So an empty folder lies over each of them, and only what it asks for has its place in there, by its name.
+#
+# Docker makes a folder on the server where the one that is named here is missing. That is why this file names only what every server has.
+# What this server has besides, the installer writes at the end (see_server in scripts/install.sh).
+services:
+  d-aquila:
+    tmpfs:
+      - /host/run:size=1m,mode=755
+      - /host/proc:size=1m,mode=755
+      - /host/sys:size=1m,mode=755
+      - /host/sys/fs/cgroup:size=1m,mode=755
+      - /host/dev:size=1m,mode=755
+    volumes:
+      # The power that the server and its processors use.
+      - /sys/class:/host/sys/class:ro
+      - /sys/devices:/host/sys/devices:ro
+      # Without these the programs of the server that check a password do not start.
+      - /dev/null:/host/dev/null
+      - /dev/zero:/host/dev/zero
+      - /dev/full:/host/dev/full
+      - /dev/random:/host/dev/random
+      - /dev/urandom:/host/dev/urandom
+      # Where they write down who logged in, and who had a wrong password: the log of the server.
+      - /run/systemd/journal/dev-log:/host/dev/log
+      # That log itself, on servers that keep it only until they start again.
+      - /run/log:/host/run/log:ro
+      # Slurm knows by munge who asks.
+      - /run/munge:/host/run/munge:ro

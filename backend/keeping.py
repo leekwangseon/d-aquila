@@ -79,14 +79,20 @@ def data_folder(root: Path) -> Path:
 # ---------------------------------------------------------------------------
 
 
+def belongs(path: Path | PurePosixPath) -> bool:
+    """Whether a file of that name belongs into a copy. What a copy brings back is asked the same: nobody gets a file with one to where the installer,
+    or a program for another server, takes it for its own."""
+    name = path.as_posix().lower()  # Windows takes both for the same.
+    return path.parts[0].lower() not in NOT_FOLDERS and name not in NOT_FILES and not name.endswith(NOT_ENDS) and not any(part.startswith(".") for part in path.parts)
+
+
 def covered(folder: Path) -> list[Path]:
     """The files that belong into a copy, as paths in the folder. What a later version adds comes along by itself."""
     found = []
     for place, folders, names in os.walk(folder):
         here = Path(place).relative_to(folder)
         folders[:] = sorted(name for name in folders if (here / name).as_posix() not in NOT_FOLDERS and not name.startswith("."))
-        found += [here / name for name in sorted(names) if (here / name).as_posix() not in NOT_FILES and not name.startswith(".") and not name.endswith(NOT_ENDS)
-                  and not (Path(place) / name).is_symlink() and (Path(place) / name).is_file()]
+        found += [here / name for name in sorted(names) if belongs(here / name) and not (Path(place) / name).is_symlink() and (Path(place) / name).is_file()]
     return found
 
 
@@ -333,9 +339,19 @@ def write_out(source: BinaryIO, target: Path, mode: int) -> str:
     return reading.sum.hexdigest()
 
 
+def read_over(source: BinaryIO) -> str:
+    """Returns the checksum, and keeps nothing."""
+    reading = Reading(source)
+    while reading.read(PIECE):
+        pass
+    return reading.sum.hexdigest()
+
+
 def unpack(stream: BinaryIO, target: Path, own: version.Version | None) -> dict[str, Any]:
-    """Lay the files of a copy into an empty folder. Returns what the copy says about itself, or raises Trouble: not ours, not whole, too new, or no room."""
+    """Lay the files of a copy into an empty folder. Returns what the copy says about itself, or raises Trouble: not ours, not whole, too new, or no room.
+    "refused" is ours: the names of the files that no copy holds. They are looked at like the others, and left out."""
     sums: dict[str, tuple[int, str]] = {}
+    refused: list[str] = []
     about: Any = None
     begun = False
     try:
@@ -348,8 +364,11 @@ def unpack(stream: BinaryIO, target: Path, own: version.Version | None) -> dict[
                     with archive.extractfile(member) as inside:
                         if member.name == ABOUT:
                             about = json.loads(inside.read(PIECE * 16))
-                        else:
+                        elif belongs(PurePosixPath(member.name)):
                             sums[member.name] = (member.size, write_out(inside, target / member.name, member.mode))
+                        else:
+                            sums[member.name] = (member.size, read_over(inside))
+                            refused.append(member.name)
             while whole.read(PIECE):  # The checksum stands at the very end.
                 pass
     except (EOFError, zlib.error, gzip.BadGzipFile, tarfile.TarError, ValueError) as exc:
@@ -365,7 +384,7 @@ def unpack(stream: BinaryIO, target: Path, own: version.Version | None) -> dict[
         raise Trouble(BROKEN) from None
     if listed != sums:
         raise Trouble(BROKEN)
-    return about
+    return {**about, "refused": refused}
 
 
 def take(stream: BinaryIO, folder: Path, own: version.Version | None, zone: tzinfo | None = None) -> tuple[dict[str, Any], Path]:
@@ -446,6 +465,12 @@ def finish(folder: Path) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
+def in_a_line(words: Any, most: int = 10) -> str:
+    """What a copy says, for the installer. That one reads a line for each thing and shows it on a terminal, and somebody may have packed the copy by hand."""
+    told = [re.sub(r"[^\w.,:/@+-]", "?", str(word))[:120] for word in words] if isinstance(words, list) else []
+    return " ".join(told[:most]) + (f" (+{len(told) - most})" if len(told) > most else "")
+
+
 def main(words: list[str]) -> int:
     from backend import accounts, alerts, language
 
@@ -455,7 +480,8 @@ def main(words: list[str]) -> int:
     try:
         if words == ["take"]:
             about, before = take(sys.stdin.buffer, folder, own, zone)
-            print(f"made={about.get('made')}\nversion={version.shown(version.read(about.get('version')))}\nbefore={before.name}\nleft_out={' '.join(about.get('left_out') or [])}")
+            print(f"made={in_a_line([about.get('made')])}\nversion={version.shown(version.read(about.get('version')))}\nbefore={before.name}")
+            print(f"left_out={in_a_line(about.get('left_out'))}\nrefused={in_a_line(about['refused'])}")
         elif words == ["make"]:
             print(make(folder, "hand", own, zone))
         else:

@@ -58,6 +58,49 @@ class FindTests(unittest.TestCase):
         self.assertEqual(spaces.mounted(lines), spaces.mounted(SEEN, "/host"))
         self.assertEqual((spaces.mounted(""), spaces.mounted("odd\n1 2 3 4 5\n - x\n")), ({}, {}))
 
+    def test_the_list_that_the_server_has_itself(self):
+        lines = spaces.as_the_server_has_it(SEEN, "/host").splitlines()
+        self.assertEqual((len(lines), lines[0]), (18, "/dev/mapper/rl-root / xfs rw,attr2 0 0"))
+        self.assertIn("/dev/sdb1 /raid/my\\040data ext4 rw 0 0", lines)
+        self.assertEqual([line.split()[2] for line in lines if line.split()[1] == "/apps"], ["autofs", "nfs4"])  # The one that people see comes last.
+        self.assertEqual([spaces.as_the_server_has_it(odd, "/host") for odd in ("", "odd\n1 2 3 4 5\n - x\n", SEEN.replace("/host", "/other"))], ["", "", ""])
+
+    def test_what_docker_lays_over_a_folder_is_not_the_servers(self):
+        """The homes, or what an administrator adds so that files can be written there as well."""
+        system, plain = "920 700 253:0 / /host ro master:1 - xfs /dev/sda1 rw", "950 920 253:0 /my\\040people /host/my\\040people rw master:1 - xfs /dev/sda1 rw"
+        share, over_it = "940 920 0:50 / /host/my\\040people ro master:3 - nfs4 nas01:/people rw", "951 940 0:50 / /host/my\\040people rw master:3 - nfs4 nas01:/people rw"
+        other, below = "941 920 8:17 /@data /host/data ro master:4 - btrfs /dev/sdb1 rw", "952 941 8:17 /@data/homes /host/data/homes rw master:4 - btrfs /dev/sdb1 rw"
+        self.assertEqual(spaces.laid_over(SEEN, "/host"), set())
+        self.assertEqual(spaces.laid_over("\n".join((system, other, below, share, over_it)), "/host"), {"/data/homes", "/my\\040people"})
+        for at_first, later, kinds in (
+            ((system, plain), (system, plain), []),
+            ((system, plain), (system, plain, share, over_it), ["nfs4", "nfs4"]),
+            ((system, share, over_it), (system, share, over_it), ["nfs4"]),
+            ((system, share, over_it), (system, over_it.replace("951 940", "951 920")), []),  # The server lost the share. Here it can still be read.
+            ((system, share), (system, share), ["nfs4"]),
+        ):
+            there = [line.split() for line in spaces.as_the_server_has_it("\n".join(later), "/host", spaces.laid_over("\n".join(at_first), "/host")).splitlines()]
+            self.assertEqual([kind for _, folder, kind, *_ in there if folder == "/my\\040people"], kinds, later)
+            self.assertEqual(there[0], ["/dev/sda1", "/", "xfs", "rw", "0", "0"])
+
+    def test_who_reads_the_list(self):
+        """Docker cannot show /proc/1/mounts to a container where SELinux is on."""
+        lines = SEEN.splitlines()
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(d_aquila.LAID_OVER, clear=True), mock.patch.object(d_aquila, "own_mounts", lambda: "\n".join(lines).replace("/host", root)):
+            (Path(root) / "hello").write_text("there", encoding="utf-8")
+            with mock.patch.object(d_aquila.accounts, "host_root", lambda: root):
+                kept, lines = lines, []  # Not a word at the first try.
+                self.assertEqual(d_aquila.server_file("/proc/1/mounts"), "")
+                lines = [*kept, "950 930 0:53 / /host/scratch rw - beegfs beegfs_nodev rw"]
+                folders = lambda: [line.split()[1] for line in d_aquila.server_file("/proc/1/mounts").splitlines()]  # noqa: E731
+                self.assertEqual((folders()[:4], folders().count("/scratch")), (["/", "/boot", "/boot/efi", "/sys"], 1))
+                lines = [line.replace("950 930", "950 920") for line in lines if not line.startswith("930 ")]
+                self.assertNotIn("/scratch", folders())
+                self.assertEqual((d_aquila.server_file("/hello"), d_aquila.server_file("/gone")), ("there", ""))
+            if os.path.exists("/proc/1/mounts"):
+                with mock.patch.object(d_aquila.accounts, "host_root", lambda: ""):
+                    self.assertNotIn("rl-root", d_aquila.server_file("/proc/1/mounts"))
+
     def test_a_disk_that_the_server_made_read_only(self):
         broken = SEEN.replace("/dev/sdb1 rw", "/dev/sdb1 ro,errors=remount-ro").replace("nas02:/apps rw", "nas02:/apps ro")
         there = {one["folder"]: one.get("read_only") for several in spaces.mounted(broken, "/host").values() for one in several}

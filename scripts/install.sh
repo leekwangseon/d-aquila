@@ -5,9 +5,12 @@ APP_NAME="D-aquila"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 INSTALL_DIR="${D_AQUILA_INSTALL_DIR:-/opt/d-aquila}"
+# D-aquila can write whatever it likes into $INSTALL_DIR/generated. What root starts, puts in place or brings to other servers lies beside the
+# installation instead, in a folder that only root can open. So nobody who gets into D-aquila becomes root of this server that way.
+ROOT_ONLY="${D_AQUILA_ROOT_DIR:-${INSTALL_DIR%/}-root}"
 OLD_ENV=""
 # The way back from an update: the files and the settings of the installation that ran before it. Its image is d-aquila:before.
-KEPT="$INSTALL_DIR/generated/backups/before-update"
+KEPT="$ROOT_ONLY/before-update"
 UPDATING=""     # An update has begun, and what ran before it did answer.
 STARTED_NEW=""  # The new container was started.
 FORMER_IMAGE=""
@@ -16,6 +19,7 @@ VERSION_LINE='^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9a-f]{7,40}( [0-9]{9,11})?( changed
 DISK_TIMER="/etc/systemd/system/d-aquila-disks.timer"
 COPY_UNIT="/etc/systemd/system/d-aquila-copy"  # .timer and .service
 A_SIZE='^[1-9][0-9]{0,6}[MGT]i?B$'
+RUN_DIR='/run(/[A-Za-z0-9][A-Za-z0-9._-]*)+'
 
 # sudo looks in fewer places. Slurm built from source is usually in one of these.
 export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
@@ -23,7 +27,8 @@ export PATH="$PATH:/usr/local/bin:/opt/slurm/bin"
 # Written to the settings only when this run sets them. The program has its own defaults.
 OPTIONAL_SETTINGS="D_AQUILA_LOGIN_MAX_FAILURES D_AQUILA_LOGIN_BLOCK_MINUTES D_AQUILA_ADMIN_USERS D_AQUILA_ADMIN_GROUPS D_AQUILA_ONDEMAND_URL
   D_AQUILA_ENABLE_JUPYTER D_AQUILA_JUPYTER_SETUP D_AQUILA_JUPYTER_PORTS D_AQUILA_WATCH_DISKS D_AQUILA_HOST_SLURM_FALLBACK
-  D_AQUILA_NODE_EXPORTER_PORT D_AQUILA_DCGM_EXPORTER_PORT D_AQUILA_PROMETHEUS_DAYS D_AQUILA_PROMETHEUS_MOST D_AQUILA_COPY_DIR"
+  D_AQUILA_NODE_EXPORTER_PORT D_AQUILA_DCGM_EXPORTER_PORT D_AQUILA_PROMETHEUS_DAYS D_AQUILA_PROMETHEUS_MOST D_AQUILA_COPY_DIR
+  D_AQUILA_RUN_DIRS"
 
 # What the previous install wrote down for a setting.
 previous() {
@@ -119,6 +124,24 @@ need_root() {
   if [ "$(id -u)" -ne 0 ]; then
     die "Run as root or with sudo for one-click installation."
   fi
+}
+
+# Makes the folder that only root can open, or one in it.
+root_folder() {
+  mkdir -p "$ROOT_ONLY" && chmod 700 "$ROOT_ONLY" && mkdir -p "$ROOT_ONLY/${1:-}"
+}
+
+# Goes into a folder of generated/. D-aquila could have left a link in its place, and root must not end up where that leads.
+into() {
+  local base
+  base="$(cd "$INSTALL_DIR/generated" 2>/dev/null && pwd -P)" && cd "$base/$1" 2>/dev/null && [ "$(pwd -P)" = "$base/$1" ]
+}
+
+# Writes a file of generated/. It is made elsewhere and then takes the name, so that nothing is ever written to where a link leads.
+put() {
+  local fresh
+  root_folder && fresh="$(mktemp "$ROOT_ONLY/.new.XXXXXX")" || return 1
+  cat > "$fresh" && mv -fT "$fresh" "$INSTALL_DIR/generated/$1" || { rm -f "$fresh"; return 1; }
 }
 
 # Asks a question. Each answer starts with the word that ends up in CHOICE. The first one is the default,
@@ -982,7 +1005,12 @@ check_settings() {
   [[ "$name" =~ ^([1-9][0-9]{0,3})?$ ]] || die "D_AQUILA_PROMETHEUS_DAYS must be a number of days such as 60, not $name."
   name="${D_AQUILA_PROMETHEUS_MOST:-$(previous D_AQUILA_PROMETHEUS_MOST)}"
   [[ "$name" =~ $A_SIZE|^0?$ ]] || die "D_AQUILA_PROMETHEUS_MOST must be a size such as 100GB, or 0 for no limit, not $name."
-  if [ ! -f "$REPO_ROOT/docker-compose.yml" ] || [ ! -f "$REPO_ROOT/docker-compose.monitor.yml" ] || [ ! -f "$REPO_ROOT/Dockerfile" ]; then
+  name="${D_AQUILA_RUN_DIRS:-$(previous D_AQUILA_RUN_DIRS)}"
+  [[ "$name" =~ ^($RUN_DIR(,$RUN_DIR)*)?$ ]] || die "D_AQUILA_RUN_DIRS must name folders below /run with commas between, such as /run/nslcd, not $name."
+  for name in $(tr ',' ' ' <<< "${D_AQUILA_RUN_DIRS:-}"); do
+    [ -d "$name" ] || die "There is no folder $name on this server. Start the service that it belongs to first. / 이 서버에 $name 폴더가 없습니다. 그 폴더를 쓰는 서비스를 먼저 켜세요."
+  done
+  if [ ! -f "$REPO_ROOT/docker-compose.yml" ] || [ ! -f "$REPO_ROOT/docker-compose.monitor.yml" ] || [ ! -f "$REPO_ROOT/docker-compose.server.yml" ] || [ ! -f "$REPO_ROOT/Dockerfile" ]; then
     die "Could not find d-aquila project root. Run this script from a complete git clone."
   fi
 }
@@ -1038,7 +1066,7 @@ write_version() {
   if [ -e "$REPO_ROOT/.git" ] && command -v git >/dev/null 2>&1; then
     # With the folder named, git does not mind that it belongs to somebody else than root.
     line="$(git --git-dir="$REPO_ROOT/.git" log -1 --date=short --abbrev=8 --format='%cd %h %ct' 2>/dev/null || true)"
-    (cd "$REPO_ROOT" && git --git-dir=.git --work-tree=. -c core.fileMode=false diff --quiet HEAD -- . ':(exclude)VERSION' ':(exclude)prometheus/prometheus.yml') >/dev/null 2>&1 || code=$?
+    (cd "$REPO_ROOT" && git --git-dir=.git --work-tree=. -c core.fileMode=false diff --quiet HEAD -- . ':(exclude)VERSION' ':(exclude)prometheus/prometheus.yml' ':(exclude)docker-compose.server.yml') >/dev/null 2>&1 || code=$?
     [ "$code" -ne 1 ] || line="$line changed"
   elif [ -f "$REPO_ROOT/VERSION" ]; then
     line="$(head -n 1 "$REPO_ROOT/VERSION" | tr -d '\r')"
@@ -1083,7 +1111,9 @@ running_image() {
 
 # Before anything is exchanged: keep what runs now.
 keep_running() {
-  local image fresh="$KEPT.new" tries=3
+  local image started fresh="$KEPT.new" tries=3
+  # Somebody deleted the installation since then. A new one cannot go back to it.
+  [ -f "$INSTALL_DIR/docker-compose.yml" ] || rm -rf "${KEPT:?}"
   [ -f "$INSTALL_DIR/docker-compose.yml" ] && [ -f "$INSTALL_DIR/.env" ] && docker inspect d-aquila >/dev/null 2>&1 || return 0
   image="$(running_image)"
   if [ -z "$image" ]; then
@@ -1096,23 +1126,33 @@ keep_running() {
     log "The last update did not get to its end. What was kept before it is still the way back."
   else
     log "Keeping the D-aquila that runs now, to go back to it if the new one does not work."
-    if ! (umask 077 && rm -rf "$fresh" && mkdir -p "$fresh/files" && copy_program "$INSTALL_DIR" "$fresh/files" && cp -p "$INSTALL_DIR/.env" "$fresh/files/.env" &&
+    if ! (umask 077 && root_folder && rm -rf "${fresh:?}" && mkdir -p "$fresh/files" && copy_program "$INSTALL_DIR" "$fresh/files" && cp -p "$INSTALL_DIR/.env" "$fresh/files/.env" &&
       { [ ! -f "$INSTALL_DIR/docker-compose.override.yml" ] || cp -p "$INSTALL_DIR/docker-compose.override.yml" "$fresh/files/"; } &&
       { [ ! -f "$INSTALL_DIR/generated/d-aquila-config.json" ] || cp -p "$INSTALL_DIR/generated/d-aquila-config.json" "$fresh/"; } &&
       printf '%s\n' "$image" > "$fresh/image" && : > "$fresh/unfinished"); then
-      rm -rf "$fresh"
+      rm -rf "${fresh:?}"
       note "there is not enough room in $INSTALL_DIR to keep the version that runs now. Free some space, then run this script again. To see what is full: df -h $INSTALL_DIR" \
         "$INSTALL_DIR 에 지금 쓰는 버전을 보관할 자리가 없습니다. 공간을 비운 뒤 이 스크립트를 다시 실행하세요. 얼마나 찼는지 보려면: df -h $INSTALL_DIR"
       die "Stopped before the update. Nothing was changed."
     fi
-    chmod 700 "$INSTALL_DIR/generated/backups"
-    rm -rf "$KEPT"
+    rm -rf "${KEPT:?}"
     mv "$fresh" "$KEPT"
+    # Older versions kept it where D-aquila can write. Nothing is taken from there any more.
+    (into backups && rm -rf ./before-update ./before-update.new) || true
+    # The same goes for what they brought to other servers, but whoever goes back to one of them without internet needs that again.
+    ! grep -qs D_AQUILA_ROOT_DIR "$KEPT/files/scripts/setup-exporters.sh" || (into exporters && rm -rf ./downloads) || true
   fi
   FORMER_IMAGE="$(docker image inspect -f '{{.Id}}' d-aquila:before 2>/dev/null || true)"
   [ "$FORMER_IMAGE" != "$image" ] || FORMER_IMAGE=""  # After "--back" it is the one that runs.
   docker tag "$image" d-aquila:before || die "Docker could not keep the image that runs now. Nothing was changed."
-  # Whatever was broken before gets no better by going back.
+  docker image inspect -f '{{.Id}}' d-aquila:before > "$KEPT/tagged" 2>/dev/null || true
+  # Whatever was broken before gets no better by going back. But one that has only just been started, such as together with the server, is not broken.
+  started="$(docker inspect -f '{{if and .State.Running (eq .RestartCount 0)}}{{.State.StartedAt}}{{end}}' d-aquila 2>/dev/null || true)"
+  if [ -n "$started" ] && [ $(($(date +%s) - $(date -d "$started" +%s 2>/dev/null || echo 0))) -lt 300 ] && ! (BIND="${OLD_BIND:-$BIND}"; answers); then
+    log "The D-aquila that runs now has only just been started. Waiting up to two minutes until it answers."
+    log "지금 쓰는 D-aquila가 방금 켜졌습니다. 대답할 때까지 2분까지 기다립니다."
+    tries=60
+  fi
   until (BIND="${OLD_BIND:-$BIND}"; answers); do
     tries=$((tries - 1))
     [ "$tries" -gt 0 ] || return 0
@@ -1125,6 +1165,7 @@ keep_running() {
 update_worked() {
   UPDATING=""
   rm -f "$KEPT/unfinished" "$INSTALL_DIR/generated/update-failed.log"
+  (into exporters && rm -rf ./scripts) || true  # Of an older version. setup-exporters.sh writes them elsewhere now, and nobody should run these.
   [ -z "$FORMER_IMAGE" ] || docker rmi "$FORMER_IMAGE" >/dev/null 2>&1 || true  # Docker refuses while something uses it.
 }
 
@@ -1162,11 +1203,11 @@ undo_update() {
   log "The update did not work. Going back to the D-aquila that ran before."
   log "업데이트가 되지 않아 전에 쓰던 D-aquila로 돌아갑니다."
   if [ -n "$STARTED_NEW" ]; then
-    (umask 077; docker logs --tail 500 d-aquila > "$reason" 2>&1)
+    docker logs --tail 500 d-aquila 2>&1 | put update-failed.log
     why="What the new one wrote before it was taken away: $reason"
     why_ko="새 버전이 멈추기 전에 남긴 기록: $reason"
     # Nobody could change a setting in it. But it may have written the file anew, in its own way.
-    [ ! -f "$KEPT/d-aquila-config.json" ] || { cp -p "$KEPT/d-aquila-config.json" "$INSTALL_DIR/generated/.config.back" && mv -f "$INSTALL_DIR/generated/.config.back" "$INSTALL_DIR/generated/d-aquila-config.json"; }
+    [ ! -f "$KEPT/d-aquila-config.json" ] || put d-aquila-config.json < "$KEPT/d-aquila-config.json"
   fi
   if start_before; then
     note "the update did not work, so the D-aquila from before runs again ($(version_in "$KEPT/files" | grep . || echo "version not known")). Settings and records are as they were. $why" \
@@ -1184,6 +1225,10 @@ go_back() {
   local now port again=""
   if [ ! -f "$KEPT/image" ] || [ ! -f "$KEPT/files/docker-compose.yml" ] || ! docker image inspect d-aquila:before >/dev/null 2>&1; then
     die "There is nothing to go back to. The version from before is kept at each update from now on. / 돌아갈 버전이 없습니다. 이제부터 업데이트할 때마다 이전 버전을 보관합니다."
+  fi
+  if [ -s "$KEPT/tagged" ] && [ "$(cat "$KEPT/tagged")" != "$(docker image inspect -f '{{.Id}}' d-aquila:before)" ]; then
+    # The files here and that image do not belong together.
+    die "The last change was made with an older version of this script, which keeps the way back elsewhere. Go back with that one. / 마지막 변경은 이 스크립트의 이전 버전으로 했습니다. 그 버전으로 되돌리세요: sudo bash $INSTALL_DIR/scripts/install.sh --back"
   fi
   now="$(version_in "$INSTALL_DIR")"
   case "$(previous D_AQUILA_TLS)" in
@@ -1215,7 +1260,7 @@ go_back() {
 
 # "--restore FILE": bring back a copy of everything that D-aquila knows. The program checks it and exchanges the files when it starts again.
 restore() {
-  local file="$1" said word made="" version="" before="" left_out="" tries=60
+  local file="$1" said word made="" version="" before="" left_out="" refused="" tries=60
   [ -n "$file" ] || die "Name the file: sudo bash scripts/install.sh --restore FILE.tar.gz"
   [ -e "$file" ] || [[ "$file" == */* ]] || [ ! -f "$INSTALL_DIR/generated/backups/$file" ] || file="$INSTALL_DIR/generated/backups/$file"
   [ -f "$file" ] && [ -r "$file" ] || die "There is no file $file. / 파일이 없습니다: $file"
@@ -1225,12 +1270,13 @@ restore() {
   docker run --rm --network none --entrypoint test d-aquila:0.1 -f backend/keeping.py ||
     die "The D-aquila on this server is too old for this. Update it first. / 이 서버의 D-aquila가 오래되어 되살릴 수 없습니다. 먼저 업데이트하세요: sudo bash scripts/install.sh"
   log "Checking the copy. Nothing is changed until it is known to be whole."
-  if ! said="$(docker run --rm -i --network none -v "$INSTALL_DIR/generated:/app/generated" -v /:/host:ro d-aquila:0.1 python -m backend.keeping take < "$file" 2>&1)"; then
+  # Of this server it needs only the time zone.
+  if ! said="$(docker run --rm -i --network none -v "$INSTALL_DIR/generated:/app/generated" -v /etc:/host/etc:ro -v /usr:/host/usr:ro d-aquila:0.1 python -m backend.keeping take < "$file" 2>&1)"; then
     printf '%s\n' "$said" | tail -n 2 | while read -r word; do log "$word"; done
     die "The copy was not brought back. Nothing was changed. / 되살리지 않았습니다. 바뀐 것은 없습니다."
   fi
   while IFS='=' read -r word said; do
-    case "$word" in made|version|before|left_out) printf -v "$word" '%s' "$said" ;; esac
+    case "$word" in made|version|before|left_out|refused) printf -v "$word" '%s' "$said" ;; esac
   done <<< "$said"
   made="${made:0:10} ${made:11:5}"
   log "The copy is whole (made $made${version:+ by D-aquila $version}). Starting D-aquila with it."
@@ -1249,6 +1295,10 @@ restore() {
     sleep 2
   done
   [ -z "$left_out" ] || log "Not in the copy, because it could not be read when the copy was made: $left_out"
+  if [ -n "$refused" ]; then
+    log "Left out, because no copy of D-aquila holds such files: $refused"
+    log "D-aquila의 사본에 들어가지 않는 파일이라 빼고 되살렸습니다: $refused"
+  fi
   log "D-aquila runs with the copy of $made. Everybody has to sign in again."
   log "사본($made)으로 되살렸습니다. 모두 다시 로그인해야 합니다."
   log "How it was before / 되살리기 전으로 돌아가려면: sudo bash scripts/install.sh --restore $before"
@@ -1303,8 +1353,8 @@ load_images() {
   docker tag d-aquila:offline d-aquila:0.1
   # A package of an older version has none. setup-exporters.sh looks for them here, also when somebody adds a server next year.
   [ -d "$REPO_ROOT/exporters" ] || return 0
-  mkdir -p "$INSTALL_DIR/generated/exporters/downloads"
-  cp "$REPO_ROOT"/exporters/*.tar.gz "$INSTALL_DIR/generated/exporters/downloads/"
+  root_folder exporters/downloads
+  cp "$REPO_ROOT"/exporters/*.tar.gz "$ROOT_ONLY/exporters/downloads/"
 }
 
 install_files() {
@@ -1338,18 +1388,20 @@ install_files() {
   sed -i "s/localhost:9090/localhost:$(prometheus_port)/" "$INSTALL_DIR/prometheus/prometheus.yml"
   # Prometheus runs as another user than root. Where new files are for root alone, it could not read these.
   chmod a+r "$INSTALL_DIR/prometheus/prometheus.yml"
-  chmod a+rx "$INSTALL_DIR/generated/prometheus/file_sd"
+  (into prometheus/file_sd && chmod a+rx .) || true
   write_version "$INSTALL_DIR"
 }
 
 # Older versions kept settings inside the container. Bring them along before it is replaced.
 keep_container_settings() {
-  local name
+  local name fresh="$ROOT_ONLY/.from-the-container"
   for name in d-aquila-config.json audit.log; do
-    if [ ! -f "$INSTALL_DIR/generated/$name" ]; then
-      docker cp "d-aquila:/app/generated/$name" "$INSTALL_DIR/generated/$name" >/dev/null 2>&1 || continue
-      chmod 600 "$INSTALL_DIR/generated/$name"
+    [ ! -e "$INSTALL_DIR/generated/$name" ] && [ ! -L "$INSTALL_DIR/generated/$name" ] && root_folder || continue
+    rm -rf "${fresh:?}"
+    if docker cp "d-aquila:/app/generated/$name" "$fresh" >/dev/null 2>&1 && [ -f "$fresh" ] && [ ! -L "$fresh" ]; then
+      put "$name" < "$fresh"
     fi
+    rm -rf "${fresh:?}"
   done
 }
 
@@ -1361,10 +1413,48 @@ monitor_files() {
   fi
 }
 
+is_there() {
+  [ -e "$1" ] || [ -L "$1" ]
+}
+
+# The folders below /run that programs of this server need when D-aquila asks them, with commas between. What was there once stays
+# in the list, because its service may only be switched off at the moment. Others can be named in D_AQUILA_RUN_DIRS.
+run_dirs() {
+  local name
+  {
+    tr ',' '\n' <<< "${D_AQUILA_RUN_DIRS:-$(previous D_AQUILA_RUN_DIRS)}"
+    # Slurm that works without munge, or gets its settings from the controller. Others need nothing from there.
+    for name in slurm slurmctld slurmdbd; do
+      ! is_there "/run/$name/sack.socket" && ! is_there "/run/$name/conf" || echo "/run/$name"
+    done
+    # Logins with accounts of LDAP or Active Directory.
+    for name in nslcd samba/winbindd; do
+      ! is_there "/run/$name" || echo "/run/$name"
+    done
+  } | sed '/^$/d' | sort -u | paste -sd , -
+}
+
+# docker-compose.server.yml shows D-aquila what every server has below /run, /proc and /sys. What this one has besides comes at its end.
+see_server() {
+  local name names file="$INSTALL_DIR/docker-compose.server.yml" ours="  # on this server"
+  sed -i "/$ours\$/d" "$file"  # The file is new at every update, but not where somebody installs from the folder of the installation itself.
+  names="$(tr ',' ' ' <<< "${D_AQUILA_RUN_DIRS:-}")"
+  # Services that are set up only until the next restart, for their names in the log. The folder is the sign that systemd runs, so it must not be made.
+  ! is_there /run/systemd/system || names="$names /run/systemd/system"
+  if is_there /usr/sbin/lctl || is_there /usr/bin/lctl; then
+    names="$names /proc/fs /sys/fs /sys/kernel/debug"  # Here Lustre tells which servers it is connected to.
+  fi
+  for name in $names; do
+    # Docker makes a folder that is missing. Below /proc and /sys nobody can, and D-aquila would not start.
+    case "$name" in /proc/*|/sys/*) is_there "$name" || continue ;; esac
+    grep -qF -- " $name:/host" "$file" || printf '      - %s:/host%s:ro%s\n' "$name" "$name" "$ours" >> "$file"
+  done
+}
+
 write_env() {
   local line name value
   mkdir -p "$INSTALL_DIR/generated"
-  ! address_is_new || : > "$INSTALL_DIR/generated/new-address"
+  ! address_is_new || put new-address < /dev/null
   # Whole until the new one is.
   [ ! -s "$INSTALL_DIR/.env" ] || { cp -p "$INSTALL_DIR/.env" "$INSTALL_DIR/.env.part" && mv -f "$INSTALL_DIR/.env.part" "$INSTALL_DIR/.env.whole"; }
   cat > "$INSTALL_DIR/.env" <<EOF
@@ -1398,6 +1488,7 @@ EOF
   [ -z "$LOGIN" ] || printf 'D_AQUILA_LOGIN=%s\n' "$LOGIN" >> "$INSTALL_DIR/.env"
   [ -z "$PROMETHEUS_BIND" ] || printf 'D_AQUILA_PROMETHEUS_BIND=%s\n' "$PROMETHEUS_BIND" >> "$INSTALL_DIR/.env"
   [ -z "$EXPORTER_MODE" ] || printf 'D_AQUILA_EXPORTER_MODE=%s\n' "$EXPORTER_MODE" >> "$INSTALL_DIR/.env"
+  D_AQUILA_RUN_DIRS="$(run_dirs)"
   for name in $OPTIONAL_SETTINGS; do
     value="${!name:-}"
     [ -z "$value" ] || printf "%s='%s'\n" "$name" "$value" >> "$INSTALL_DIR/.env"
@@ -1450,7 +1541,14 @@ copy_away() {
   local program="$1/scripts/copy-away.py" python
   shift
   python="$(command -v python3 || ls /usr/libexec/platform-python 2>/dev/null)" || { echo "no python"; return 1; }
-  LC_ALL=C.UTF-8 "$python" -I "$program" "$@" 2>/dev/null
+  LC_ALL=C.UTF-8 D_AQUILA_ROOT_DIR="$ROOT_ONLY" "$python" -I "$program" "$@" 2>/dev/null
+}
+
+# A word for a unit of systemd, whatever is in it.
+for_systemd() {
+  local word="${1//\\/\\\\}"
+  word="${word//\"/\\\"}"
+  printf '"%s"' "${word//%/%%}"
 }
 
 # Why no copy can go to a folder, in English and in Korean.
@@ -1482,15 +1580,23 @@ check_copy_place() {
 
 # The nightly copy of D-aquila in another place as well. A timer of this server brings it there, because the container may write nowhere.
 copy_elsewhere() {
-  local asked="${D_AQUILA_COPY_DIR:-}" way=keep folder python said WHY WHY_KO
+  local asked="${D_AQUILA_COPY_DIR:-}" way=keep folder python said more="" WHY WHY_KO
   folder="${asked:-$(previous D_AQUILA_COPY_DIR)}"
   # An older version does not know the setting. Somebody may have gone back to one meanwhile.
-  [ -n "$folder" ] || [ ! -e "$COPY_UNIT.timer" ] || folder="$(copy_away "$INSTALL_DIR" where "$INSTALL_DIR/generated" || true)"
+  if [ -z "$folder" ] && [ -e "$COPY_UNIT.timer" ]; then
+    folder="$(copy_away "$INSTALL_DIR" where "$INSTALL_DIR/generated" || true)"
+    if [ -z "$folder" ]; then
+      note "it is not certain where the nightly copies of D-aquila went besides this server, so no more are brought there. Connect (mount) that storage and name the folder once more:" \
+        "매일 밤의 사본을 이 서버 말고 어디에 두었는지 확실하지 않아서 지금은 옮기지 않습니다. 그 저장소를 연결(마운트)하고 폴더를 한 번 더 적어 주세요." \
+        "sudo D_AQUILA_COPY_DIR=<folder / 폴더> bash scripts/install.sh"
+      return 0
+    fi
+  fi
   if [ "${folder:-off}" = off ]; then
     [ -e "$COPY_UNIT.timer" ] || return 0
     systemctl disable --now d-aquila-copy.timer >/dev/null 2>&1 || true
     systemctl stop d-aquila-copy.service >/dev/null 2>&1 || true
-    rm -f "$COPY_UNIT.timer" "$COPY_UNIT.service" "$INSTALL_DIR/generated/copy-away.json" "$INSTALL_DIR/generated/.copy-away.lock"
+    rm -f "$COPY_UNIT.timer" "$COPY_UNIT.service" "$INSTALL_DIR/generated/copy-away.json" "$INSTALL_DIR/generated/.copy-away.lock" "$ROOT_ONLY/copy-away.json" "$ROOT_ONLY/copy-away.lock"
     systemctl daemon-reload || true
     note "the copies of D-aquila stay on this server only from now on. Those that lie elsewhere already are left there." \
       "이제부터 D-aquila의 사본은 이 서버에만 둡니다. 다른 곳에 이미 있는 사본은 지우지 않았습니다."
@@ -1501,6 +1607,7 @@ copy_elsewhere() {
   [ -z "$asked" ] || way=set
   # One that still waits for the place of before would hold the new one up.
   [ -z "$asked" ] || [ ! -e "$COPY_UNIT.service" ] || systemctl stop d-aquila-copy.service >/dev/null 2>&1 || true
+  root_folder || true
   if ! said="$(copy_away "$INSTALL_DIR" "$way" "$INSTALL_DIR/generated" "$folder")"; then
     why_not_there "$said" "$folder"
     note "the copies of D-aquila cannot be brought to $folder. $WHY When that is mended, run:" "D-aquila의 사본을 $folder 에 두지 못합니다. $WHY_KO 고친 뒤 실행하세요." \
@@ -1508,6 +1615,11 @@ copy_elsewhere() {
     return 0
   fi
   python="$(command -v python3 || echo /usr/libexec/platform-python)"
+  # The program reads one folder and writes into another, so it may do little else. Two lines are missing here on purpose. ProtectSystem=strict
+  # needs the other place under ReadWritePaths=, and systemd looks at every place that stands there before it starts anything: a storage that does
+  # not answer would hold it up for hours, and nobody would be told. With NoNewPrivileges= SELinux may leave the program in the domain of systemd
+  # itself, which is not allowed to write everywhere.
+  case "$folder/" in /usr/*|/etc/*|/boot/*|/efi/*) more=" $(for_systemd "-$folder")" ;; esac
   cat > "$COPY_UNIT.service" <<EOF
 [Unit]
 Description=D-aquila: bring the nightly copy to another place
@@ -1515,11 +1627,23 @@ Description=D-aquila: bring the nightly copy to another place
 [Service]
 Type=oneshot
 Environment=LC_ALL=C.UTF-8
-ExecStart=$python -I $INSTALL_DIR/scripts/copy-away.py copy $INSTALL_DIR/generated
+Environment=$(for_systemd "D_AQUILA_COPY_DIR=$folder")
+Environment=$(for_systemd "D_AQUILA_ROOT_DIR=$ROOT_ONLY")
+ExecStart=$python -I $(for_systemd "$INSTALL_DIR/scripts/copy-away.py") copy $(for_systemd "$INSTALL_DIR/generated")
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=12h
 TimeoutStopSec=20
+ProtectSystem=full
+ReadWritePaths=$(for_systemd "-$INSTALL_DIR/generated") $(for_systemd "-$ROOT_ONLY")$more
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SYS_RESOURCE
 EOF
   # The copy is made after three, or an hour later when that did not work. This one looks every hour, and mostly there is nothing to do.
   cat > "$COPY_UNIT.timer" <<EOF
@@ -1948,6 +2072,7 @@ main() {
   install_files
   keep_container_settings
   write_env
+  see_server
   [ "$COLLECT" != "true" ] || setup_exporters
   watch_own_disks
   start_app

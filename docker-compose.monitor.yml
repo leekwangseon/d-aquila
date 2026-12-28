@@ -8,6 +8,9 @@ services:
       service: prometheus
 
   d-aquila:
+    extends:
+      file: docker-compose.server.yml
+      service: d-aquila
     build: .
     image: d-aquila:0.1
     container_name: d-aquila

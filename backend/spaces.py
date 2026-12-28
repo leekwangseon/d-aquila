@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Iterable, Mapping
-from typing import Any
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from typing import Any, NamedTuple
 
 from backend import alerts
 from backend.hardware import natural
@@ -274,19 +274,54 @@ def plain(word: str) -> str:
     return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), word)
 
 
+class Mount(NamedTuple):
+    number: str
+    on: str  # The number of the one it lies on.
+    disk: str
+    folder: str  # The folder of that disk which is seen.
+    place: str  # Where it is seen on the server. A space is written as in the list.
+    kind: str
+    device: str
+    how: str
+
+
+def in_the_list(mountinfo: str, root: str) -> Iterator[Mount]:
+    """What is mounted on the server, out of /proc/self/mountinfo. root: the folder where a container sees it."""
+    for line in mountinfo.splitlines():
+        before, _, after = line.partition(" - ")
+        words, (kind, device, how, *_) = before.split(" "), [*after.split(" "), "", ""]
+        if kind and len(words) > 4 and (words[4] == (root or "/") or words[4].startswith(f"{root}/")):
+            yield Mount(*words[:4], words[4][len(root):] or "/", kind, device, how)
+
+
+def laid_over(mountinfo: str, root: str) -> set[str]:
+    """The places where a mount shows nothing but what is there without it. Docker does that with the homes, so that files can be written there."""
+    seen = {one.number: one for one in in_the_list(mountinfo, root)}
+    pairs = [(one, seen[one.on]) for one in seen.values() if one.on in seen]
+    return {one.place for one, under in pairs if one.disk == under.disk and one.folder == (under.folder.rstrip("/") + one.place[len(under.place.rstrip("/")):] or "/")}
+
+
+def as_the_server_has_it(mountinfo: str, root: str, over: Iterable[str] = ()) -> str:
+    """The /proc/mounts of the server, out of what a container sees.
+
+    over: from laid_over() when the container started. One mount at each of these places is not the server's: what it shows is still there when the server has lost it.
+    """
+    seen = list(in_the_list(mountinfo, root))
+    for place in over:
+        there = [one for one in seen if one.place == place]
+        if there:
+            # A folder of a disk is the one from Docker. Of two that are alike it does not matter.
+            seen.remove(next((one for one in there if one.folder != "/"), there[-1]))
+    return "\n".join(f"{one.device} {one.place} {one.kind} {one.how} 0 0" for one in seen)
+
+
 def mounted(mountinfo: str, root: str = "") -> dict[str, list[dict[str, Any]]]:
     """What is mounted and holds data, by whom it comes from: "" for the disks in this server. Out of /proc/self/mountinfo.
 
     root: the folder where a container sees this server. below: the folder where autofs connects it with others of its kind, such as the homes.
     """
-    there: dict[str, tuple[str, str, bool]] = {}
-    for line in mountinfo.splitlines():
-        before, _, after = line.partition(" - ")
-        words, (kind, device, how, *_) = before.split(" "), [*after.split(" "), "", ""]
-        place = plain(words[4]) if len(words) > 4 else ""
-        if kind and (place == (root or "/") or place.startswith(f"{root}/")):
-            # The last one of a place lies on top. How the file system itself is, and not this one way to it: a container may not write anywhere.
-            there[place[len(root):] or "/"] = kind, plain(device), "ro" in how.split(",")
+    # The last one of a place lies on top. How the file system itself is, and not this one way to it: a container may not write anywhere.
+    there = {plain(one.place): (one.kind, plain(one.device), "ro" in one.how.split(",")) for one in in_the_list(mountinfo, root)}
     found: dict[str, list[dict[str, Any]]] = {}
     for folder, (kind, device, stuck) in there.items():
         if not holds_data(kind, folder) or re.fullmatch(OF_THE_KERNEL, kind):

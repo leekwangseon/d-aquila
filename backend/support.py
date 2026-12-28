@@ -21,10 +21,27 @@ from backend.language import capital
 LIMIT = 20  # In seconds. What takes longer is named as such.
 HIDDEN = "(…)"
 MAIL = re.compile(r"[\w.+%-]+@[\w-]+(\.[\w-]+)+")
-# A password in an address, what follows the name of the server in one (the addresses of messengers are secrets), and a home folder.
-IN_ADDRESS = re.compile(r"(?<=://)[^/@\s]+@")
-BEHIND_ADDRESS = re.compile(r"(\bhttps?://[^/\s'\")]+/)[^\s'\")]+")
-HOME = re.compile(r"(/home/)[^/\s'\":]+")
+# A password in an address, which may hold an "@" itself, what follows the name of the server in one (the addresses of messengers are secrets), and a home folder.
+IN_ADDRESS = re.compile(r"(?<=://)[^/\s]+@")
+BEHIND_ADDRESS = re.compile(r"(\bhttps?://(?:[^/\s]+@)?[^/\s'\")]+/)[^\s'\")]+")
+HOME = re.compile(r"(/(?:home[\w-]*|users?|people)/)[^/\s'\":]+", re.I)
+# An account in front of a server: "root@gpu01". What Lustre writes so ("10.0.0.1@o2ib") is the address of one.
+AT_SERVER = re.compile(r"(?<![\w.+%-])(?!\d+(?:\.\d+){3}@)[\w.+%-]+@(?=[\w\[])")
+# What opens a door by itself.
+KEY = re.compile(r"\b(authorization:\s*(?:\w+\s+)?|bearer\s+(?!token\b|auth)|(?:password|passwd|pwd|secret|token|api[_-]?key|community)\s*=\s*)[^\s'\",;&(][^\s'\",;&]*", re.I)
+# A word that can be an account, and the name of a unit of systemd, which can hold one: "jupyter-kim.service", "home-kim.mount".
+WORD = re.compile(r"[A-Za-z0-9_](?:[\w.-]*[A-Za-z0-9_-])?", re.A)
+UNIT = re.compile(r"[\w.@:\\-]+\.(?:service|scope|slice|socket|timer|path|target|mount|automount)\b", re.A)
+PIECE = re.compile(r"[A-Za-z0-9_]+")
+# Why a node gets no jobs. Slurm writes behind it who said so: "[alice@2026-12-24T10:00:00]". A name out of a directory can have blanks.
+REASON = re.compile(r"(사유: )(.+)", re.S)
+SET_BY = re.compile(r"\s*\[[^\[\]]+@[^\[\]\s]*\]")
+# What Slurm itself says there. Everything else was written by somebody, and may well be a name and a phone number.
+WORDS_OF_SLURM = re.compile(
+    r"(?:(?:, | : )?(?:not responding|node unexpectedly rebooted|low (?:cpus|sockets?|tmpdisk|realmemory|socket\*core(?:\*thread)? count)(?: \(reported:\d+ < [\d.]+(?:% of configured:\d+)?\))?"
+    r"|gres/[\w:.-]+ count (?:reported lower than configured|too low) \(\d+ < \d+\)|(?:prolog|epilog) error|kill task failed|batch job complete failure|(?:resume|suspend)timeout reached"
+    r"|reboot (?:asap|issued|requested|complete|timed out)))+", re.I,
+)
 
 Line = tuple[str, "str | list[str]"]  # A name, and one sentence or several. Each is put into the language of the reader by itself.
 Part = tuple[str, list[Line]]
@@ -71,6 +88,7 @@ SETTINGS: dict[str, tuple[str, Callable[[Any], str]] | None] = {
     "installation": None,
     "restored": ("사본으로 되살린 설정", lambda value: "있음" if value else "없음"),
 }
+CHATS = {"telegram_chats", "next_chats", "chats"}  # Everywhere else an id was made by D-aquila. Here it is the way to a person.
 # Here people type nothing but names and places of servers, or choose from a list.
 NO_SECRET = {"admin_lifecycle", "facility_layout", "job_policy", "prometheus", "restored", "storage_limits", "unwatched"}
 CHOSEN = {"enabled_events", "known_problems", "urgent_only", "language", "permissions", "when", "id", "kind", "maker", "model", "partition", "memory", "time", "begin", "end", "last", "repeat", "calm", "way", "groups"}
@@ -84,16 +102,16 @@ def typed(config: Mapping[str, Any], usual: Mapping[str, Any]) -> set[str]:
     """What people wrote into the settings and nobody else has to read. usual: the settings of a new installation. Nobody typed those,
     and words such as "gpu" are among them."""
 
-    def leaves(value: Any) -> Iterator[str]:
+    def leaves(value: Any, chosen: set[str] = CHOSEN) -> Iterator[str]:
         if isinstance(value, str):
             yield value
         elif isinstance(value, Mapping):
             for name, one in value.items():
-                if name not in CHOSEN:
-                    yield from leaves(one)
+                if name not in chosen:
+                    yield from leaves(one, CHOSEN - {"id"} if name in CHATS else CHOSEN)
         elif isinstance(value, (list, tuple, set, frozenset)):
             for one in value:
-                yield from leaves(one)
+                yield from leaves(one, chosen)
 
     def words(settings: Mapping[str, Any]) -> set[str]:
         return {word for key, value in settings.items() if key not in NO_SECRET for word in leaves(value)}
@@ -101,17 +119,28 @@ def typed(config: Mapping[str, Any], usual: Mapping[str, Any]) -> set[str]:
     return words(config) - words(usual)
 
 
-def cleaner(secrets: Iterable[str], keep: Iterable[str] = ()) -> Callable[[str], str]:
-    """secrets: what must not be in the text wherever it comes from. keep: names and addresses of servers, which are no secret here even where somebody typed them."""
+def reason_to_tell(said: str) -> str:
+    said = SET_BY.sub("", said).strip()
+    return said if WORDS_OF_SLURM.fullmatch(said) else "(적어 둔 이유는 뺐습니다)"
+
+
+def cleaner(secrets: Iterable[str], keep: Iterable[str] = (), people: Iterable[str] = ()) -> Callable[[str], str]:
+    """secrets: what must not be in the text wherever it comes from. keep: names and addresses of servers, which are no secret here even where somebody typed them.
+    people: accounts. There can be thousands of them."""
     kept = {name.lower() for name in keep}
     # A short or a plain word such as "true" stands in other places as well, and there is nothing to learn from it.
     words = sorted({word for word in map(str.strip, secrets) if len(word) >= 3 and word.lower() not in kept and word.lower() not in {"true", "false", "none", "root"}}, key=len, reverse=True)
     pattern = re.compile("|".join(rf"(?<![A-Za-z0-9_-]){re.escape(word)}(?![A-Za-z0-9_-])" for word in words)) if words else None
+    # Out of a directory they may come as "CAMPUS\kim" or "kim@campus.example".
+    names = {name for one in people for name in (one, one.rpartition("\\")[2].partition("@")[0]) if len(name) > 1 and name.lower() not in kept | {"root"}}
+    nameless = lambda found: HIDDEN if found[0] in names else found[0]  # noqa: E731
 
     def clean(text: str) -> str:
+        text = REASON.sub(lambda found: found[1] + reason_to_tell(found[2]), text)
         text = pattern.sub(HIDDEN, text) if pattern else text
-        text = BEHIND_ADDRESS.sub(rf"\1{HIDDEN}", IN_ADDRESS.sub(f"{HIDDEN}@", text))
-        return HOME.sub(rf"\1{HIDDEN}", MAIL.sub(HIDDEN, text))
+        text = KEY.sub(rf"\1{HIDDEN}", IN_ADDRESS.sub(f"{HIDDEN}@", BEHIND_ADDRESS.sub(rf"\1{HIDDEN}", text)))
+        text = HOME.sub(rf"\1{HIDDEN}", AT_SERVER.sub(f"{HIDDEN}@", MAIL.sub(HIDDEN, text)))
+        return WORD.sub(nameless, UNIT.sub(lambda unit: PIECE.sub(nameless, unit[0]), text)) if names else text
 
     return clean
 

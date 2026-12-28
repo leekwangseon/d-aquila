@@ -416,6 +416,8 @@ Open OnDemand는 D-aquila에 들어 있지 않으므로 [공식 문서](https://
 - 제출, 취소, 파일, Jupyter 기능은 화면에서만 숨기는 것이 아니라 서버 프로그램에서 빠집니다. 관리자도 쓸 수 없습니다.
 - 저장소 서버와 관리 보드(BMC)에서는 값을 읽기만 합니다. 설정을 바꾸거나 전원을 끄고 켜는 기능은 없습니다.
 - 서버의 파일 시스템은 읽기 전용으로 연결하고, 설치 폴더의 `generated`에만 씁니다. 로그인해도 홈 폴더를 만들지 않습니다.
+- `/run`, `/proc`, `/sys`, `/dev`에서는 D-aquila가 읽는 것만 하나씩 연결합니다. 서버의 다른 프로그램들이 서로 주고받는 통로는 컨테이너에 보이지 않습니다. 전체 설치도 같습니다.
+- 설치 폴더 옆에 `/opt/d-aquila-root`가 생깁니다. 업데이트하기 전의 버전과 노드에 설치할 프로그램처럼 root가 쓰는 것을 여기에 두며, D-aquila는 이 폴더를 바꿀 수 없습니다. D-aquila를 지울 때는 이 폴더도 함께 지우세요.
 - 비밀번호를 틀린 횟수를 세는 서버(`pam_faillock`)에서는 횟수를 적는 `/run/faillock`도 연결합니다. 여기에 쓸 수 없으면 서버가 로그인을 거부하기 때문입니다. 설치 프로그램이 알아서 정합니다.
 - 컨테이너가 뜬 뒤에 서버에 새로 마운트한 폴더는 컨테이너 안에서 읽기 전용이 되지 않습니다. `docker restart d-aquila`를 실행하면 읽기 전용이 됩니다. Docker가 25보다 오래됐거나 커널이 5.12보다 오래된 서버(Rocky Linux 8)에서는 따로 마운트된 폴더가 모두 그렇습니다. 어느 경우든 D-aquila에는 그곳에 쓰는 기능이 없습니다.
 - 설치가 끝난 뒤에는 인터넷에 연결하지 않습니다. 장애 알림이나 리포트를 받을 곳을 적기 전에는 아무것도 보내지 않습니다. [다른 D-aquila에 소식을 보내는 일](#여러-클러스터)도 관리자가 연결 코드를 넣어야 시작합니다.
@@ -453,8 +455,8 @@ Select / 선택 [1]:
 생성 예:
 
 ```text
-/opt/d-aquila/generated/exporters/scripts/install-node-exporter-remote.sh
-/opt/d-aquila/generated/exporters/scripts/install-dcgm-exporter-remote.sh
+/opt/d-aquila-root/exporters/scripts/install-node-exporter-remote.sh
+/opt/d-aquila-root/exporters/scripts/install-dcgm-exporter-remote.sh
 ```
 
 ### 3. deploy
@@ -546,7 +548,7 @@ AMD와 Intel의 값은 만든 회사의 문서에 나온 이름으로 읽으며,
 cd /opt/d-aquila
 sudo bash scripts/setup-exporters.sh generate-scripts
 sudo wwctl image list
-sudo wwctl image exec --bind /opt/d-aquila/generated/exporters/scripts:/mnt <이미지> /bin/bash /mnt/install-node-exporter-remote.sh
+sudo wwctl image exec --bind /opt/d-aquila-root/exporters/scripts:/mnt <이미지> /bin/bash /mnt/install-node-exporter-remote.sh
 ```
 
 노드를 다시 켜면 새 이미지가 적용됩니다. 지금 켜져 있는 노드에는 `deploy`로 바로 설치할 수 있습니다.
@@ -719,7 +721,7 @@ export D_AQUILA_AUTH_MODE=disabled
 
 ## Docker 인증 주의사항
 
-로그인 확인과 작업 실행은 `/host`로 연결한 서버의 파일 시스템 안에서 이루어집니다. 컨테이너는 root로 실행되고 `/etc/shadow`를 포함한 서버 전체를 읽을 수 있습니다. 운영 보안 정책에 맞는지 반드시 검토하세요. 전체 설치에서 쓰기가 가능하게 연결하는 곳은 홈 폴더와, 로그인 실패 횟수를 적는 `/run/faillock`입니다. 컨테이너가 뜬 뒤에 서버에서 새로 연결된 저장소도 쓰기가 될 수 있습니다. 어느 경우든 사용자는 자기 계정의 권한만큼만 쓸 수 있습니다. 관제 전용에는 쓰는 기능이 없습니다. ([서버를 바꾸지 않습니다](#서버를-바꾸지-않습니다))
+로그인 확인과 작업 실행은 `/host`로 연결한 서버의 파일 시스템 안에서 이루어집니다. 컨테이너는 root로 실행되고, `/etc/shadow`를 포함한 서버의 파일을 모두 읽을 수 있습니다. `/run`, `/proc`, `/sys`, `/dev`에서만 필요한 것이 하나씩 보입니다. 운영 보안 정책에 맞는지 반드시 검토하세요. 전체 설치에서 쓰기가 가능하게 연결하는 곳은 홈 폴더와, 로그인 실패 횟수를 적는 `/run/faillock`입니다. 컨테이너가 뜬 뒤에 서버에서 새로 연결된 저장소도 쓰기가 될 수 있습니다. 어느 경우든 사용자는 자기 계정의 권한만큼만 쓸 수 있습니다. 관제 전용에는 쓰는 기능이 없습니다. ([서버를 바꾸지 않습니다](#서버를-바꾸지-않습니다))
 
 ## 관리/설정
 
@@ -784,7 +786,7 @@ sudo rm -f /etc/systemd/system/d-aquila-copy.timer /etc/systemd/system/d-aquila-
 sudo bash scripts/install.sh --restore d-aquila-20261225-030512-night.tar.gz
 ```
 
-- 파일이 온전한지, 더 새 버전에서 만든 것은 아닌지, 자리가 있는지 먼저 확인합니다. 하나라도 아니면 아무것도 바꾸지 않습니다.
+- 파일이 온전한지, 더 새 버전에서 만든 것은 아닌지, 자리가 있는지 먼저 확인합니다. 하나라도 아니면 아무것도 바꾸지 않습니다. D-aquila의 사본에 들어가지 않는 파일이 섞여 있으면 그 파일은 빼고 이름을 알려 줍니다.
 - 되살리기 전의 내용도 사본으로 남기고, 그때로 돌아가는 명령을 알려 줍니다.
 - 되살리는 도중에 서버가 꺼져도 D-aquila가 다시 켜질 때 마저 끝냅니다.
 - 옮긴 뒤에는 이전 서버의 D-aquila를 끄세요. 둘 다 켜 두면 알림과 [다른 D-aquila에 보내는 소식](#여러-클러스터)이 두 번 나갑니다.
@@ -1051,7 +1053,7 @@ D-aquila가 설치된 서버에 Lustre가 연결(마운트)되어 있으면, 저
 
 한 번 본 저장소는 기억합니다. 이 서버에서 연결이 끊기면 장애로 알립니다. 이제 쓰지 않는 저장소라면 연결을 푼 뒤 `관리/설정`의 `연결`에서 지우세요. 저장소의 파일은 그대로입니다.
 
-저장소가 연결되지 않은 서버에 D-aquila를 설치하면 저장소를 찾을 수 없습니다. 그럴 때는 저장소 서버를 [지켜볼 서버](#지켜볼-서버)에 직접 더하면 다른 서버처럼 나옵니다.
+저장소가 연결되지 않은 서버에 D-aquila를 설치하면 저장소를 찾을 수 없습니다. 그럴 때는 저장소 서버를 [지켜볼 서버](#지켜볼-서버)에 직접 더하면 다른 서버처럼 나옵니다. Lustre를 D-aquila보다 나중에 설치했다면 `sudo bash scripts/install.sh`를 한 번 더 실행하세요.
 
 ## 디스크와 저장소 장비
 
@@ -1300,7 +1302,7 @@ D-aquila는 읽기만 합니다. 장비를 끄거나 설정을 바꾸는 기능�
 - 올리기, 받기, 고치기, 지우기에는 `파일 올리고 고치기` 권한이 필요하고, [작업 규칙](#작업-규칙)에서 작업 제출이 켜져 있어야 합니다. 없으면 보기만 됩니다.
 - 파일 하나의 최대 크기는 10GB이며 `D_AQUILA_MAX_UPLOAD_GB`로 바꿉니다. 끊기면 처음부터 다시 올려야 하므로, 아주 큰 데이터는 `scp`나 `rsync`가 낫습니다.
 
-컨테이너는 서버 전체를 읽기 전용으로 연결하고 `/home`만 쓰기 가능하게 연결합니다. 홈 폴더가 다른 곳에 있으면 설치할 때 `D_AQUILA_HOME_DIR=/경로`를 지정하세요. 다른 저장소에도 쓰게 하려면 설치 폴더에 `docker-compose.override.yml`을 만들고 다시 시작합니다.
+컨테이너는 서버의 파일 시스템을 읽기 전용으로 연결하고 `/home`만 쓰기 가능하게 연결합니다. `/dev/shm`이나 `/run/user`처럼 `/dev`, `/run`, `/proc`, `/sys` 아래에 있는 파일은 파일 화면에 나오지 않습니다. 홈 폴더가 다른 곳에 있으면 설치할 때 `D_AQUILA_HOME_DIR=/경로`를 지정하세요. 다른 저장소에도 쓰게 하려면 설치 폴더에 `docker-compose.override.yml`을 만들고 다시 시작합니다.
 
 ```yaml
 services:
@@ -2012,6 +2014,7 @@ python -m unittest discover tests
 - 서버의 관리 보드(BMC)는 사용자가 접속할 수 없는 망에 두고, D-aquila에는 읽기만 하는 계정을 적으세요.
 - 백업 파일에는 비밀번호가 들어 있습니다. 아무나 읽는 폴더나 메일에 두지 마세요.
 - 디스크리스 노드는 재부팅 후 exporter 재배포가 필요할 수 있습니다.
+- D-aquila에는 서버의 `/run` 가운데 필요한 폴더만 보입니다. D-aquila를 설치한 뒤에 nslcd, winbind, Lustre를 새로 설치했거나 Slurm이 munge를 쓰지 않게 바꿨다면 `sudo bash scripts/install.sh`를 한 번 더 실행하세요. 그 밖에 로그인에 필요한 폴더가 있으면 앞에 `D_AQUILA_RUN_DIRS=/run/이름`을 붙입니다. Ubuntu에서 munge를 다시 시작하면 D-aquila도 몇 초 안에 스스로 다시 시작해 새로 연결하며, 이때 로그인이 풀립니다.
 
 ## 앞으로의 개발 후보
 

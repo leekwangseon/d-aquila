@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -320,6 +322,45 @@ class Returning(WithAFolder):
         self.assertEqual(self.refused(self.archive(("notes.txt", b"x"))), keeping.NOT_OURS)
         for odd in (None, 7, [7], [{"name": 1}]):
             self.assertEqual(self.refused(self.archive(("about.json", json.dumps({"program": "D-aquila", "form": 1, "files": odd}).encode()))), keeping.BROKEN)
+
+    def packed(self, files: dict[str, bytes], **more) -> bytes:
+        rows = [{"name": name, "size": len(content), "sha256": hashlib.sha256(content).hexdigest()} for name, content in files.items()]
+        return self.archive(*files.items(), ("about.json", json.dumps({"program": "D-aquila", "form": 1, "made": "2026-12-27T03:01:05+09:00", "files": rows, **more}).encode()))
+
+    THEIRS = ("backups/before-update/files/docker-compose.yml", "backups/d-aquila-20260101-030000-night.tar.gz", "exporters/scripts/x.sh", "Exporters/downloads/y.tar.gz", "tls/key.pem", "tls",
+              "copy-away.json", "new-address", "last-seen", "care.json.tmp")
+
+    def test_it_brings_back_only_what_a_copy_of_ours_holds(self):
+        """Somebody can pack one by hand, with right checksums. The rest of it is as good as any."""
+        own = {"audit.log": b"first\n", "care.json": b"{}", "prometheus/file_sd/more.json": b"[]"}
+        (self.folder / "exporters").mkdir()
+        (self.folder / "exporters" / "all-nodes.txt").write_text("n01\n", encoding="utf-8")
+        about, _ = self.take(self.packed({**{name: b"not ours" for name in self.THEIRS}, **own}))
+        self.assertEqual(about["refused"], list(self.THEIRS))
+        with self.assertLogs(keeping.log, "WARNING"):
+            keeping.finish(self.folder)
+        there = {path.relative_to(self.folder).as_posix(): path.read_bytes() for path in self.folder.rglob("*") if path.is_file()}
+        self.assertEqual({name: content for name, content in there.items() if not name.startswith("backups/")}, {**own, "exporters/all-nodes.txt": b"n01\n"})
+        self.assertNotIn(b"not ours", there.values())
+
+    def test_what_is_left_out_has_to_be_whole_as_well(self):
+        whole = self.packed({"care.json": b"{}", "tls/key.pem": b"not ours"})
+        self.assertEqual(self.refused(gzip.compress(gzip.decompress(whole).replace(b"not ours", b"NOT OURS"))), keeping.BROKEN)
+
+    def test_what_the_installer_is_told(self):
+        def told(data: bytes) -> list[str]:
+            with (mock.patch.object(keeping, "data_folder", return_value=self.folder), mock.patch.object(keeping.version, "of_folder", return_value=OLD),
+                  mock.patch.object(keeping.sys, "stdin", mock.Mock(buffer=io.BytesIO(data))), contextlib.redirect_stdout(io.StringIO()) as said):
+                self.assertEqual(keeping.main(["take"]), 0)
+            keeping.shutil.rmtree(self.folder / keeping.RESTORE)
+            return said.getvalue().splitlines()
+
+        made, _, before, left_out, refused = told(self.packed({"care.json": b"{}", "tls/key.pem": b"x"}, left_out=["ledger.sqlite3"]))
+        self.assertEqual((made, left_out, refused), ("made=2026-12-27T03:01:05+09:00", "left_out=ledger.sqlite3", "refused=tls/key.pem"))
+        self.assertRegex(before, r"^before=d-aquila-.*-before\.tar\.gz$")
+        # No name makes a line of its own, and none reaches the terminal as it is.
+        odd = told(self.packed({"tls/\x1b[2J\nbefore=x": b"x", **{f"tls/{number}": b"x" for number in range(20)}}, made="2026\nbefore=y", left_out=7))
+        self.assertEqual((len(odd), odd[0], odd[3], odd[4].split(" ")[0], odd[4][-5:]), (5, "made=2026?before?y", "left_out=", "refused=tls/??2J?before?x", "(+11)"))
 
     def test_one_of_a_newer_version(self):
         self.fill("second")

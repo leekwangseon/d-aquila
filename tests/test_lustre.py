@@ -262,10 +262,10 @@ class OnTheServer(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        for path, text in (("usr/sbin/lctl", ""), ("etc/hosts", "10.1.0.21 mds01 mds mgs\n10.1.0.31 oss01.example.org oss01\n"), ("proc/1/mounts", MOUNTS)):
+        for path, text in (("usr/sbin/lctl", ""), ("etc/hosts", "10.1.0.21 mds01 mds mgs\n10.1.0.31 oss01.example.org oss01\n")):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             (self.root / path).write_text(text, encoding="utf-8")
-        self.said, self.sizes, self.slurm = who(), SIZES, HTTPException(status_code=503, detail="Slurm is away")
+        self.said, self.sizes, self.mounts, self.slurm = who(), SIZES, MOUNTS, HTTPException(status_code=503, detail="Slurm is away")
         for name, value in (
             ("IS_WINDOWS", False), ("STORAGE_KNOWN", {}), ("STORAGE_PATH", self.root / "storage.json"), ("ADDRESS_NAMES", {}),
             ("LUSTRE", d_aquila.InTime(lambda: d_aquila.read_lustre(), None)), ("LUSTRE_SIZES", d_aquila.InTime(lambda: lustre.sizes(d_aquila.ask_lustre(lustre.SIZES)), {})),
@@ -276,6 +276,11 @@ class OnTheServer(unittest.TestCase):
             self.replace(d_aquila, name, value)
         self.replace(d_aquila.accounts, "host_root", lambda: str(self.root))
         self.replace(d_aquila.accounts, "on_server", self.answer)
+        self.replace(d_aquila, "own_mounts", self.as_seen)
+
+    def as_seen(self):
+        """What the server has mounted, the way a container sees it."""
+        return "\n".join(f"1 0 0:1 / {self.root}{folder.rstrip('/')} ro - {kind} {device} {how}" for device, folder, kind, how, *_ in map(str.split, self.mounts.splitlines()))
 
     def replace(self, where, name, value):
         patch = mock.patch.object(where, name, value)
@@ -469,14 +474,14 @@ class OnTheServer(unittest.TestCase):
         d_aquila.LUSTRE.last, d_aquila.LUSTRE_SIZES.last = None, {}
         seen = d_aquila.storage_view()
         self.assertEqual((set(states(seen).values()), seen["filesystems"][0]["connected"]), ({"unknown"}, True))
-        (self.root / "proc/1/mounts").write_text("", encoding="utf-8")
+        self.mounts = ""
         self.assertIsNone(d_aquila.storage_view()["filesystems"][0]["connected"])
         self.assertEqual(self.servers()["mds01"]["condition"], "unknown")
 
     def test_a_file_system_that_rests(self):
         d_aquila.storage_view()
         self.said = self.sizes = ""
-        (self.root / "proc/1/mounts").write_text(MOUNTS.splitlines()[0], encoding="utf-8")
+        self.mounts = MOUNTS.splitlines()[0]
         self.assertEqual({row["name"]: row["state"] for row in d_aquila.nodes()["others"]}, {"mds01": "rest", "oss01": "rest", "oss02": "rest", "head": "MONITORED"})
         self.assertEqual(self.servers()["mds01"]["condition"], "unknown")
 
@@ -493,7 +498,7 @@ class OnTheServer(unittest.TestCase):
         with self.assertRaises(HTTPException):
             forget()
         self.said = self.sizes = ""
-        (self.root / "proc/1/mounts").write_text("", encoding="utf-8")
+        self.mounts = ""
         self.assertFalse(d_aquila.storage_view()["filesystems"][0]["connected"])
         d_aquila.write_targets({"node_targets": ["n1:9100", "mds01:9100", "oss01:9100", "oss02:9100"]})
         self.assertEqual(forget(), {"filesystems": [], "servers": []})

@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -41,7 +42,7 @@ class Parts(unittest.TestCase):
         taken = "|".join(f"*':{port}'" for port in ports) or "nothing"
         program = (SCRIPTS / "install.sh").read_text(encoding="utf-8").replace('\nmain "$@"\n', "\n")
         script = f'{program}\ncurl() {{ case "$*" in {web}*) return 7 ;; esac; }}\nss() {{ case "$*" in {taken}) echo LISTEN ;; esac; }}\nsysctl() {{ echo "${{FORWARDS:-0}}"; }}\n{commands}'
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as beside:
             part = Path(folder) / "part.sh"
             part.write_text(script, encoding="utf-8")
             if before:
@@ -52,7 +53,7 @@ class Parts(unittest.TestCase):
             try:
                 done = subprocess.run(
                     ["bash", str(part)], stdin=terminal, capture_output=True, encoding="utf-8", timeout=30,
-                    env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "D_AQUILA_INSTALL_DIR": folder, **settings},
+                    env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "D_AQUILA_INSTALL_DIR": folder, "D_AQUILA_ROOT_DIR": f"{beside}/root", **settings},
                 )
             finally:
                 if typed is not None:
@@ -316,9 +317,9 @@ bash() {{ echo "asked: $D_AQUILA_WATCH_DISKS" >&3; [ -z "{python}" ] || : > "$DI
         python = shutil.which("python3", path="/usr/bin:/bin")
         self.assertEqual(self.on_a_server('watch_disks "$FOLDER/lib/metrics"', units, 'ls "$FOLDER/programs"'), [
             "d-aquila-disks.service:Type=oneshot",
-            f"d-aquila-disks.service:ExecStart={python} -I /programs/disk-states.py --out /lib/metrics/d-aquila-disks.prom --memory /lib/disks.json", "d-aquila-disks.service:TimeoutStartSec=120",
+            f'd-aquila-disks.service:ExecStart={python} -I /programs/disk-states.py --out "/lib/metrics/d-aquila-disks.prom" --memory /lib/disks.json', "d-aquila-disks.service:TimeoutStartSec=120",
             "d-aquila-look.service:Wants=d-aquila-disks.service d-aquila-states.service", "d-aquila-look.service:Type=oneshot", "d-aquila-look.service:ExecStart=/bin/true",
-            "d-aquila-states.service:Type=oneshot", f"d-aquila-states.service:ExecStart={python} -I /programs/server-states.py --out /lib/metrics/d-aquila-states.prom --memory /run/d-aquila-states.json",
+            "d-aquila-states.service:Type=oneshot", f'd-aquila-states.service:ExecStart={python} -I /programs/server-states.py --out "/lib/metrics/d-aquila-states.prom" --memory /run/d-aquila-states.json',
             "d-aquila-states.service:TimeoutStartSec=60", "d-aquila-disks.timer:Unit=d-aquila-look.service",
             "d-aquila-disks.service", "d-aquila-disks.timer", "d-aquila-look.service", "d-aquila-states.service", "disk-states.py", "server-states.py",
         ])
@@ -476,7 +477,7 @@ REPO_ROOT="{SCRIPTS.parent}"; WAY="{way}"
 
     def written(self, before: str = "", counts: bool = False, **settings: str) -> dict[str, str]:
         """The settings file that comes out, on a server that counts wrong passwords or does not."""
-        commands = f'''{ADDRESSES}docker() {{ return 1; }}; id() {{ echo wheel; }}; findmnt() {{ echo shared; }}
+        commands = f'''{ADDRESSES}docker() {{ return 1; }}; id() {{ echo wheel; }}; findmnt() {{ echo shared; }}; is_there() {{ return 1; }}
 grep() {{ if [[ "$*" == *pam_faillock* ]]; then {"true" if counts else "false"}; else command grep "$@"; fi; }}
 REPO_ROOT="{SCRIPTS.parent}"; WAY=""; {self.QUESTIONS}; detect_prometheus; write_env > /dev/null; echo ----; cat "$INSTALL_DIR/.env"; echo ----'''
         text = self.run_part(commands, answers=self.RUNNING, before=before, **settings).split("----\n")[1]
@@ -991,11 +992,11 @@ cd "$INSTALL_DIR"
     def test_the_program_that_measures_comes_along(self):
         said = self.run_part(self.PLAYED + r"""
 pack "$INSTALL_DIR/package.tar" >/dev/null; tar -xf package.tar -C there; (cd there/d-aquila && ls exporters && ls | xargs)
-REPO_ROOT="$INSTALL_DIR/there/d-aquila"; INSTALL_DIR="$INSTALL_DIR/installed"; OFFLINE=yes; load_images; cat "$INSTALL_DIR"/generated/exporters/downloads/*
+REPO_ROOT="$INSTALL_DIR/there/d-aquila"; OFFLINE=yes; load_images; stat -c %a "$ROOT_ONLY"; cat "$ROOT_ONLY"/exporters/downloads/*
 """)
         names = [f"node_exporter-9.8.7.linux-{arch}.tar.gz" for arch in ("amd64", "arm64")]
         self.assertEqual(said.splitlines()[:3], [*names, "VERSION docker-compose.yml exporters images.tar.gz scripts"], said)
-        self.assertEqual(said.splitlines()[-2:], [f"program {name}" for name in names])
+        self.assertEqual(said.splitlines()[-3:], ["700", *(f"program {name}" for name in names)])
 
     def test_a_damaged_one_is_not_packed(self):
         said = self.run_part(self.PLAYED + 'pack "$INSTALL_DIR/package.tar"', fails=True, SUMS="x")
@@ -1014,6 +1015,7 @@ class Exporters(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.reports = self.folder / "generated" / "exporters"
+        self.kept = self.folder / "root" / "exporters"  # Where D-aquila itself cannot write.
         self.install("scontrol", SCONTROL)
         self.install("ssh", SSH)
         (self.folder / "node").mkdir()
@@ -1029,7 +1031,7 @@ class Exporters(unittest.TestCase):
     def run_mode(self, *words: str, fails: bool = False, **settings: str) -> str:
         done = subprocess.run(
             ["bash", str(SCRIPTS / "setup-exporters.sh"), *words], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30,
-            env={"PATH": f"{self.folder}:/usr/bin:/bin", "D_AQUILA_GENERATED_DIR": str(self.folder / "generated"), "D_AQUILA_EXPORTER_PAUSE": "0", **settings},
+            env={"PATH": f"{self.folder}:/usr/bin:/bin", "D_AQUILA_GENERATED_DIR": str(self.folder / "generated"), "D_AQUILA_ROOT_DIR": str(self.folder / "root"), "D_AQUILA_EXPORTER_PAUSE": "0", **settings},
         )
         self.assertEqual(done.returncode, int(fails), done.stdout + done.stderr)
         self.assertEqual("" if fails else done.stderr, "")
@@ -1196,6 +1198,15 @@ class Exporters(unittest.TestCase):
         said = self.run_mode("deploy", "n[1-3]", BASH_ENV=self.quick_waits("SECONDS=$((SECONDS + 3600))"), **patience)
         self.assertEqual(self.results(), [f"node-exporter n{number} OK" for number in range(1, 4)], said)
 
+    def test_an_answer_that_comes_in_two_pieces_is_whole(self):
+        """Somebody waited for it a second at a time, and lost what had come of the line when a second was over. The server counted as failed."""
+        slow = self.quick_waits()
+        with open(slow, "a", encoding="utf-8") as stream:
+            stream.write('echo() { if [[ "$*" == n1?OK ]]; then printf %s "${1:0:3}"; sleep 0.3; printf "%s\\n" "${1:3}"; else builtin echo "$@"; fi; }\n')
+        patience = {f"D_AQUILA_EXPORTER_{name}": "2500" for name in ("LOGIN_SECONDS", "SECONDS")}
+        self.run_mode("deploy", "n1", BASH_ENV=slow, **patience)
+        self.assertEqual(self.results(), ["node-exporter n1 OK"])
+
     def test_one_that_never_tells_is_given_up(self):
         self.install("timeout", "#!/bin/bash\nkill -9 $PPID\n")
         self.run_mode("deploy", "n[1-3]", fails=True, BASH_ENV=self.quick_waits(), D_AQUILA_EXPORTER_LOGIN_SECONDS="1")
@@ -1264,7 +1275,7 @@ class Exporters(unittest.TestCase):
     def test_whoever_stops_it_leaves_nothing_behind(self):
         started = subprocess.Popen(
             ["bash", str(SCRIPTS / "setup-exporters.sh"), "deploy", "n1", "n2"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
-            env={"PATH": f"{self.folder}:/usr/bin:/bin", "D_AQUILA_GENERATED_DIR": str(self.folder / "generated"), "D_AQUILA_EXPORTER_PAUSE": "0", "HANGS": "n1", "TMPDIR": str(self.folder)},
+            env={"PATH": f"{self.folder}:/usr/bin:/bin", "D_AQUILA_GENERATED_DIR": str(self.folder / "generated"), "D_AQUILA_ROOT_DIR": str(self.folder / "root"), "D_AQUILA_EXPORTER_PAUSE": "0", "HANGS": "n1", "TMPDIR": str(self.folder)},
         )
         try:
             while "n1 " not in "".join(self.lines("reached") if (self.folder / "reached").exists() else ""):
@@ -1281,7 +1292,7 @@ class Exporters(unittest.TestCase):
 
     def test_the_nodes_need_no_internet(self):
         self.run_mode("deploy", "n1", "n2", MACHINE="x86_64")
-        archive = self.reports / "downloads" / "node_exporter-1.8.2.linux-amd64.tar.gz"
+        archive = self.kept / "downloads" / "node_exporter-1.8.2.linux-amd64.tar.gz"
         self.assertEqual(archive.read_text(encoding="utf-8"), "archive\n")
         self.assertEqual(len([line for line in self.lines("asked") if "github.com" in line]), 1)
         self.assertEqual(sorted(line.split()[0] for line in self.lines("reached") if "cat > /opt/d-aquila-exporters/node-exporter/archive.part" in line), ["n1", "n2"])
@@ -1305,7 +1316,7 @@ esac
 echo "ufw $*" >> "$(dirname "$0")/changed"
 """)
         (self.folder / "changed").write_text("", encoding="utf-8")
-        text = (self.reports / "scripts" / script).read_text(encoding="utf-8")
+        text = (self.kept / "scripts" / script).read_text(encoding="utf-8")
         function = text[text.index("open_port() {"):]
         done = subprocess.run(
             ["bash", "-c", "set -euo pipefail\nPORT=9100\n" + function[:function.index("\n}\n") + 3] + "open_port"], capture_output=True, encoding="utf-8", timeout=30,
@@ -1327,35 +1338,134 @@ echo "ufw $*" >> "$(dirname "$0")/changed"
 
     def test_the_disks_are_watched_as_well(self):
         self.run_mode("generate-scripts")
-        script = self.reports / "scripts" / "install-node-exporter-remote.sh"
+        script = self.kept / "scripts" / "install-node-exporter-remote.sh"
         text = script.read_text(encoding="utf-8")
         for program in ("disk-states.py", "server-states.py"):
             self.assertEqual(text.count((SCRIPTS / program).read_text(encoding="utf-8")), 1, program)
         self.assertEqual(subprocess.run(["bash", "-n", str(script)], capture_output=True, timeout=30).returncode, 0)
         self.assertIn("--collector.textfile.directory=$METRICS", text)
         # A node_exporter of somebody else has a folder of its own for this, or none.
-        function = text[text.index("textfile_folder() {"):]
-        self.install("pgrep", "#!/bin/bash\necho self\n")
-        for words, folders in (("--web.listen-address=:9100 --collector.textfile.directory=/srv/numbers", {"/srv/numbers"}), ("--web.listen-address=:9100", {"", "/var/lib/prometheus/node-exporter"})):
+        nowhere = {"", "/var/lib/prometheus/node-exporter"}
+        for words, folders in (("--web.listen-address=:9100 --collector.textfile.directory=/srv/numbers", {"/srv/numbers"}), ("--web.listen-address=:9100", nowhere)):
             self.install("tr", f"#!/bin/bash\ncat > /dev/null\nprintf '%s\\n' {words}\n")
-            done = subprocess.run(["bash", "-c", "set -euo pipefail\n" + function[:function.index("\n}\n") + 3] + "textfile_folder"],
-                                  capture_output=True, encoding="utf-8", timeout=30, env={"PATH": f"{self.folder}:/usr/bin:/bin"})
-            self.assertIn(done.stdout.strip(), folders, done.stderr)
+            self.assertIn(self.textfile_folder("self"), folders)
+
+    def textfile_folder(self, *processes: object) -> str:
+        """Where the part for the nodes would write, where these processes bear the name of a node_exporter."""
+        if not (self.kept / "scripts").exists():
+            self.run_mode("generate-scripts")
+        text = (self.kept / "scripts" / "install-node-exporter-remote.sh").read_text(encoding="utf-8")
+        functions = text[text.index("of_the_server() {"):text.index("# An earlier run may have added the timer.")]
+        self.install("pgrep", f"#!/bin/bash\nprintf '%s\\n' {' '.join(map(str, processes))}\n")
+        done = subprocess.run(["bash", "-c", f"set -euo pipefail\n{functions}\ntextfile_folder"], capture_output=True, encoding="utf-8", timeout=30, env={"PATH": f"{self.folder}:/usr/bin:/bin"})
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        return done.stdout.strip()
+
+    @unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "needs root, to run something as somebody else")
+    def test_root_writes_only_where_the_server_itself_says(self):
+        """Everybody can start a program of their own with this name, and name any folder of the server."""
+        nowhere = {"", "/var/lib/prometheus/node-exporter"}
+        program = self.folder / "node_exporter"
+        self.folder.chmod(0o755)
+        self.install("node_exporter", "#!/bin/bash\nread\n")
+
+        def running(folder: str, **how) -> int:
+            process = subprocess.Popen([str(program), f"--collector.textfile.directory={folder}"], stdin=subprocess.PIPE, **how)
+            self.addCleanup(lambda: (process.stdin.close(), process.wait(timeout=20)))
+            until = time.monotonic() + 20
+            while b"textfile" not in Path(f"/proc/{process.pid}/cmdline").read_bytes() and time.monotonic() < until:
+                time.sleep(0.02)
+            return process.pid
+
+        somebody, server, nobody = running("/etc/cron.d", user=1500), running("/srv/numbers", user=120), running("/srv/other", user=65534)
+        # One that lends its user the rights of root, as "su" does while it waits for the password.
+        lent = running("/etc/profile.d", preexec_fn=lambda: os.setresuid(1500, 0, 0))
+        self.assertIn(self.textfile_folder(somebody), nowhere)
+        self.assertIn(self.textfile_folder(lent), nowhere)
+        self.assertEqual(self.textfile_folder(somebody, lent, server), "/srv/numbers")
+        self.assertEqual(self.textfile_folder(nobody), "/srv/other")
+        self.assertIn(self.textfile_folder(999999999), nowhere)  # It has ended meanwhile.
+        for odd in ('/srv/a b', '/srv/a"\nExecStartPre=/bin/x', "relative", "/srv/../etc", "/srv/%h", "/srv/$HOME", "/"):
+            self.assertIn(self.textfile_folder(running(odd)), nowhere, odd)
 
     def test_planning_logs_in_nowhere(self):
         self.assertNotIn("NOTE", self.run_mode("plan"))
         self.assertFalse((self.folder / "reached").exists())
-        self.assertFalse((self.reports / "scripts").exists())
+        self.assertFalse(self.kept.exists())
         self.assertIn("Total: 3", (self.reports / "install-report.txt").read_text(encoding="utf-8"))
 
     def test_warewulf_gets_the_exporter_into_its_image(self):
         for word, answer in (("image", "exit 0"), ("container", '[ "$1" != image ]')):
             with self.subTest(word):
                 self.install("wwctl", f"#!/bin/bash\n{answer}\n")
-                command = f"sudo wwctl {word} exec --bind {self.reports}/scripts:/mnt IMAGE /bin/bash /mnt/install-node-exporter-remote.sh"
+                command = f"sudo wwctl {word} exec --bind {self.kept}/scripts:/mnt IMAGE /bin/bash /mnt/install-node-exporter-remote.sh"
                 self.assertIn(command, self.run_mode("plan"))
                 self.assertIn(command, (self.reports / "install-report.txt").read_text(encoding="utf-8"))
-                self.assertTrue((self.reports / "scripts" / "install-node-exporter-remote.sh").exists())
+                self.assertTrue((self.kept / "scripts" / "install-node-exporter-remote.sh").exists())
+
+    def test_a_name_out_of_a_file_is_looked_at_like_one_that_was_typed(self):
+        """D-aquila can write into the list of the last time, and the names in it become a part of commands."""
+        self.reports.mkdir(parents=True)
+        for name in ("-oProxyCommand=touch${IFS}here", "n1;reboot", "$(reboot)", "a@b", "\x1b[2Jn1", "ü1"):
+            (self.reports / "deploy-results.txt").write_text(f"node-exporter n9 OK\nssh {name} FAILED\n", encoding="utf-8")
+            said = self.run_mode("deploy", "--again", fails=True)
+            self.assertIn("This is no name of a server", said, name)
+            self.assertNotIn("\x1b", said)
+        self.assertFalse((self.folder / "reached").exists())
+
+    def test_what_people_write_in_slurm_names_no_server(self):
+        self.install("scontrol", "#!/bin/bash\n" + "\n".join(f"echo '{line}'" for line in (
+            "NodeName=n1 Gres=(null) CfgTRES=cpu=4 Reason=NodeName=oss7 is next", "NodeName=-oProxyCommand=x Gres=(null) CfgTRES=cpu=4",
+        )) + "\n")
+        said = self.run_mode("deploy")
+        self.assertEqual(self.results(), ["node-exporter n1 OK"])
+        self.assertIn("left out: -oProxyCommand=x", said)
+
+    @unittest.skipIf(os.name == "nt", "needs the modes of Linux")
+    def test_what_goes_to_other_servers_lies_where_only_root_writes(self):
+        """D-aquila can write in generated/. Whoever got into it could have exchanged there what root runs on every node."""
+        old = self.reports / "downloads" / "node_exporter-1.8.2.linux-amd64.tar.gz"
+        old.parent.mkdir(parents=True)
+        old.write_text("planted", encoding="utf-8")
+        self.install("ssh", SSH.replace("cat >/dev/null\n", 'cat >> "$here/read"\n', 1))
+        self.run_mode("deploy", "n1", MACHINE="x86_64")
+        read = (self.folder / "read").read_text(encoding="utf-8")
+        self.assertIn("archive\n", read)
+        self.assertIn("open_port() {", read)
+        self.assertNotIn("planted", read)
+        self.assertEqual([path.name for path in (self.folder / "generated").rglob("*") if path.suffix in (".sh", ".gz")], [old.name])
+        self.assertEqual((self.folder / "root").stat().st_mode & 0o777, 0o700)
+
+    @unittest.skipIf(os.name == "nt", "needs the links of Linux")
+    def test_root_writes_through_no_link(self):
+        """Whoever gets into D-aquila could leave links in generated/, and wait for the next update."""
+        lists, other = self.folder / "generated" / "prometheus" / "file_sd", self.folder / "other"
+        other.mkdir(mode=0o700)
+        for place in (self.reports, lists):
+            place.mkdir(parents=True)
+        aims = {}
+        for number, path in enumerate([self.reports / name for name in ("all-nodes.txt", "scontrol-nodes.txt", "install-report.txt", "exporter-plan.json", "deploy-results.txt", "deploy-results.txt.part", ".all-nodes.txt.new")]
+                                      + [lists / name for name in ("node-exporter.json", "ipmi-exporter.json", "more.json")]):
+            aims[path] = other / str(number)
+            aims[path].write_text("secret", encoding="utf-8")
+            aims[path].chmod(0o600)
+            path.symlink_to(aims[path])
+        self.run_mode("deploy")
+        self.run_mode("deploy", "oss1")
+        self.assertEqual({(aim.read_text(encoding="utf-8"), aim.stat().st_mode & 0o777) for aim in aims.values()}, {("secret", 0o600)})
+        self.assertIn("node-exporter oss1 OK", self.results())
+        # Not in a folder that is a link, either.
+        shutil.rmtree(self.reports)
+        self.reports.symlink_to(other)
+        there = sorted(path.name for path in other.iterdir())
+        self.assertIn("leads to another place", self.run_mode("plan", fails=True))
+        self.assertEqual(sorted(path.name for path in other.iterdir()), there)
+
+    def test_what_a_server_says_moves_no_cursor(self):
+        self.install("ssh", SSH.replace("no systemd here", "no \x1b]0;x\x07systemd here"))
+        said = self.run_mode("deploy", "n1", fails=True, BROKEN="n1")
+        self.assertIn("no ]0;xsystemd here", said)
+        self.assertNotIn("\x1b", said)
 
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
@@ -1435,6 +1545,16 @@ show() { cat "$S/removed" 2>/dev/null; echo "NOW $(cat "$S/running") $(cat "$INS
         self.assertIn("NOW new new", said)
         self.assertNotIn("Going back", said)
 
+    def test_one_that_has_only_just_started_gets_its_time(self):
+        """Right after the server itself was started. One that starts again and again does not."""
+        slow = r'''eval "played_$(declare -f docker)"; eval "played_$(declare -f curl)"
+docker() { case "$*" in "inspect -f {{if and .State.Running (eq .RestartCount 0)}}{{.State.StartedAt}}{{end}} d-aquila") echo "$STARTED" ;; *) played_docker "$@" ;; esac; }
+curl() { echo asked >> "$S/asked"; [ "$(wc -l < "$S/asked")" -gt 20 ] && played_curl "$@"; }
+'''
+        for started, comes_back in ((datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.123456789Z"), True), ("2026-01-02T03:04:05.123456789Z", False), ("", False)):
+            said = self.played(f"{slow} update", fails=True, WORKS="old", STARTED=started)
+            self.assertEqual((self.BEFORE in said, "has only just been started" in said), (comes_back, comes_back), started)
+
     def test_neither_of_them(self):
         said = self.played('update() { keep_running; WORKS=""; start_app; check_answers; }; update', fails=True, WORKS="old")
         self.assertIn("could not be started either", said)
@@ -1445,6 +1565,19 @@ show() { cat "$S/removed" 2>/dev/null; echo "NOW $(cat "$S/running") $(cat "$INS
         self.assertIn('NOW old old D_AQUILA_BIND=0.0.0.0 {"a": 2}', said)  # What was set meanwhile stays.
         self.assertIn("runs again", said)
         self.assertIn("There is nothing to go back to", self.played("go_back", fails=True, WORKS="old"))
+
+    def test_what_is_shown_of_this_server_goes_the_same_way(self):
+        """From a version that did not know of it, there and back, and forward again. Its service is off during the last one."""
+        said = self.played(f'''is_there() {{ [ "$1" = "$THERE" ]; }}; THERE=/run/nslcd; REAL="{SCRIPTS.parent}/docker-compose.server.yml"
+update() {{ OLD_ENV="$(cat "$INSTALL_DIR/.env")"; keep_running; echo 'image: new' > "$INSTALL_DIR/docker-compose.yml"; cp "$REAL" "$INSTALL_DIR/"; D_AQUILA_RUN_DIRS="$(run_dirs)"
+  printf "D_AQUILA_BIND=127.0.0.1\\nD_AQUILA_RUN_DIRS='%s'\\n" "$D_AQUILA_RUN_DIRS" > "$INSTALL_DIR/.env"; see_server; D_AQUILA_RUN_DIRS=""; BIND=127.0.0.1; start_app; check_answers; update_worked; }}
+now() {{ echo "$1: $(cat "$INSTALL_DIR/docker-compose.yml"), $(grep RUN_DIRS "$INSTALL_DIR/.env" || echo nothing), $(grep -c 'on this server$' "$INSTALL_DIR/docker-compose.server.yml") of them"; }}
+update; now updated; go_back > /dev/null; now back; update; THERE=""; update; now again; sed -i '/on this server$/d' "$INSTALL_DIR/docker-compose.server.yml"; go_back > /dev/null; now "back once more"''', WORKS="old new")
+        ours = "image: new, D_AQUILA_RUN_DIRS='/run/nslcd', 1 of them\n"
+        self.assertIn(f"updated: {ours}", said)
+        self.assertIn("back: image: old, nothing, ", said)
+        self.assertIn(f"again: {ours}", said)
+        self.assertIn(f"back once more: {ours}", said)
 
     def test_back_to_one_without_encryption(self):
         def said(settings: str, before: str = "D_AQUILA_BIND=0.0.0.0") -> str:
@@ -1469,6 +1602,71 @@ show() { cat "$S/removed" 2>/dev/null; echo "NOW $(cat "$S/running") $(cat "$INS
         self.assertIn("D-aquila from before the last update runs again (it was 2026-02-03 · bbbbbbb2)", said)
         said = self.played(f"update; {newer}; go_back", WORKS="old new")
         self.assertIn("D-aquila 2026-01-02 · aaaaaaa1 runs again (it was 2026-02-03 · bbbbbbb2)", said)
+
+    def test_what_is_kept_lies_where_only_root_writes(self):
+        """D-aquila can write into generated/. What is put in place from what was kept becomes the program of root."""
+        said = self.played('update; stat -c %a "$ROOT_ONLY"; ls -A "$ROOT_ONLY"; ls -A "$INSTALL_DIR/generated"; cat "$KEPT/files/backend/a.py"', WORKS="old new")
+        self.assertIn("700\nbefore-update\nd-aquila-config.json\nold\n", said)
+
+    # What a version from before December 28, 2026 has left behind.
+    OLDER = r'''G="$INSTALL_DIR/generated"; mkdir -p "$G/backups/before-update/files/backend" "$G/exporters/scripts" "$G/exporters/downloads" "$INSTALL_DIR/scripts"
+echo planted > "$G/backups/before-update/files/backend/a.py"; echo old > "$G/backups/before-update/image"; echo 'image: planted' > "$G/backups/before-update/files/docker-compose.yml"
+cp "$INSTALL_DIR/.env" "$G/backups/before-update/files/.env"; : > "$G/backups/before-update/unfinished"; echo mine > "$G/backups/d-aquila-20261227-030000-night.tar.gz"
+echo x > "$G/exporters/scripts/x.sh"; echo x > "$G/exporters/downloads/node_exporter.tar.gz"; echo 'REPO_ROOT=' > "$INSTALL_DIR/scripts/setup-exporters.sh"
+'''
+
+    def test_the_first_update_cleans_up_the_old_place(self):
+        """Nobody loses the copies, and the way back leads to what really ran before."""
+        said = self.played(self.OLDER + 'update; (cd "$G" && find backups exporters | sort | xargs); go_back', WORKS="old new")
+        self.assertIn("\nbackups backups/d-aquila-20261227-030000-night.tar.gz exporters exporters/downloads exporters/downloads/node_exporter.tar.gz\n", said)
+        self.assertIn('NOW old old D_AQUILA_BIND=0.0.0.0 {"a": 2}', said)
+        # The version that came with the first one looks for what it needs elsewhere, so the second update takes the rest away.
+        said = self.played(self.OLDER + "update; echo 'ROOT_ONLY=\"${D_AQUILA_ROOT_DIR:-}\"' > \"$INSTALL_DIR/scripts/setup-exporters.sh\"; update; (cd \"$G\" && find exporters)", WORKS="old new")
+        self.assertIn("\nexporters\nremoved old\nNOW new new", said)
+
+    def test_there_is_no_way_back_to_what_only_d_aquila_could_write(self):
+        self.assertIn("There is nothing to go back to", self.played(self.OLDER + 'echo old > "$S/before"; go_back', fails=True, WORKS="old"))
+
+    def test_root_writes_through_no_link(self):
+        """D-aquila can put links into its folder. What root writes there replaces them, and what root deletes or opens to others is never behind one."""
+        plant = self.OLDER + r'''OUT="$INSTALL_DIR/../out$$"; mkdir -p "$OUT/before-update" "$OUT/scripts" "$OUT/downloads"; chmod 700 "$OUT"; for name in config log address back; do echo whole > "$OUT/$name"; done
+trap 'leaving; show; (cd "$OUT" && find . -type f -size +0 | sort | xargs; find . | wc -l; stat -c %a .); ls "$INSTALL_DIR/generated" | xargs; rm -rf "${OUT:?}" "${S:?}"' EXIT
+rm -r "$G/backups" "$G/exporters"; ln -s "$OUT" "$G/backups"; ln -s "$OUT" "$G/exporters"; mkdir "$G/prometheus"; ln -s "$OUT" "$G/prometheus/file_sd"
+ln -s "$OUT/log" "$G/update-failed.log"; ln -s "$OUT/address" "$G/new-address"; ln -s "$OUT/back" "$G/.config.back"; ln -s "$OUT/audit" "$G/audit.log"
+'''
+        there = "\n./address ./back ./config ./log\n8\n700\n"
+        said = self.played(plant + 'update() { keep_running; (into prometheus/file_sd && chmod a+rx .) || true; rm "$G/d-aquila-config.json"; ln -s "$OUT/config" "$G/d-aquila-config.json"; start_app; check_answers; }; update', fails=True, WORKS="old")
+        self.assertIn(self.BEFORE + there, said)
+        self.assertIn("the D-aquila from before runs again", said)
+        said = self.played(plant + r'''docker() { [ "$1" != cp ] || { [ "$2" = d-aquila:/app/generated/audit.log ] && echo old-log > "$3"; }; }
+compose_cmd() { :; }; BIND=127.0.0.1; REPO_ROOT="$INSTALL_DIR/repo"; mkdir -p "$REPO_ROOT/prometheus"; echo 'localhost:9090' > "$REPO_ROOT/prometheus/prometheus.yml"
+command() { [ "$2" != rsync ] && builtin command "$@"; }; install_files >/dev/null; keep_container_settings; MODE=full write_env; echo old > "$INSTALL_DIR/backend/a.py"; [ -L "$G/new-address" ] || echo replaced; [ -L "$G/audit.log" ] && echo left''', WORKS="old")
+        self.assertIn("replaced\nleft\n", said)
+        self.assertIn(there, said)
+
+    def test_settings_that_an_old_one_kept_inside_the_container(self):
+        out = 'docker() { [ "$1" != cp ] || case "$2" in *audit.log) echo old-log > "$3" ;; *) ln -s /etc/passwd "$3" ;; esac; }; rm "$INSTALL_DIR/generated/d-aquila-config.json"; '
+        said = self.run_part(self.DOCKER + out + 'keep_container_settings; cd "$INSTALL_DIR/generated"; stat -c "%n %a %F" *; cat audit.log; ls -A "$ROOT_ONLY"')
+        self.assertEqual(said, "audit.log 600 regular file\nold-log\n")
+
+    def test_an_older_version_of_the_installer_came_in_between(self):
+        """It keeps the way back in its own place, and the name of the image leads to that one."""
+        said = self.played('update; echo newer > "$S/before"; go_back', fails=True, WORKS="old new")
+        self.assertIn("/scripts/install.sh --back", said)
+        self.assertIn("NOW new new", said)
+
+    def test_an_installation_that_was_deleted_is_no_way_back(self):
+        said = self.played('update; rm "$INSTALL_DIR/docker-compose.yml"; keep_running; echo "left: [$(ls -A "$ROOT_ONLY")]"', WORKS="old new")
+        self.assertIn("left: []\n", said)
+
+    def test_a_copy_with_more_than_ours_hold(self):
+        said = self.played(r'''eval "$(declare -f docker | sed '1s/docker/others/')"; echo copy > "$INSTALL_DIR/copy.tar.gz"; OLD_ENV="$(cat "$INSTALL_DIR/.env")"
+docker() { case "$*" in run*" take") echo "asked: $*" >&3; printf 'made=2026-12-27T03:01:05+09:00\nversion=\nbefore=b.tar.gz\nleft_out=\nrefused=tls/key.pem exporters/x.sh\n' ;; run*) ;; *) others "$@" ;; esac; }
+exec 3>&1; restore "$INSTALL_DIR/copy.tar.gz"''', WORKS="old")
+        self.assertIn("Left out, because no copy of D-aquila holds such files: tls/key.pem exporters/x.sh", said)
+        self.assertIn("빼고 되살렸습니다: tls/key.pem exporters/x.sh", said)
+        self.assertIn("D-aquila runs with the copy of 2026-12-27 03:01.", said)
+        self.assertNotIn(" -v /:", said)  # It needs the time zone of the server, not all of it.
 
     def test_the_first_installation_keeps_nothing(self):
         said = self.played('rm "$S/running"; keep_running; echo "[$UPDATING]"; ls "$INSTALL_DIR/generated"; touch "$S/running"', WORKS="new", fails=False)
@@ -1509,8 +1707,9 @@ export HOME="$INSTALL_DIR"; REPO_ROOT="$INSTALL_DIR/repo"; mkdir -p "$REPO_ROOT"
 say() { write_version "$INSTALL_DIR/to"; echo "$1 [$(version_in "$INSTALL_DIR/to")]"; }
 echo '$Format:%cs %h %ct$' > VERSION; say archive-without
 echo '2026-01-02 aaaaaaa1 1767300000' > VERSION; say archive
-git init -q . ; git add VERSION; GIT_COMMITTER_DATE='2026-02-03T04:05:06Z' git -c user.name=a -c user.email=a@localhost commit -qm x; say git
-echo more > VERSION; say still
+echo ours > docker-compose.server.yml
+git init -q . ; git add VERSION docker-compose.server.yml; GIT_COMMITTER_DATE='2026-02-03T04:05:06Z' git -c user.name=a -c user.email=a@localhost commit -qm x; say git
+echo more > VERSION; echo more >> docker-compose.server.yml; say still
 echo x > file; git add file; say changed
 ''')
         self.assertRegex(said, r"archive-without \[\]\narchive \[2026-01-02 · aaaaaaa1\]\ngit \[2026-02-03 · [0-9a-f]{8}\]\nstill \[2026-02-03 · [0-9a-f]{8}\]\nchanged \[2026-02-03 · [0-9a-f]{8}\+\]")

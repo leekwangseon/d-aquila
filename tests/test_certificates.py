@@ -468,7 +468,7 @@ class BothDoors(Certificates):
 
     def test_whoever_says_nothing_keeps_nobody_out(self):
         for loop in ("asyncio", "auto"):
-            with self.subTest(loop=loop), mock.patch.object(serve.Doorkeeper, "PATIENCE", 1.5), self.running(loop=loop) as (door, _plain):
+            with self.subTest(loop=loop), mock.patch.object(serve.Porch, "PATIENCE", 1.5), self.running(loop=loop) as (door, _plain):
                 trusting = ssl.create_default_context(cadata=door.authority_file())
                 arrive = lambda: socket.create_connection(("127.0.0.1", door.port), 5)  # noqa: E731, B023
                 silent = [arrive() for _ in range(40)]
@@ -531,6 +531,7 @@ class BothDoors(Certificates):
 
         class Visitor(asyncio.Protocol):
             connections = inside
+            porch, speaks = serve.Porch(), lambda _self: None
 
             def connection_made(self, _way):
                 inside.add(self)

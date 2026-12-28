@@ -7,6 +7,10 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 GENERATED_DIR="${D_AQUILA_GENERATED_DIR:-$REPO_ROOT/generated}"
 FILE_SD_DIR="$GENERATED_DIR/prometheus/file_sd"
 REPORT_DIR="$GENERATED_DIR/exporters"
+# D-aquila can write in generated/ itself. Whoever gets into it must not get to the other servers from there, so what goes to them lies where only
+# root comes. install.sh keeps other things in the same folder.
+ROOT_ONLY="${D_AQUILA_ROOT_DIR:-$(dirname "$GENERATED_DIR")-root}"
+SCRIPTS_DIR="$ROOT_ONLY/exporters/scripts"
 MODE="${1:-${D_AQUILA_EXPORTER_MODE:-plan}}"
 SERVERS=("${@:2}")
 SSH_USER="${D_AQUILA_EXPORTER_SSH_USER:-root}"
@@ -63,6 +67,35 @@ die() {
   exit 1
 }
 
+# Goes into a folder of generated/. D-aquila can write there itself and could have left a link in its place, and root must not end up where that leads.
+enter() {
+  local base
+  mkdir -p "$GENERATED_DIR/$1"
+  base="$(cd "$GENERATED_DIR" && pwd -P)"
+  cd "$base/$1" && [ "$(pwd -P)" = "$base/$1" ] ||
+    die "$GENERATED_DIR/$1 leads to another place. Remove it, then run this again. / $GENERATED_DIR/$1 이 다른 곳을 가리킵니다. 지운 뒤 다시 실행하세요."
+}
+
+# Puts files that were made elsewhere into such a folder. What lies there under the same name is taken away and never written to, and nobody reads
+# half a file.
+publish() {
+  local folder="$1" file name
+  shift
+  (
+    enter "$folder"
+    for file in "$@"; do
+      name="${file##*/}"
+      cp --remove-destination --preserve=mode "$file" "./.$name.new"
+      mv -fT "./.$name.new" "./$name"
+    done
+  )
+}
+
+# What another server wrote, without what would move the cursor of this terminal or change its colours.
+plain() {
+  tr -d '\000-\010\013-\037\177'
+}
+
 usage() {
   cat <<EOF
 Usage: scripts/setup-exporters.sh [plan|generate-scripts|deploy|disks]
@@ -97,6 +130,13 @@ Environment:
 EOF
 }
 
+# Whether this is the name of a server and nothing else. It becomes a part of commands, so one that comes out of a file or from Slurm is looked at
+# as well as one that somebody typed.
+is_name() {
+  local LC_ALL=C
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+}
+
 # "gpu[01-03,07],nas1" -> gpu01 gpu02 gpu03 gpu07 nas1, added to SERVERS.
 add_servers() {
   local word="$1" before inside after piece pieces number last width name
@@ -119,7 +159,7 @@ add_servers() {
     done
     return
   fi
-  [[ "$word" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "This is no name of a server: $word"
+  is_name "$word" || die "This is no name of a server: ${word//[![:print:]]/?}"
   SERVERS+=("$word")
   [ "${#SERVERS[@]}" -le "$MOST_SERVERS" ] || die "These are too many servers at once. The most are $MOST_SERVERS. / 한 번에 ${MOST_SERVERS}대까지 설치할 수 있습니다."
 }
@@ -166,12 +206,11 @@ normalize_mode() {
   SERVERS=()
   if [ "${words[*]-}" = "--again" ]; then
     [ -e "$REPORT_DIR/deploy-results.txt" ] || die "There is no list of the last time. Run \"deploy\" first. / 지난번 기록이 없습니다. 먼저 deploy를 실행하세요."
-    mapfile -t SERVERS < <(awk '$3 != "OK" { print $2 }' "$REPORT_DIR/deploy-results.txt" | sort -u)
-    if [ "${#SERVERS[@]}" -eq 0 ]; then
+    mapfile -t words < <(awk '$3 != "OK" { print $2 }' "$REPORT_DIR/deploy-results.txt" | sort -u)
+    if [ "${#words[@]}" -eq 0 ]; then
       log "The last time everything worked on every server. / 지난번에 모든 서버에 설치되었습니다."
       exit 0
     fi
-    return
   fi
   for word in ${words[@]+"${words[@]}"}; do
     add_servers "$word"
@@ -196,14 +235,21 @@ remote() {
   feed "$1" "$2" < /dev/null
 }
 
+# A folder in the one of root, which is closed to everybody else.
+own_folder() {
+  mkdir -p "$ROOT_ONLY"
+  chmod 700 "$ROOT_ONLY"
+  mkdir -p "$1"
+}
+
 BASE="/opt/d-aquila-exporters/node-exporter"
 LISTS_STAY=""
+# The lists and the reports of this run are made in $MADE, go by from there, and are put into generated/ for people to read.
 detect_nodes() {
-  mkdir -p "$REPORT_DIR"
-  local raw="$REPORT_DIR/scontrol-nodes.txt"
-  : > "$REPORT_DIR/all-nodes.txt"
-  : > "$REPORT_DIR/gpu-nodes.txt"
-  : > "$REPORT_DIR/cpu-nodes.txt"
+  local raw="$MADE/scontrol-nodes.txt"
+  : > "$MADE/all-nodes.txt"
+  : > "$MADE/gpu-nodes.txt"
+  : > "$MADE/cpu-nodes.txt"
 
   if command -v scontrol >/dev/null 2>&1; then
     scontrol show node -o > "$raw" || true
@@ -219,32 +265,39 @@ detect_nodes() {
     else
       log "Slurm nodes were not detected. Falling back to standalone localhost mode."
     fi
-    printf 'localhost\n' > "$REPORT_DIR/all-nodes.txt"
-    printf 'localhost\n' > "$REPORT_DIR/cpu-nodes.txt"
+    printf 'localhost\n' > "$MADE/all-nodes.txt"
+    printf 'localhost\n' > "$MADE/cpu-nodes.txt"
+    publish exporters "$MADE"/*-nodes.txt
     return
   fi
 
   while IFS= read -r line; do
     local node gpu_total gres cfg_tres
-    node="$(printf '%s\n' "$line" | sed -n 's/.*NodeName=\([^ ]*\).*/\1/p')"
+    # Only at the beginning. Further on stand the notes of people, who can write anything there.
+    node="$(printf '%s\n' "$line" | sed -n 's/^ *NodeName=\([^ ]*\).*/\1/p')"
     gres="$(printf '%s\n' "$line" | sed -n 's/.*Gres=\([^ ]*\).*/\1/p')"
     cfg_tres="$(printf '%s\n' "$line" | sed -n 's/.*CfgTRES=\([^ ]*\).*/\1/p')"
     [ -n "$node" ] || continue
-    printf '%s\n' "$node" >> "$REPORT_DIR/all-nodes.txt"
+    if ! is_name "$node"; then
+      log "Slurm has a node whose name cannot be the name of a server, and it is left out: ${node//[![:print:]]/?}"
+      continue
+    fi
+    printf '%s\n' "$node" >> "$MADE/all-nodes.txt"
     gpu_total=0
     if printf '%s %s\n' "$gres" "$cfg_tres" | grep -Eq 'gpu(:|=|/gpu=)[^, ]*[0-9]|gres/gpu=[1-9]'; then
       gpu_total=1
     fi
     if [ "$gpu_total" -eq 1 ]; then
-      printf '%s\n' "$node" >> "$REPORT_DIR/gpu-nodes.txt"
+      printf '%s\n' "$node" >> "$MADE/gpu-nodes.txt"
     else
-      printf '%s\n' "$node" >> "$REPORT_DIR/cpu-nodes.txt"
+      printf '%s\n' "$node" >> "$MADE/cpu-nodes.txt"
     fi
   done < "$raw"
 
-  sort -u -o "$REPORT_DIR/all-nodes.txt" "$REPORT_DIR/all-nodes.txt"
-  sort -u -o "$REPORT_DIR/gpu-nodes.txt" "$REPORT_DIR/gpu-nodes.txt"
-  sort -u -o "$REPORT_DIR/cpu-nodes.txt" "$REPORT_DIR/cpu-nodes.txt"
+  sort -u -o "$MADE/all-nodes.txt" "$MADE/all-nodes.txt"
+  sort -u -o "$MADE/gpu-nodes.txt" "$MADE/gpu-nodes.txt"
+  sort -u -o "$MADE/cpu-nodes.txt" "$MADE/cpu-nodes.txt"
+  publish exporters "$MADE"/*-nodes.txt
 }
 
 json_targets() {
@@ -252,7 +305,6 @@ json_targets() {
   local port="$2"
   local label="$3"
   local output="$4"
-  mkdir -p "$(dirname "$output")"
   {
     printf '[\n'
     printf '  {\n'
@@ -279,32 +331,36 @@ image_commands() {
   if command -v wwctl >/dev/null 2>&1; then
     # Warewulf before 4.6 calls its images containers.
     wwctl image --help >/dev/null 2>&1 || word=container
-    echo "sudo wwctl $word exec --bind $REPORT_DIR/scripts:/mnt IMAGE /bin/bash /mnt/install-node-exporter-remote.sh"
+    echo "sudo wwctl $word exec --bind $SCRIPTS_DIR:/mnt IMAGE /bin/bash /mnt/install-node-exporter-remote.sh"
     echo "(IMAGE: a name that \"wwctl $word list\" shows)"
   else
-    echo "Run $REPORT_DIR/scripts/install-node-exporter-remote.sh inside the image, for example with chroot."
+    echo "Run $SCRIPTS_DIR/install-node-exporter-remote.sh inside the image, for example with chroot."
   fi
 }
 
 write_plan() {
-  mkdir -p "$FILE_SD_DIR" "$REPORT_DIR"
+  local total cpu gpu list
+  for list in node-exporter dcgm-exporter ipmi-exporter; do
+    # One that only root can read was made by an older version of this script. Where the list stays, it is made anew for all to read.
+    [ -n "$(find "$FILE_SD_DIR/$list.json" -maxdepth 0 -type f ! -perm -a+r 2>/dev/null || true)" ] || continue
+    dd if="$FILE_SD_DIR/$list.json" iflag=nofollow,nonblock 2>/dev/null > "$DEPLOY_WORK/.list" && mv "$DEPLOY_WORK/.list" "$MADE/$list.json" || true
+  done
   if [ -z "$LISTS_STAY" ]; then
-    json_targets "$REPORT_DIR/all-nodes.txt" "$NODE_EXPORTER_PORT" "node-exporter" "$FILE_SD_DIR/node-exporter.json"
-    json_targets "$REPORT_DIR/gpu-nodes.txt" "$DCGM_EXPORTER_PORT" "dcgm-exporter" "$FILE_SD_DIR/dcgm-exporter.json"
+    json_targets "$MADE/all-nodes.txt" "$NODE_EXPORTER_PORT" "node-exporter" "$MADE/node-exporter.json"
+    json_targets "$MADE/gpu-nodes.txt" "$DCGM_EXPORTER_PORT" "dcgm-exporter" "$MADE/dcgm-exporter.json"
   fi
-  if [ ! -f "$FILE_SD_DIR/ipmi-exporter.json" ]; then
-    printf '[]\n' > "$FILE_SD_DIR/ipmi-exporter.json"
-  fi
+  [ -f "$FILE_SD_DIR/ipmi-exporter.json" ] || printf '[]\n' > "$MADE/ipmi-exporter.json"
   # Prometheus runs as another user than root, and has to read them also where new files are for root alone.
-  chmod a+rx "$FILE_SD_DIR"
-  chmod a+r "$FILE_SD_DIR"/*.json
+  (enter prometheus/file_sd && chmod a+rx .)
+  for list in "$MADE"/*.json; do
+    [ ! -e "$list" ] || { chmod a+r "$list" && publish prometheus/file_sd "$list"; }
+  done
 
-  local total cpu gpu
-  total="$(wc -l < "$REPORT_DIR/all-nodes.txt" | tr -d ' ')"
-  cpu="$(wc -l < "$REPORT_DIR/cpu-nodes.txt" | tr -d ' ')"
-  gpu="$(wc -l < "$REPORT_DIR/gpu-nodes.txt" | tr -d ' ')"
+  total="$(wc -l < "$MADE/all-nodes.txt" | tr -d ' ')"
+  cpu="$(wc -l < "$MADE/cpu-nodes.txt" | tr -d ' ')"
+  gpu="$(wc -l < "$MADE/gpu-nodes.txt" | tr -d ' ')"
 
-  cat > "$REPORT_DIR/install-report.txt" <<EOF
+  cat > "$MADE/install-report.txt" <<EOF
 D-aquila exporter setup plan
 
 Nodes:
@@ -328,7 +384,7 @@ $(image_commands | sed 's/^/    /')
   The DCGM exporter needs the GPU while it is installed. Run "deploy" again after GPU nodes restarted.
 EOF
 
-  cat > "$REPORT_DIR/exporter-plan.json" <<EOF
+  cat > "$DEPLOY_WORK/exporter-plan.json" <<EOF
 {
   "node_exporter": {
     "port": $NODE_EXPORTER_PORT,
@@ -342,6 +398,7 @@ EOF
   "prometheus_file_sd": "$FILE_SD_DIR"
 }
 EOF
+  publish exporters "$MADE/install-report.txt" "$DEPLOY_WORK/exporter-plan.json"
 
   log "Exporter plan generated."
   log "Report: $REPORT_DIR/install-report.txt"
@@ -378,11 +435,25 @@ EOF
 disks_part() {
   cat <<'EOF'
 
-# Where a node_exporter that somebody else installed looks for the numbers of other programs. Empty: nowhere.
+# Whether the server itself runs a program, and none of the people who work there. All four numbers count: a program that lends its user the rights
+# of root still says who that is. systemd makes up an account of its own for a service that wants one.
+of_the_server() {
+  local id ids
+  read -r -a ids <<< "$(sed -n 's/^Uid://p' "/proc/$1/status" 2>/dev/null)"
+  [ "${#ids[@]}" -gt 0 ] || return 1
+  for id in "${ids[@]}"; do
+    [ "$id" -lt 1000 ] || [ "$id" -eq 65534 ] || [ -e "/run/systemd/dynamic-uid/$id" ] || return 1
+  done
+}
+
+# Where a node_exporter that somebody else installed looks for the numbers of other programs. Empty: nowhere. Root writes there from now on, so
+# nobody can name a place by giving a program of their own the same name.
 textfile_folder() {
   local process folder=""
   for process in $(pgrep 'node_exporter|prometheus-node' 2>/dev/null || true); do
+    of_the_server "$process" || continue
     folder="$(tr '\0' '\n' < "/proc/$process/cmdline" 2>/dev/null | sed -n 's/^--*collector\.textfile\.directory=//p' | tail -n 1)"
+    [[ "$folder" =~ ^/[A-Za-z0-9._/-]+$ && "$folder/" != */../* ]] || folder=""
     [ -z "$folder" ] || break
   done
   # The packages of Debian and Ubuntu look there without being told.
@@ -397,7 +468,7 @@ leave_disks() {
   systemctl disable --now d-aquila-disks.timer >/dev/null 2>&1 || true
   for name in d-aquila-look d-aquila-disks d-aquila-states; do
     [ -e "$units/$name.service" ] || continue
-    wrote="$(sed -n 's/^ExecStart=.* --out \([^ ]*\) .*/\1/p' "$units/$name.service" 2>/dev/null || true)"
+    wrote="$(sed -n 's/^ExecStart=.* --out "\{0,1\}\([^ "]*\)"\{0,1\} .*/\1/p' "$units/$name.service" 2>/dev/null || true)"
     systemctl stop "$name.service" >/dev/null 2>&1 || true
     [ -z "$wrote" ] || rm -f "$wrote"
   done
@@ -449,7 +520,7 @@ Description=D-aquila: how the disks of this server are
 
 [Service]
 Type=oneshot
-ExecStart=$python -I $programs/disk-states.py --out $folder/d-aquila-disks.prom --memory /var/lib/d-aquila/disks.json
+ExecStart=$python -I $programs/disk-states.py --out "$folder/d-aquila-disks.prom" --memory /var/lib/d-aquila/disks.json
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=120
@@ -460,7 +531,7 @@ Description=D-aquila: what goes on inside this server
 
 [Service]
 Type=oneshot
-ExecStart=$python -I $programs/server-states.py --out $folder/d-aquila-states.prom --memory /run/d-aquila-states.json
+ExecStart=$python -I $programs/server-states.py --out "$folder/d-aquila-states.prom" --memory /run/d-aquila-states.json
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=60
@@ -490,8 +561,8 @@ EOF
 }
 
 write_generated_scripts() {
-  mkdir -p "$REPORT_DIR/scripts"
-  cat - <(printf '%s\n' "$OPEN_PORT") <(disks_part) > "$REPORT_DIR/scripts/install-node-exporter-remote.sh" <<'EOF'
+  own_folder "$SCRIPTS_DIR"
+  cat - <(printf '%s\n' "$OPEN_PORT") <(disks_part) > "$SCRIPTS_DIR/install-node-exporter-remote.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 VERSION="${NODE_EXPORTER_VERSION:-1.8.2}"
@@ -506,7 +577,7 @@ BASE="/opt/d-aquila-exporters/node-exporter"
 URL="https://github.com/prometheus/node_exporter/releases/download/v${VERSION}/node_exporter-${VERSION}.linux-${ARCH}.tar.gz"
 
 EOF
-  cat >> "$REPORT_DIR/scripts/install-node-exporter-remote.sh" <<'EOF'
+  cat >> "$SCRIPTS_DIR/install-node-exporter-remote.sh" <<'EOF'
 
 # Somebody may have installed one for another Prometheus. It serves both, and a second one would find the port taken.
 if [ -d /run/systemd/system ] && [ ! -e /etc/systemd/system/node-exporter.service ] && curl -fsS --noproxy '*' --max-time 3 "http://127.0.0.1:$PORT/metrics" 2>/dev/null | grep '^node_exporter_build_info' >/dev/null; then
@@ -555,14 +626,14 @@ fi
 watch_disks "$METRICS"
 EOF
 
-  cat - <(printf '%s\n' "$OPEN_PORT") > "$REPORT_DIR/scripts/install-dcgm-exporter-remote.sh" <<'EOF'
+  cat - <(printf '%s\n' "$OPEN_PORT") > "$SCRIPTS_DIR/install-dcgm-exporter-remote.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 PORT="${DCGM_EXPORTER_PORT:-9400}"
 IMAGE="${DCGM_EXPORTER_IMAGE:-nvcr.io/nvidia/k8s/dcgm-exporter:3.3.8-3.6.0-ubuntu22.04}"
 
 EOF
-  cat >> "$REPORT_DIR/scripts/install-dcgm-exporter-remote.sh" <<'EOF'
+  cat >> "$SCRIPTS_DIR/install-dcgm-exporter-remote.sh" <<'EOF'
 
 nvidia-smi >/dev/null
 if command -v docker >/dev/null 2>&1; then
@@ -578,8 +649,8 @@ fi
 open_port
 EOF
 
-  chmod +x "$REPORT_DIR/scripts/"*.sh
-  log "Generated reusable remote installer scripts in $REPORT_DIR/scripts"
+  chmod +x "$SCRIPTS_DIR/"*.sh
+  log "Generated reusable remote installer scripts in $SCRIPTS_DIR"
 }
 
 # What has to be known about a server before anything is done there, in one login: "D-aquila x86_64 has image gpu". Slurm knows which of its nodes
@@ -589,7 +660,7 @@ look_at() {
   ask='printf "D-aquila %s" "$(uname -m)"
 ! '"$BASE"'/node_exporter --version 2>&1 | grep -F "version '"$NODE_EXPORTER_VERSION"' " >/dev/null || printf " has"
 if [ -e /warewulf ]; then printf " image"; else case "$(findmnt -no FSTYPE /)" in rootfs|ramfs|tmpfs|overlay|squashfs) printf " image" ;; esac; fi'
-  if ! grep -qxF "$node" "$REPORT_DIR/all-nodes.txt" && ! is_here "$node"; then
+  if ! grep -qxF "$node" "$MADE/all-nodes.txt" && ! is_here "$node"; then
     ask="$ask"'
 ! timeout 15 nvidia-smi -L 2>/dev/null | grep GPU >/dev/null || printf " gpu"'
   fi
@@ -607,7 +678,7 @@ arch_of() {
 }
 
 archive_for() {
-  echo "$REPORT_DIR/downloads/node_exporter-$NODE_EXPORTER_VERSION.linux-$1.tar.gz"
+  echo "$ROOT_ONLY/exporters/downloads/node_exporter-$NODE_EXPORTER_VERSION.linux-$1.tar.gz"
 }
 
 # Nodes often have no way to the internet. This server loads the program once and passes it on. In a package for servers without
@@ -616,7 +687,7 @@ fetch_node_exporter() {
   local file
   file="$(archive_for "$1")"
   [ ! -s "$file" ] || return 0
-  mkdir -p "$REPORT_DIR/downloads"
+  own_folder "${file%/*}"
   curl -fsSL --connect-timeout 10 --max-time 300 "https://github.com/prometheus/node_exporter/releases/download/v$NODE_EXPORTER_VERSION/${file##*/}" -o "$file.part" || return 1
   mv "$file.part" "$file"
 }
@@ -632,12 +703,12 @@ bring_node_exporter() {
 deploy_node_exporter() {
   log "Deploying node-exporter to $1"
   bring_node_exporter "$1"
-  feed "$1" "NODE_EXPORTER_VERSION='$NODE_EXPORTER_VERSION' NODE_EXPORTER_PORT='$NODE_EXPORTER_PORT' D_AQUILA_OPEN_FIREWALL='$OPEN_FIREWALL' D_AQUILA_WATCH_DISKS='$WATCH_DISKS' bash -s" < "$REPORT_DIR/scripts/install-node-exporter-remote.sh"
+  feed "$1" "NODE_EXPORTER_VERSION='$NODE_EXPORTER_VERSION' NODE_EXPORTER_PORT='$NODE_EXPORTER_PORT' D_AQUILA_OPEN_FIREWALL='$OPEN_FIREWALL' D_AQUILA_WATCH_DISKS='$WATCH_DISKS' bash -s" < "$SCRIPTS_DIR/install-node-exporter-remote.sh"
 }
 
 deploy_dcgm_exporter() {
   log "Deploying dcgm-exporter to $1"
-  feed "$1" "DCGM_EXPORTER_PORT='$DCGM_EXPORTER_PORT' DCGM_EXPORTER_IMAGE='$DCGM_EXPORTER_IMAGE' D_AQUILA_OPEN_FIREWALL='$OPEN_FIREWALL' bash -s" < "$REPORT_DIR/scripts/install-dcgm-exporter-remote.sh"
+  feed "$1" "DCGM_EXPORTER_PORT='$DCGM_EXPORTER_PORT' DCGM_EXPORTER_IMAGE='$DCGM_EXPORTER_IMAGE' D_AQUILA_OPEN_FIREWALL='$OPEN_FIREWALL' bash -s" < "$SCRIPTS_DIR/install-dcgm-exporter-remote.sh"
 }
 
 # Prometheus asks from this server. So the last question is whether it gets an answer here. A server with a lot to do needs a while to start the
@@ -657,7 +728,7 @@ answers() {
 }
 
 has_gpu() {
-  grep -qxF "$1" "$REPORT_DIR/gpu-nodes.txt" || found_at "$1" gpu
+  grep -qxF "$1" "$MADE/gpu-nodes.txt" || found_at "$1" gpu
 }
 
 # One step on one server, in a process of its own. How it ends tells how it went.
@@ -718,7 +789,7 @@ one_is_done() {
   went["$step $node"]="$result"
   if [ "$step" != "look" ] || [ "$result" != "OK" ]; then
     # What the server said last is the reason, except where all went well on it and only the way there is closed.
-    log "[$over/$total] $node $result$(case "$result" in OK|UNREACHABLE) ;; *) tail -n 1 "$LOGS/$node.log" | cut -c 1-200 | sed 's/^/: /' ;; esac)"
+    log "[$over/$total] $node $result$(case "$result" in OK|UNREACHABLE) ;; *) tail -n 1 "$LOGS/$node.log" | plain | cut -c 1-200 | sed 's/^/: /' ;; esac)"
   fi
 }
 
@@ -754,11 +825,15 @@ write_results() {
     done
   } > "$DEPLOY_WORK/.results"
   if [ "${#SERVERS[@]}" -gt 0 ] && [ -e "$list" ]; then
-    awk 'NR == FNR { now[$2]; print; next } !($2 in now)' "$DEPLOY_WORK/.results" "$list" | sort -s -k 2,2 > "$list.part"
+    awk 'NR == FNR { now[$2]; print; next } !($2 in now)' "$DEPLOY_WORK/.results" "$list" | sort -s -k 2,2 > "$MADE/deploy-results.txt"
   else
-    cp "$DEPLOY_WORK/.results" "$list.part"
+    cp "$DEPLOY_WORK/.results" "$MADE/deploy-results.txt"
   fi
-  mv "$list.part" "$list"
+  publish exporters "$MADE/deploy-results.txt"
+  # The logs of the last time go, and those of this one come.
+  (enter exporters && rm -rf ./deploy-logs)
+  set -- "$LOGS"/*
+  [ ! -e "$1" ] || publish exporters/deploy-logs "$@"
 }
 
 # The servers of this run where a line ends like this.
@@ -787,18 +862,15 @@ deploy() {
   if [ "${#SERVERS[@]}" -gt 0 ]; then
     mapfile -t nodes < <(printf '%s\n' "${SERVERS[@]}" | sort -u)
   else
-    mapfile -t nodes < "$REPORT_DIR/all-nodes.txt"
+    mapfile -t nodes < "$MADE/all-nodes.txt"
   fi
-  LOGS="$REPORT_DIR/deploy-logs"
-  rm -rf "$LOGS"
-  mkdir -p "$LOGS"
-  DEPLOY_WORK="$(mktemp -d)"
-  trap 'rm -rf "$DEPLOY_WORK"' EXIT
+  LOGS="$DEPLOY_WORK/.logs"
+  mkdir "$LOGS"
   mkfifo "$DEPLOY_WORK/.bell"
   exec {BELL}<>"$DEPLOY_WORK/.bell"
   trap stop_deploying INT TERM HUP
   # The process for one server need not find all of this out again.
-  export DEPLOY_WORK D_AQUILA_NODE_EXPORTER_PORT="$NODE_EXPORTER_PORT" D_AQUILA_DCGM_EXPORTER_PORT="$DCGM_EXPORTER_PORT" D_AQUILA_WATCH_DISKS="$WATCH_DISKS"
+  export D_AQUILA_NODE_EXPORTER_PORT="$NODE_EXPORTER_PORT" D_AQUILA_DCGM_EXPORTER_PORT="$DCGM_EXPORTER_PORT" D_AQUILA_WATCH_DISKS="$WATCH_DISKS"
 
   [ "${#nodes[@]}" -eq 1 ] || log "Logging in to ${#nodes[@]} servers, $AT_ONCE at a time."
   side_by_side look "$LOOK_SECONDS" "${nodes[@]}"
@@ -827,7 +899,7 @@ deploy() {
   done
 
   # One alone is somebody who wants to see what happens.
-  [ "${#nodes[@]}" -ne 1 ] || cat "$LOGS/${nodes[0]}.log"
+  [ "${#nodes[@]}" -ne 1 ] || plain < "$LOGS/${nodes[0]}.log"
   log "Deployment results of this run (the list is $REPORT_DIR/deploy-results.txt):"
   while read -r count kind result; do
     log "  $kind $result, $count: $(with_result "^$kind\$" "$result" | folded)"
@@ -871,8 +943,8 @@ deploy() {
       "다음 서버의 값은 1분 안에 저절로 들어옵니다: $(names_of "${unwatched[@]}"). Slurm 노드도 Lustre 저장소 서버도 아닌 서버만 관리/설정의 '지켜볼 서버'에 이름을 더하세요."
   fi
   if grep -qv ' OK$' "$DEPLOY_WORK/.results"; then
-    note "what each server said is in $LOGS. Once more, only where it did not work:" \
-      "서버마다 나온 내용은 $LOGS 폴더에 있습니다. 이유를 고친 뒤 설치하지 못한 서버에만 다시 설치하려면:" "$(again_command)"
+    note "what each server said is in $REPORT_DIR/deploy-logs. Once more, only where it did not work:" \
+      "서버마다 나온 내용은 $REPORT_DIR/deploy-logs 폴더에 있습니다. 이유를 고친 뒤 설치하지 못한 서버에만 다시 설치하려면:" "$(again_command)"
     # The installer goes on without them. Whoever named the servers wants to know.
     [ "${#SERVERS[@]}" -eq 0 ]
   fi
@@ -881,6 +953,7 @@ deploy() {
 main() {
   normalize_mode
   if [ "$MODE" = "on-one" ]; then
+    MADE="$DEPLOY_WORK/.made"
     on_one "${SERVERS[@]}"
     return
   fi
@@ -888,6 +961,12 @@ main() {
     D_AQUILA_WATCH_DISKS="$WATCH_DISKS" bash <(disks_part; echo "set -e; watch_disks /var/lib/d-aquila/metrics")
     return
   fi
+  # Everything of this run, for root alone. No server can have a name with a dot in front.
+  export DEPLOY_WORK
+  DEPLOY_WORK="$(mktemp -d)"
+  trap 'rm -rf "${DEPLOY_WORK:?}"' EXIT
+  MADE="$DEPLOY_WORK/.made"
+  mkdir "$MADE"
   detect_nodes
   # D-aquila keeps the lists by itself. Only the installer writes them anew.
   [ "${#SERVERS[@]}" -gt 0 ] || write_plan

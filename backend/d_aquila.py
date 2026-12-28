@@ -145,6 +145,7 @@ async def lifespan(_app: FastAPI):
         keep_added_targets()
     if not IS_WINDOWS:
         host_mounts.start_watching(accounts.host_root())
+        server_file("/proc/1/mounts")  # What Docker laid over the folders of the server is only known now. Later the server may have lost what is still seen there.
     NEWS.begin(fresh=not any(path.exists() for path in (CONFIG_PATH, own_files.copy_of(CONFIG_PATH), AUDIT_LOG_PATH)))
     metrics_history.start(HISTORY, collect_metrics)
     live.start(LIVE)
@@ -160,6 +161,7 @@ async def lifespan(_app: FastAPI):
     threading.Thread(target=send_events, name="event-messages", daemon=True).start()
     threading.Thread(target=tell_centers, name="cluster-news", daemon=True).start()
     yield
+    TASKS.settle()
     if not IS_WINDOWS:
         TURNS.leave(disks.web(3), 4)
 
@@ -1526,9 +1528,20 @@ def ask_lustre(question: list[str]) -> str:
     return accounts.on_server(question, timeout=60).stdout.decode("utf-8", errors="replace")
 
 
+# The folder of the server -> the places in there where Docker laid a mount of its own.
+LAID_OVER: dict[str, set[str]] = {}
+
+
 def server_file(path: str) -> str:
+    root = accounts.host_root()
+    if root and path == "/proc/1/mounts":
+        # Docker cannot show this file to a container where SELinux is on. The folder of the server has the same disks and shares in it, at every moment.
+        seen = own_mounts()
+        if seen and root not in LAID_OVER:
+            LAID_OVER[root] = spaces.laid_over(seen, root)
+        return spaces.as_the_server_has_it(seen, root, LAID_OVER.get(root, ()))
     try:
-        return Path(f"{accounts.host_root()}{path}").read_text(encoding="utf-8", errors="replace")
+        return Path(f"{root}{path}").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
 
@@ -6661,10 +6674,12 @@ def shown_problems(user: str | None) -> dict[str, Any]:
     works = [plan for plan in plans if plan["now"] and now < plan["now"]["end"]]
     # Which service or folder it is about: somebody can say that nobody has to watch it.
     rows = [{**row, "thing": thing[0].what} if (thing := inside.thing_of(row["key"])) and thing[0].what else row for row in rows]
-    limits = alert_limits()
+    limits, change = alert_limits(), has_permission(user, "alerts.manage")
+    # The page has its colours from these. The limit of a storage that is gone colours nothing, and only who can take it back gets to see it.
+    places = limits.places if change else {place: limit for place, limit in limits.places.items() if seen_now(place)}
     return {
-        "looked": WATCHER.looked, "problems": rows, "limits": {**limits.numbers(), "places": limits.places},
-        "own_limits": own_limits(limits) if limits.places and has_permission(user, "alerts.manage") else [], "pauses": pauses, "may": mine and has_permission(user, "alerts.care"),
+        "looked": WATCHER.looked, "problems": rows, "limits": {**limits.numbers(), "places": places},
+        "own_limits": own_limits(limits) if limits.places and change else [], "pauses": pauses, "may": mine and has_permission(user, "alerts.care"),
         "unwatched": [{"server": row["server"], "what": row["what"]} for row in unwatched()] if mine else [],
         "drill": WATCHER.drill.shown() if mine and WATCHER.drill else None,  # No row among the problems, so that nothing counts it.
         "plans": plans if mine else [], "zone": time_zone_name(),
@@ -6906,9 +6921,14 @@ def watch_thing(request: WatchRequest, username: str = Cookie(default=None, alia
     return shown_problems(user)
 
 
+def seen_now(place: str) -> bool:
+    """Whether the last look at the disks found this storage, by the name that its problems have."""
+    return any(place in look["places"] for look in HOW_FULL.values())
+
+
 def is_storage(place: str) -> bool:
-    """Whether D-aquila sees it, by the name that its problems have. Before the first look at the disks it asks for those of this server."""
-    if any(place in look["places"] for look in HOW_FULL.values()):
+    """Whether D-aquila sees it. Before the first look at the disks it asks for those of this server."""
+    if seen_now(place):
         return True
     return place in {disk["mountpoint"] for disk in every_disk(and_silent=True)} | {item["folder"] or item["name"] for item in storage_view()["filesystems"]}
 
@@ -9029,13 +9049,21 @@ def support_looks() -> list[support.Line]:
     return [(sight.PLACES[name][0], f"{int(age)}초 전" if math.isfinite(age) else "아직 없음") for name, age in last_seen().items() if name in sight.PLACES]
 
 
+def people_known() -> set[str]:
+    """Who is signed in, and whose jobs ran here lately. A directory (LDAP) often lists nobody when it is asked for everybody."""
+    today = server_day()
+    return {str(session["username"]) for session in list(SESSIONS.values())} | {str(row[0]) for day in LEDGER.jobs(today - timedelta(days=90), today).values() for row in day["rows"]}
+
+
 def support_text(reader: str) -> str:
     questions: dict[str, Callable[[], list[support.Line]]] = {
         "D-aquila": support_self, "점검 결과": lambda: support.inspected(inspect(1)), "연결": support_links, "마지막으로 확인한 때": support_looks, "자료": support_files,
         "설정": lambda: [("장애 알림을 보내는 길", ", ".join(sorted({way.channel for way in ways.of(RUNTIME_CONFIG.get("alert_channels") or {}) if way.id in alarms_in_use()})) or "없음"), *support.settings({key: value for key, value in RUNTIME_CONFIG.items() if not (MODE.monitor and key in {"job_policy", "job_templates"})})],
         "D-aquila가 켜진 뒤의 경고와 오류": lambda: support.HEARD.lines(lambda moment: inspection.moment(moment, SERVER_ZONE)) or [("", "없음")],
     }
-    answers = SUPPORT(questions)
+    listed = "accounts of this server"  # Only to take their names out, wherever they stand.
+    answers = SUPPORT(questions if IS_WINDOWS else {**questions, listed: lambda: {person["name"] for person in accounts.choices()["users"]}})
+    people = answers.pop(listed, None)
     # The inspection asks Slurm as well, and that takes long just when Slurm is the trouble. What is wrong is known without it.
     if isinstance(answers.get("점검 결과"), (Exception, type(None))):
         answers["지금 이어지는 장애"] = [("", ["-", row["title"], *(["|", row["detail"]] if row["detail"] else [])]) for row in WATCHER.problems.now(time.time())]
@@ -9043,7 +9071,7 @@ def support_text(reader: str) -> str:
     typed = [row for name in ("storage_arrays", "gear", "services", "tasks", "clusters", "centers") for row in RUNTIME_CONFIG.get(name) or []]
     known = {socket.gethostname(), *(str(row.get("name") or "") for row in typed), *(str(row.get("address") or "") for row in [*typed_arrays(), *typed_gear()])}
     known |= {name for server in LOOKED["nodes"] for name in names_of(server)} | {name for plan in planned.checked(RUNTIME_CONFIG.get("planned_work")) for name in plan["servers"]}
-    clean = support.cleaner(support.typed(RUNTIME_CONFIG, complete_settings({})) | set(MODE.admin_users), known)
+    clean = support.cleaner(support.typed(RUNTIME_CONFIG, complete_settings({})) | set(MODE.admin_users), known, people_known() | (people if isinstance(people, set) else set()))
     return support.text([("만든 때", [("", inspection.moment(time.time(), SERVER_ZONE))]), *parts], [title for title in questions if title not in answers], clean, lambda one: language.say(one, reader))
 
 
@@ -9148,8 +9176,6 @@ def measured_summary() -> dict[str, Any]:
 
 
 MEASURED = InTime(measured_summary, {}, good_for=15)
-# Slurm writes behind a reason who set it: "[alice@2026-12-24T10:00:00]". Names of people stay here.
-SET_BY = re.compile(r"\s*\[[^\[\]@\s]+@[^\[\]\s]*\]")
 
 
 def measured_lately(wait: float) -> dict[str, Any]:
@@ -9164,12 +9190,12 @@ def cluster_summary(wait: float = 20) -> dict[str, Any]:
     # There is only room for some. What is urgent has to be among them, and then what is new.
     going_on = sorted((row for row in own_troubles() if row["ended"] is None), key=lambda row: (not alerts.is_urgent(f"{row['kind']}:{row['place']}"), -row["since"]))
     sent, rest = going_on[:clusters.MOST_PROBLEMS], going_on[clusters.MOST_PROBLEMS:]
-    cared = WATCHER.problems.cared(WATCHER.time())  # Not by whom: the names of people stay here.
+    cared = WATCHER.problems.cared(WATCHER.time())  # Not by whom: the names of people stay here, also of who set the reason of a node.
     zone = SERVER_ZONE.key if SERVER_ZONE and SERVER_ZONE.key else datetime.now(SERVER_ZONE).astimezone(SERVER_ZONE).strftime("%z")
     return {
         "form": clusters.FORM, "name": own_cluster_name(), "time": round(time.time(), 1), "zone": zone, "build": PAGE_MARK, "version": OWN_VERSION.line if OWN_VERSION else "",
         **{key: value for key, value in measured.items() if key != "at"},
-        "problems": [{"kind": row["kind"], "key": f"{row['kind']}:{row['place']}", "title": row["title"][:200], "detail": SET_BY.sub("", row["detail"])[:300], "since": round(row["since"], 1), "cared": f"{row['kind']}:{row['place']}" in cared} for row in sent],
+        "problems": [{"kind": row["kind"], "key": f"{row['kind']}:{row['place']}", "title": row["title"][:200], "detail": support.SET_BY.sub("", row["detail"])[:300], "since": round(row["since"], 1), "cared": f"{row['kind']}:{row['place']}" in cared} for row in sent],
         "more": [f"{row['kind']}:{row['place']}" for row in rest],
         "problems_all": max(len(alerts.as_one(going_on)), len(sent) + 1 if rest else 0),
     }

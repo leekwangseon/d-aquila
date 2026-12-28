@@ -24,6 +24,9 @@ services:
       - d-aquila-prometheus-data:/prometheus
 
   d-aquila:
+    extends:
+      file: docker-compose.server.yml
+      service: d-aquila
     build: .
     image: d-aquila:0.1
     container_name: d-aquila
@@ -76,7 +79,6 @@ services:
       - /run/faillock:/host/run/faillock
       - /etc/passwd:/etc/passwd:ro
       - /etc/group:/etc/group:ro
-      - /sys:/sys:ro
       - /etc/slurm:/etc/slurm:ro
       - /etc/slurm-llnl:/etc/slurm-llnl:ro
       - /run/munge:/run/munge:ro

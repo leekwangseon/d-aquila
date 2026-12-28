@@ -3942,6 +3942,7 @@ const ENGLISH = {
     "이 파일에는 서버의 이름과 주소가 들어 있습니다. 비밀번호, 계정 이름, 메일 주소, 서버의 로그는 넣지 않았습니다.": "The names and addresses of servers are in this file. Passwords, account names, mail addresses and the logs of servers are left out.",
     "읽어 보고, 넘기고 싶지 않은 것이 있으면 지운 뒤 보내세요. D-aquila는 이 파일을 아무 데도 보내지 않습니다.": "Read it, and delete what you do not want to pass on before you send it. D-aquila sends this file nowhere.",
     "시간 안에 답이 오지 않아 빠진 것": "Left out, because no answer came in time",
+    "(적어 둔 이유는 뺐습니다)": "(left out of this file)",
     "지금 다른 사람이 만들고 있습니다. 잠시 뒤 다시 누르세요.": "Somebody else is making one right now. Press again in a moment.",
     "작업 제출 기능": "Handing in jobs",
     "있음": "Yes",

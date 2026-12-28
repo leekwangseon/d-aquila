@@ -50,6 +50,8 @@ class Tasks:
         self.news: dict[str, list[int]] = {}  # What came since the ledger looked: how often, and how often it had failed.
         self.known: dict[str, Row] = {}
         self.begun = False
+        self._wrote: dict[str, float] = {}  # When a signal of each task went to the disk.
+        self._left = False  # Something came after that, and still has to go there.
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.known = {name: row for name, row in saved.items() if isinstance(row, dict) and isinstance(row.get("last"), (int, float)) and row["last"] >= 0}
@@ -60,6 +62,13 @@ class Tasks:
         here = {row["id"] for row in self.asked()}
         self.known = {name: row for name, row in self.known.items() if name in here}
         self.save(self.path, json.dumps(self.known))
+        self._left = False
+
+    def settle(self) -> None:
+        """D-aquila goes off now."""
+        with self._lock:
+            if self._left:
+                self._keep()
 
     def _after(self, moment: float, hours: int) -> float:
         """So many hours later, also by the clock on the wall. In the night when summer time ends, what runs at a fixed hour needs one hour more."""
@@ -90,7 +99,12 @@ class Tasks:
             if count[0] < MOST_COUNTED:
                 count[0] += 1
                 count[1] += number != 0
-            self._keep()
+            # Whoever got hold of a key can call without end, each time with another number. The disk is spared then: it gets the last one a little later.
+            if 0 <= now - self._wrote.get(row["id"], -SAME) < SAME:
+                self._left = True
+            else:
+                self._wrote[row["id"]] = now
+                self._keep()
         return True
 
     def forget(self) -> None:
@@ -133,6 +147,10 @@ class Tasks:
 
     def rows(self, now: float) -> list[Row]:
         """state: "ok", "late", "failed", or "new" for one that was never heard. That one is still to be set up, and no trouble."""
+        if self._left:  # The watcher asks for the rows twice a minute.
+            with self._lock:
+                if not 0 <= now - max(self._wrote.values()) < SAME:
+                    self._keep()
         found = []
         for row in self.asked():
             known = self.known.get(row["id"]) or {}

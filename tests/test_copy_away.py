@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -32,7 +34,7 @@ class Copies(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
-        self.generated, self.there = self.root / "d-aquila" / "generated", self.root / "share" / "copies of 서울"
+        self.generated, self.there, self.kept = self.root / "d-aquila" / "generated", self.root / "share" / "copies of 서울", self.root / "d-aquila-root"
         (self.generated / "backups").mkdir(parents=True)
         self.there.mkdir(parents=True)
         about = importlib.util.spec_from_file_location("copy_away_program", SCRIPT)
@@ -51,7 +53,15 @@ class Copies(unittest.TestCase):
         return self.program.copy(str(self.generated))
 
     def note(self) -> dict:
+        """For the page. D-aquila can change that one."""
         return json.loads((self.generated / "copy-away.json").read_text(encoding="utf-8"))
+
+    def known(self) -> dict:
+        """What root goes by."""
+        return json.loads((self.kept / "copy-away.json").read_text(encoding="utf-8"))
+
+    def write(self, note: dict, folder: Path) -> None:
+        (folder / "copy-away.json").write_text(json.dumps(note), encoding="utf-8")
 
     def names(self) -> list[str]:
         return sorted(path.name for path in self.there.iterdir())
@@ -66,11 +76,11 @@ class Copies(unittest.TestCase):
         name = self.night(26)
         self.assertEqual(self.copy(), "fine")
         note = self.note()
-        self.assertEqual((self.names()[1:], note["last"]["copy"]), ([note["last"]["name"]], name))
+        self.assertEqual((self.names()[1:], note["last"]["copy"], self.known()), ([note["last"]["name"]], name, note))
         self.assertTrue(note["last"]["name"].endswith(f"-{note['id']}-{name}"))
         arrived = self.there / note["last"]["name"]
         self.assertEqual(arrived.read_bytes(), (self.generated / "backups" / name).read_bytes())
-        self.assertEqual((arrived.stat().st_mode & 0o777, (self.generated / "copy-away.json").stat().st_mode & 0o777), (0o600, 0o600))
+        self.assertEqual([path.stat().st_mode & 0o777 for path in (arrived, self.generated / "copy-away.json", self.kept / "copy-away.json", self.kept)], [0o600, 0o600, 0o600, 0o700])
         arrived.unlink()  # Nobody asks the other place again until there is a new one.
         self.assertEqual((self.copy(), len(self.names())), ("fine", 1))
 
@@ -92,10 +102,136 @@ class Copies(unittest.TestCase):
         (self.there / "zzz.tar.gz").write_text("x", encoding="utf-8")
         note = self.note()
         note["kept"] = ["../precious", "zzz.tar.gz", *(f"a{number}" for number in range(20))]
-        (self.generated / "copy-away.json").write_text(json.dumps(note), encoding="utf-8")
+        for day, place in ((26, self.generated), (27, self.kept)):
+            self.write(note, place)
+            self.night(day)
+            self.assertEqual(self.copy(), "fine")
+            self.assertTrue((self.root / "share" / "precious").exists() and (self.there / "zzz.tar.gz").exists())
+
+    def test_what_d_aquila_can_write_names_no_place(self):
+        """It writes into its own folder and nowhere else. Where root puts a copy stands where only root writes."""
+        self.set_up()
         self.night(26)
-        self.assertEqual(self.copy(), "fine")
-        self.assertTrue((self.root / "share" / "precious").exists() and (self.there / "zzz.tar.gz").exists())
+        other, note = self.root / "etc", self.note()
+        other.mkdir()
+        (other / ".d-aquila-copies").write_text("", encoding="utf-8")
+        self.write({**note, "folder": str(other), "id": "abcdef"}, self.generated)
+        self.assertEqual((self.copy(), len(self.names()), [path.name for path in other.iterdir()]), ("fine", 2, [".d-aquila-copies"]))
+        self.assertEqual((self.note()["folder"], self.note()["id"]), (str(self.there), note["id"]))
+        # Not even while root remembers nothing. An update goes by the settings, and a place that they do not name begins anew.
+        shutil.rmtree(self.kept)
+        self.write({**note, "folder": str(other)}, self.generated)
+        self.night(27)
+        self.assertEqual((self.copy(), self.set_up("keep")), ("nothing is set up", "same-disk"))
+        self.assertNotEqual(self.known()["id"], note["id"])
+        self.assertEqual((self.copy(), [path.name for path in other.iterdir()]), ("fine", [".d-aquila-copies"]))
+
+    def test_the_place_stands_in_the_unit(self):
+        self.set_up()
+        self.night(26)
+        for place, said in ((str(self.root), "nothing is set up"), (f"{self.there}/", "fine")):
+            with mock.patch.dict(os.environ, D_AQUILA_COPY_DIR=place):
+                self.assertEqual(self.copy(), said)
+
+    def test_nothing_is_read_or_written_through_a_link(self):
+        """D-aquila could put one in the place of everything in its folder."""
+        self.set_up()
+        backups, secret, victim, name = self.generated / "backups", self.root / "secret", self.root / "victim", "d-aquila-20261226-030105-night.tar.gz"
+        secret.mkdir()
+        (secret / name).write_text("of the server", encoding="utf-8")
+        victim.write_text("whole", encoding="utf-8")
+        backups.rmdir()
+        backups.symlink_to(secret)
+        self.assertEqual((self.copy(), self.names()), ("other", [".d-aquila-copies"]))
+        self.assertIn("backups", copy_away.read(self.generated)["trouble"])
+        backups.unlink()
+        backups.mkdir()
+        for make in (lambda path: path.symlink_to(secret / name), os.mkfifo, Path.mkdir):
+            make(backups / name)
+            self.assertEqual((self.copy(), self.names(), name in self.note()["why"]), ("other", [".d-aquila-copies"], True))
+            (backups / name).rmdir() if (backups / name).is_dir() and not (backups / name).is_symlink() else (backups / name).unlink()
+        for theirs in ("copy-away.json", ".copy-away.lock"):
+            (self.generated / theirs).unlink(missing_ok=True)
+            (self.generated / theirs).symlink_to(victim)
+        self.night(26)
+        self.assertEqual((self.copy(), self.note()["trouble"], victim.read_text(encoding="utf-8")), ("fine", "", "whole"))
+        # What the page gets to know is worth less than the copy.
+        (self.generated / "copy-away.json").unlink()
+        (self.generated / "copy-away.json").mkdir()
+        name = self.night(27)
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual((self.copy(), self.known()["last"]["copy"]), ("fine", name))
+        self.assertIn("does not get to know", said.getvalue())
+
+    def test_a_place_that_somebody_exchanges_meanwhile(self):
+        """Where others may write as well, one of them could put a link there while the copy is under way."""
+        self.set_up()
+        name, moved, other, real = self.night(26), self.root / "share" / "moved", self.root / "etc", self.program.fresh
+        other.mkdir()
+
+        def exchange(name, there):
+            self.there.rename(moved)
+            self.there.symlink_to(other)
+            return real(name, there)
+
+        source = os.open(self.generated / "backups" / name, os.O_RDONLY)
+        self.addCleanup(os.close, source)
+        with mock.patch.object(self.program, "fresh", exchange):
+            said = self.program.put({"folder": str(self.there), "name": "a", "id": self.note()["id"], "kept": [], "new": True, "source": source})
+        self.assertEqual((said["trouble"], (moved / "a").read_text(encoding="utf-8")[:10], list(other.iterdir())), ("", "copy of 26", []))
+
+    def test_the_note_of_a_version_before(self):
+        """That one had it in the folder of D-aquila only. The settings name the same place, so the copies there are known again."""
+        self.set_up()
+        self.night(25)
+        self.copy()
+        before = self.note()
+        for more in ({}, {"kept": [*before["kept"], "../precious", 7], "failed": ["<b>"], "failing": 5, "trouble": "<b>", "why": "<b>", "looked": "soon", "command": "x"}):
+            shutil.rmtree(self.kept)
+            self.write({**before, **more}, self.generated)
+            self.assertEqual((self.copy(), self.set_up("keep")), ("nothing is set up", "kept"))
+            wanted = {key: value for key, value in before.items() if key not in more or key in ("kept", "failed", "failing", "trouble", "why")}
+            self.assertEqual((self.known(), self.note()), (wanted, wanted))
+        self.night(26)
+        self.assertEqual((self.copy(), len(self.known()["kept"])), ("fine", 2))
+        for odd in ({"last": 7, "kept": 7, "same_disk": 7}, {"last": {**before["last"], "name": "../x"}}):
+            shutil.rmtree(self.kept)
+            self.write({**before, **odd}, self.generated)
+            self.assertEqual((self.set_up("keep"), "last" in self.known(), self.known()["id"]), ("kept", False, before["id"]))
+
+    def test_back_to_the_version_before_and_here_again(self):
+        """That one goes on with the note for the page. What it brought meanwhile is known afterwards, and no file of somebody else."""
+        self.set_up()
+        self.night(25)
+        self.copy()
+        note = self.note()
+        for name in (self.night(26), self.night(27)):
+            arrived = note["last"]["name"].replace(note["last"]["copy"], name)
+            (self.there / arrived).write_bytes((self.generated / "backups" / name).read_bytes())
+            note = {**note, "kept": [*note["kept"], arrived], "last": {**note["last"], "name": arrived, "copy": name}}
+        self.write(note, self.generated)
+        self.assertEqual((self.set_up("keep"), self.copy()), ("kept", "fine"))
+        self.assertEqual((sorted(self.known()["kept"]), self.known()["last"]["copy"]), (self.names()[1:], name))
+
+    def test_which_place_it_was(self):
+        """For somebody who had an older version meanwhile, which does not know the setting."""
+        where = lambda: self.program.where(str(self.generated))  # noqa: E731
+        self.assertEqual(where(), "")
+        self.set_up()
+        shutil.rmtree(self.there)
+        self.assertEqual(where(), str(self.there))  # Root knows it, whether it is there now or not.
+        shutil.rmtree(self.kept)
+        self.assertEqual(where(), "")  # The page alone knows it, and nothing shows that it is true.
+        self.there.mkdir()
+        self.assertEqual(where(), "")
+        (self.there / ".d-aquila-copies").write_text("", encoding="utf-8")
+        self.assertEqual(where(), str(self.there))
+        odd = self.root / "two\nlines"
+        odd.mkdir()
+        (odd / ".d-aquila-copies").write_text("", encoding="utf-8")
+        for folder in (odd, self.generated / "backups"):
+            self.write({**self.note(), "folder": str(folder)}, self.generated)
+            self.assertEqual(where(), "")
 
     def test_a_share_that_is_not_mounted_is_not_filled(self):
         self.set_up()
@@ -119,8 +255,7 @@ class Copies(unittest.TestCase):
 
     def test_the_folder_of_a_share_that_is_away_is_not_taken_for_it(self):
         self.set_up()
-        note = self.note()
-        (self.generated / "copy-away.json").write_text(json.dumps({**note, "same_disk": False}), encoding="utf-8")
+        self.write({**self.note(), "same_disk": False}, self.kept)
         self.assertEqual(self.set_up().split(), ["no", "away"])
 
     def test_places_that_cannot_be_used(self):
@@ -139,8 +274,9 @@ class Copies(unittest.TestCase):
 
     def test_what_arrives_changed_does_not_count(self):
         self.set_up()
-        self.night(26)
-        job = {"folder": str(self.there), "name": "a", "id": self.note()["id"], "kept": [], "new": True, "source": str(next((self.generated / "backups").iterdir()))}
+        source = os.open(self.generated / "backups" / self.night(26), os.O_RDONLY)
+        self.addCleanup(os.close, source)
+        job = {"folder": str(self.there), "name": "a", "id": self.note()["id"], "kept": [], "new": True, "source": source}
         with mock.patch.object(self.program, "sum_of", return_value="0"):
             self.assertEqual(self.program.put(job), {"trouble": "wrong"})
         self.assertEqual(self.names(), [".d-aquila-copies"])
@@ -156,7 +292,10 @@ class Copies(unittest.TestCase):
     def test_a_place_that_never_answers(self):
         """The program that waits is left behind, and as long as it is there no second one begins."""
         self.set_up()
-        os.mkfifo(self.generated / "backups" / "d-aquila-20261226-030105-night.tar.gz")  # Whoever opens it waits.
+        self.night(26)
+        hangs = self.root / "hangs.py"
+        hangs.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+        self.program.__file__ = str(hangs)  # It is started in the place of the one that would touch the storage.
         self.program.COPY_LIMIT = 1
         begin = time.monotonic()
         self.assertEqual((self.copy(), self.note()["trouble"]), ("silent", "silent"))
@@ -410,9 +549,31 @@ cp "$REPO/scripts/copy-away.py" "$INSTALL_DIR/scripts/"; REPO_ROOT="$REPO"; SHAR
 
     def test_it_is_set_up(self):
         said = self.installed('check_copy_place; copy_elsewhere; tell_notes; cat "$COPY_UNIT.service" "$COPY_UNIT.timer"; ls -A "$SHARE"; sed "s#^#NOTE #" "$INSTALL_DIR/generated/copy-away.json"', D_AQUILA_COPY_DIR="there")
-        for wanted in ("systemctl enable --now d-aquila-copy.timer", "systemctl start --no-block d-aquila-copy.service", "copy-away.py copy ", "OnCalendar=*:40", "TimeoutStartSec=12h",
+        for wanted in ("systemctl enable --now d-aquila-copy.timer", "systemctl start --no-block d-aquila-copy.service", 'copy-away.py" copy "', "OnCalendar=*:40", "TimeoutStartSec=12h",
                        ".d-aquila-copies", "사본에는 비밀번호가 들어 있으니", "sudo D_AQUILA_COPY_DIR=off bash scripts/install.sh", "is on the same disk as D-aquila"):
             self.assertIn(wanted, said)
+
+    def test_the_unit_names_the_place_and_may_do_nothing_else(self):
+        said = self.installed(r'''systemctl() { :; }; mkdir "$SHARE/100% \"a\" \\ 서울"; D_AQUILA_COPY_DIR="$SHARE/100% \"a\" \\ 서울"; copy_elsewhere; NOTES=(); stat -c %a "$ROOT_ONLY"; grep COPY_DIR "$COPY_UNIT.service" | sed "s#$SHARE#THERE#"
+sed -n "/^ProtectSystem/,\$p" "$COPY_UNIT.service" | sed "s#$INSTALL_DIR#HERE#; s#$ROOT_ONLY#ROOT#"; ! command -v systemd-analyze >/dev/null || systemd-analyze verify "$COPY_UNIT.service" 2>&1 | grep d-aquila-copy || echo checked''')
+        self.assertEqual(said.splitlines(), [
+            "700", r'Environment="D_AQUILA_COPY_DIR=THERE/100%% \"a\" \\ 서울"', "ProtectSystem=full", 'ReadWritePaths="-HERE/generated" "-ROOT"', "PrivateDevices=yes", "ProtectKernelTunables=yes",
+            "ProtectKernelModules=yes", "ProtectControlGroups=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "RestrictAddressFamilies=AF_UNIX",
+            "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_SYS_RESOURCE", "checked",
+        ])
+        # The system itself is closed to it, except where somebody wants the copies just there.
+        said = self.installed('copy_away() { echo fine; }; copy_elsewhere; NOTES=(); grep ReadWritePaths "$COPY_UNIT.service"', D_AQUILA_COPY_DIR="/usr/local/copies")
+        self.assertTrue(said.endswith(' "-/usr/local/copies"\n'), said)
+
+    def test_only_the_page_still_knew_the_place(self):
+        """Version A with the setting, back to an older one without it, then this one. Neither the settings nor root know the folder then."""
+        first = 'D_AQUILA_COPY_DIR="$SHARE"; copy_elsewhere >/dev/null; NOTES=(); D_AQUILA_COPY_DIR=""; OLD_ENV=; rm "$ROOT_ONLY/copy-away.json"; '
+        said = self.installed(first + 'echo ----; copy_elsewhere; tell_notes; grep -c "COPY_DIR=$SHARE" "$COPY_UNIT.service"')
+        self.assertEqual(said.split("----\n")[1].splitlines(), ["systemctl daemon-reload", "systemctl enable --now d-aquila-copy.timer", "1"])
+        said = self.installed(first + 'rm -r "$SHARE"; echo ----; copy_elsewhere; tell_notes; [ -e "$COPY_UNIT.timer" ] && echo there')
+        self.assertIn("name the folder once more", said)
+        self.assertIn("폴더를 한 번 더 적어 주세요", said)
+        self.assertTrue(said.endswith("\nthere\n"), said)
 
     def test_a_folder_that_cannot_be_used_stops_it_before_anything_is_changed(self):
         for folder, reason in (("/nowhere/at/all", "There is no folder /nowhere/at/all."), ("backup", "must be a folder such as")):
@@ -431,12 +592,13 @@ cp "$REPO/scripts/copy-away.py" "$INSTALL_DIR/scripts/"; REPO_ROOT="$REPO"; SHAR
         self.assertEqual(self.installed("copy_elsewhere; tell_notes", D_AQUILA_COPY_DIR="off"), "")
 
     def test_switched_off(self):
-        said = self.installed('D_AQUILA_COPY_DIR="$SHARE"; copy_elsewhere >/dev/null; NOTES=(); D_AQUILA_COPY_DIR=off; echo ----; copy_elsewhere; tell_notes; ls -A "$INSTALL_DIR" "$INSTALL_DIR/generated" "$SHARE"')
+        said = self.installed('D_AQUILA_COPY_DIR="$SHARE"; copy_elsewhere >/dev/null; NOTES=(); D_AQUILA_COPY_DIR=off; echo ----; copy_elsewhere; tell_notes; ls -A "$INSTALL_DIR" "$INSTALL_DIR/generated" "$SHARE"; echo "left: [$(ls -A "$ROOT_ONLY")]"')
         after = said.split("----\n")[1]
         self.assertIn("systemctl disable --now d-aquila-copy.timer", after)
         self.assertIn("stay on this server only", after)
         self.assertNotIn("copy-away.json", after)
         self.assertNotIn("d-aquila-copy.service\n", after.split("NOTE")[1])
+        self.assertTrue(said.endswith("\nleft: []\n"), said)
         self.assertIn(".d-aquila-copies", after)  # What lies there stays.
 
     def test_another_place(self):

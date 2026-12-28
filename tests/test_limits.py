@@ -234,10 +234,16 @@ class SettingTests(FormTest):
             self.assertEqual(look(told_by("n1", "/dev/sda1", "xfs", "/", 10))[1], [(True, "")])
 
     def test_only_who_may_change_them_gets_the_list(self):
-        self.save(self.PATH, {"place": "/data", "limit": 95})
+        self.look()
+        for place in ("/data", "n1:/var"):
+            self.save(self.PATH, {"place": place, "limit": 95})
         with mock.patch.object(d_aquila, "has_permission", lambda _user, key: key != "alerts.manage"):
-            answer = self.get("/api/problems")
-        self.assertEqual((answer["own_limits"], answer["limits"]["places"]), ([], {"/data": 95}))  # The colours are for everybody.
+            both = self.get("/api/problems")
+            d_aquila.HOW_FULL["afar"].update(at=5.0, places=set())
+            one = self.get("/api/problems")
+        self.assertEqual((both["own_limits"], both["limits"]["places"]), ([], {"/data": 95, "n1:/var": 95}))  # The colours are for everybody.
+        self.assertEqual((one["own_limits"], one["limits"]["places"]), ([], {"/data": 95}))  # What is gone is only in the list of who can take it back.
+        self.assertEqual(self.get("/api/problems")["limits"]["places"], {"/data": 95, "n1:/var": 95})
 
     def test_somebody_wrote_into_the_file(self):
         for wrong in (None, [], "x", {"/a": "95", "/b": 12, "/c": 120, "/d": False, "/e": None, "/f": 95.0, "/g": 0}):
