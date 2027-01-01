@@ -1026,6 +1026,7 @@ class Book:
         with self.lock:
             good = self.good.setdefault(server, {})
             for kind, several in parts.items():
+                never = False  # Whether one of them was never well.
                 for one in several:
                     key, doubt = f"{kind}:{one['name']}", one.pop("doubt", None)
                     if one["level"] == "ok" and kind in {"power", "fan", "intrusion", "network"} and one.get("link") is not False:
@@ -1033,11 +1034,12 @@ class Book:
                             good[key], self._new = now, True
                     elif doubt and one["level"] in TROUBLES and key not in good:
                         one["level"] = "note"
-                # Whoever repairs the broken one has the spare one again.
-                if any(one["level"] in TROUBLES and not one.get("spare") for one in several):
-                    for one in several:
-                        if one.get("spare"):
-                            one["quiet"] = True
+                        never = never or not one.get("spare")
+                # Whoever repairs the broken one has the spare one again. And one that nobody ever plugged in says already why there is no spare one.
+                broken = any(one["level"] in TROUBLES and not one.get("spare") for one in several)
+                for one in several:
+                    if one.get("spare") and (broken or (never and one["level"] == "note")):
+                        one["quiet"] = True
         return parts
 
     def take(self, reports: Iterable[Report], there: set[str]) -> None:
@@ -1186,6 +1188,16 @@ def troubled(parts: Mapping[str, list[Part]]) -> list[dict[str, Any]]:
     return [{"kind": kind, **{key: one.get(key, "") for key in ("name", "level", "why", "said")}, "quiet": bool(one.get("quiet"))} for level in TROUBLES for kind, several in parts.items() for one in several if one["level"] == level and not (one.get("spare") and one.get("quiet"))]
 
 
+def noted(parts: Mapping[str, list[Part]]) -> list[dict[str, str]]:
+    """What is no trouble but not fine either, such as a power supply that nobody ever plugged in. No alarm speaks of it, so whatever counts the fine parts has to name it."""
+    return [{"kind": kind, "name": one["name"], "why": one.get("why", "")} for kind, several in parts.items() if kind != "network" for one in several if one["level"] == "note" and not one.get("quiet")]
+
+
+def unused(parts: Mapping[str, list[Part]]) -> list[str]:
+    """The network ports that the board finds odd only because nothing was ever connected to them. Such a port is as good as an empty slot, and a large cluster has hundreds of them."""
+    return [one["name"] for one in parts.get("network", ()) if one["level"] == "note"]
+
+
 def said_about(one: Part, kind: str, entries: list[dict[str, Any]]) -> str:
     """The last bad word of the hardware log that names this part."""
     figure = lambda text: re.sub(r"[\W_]+", "", text).lower()
@@ -1245,7 +1257,7 @@ def in_store(server: Mapping[str, Any]) -> dict[str, Any]:
     return {"firmware": server["firmware"], "numbered": numbered}
 
 
-# The part of D-aquila that makes the report asks these three.
+# The part of D-aquila that makes the report asks these four.
 BOOK = Book()
 
 
@@ -1260,6 +1272,11 @@ def health() -> list[dict[str, Any]]:
         {"server": server["name"], "part": IN_REPORT.get(kind, kind), "name": one["name"], "level": one["level"], "why": " · ".join(filter(None, (one["why"], one.get("said"))))}
         for level in TROUBLES for server in BOOK.servers for kind, several in server["parts"].items() for one in several if one["level"] == level and not one.get("quiet")
     ]
+
+
+def never_fine() -> list[dict[str, Any]]:
+    """The same for what is no trouble but has to be known, see noted()."""
+    return [{"server": server["name"], "part": IN_REPORT.get(one["kind"], one["kind"]), "name": one["name"], "level": "note", "why": one["why"]} for server in BOOK.servers for one in noted(server["parts"])]
 
 
 def inventory() -> list[dict[str, Any]]:

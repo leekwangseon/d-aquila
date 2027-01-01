@@ -291,14 +291,14 @@ class OnThePage(Case):
         page = "".join((ROOT / name).read_text(encoding="utf-8") for name in ("report.js", "report_more.js"))
         pieces = [page[(begin := page.index(start)):page.index(end, begin) + len(end)] for start, end in (
             ("const reportPart = ", ";\n"), ("const reportPair = ", ";\n"), ("const reportSay = ", ";\n"), ("const reportFacts = ", ";\n"), ("function reportTable(", "\n}\n"),
-            ("function reportAvailability(", "\n}\n"), ("function reportTroubles(", "\n}\n"), ("function reportHandled(", "\n}\n"), ("const reportWorn = ", ";\n"), ("const reportPools = ", ";\n"), ("function devicesDisks(", "\n}\n"),
+            ("function reportAvailability(", "\n}\n"), ("function reportTroubles(", "\n}\n"), ("function reportHandled(", "\n}\n"), ("const reportWorn = ", ";\n"), ("const reportPools = ", ";\n"), ("function devicesDisks(", "\n}\n"), ("function reportHardware(", "\n}\n"),
         )]
         program = """
             const t = (text, ...values) => (Array.isArray(text) ? String.raw({ raw: text }, ...values) : text);
             const escapeHtml = (text) => String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;"), isKnown = (value) => value !== null && value !== undefined, fromServer = (text) => text;
             const REPORT_ROWS = 40, REPORT_TROUBLES = {}, Charts = { byName: { compare: () => 0 } };
             const reportLasted = (seconds) => `${seconds / 60} min`, reportNumber = String, reportPercent = String, reportTime = String, reportThen = () => "", reportServer = escapeHtml, reportGroup = (names) => names.join("+");
-            const hasGraphsOf = () => false, reportTurns = () => false, reportShortDay = String, reportStrip = () => "", reportStripKey = () => "", at = Number, diskSize = String, reportSign = (sign) => sign, REPORT_POOLS = { unchecked: "UNCHECKED" }, REPORT_MISSING = { "no-disks": () => "NO DISKS" };
+            const hasGraphsOf = () => false, reportTurns = () => false, reportShortDay = String, reportStrip = () => "", reportStripKey = () => "", at = Number, diskSize = String, reportSign = (sign) => sign, REPORT_POOLS = { unchecked: "UNCHECKED" }, REPORT_PARTS = {}, REPORT_LEVELS = {}, REPORT_MISSING = { "no-disks": () => "NO DISKS" };
         """
         done = subprocess.run(["node", "-"], input=f"{program}{''.join(pieces)}console.log(JSON.stringify({name}({json.dumps(made)})));", capture_output=True, encoding="utf-8", timeout=30)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
@@ -319,6 +319,18 @@ class OnThePage(Case):
         """A pool on volumes of a RAID card is in the report about the devices as well."""
         found = self.chapter("devicesDisks", {"equipment": {"disks": []}, "missing": [], "storage": {"disks": {}, "pools": [{"server": "n1", "name": "tank", "last": None, "state": "unchecked"}]}})
         self.assertRegex(found, "(?s)NO DISKS.*tank.*UNCHECKED")
+
+    def test_parts_that_were_never_fine(self):
+        """All is fine only where nobody has to know anything about a part."""
+        chapter = lambda **more: self.chapter("reportHardware", {"hardware": {"events": None, "health": [], "noted": [], "inventory": None, "looked": 2, "unknown": 0, **more}})  # noqa: E731
+        self.assertIn("모든 부품이 정상입니다.", chapter())
+        self.assertIn("모든 부품이 정상입니다.", chapter(noted=None))
+        cord = {"server": "n1", "part": "power", "name": "PSU 2", "level": "note", "why": "전원이 들어오지 않음"}
+        found = chapter(noted=[cord])
+        for text in ("고장 난 부품이 없습니다.", "고장은 아니지만 알아 둘 부품이 1개 있습니다.", "<h3>알아 둘 부품</h3>", "PSU 2", "전원이 들어오지 않음"):
+            self.assertIn(text, found)
+        self.assertNotIn("모든 부품이 정상입니다.", found)
+        self.assertIn("확인할 부품이 1개 있고, 그 가운데 1개는 고장입니다.", chapter(noted=[cord], health=[{**cord, "level": "bad"}]))
 
     def test_planned_work_and_how_troubles_were_handled(self):
         rows = [{"kind": "server.down", "place": name, "server": name, "title": f"{name} 응답 없음", "detail": "", "since": T0 + hour * HOUR, "ended": T0 + (hour + 1) * HOUR} for hour, name in enumerate(("n1", "n2", "n3", "w1"), 1)]
@@ -802,6 +814,16 @@ class Advice(Case):
         self.assertFalse([row for row in made["advice"] if "{" in row["what"] + row["why"]])
         # Months later nobody can say what was broken then, only what the numbers of that time say.
         self.assertEqual([code for code, *_ in self.codes(now=NOW + 60 * 86400)], ["storage.full", "storage.soon", "storage.grows", "node.often", "server.restarted", "memory.out", "gpu.hot", "room.hot", "ups.cuts", "ups.full", "pdu.full", "gpu.idle"])
+
+    def test_parts_that_were_never_fine_stand_apart(self):
+        """A power supply that nobody plugged in is nothing to do, but the report may not say that all parts are fine."""
+        self.facts["hardware"] = {"health": [], "noted": [{"server": "n1", "part": "power", "name": "PSU 1", "level": "note", "why": "전원이 들어오지 않음"}], "looked": 1, "unknown": 0}
+        made = self.make()
+        self.assertEqual((made["hardware"]["noted"][0]["name"], made["glance"]["parts_bad"]["value"], [row["code"] for row in made["advice"] if row["code"].startswith("part")]), ("PSU 1", 0, []))
+        for which in ("whole", "devices"):
+            sheet, = [one for one in report.sheets_of(made, "ko", which) if one.title == "부품 상태"]
+            self.assertEqual(sheet.rows, [["n1", "PSU 1", "참고", "전원이 들어오지 않음"]])
+        self.assertIsNone(self.make(now=NOW + 60 * 86400)["hardware"]["noted"])
 
     def test_only_bays_with_a_disk_count(self):
         """Of a server that is off nobody knows which bays are empty."""

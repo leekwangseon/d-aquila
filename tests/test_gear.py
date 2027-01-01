@@ -1751,6 +1751,12 @@ class Pages(unittest.TestCase):
         self.assertEqual(([one["name"] for one in short["troubles"]], short["parts"], short["level"]), (["Eth1/2"], 1, "warn"))
         self.assertEqual(gear.INSIDE & short.keys(), set())
 
+    def test_what_never_worked_goes_with_both(self):
+        """The list has no parts, but may not say that all is fine either."""
+        row = {**self.switch, "parts": [gear.part("fan", "팬 1", "ok"), gear.part("supply", "PSU 2", "note"), gear.part("other", "본체", "note")]}
+        for made in (gear.in_short(row), gear.for_the_page(row)):
+            self.assertEqual(made["noted"], [{"kind": "supply", "name": "PSU 2"}])
+
     def test_one_device_has_everything(self):
         whole = json.loads(json.dumps(gear.for_the_page(self.ups)))
         self.assertEqual((whole["says"], whole["looked"], whole["load"], whole["ports"], whole["troubles"]), ("Example OS", NOW, 40, [], []))
@@ -1780,9 +1786,12 @@ class Pages(unittest.TestCase):
         def told(*several):
             return {key: value for key, value in gear.counted(rows(*several)).items() if key != "devices"}
 
-        self.assertEqual(told(), {"count": 0, "bad": 0, "warn": 0, "unknown": False})
-        self.assertEqual(told(("ok", "ok"), ("ok", "bad"), ("silent", "unknown"), ("refused", "unknown"), ("ok", "warn"), ("new", "unknown")), {"count": 6, "bad": 2, "warn": 2, "unknown": False})
-        self.assertEqual(told(("new", "unknown"), ("ok", "unknown")), {"count": 2, "bad": 0, "warn": 0, "unknown": True})
+        self.assertEqual(told(), {"count": 0, "bad": 0, "warn": 0, "noted": 0, "unknown": False})
+        self.assertEqual(told(("ok", "ok"), ("ok", "bad"), ("silent", "unknown"), ("refused", "unknown"), ("ok", "warn"), ("new", "unknown")), {"count": 6, "bad": 2, "warn": 2, "noted": 0, "unknown": False})
+        self.assertEqual(told(("new", "unknown"), ("ok", "unknown")), {"count": 2, "bad": 0, "warn": 0, "noted": 0, "unknown": True})
+        body, supply = ({"kind": kind, "name": name, "level": "note"} for kind, name in (("other", "본체"), ("supply", "PSU 2")))
+        some = [{"reach": reach, "level": "note", "parts": parts} for reach, parts in (("ok", [supply, supply]), ("ok", [body]), ("silent", [supply]))]
+        self.assertEqual([gear.counted(some)[key] for key in ("bad", "warn", "noted")], [1, 0, 1])
 
     def test_what_the_search_can_find(self):
         rows = [{"reach": "ok", "level": "ok", "name": "sw1", "kind": gear.SWITCH, "address": "192.0.2.1", "serial": "AB12", "serials": [], "maker": "", "uptime": 5}]

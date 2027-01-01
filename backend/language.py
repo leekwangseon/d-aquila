@@ -107,4 +107,8 @@ def say(text: str, language: str) -> str:
         if match:
             return fill(sentence, [say(value, language) for value in match.groups()])
     first, colon, rest = text.partition(": ")
-    return f"{say(first, language)}: {say(rest, language)}" if colon else text
+    if colon:
+        return f"{say(first, language)}: {say(rest, language)}"
+    # The names of several parts in one line. A sentence with a comma, but without English, stays as it is.
+    several = [say(part, language) for part in text.split(", ")] if ", " in text else [text]
+    return text if any(map(KOREAN.search, several)) else ", ".join(several)

@@ -289,6 +289,16 @@ class Screen(unittest.TestCase):
         with mock.patch.object(d_aquila.WATCHER.problems, "seen", {"prometheus"}), mock.patch.object(d_aquila, "targets", side_effect=HTTPException(503, "x")):
             self.assertEqual((seen()[0], seen(state="none", count=0)[0]), ("ok", "unknown"))
 
+    def test_parts_that_were_never_fine_are_not_counted_as_fine(self):
+        one = lambda name, level, **more: {"name": name, "level": level, "why": "", **more}  # noqa: E731
+        power = [one("PSU 1", "ok"), one("PSU 2", "note"), one("전원 예비", "note", spare=True, quiet=True)]
+        view = [{"name": "gpu01", "label": "gpu01", "reach": "ok", "old": False, "looked": 0, "parts": {"power": power, "fan": [one("FAN1", "ok"), one("FAN2", "empty")]}}]
+        seen = lambda: next((row["state"], row["count"], row["wrong"], row["noted"]) for row in self.ask()["checks"] if row["id"] == "parts-fine")  # noqa: E731
+        with mock.patch.object(d_aquila, "parts_view", return_value=view):
+            self.assertEqual(seen(), ("ok", 2, [], {"count": 1, "first": [["gpu01", "PSU 2"]]}))
+            power[0]["level"] = "bad"
+            self.assertEqual(seen(), ("warn", 2, ["gpu01 PSU 1"], {"count": 1, "first": [["gpu01", "PSU 2"]]}))
+
     def test_a_check_that_nobody_wants_is_switched_off(self):
         view = self.ask(path="/api/admin/check", json={"id": "ipmi-visible", "on": False})
         self.assertEqual(self.checks(view)["ipmi-visible"][0], "off")

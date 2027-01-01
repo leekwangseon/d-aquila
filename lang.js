@@ -67,7 +67,10 @@ function fromServer(text) {
     if (match) return fillIn(sentence, match.slice(1).map(fromServer));
   }
   const colon = text.indexOf(": ");
-  return colon < 0 ? text : `${fromServer(text.slice(0, colon))}: ${fromServer(text.slice(colon + 2))}`;
+  if (colon >= 0) return `${fromServer(text.slice(0, colon))}: ${fromServer(text.slice(colon + 2))}`;
+  // The names of several parts in one line. A sentence with a comma, but without English, stays as it is.
+  const several = text.includes(", ") ? text.split(", ").map(fromServer) : [text];
+  return several.some((part) => KOREAN.test(part)) ? text : several.join(", ");
 }
 
 // A name that D-aquila gave by itself, such as the one of its first template. A name that someone typed stays as it is.

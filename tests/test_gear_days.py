@@ -190,6 +190,16 @@ class Chapter(Case):
         later = self.rows(now=NOW + 60 * 86400)
         self.assertEqual({(row["level"], tuple(row["wrong"])) for row in later.values()}, {(None, ())})
 
+    def test_a_power_supply_that_never_worked(self):
+        """No alarm speaks of it, and the switch does its work. But the report does not call it fine without a word."""
+        body = of_a_device("other", "본체", "note")  # That says nothing that a part does not say already.
+        self.facts["gear"] = [device("sw", level="note", parts=[of_a_device("supply", "PSU 1"), of_a_device("supply", "PSU 2", "note"), body]), device("well", level="note", parts=[body]), device("gone", level="note", reach="silent", parts=[of_a_device("supply", "PSU 2", "note")])]
+        made = self.make()
+        self.assertEqual({row["label"]: (row["level"], row["wrong"], row["noted"]) for row in made["devices"]["rows"]}, {"sw": ("note", [], ["PSU 2: 처음부터 정상이 아님"]), "well": ("ok", [], []), "gone": ("bad", [gear_days.SILENT], [])})
+        sheet = {sheet.title: sheet for sheet in report.sheets_of(made, "ko")}["스위치와 전원 장치"]
+        words = [heading for heading, _ in sheet.columns]
+        self.assertEqual([[row[words.index(word)] for word in ("이름", "지금 상태", "이유")] for row in sheet.rows if row[0] != "gone"], [["sw", "참고", "PSU 2: 처음부터 정상이 아님"], ["well", "정상", ""]])
+
     def test_blackouts(self):
         at = T0 + 3600
         self.facts["gear"] = [device("a", "ups", cuts=[[T0 - 900, T0 - 800], [at, at + 30], [at + 7200, at + 7300]]), device("b", "ups", cuts=[[at + 2, at + 31]])]

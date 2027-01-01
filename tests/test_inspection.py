@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from backend import alerts, d_aquila, devices, inspection, language, ledger, papers, spaces
+from backend import alerts, d_aquila, devices, inspection, language, ledger, papers, parts, spaces
 from backend.inspection import Facts
 
 
@@ -56,9 +56,12 @@ def states(given, area):
     return [row["state"] for row in rows(given) if row["id"] == area]
 
 
+def said(given, area):
+    return [text for row in rows(given) if row["id"] == area for text in row["says"]]
+
+
 class SheetTests(unittest.TestCase):
     def test_memory_errors_and_damaged_connections(self):
-        said = lambda given, area: [text for row in rows(given) if row["id"] == area for text in row["says"]]  # noqa: E731
         fine = "자꾸 끊기거나 전송 오류가 늘고 있는 연결도 없습니다."
         self.assertNotIn(fine, said(facts(), "links"))
         self.assertIn(fine, said(facts(damage=True), "links"))
@@ -95,6 +98,59 @@ class SheetTests(unittest.TestCase):
         self.assertEqual((before["state"], before["says"][1:]), ("ok", ["D-aquila가 살펴보기 전부터 멈춰 있던 서비스가 1개 있습니다: n1 lldpd", "D-aquila가 살펴보기 전부터 빠져 있던 폴더가 1개 있습니다: n1 /data"]))
         # A server without the program is not called fine, and neither is one that is off.
         self.assertEqual((states(facts(inside={"n1": FINE}), "inside"), states(facts(inside=None), "inside")), (["ok", "unknown"], ["unknown"]))
+
+    def test_what_was_never_fine_is_told_by_its_name(self):
+        """A second power supply that nobody plugged in wakes nobody up. But nobody may sign that it is fine."""
+        given = facts()
+        given.parts[0]["noted"] = [{"kind": "power", "name": "PSU 1", "why": parts.NO_CURRENT}]
+        made = inspection.make(given)
+        row = next(row for row in rows(given) if row["id"] == "parts")
+        self.assertEqual((row["state"], row["says"]), ("ok", [
+            "서버 2대의 부품 20개 가운데 19개가 정상입니다.", "D-aquila가 살펴보기 전부터 전원이 들어오지 않던 전원 장치가 1개 있습니다: n1 PSU 1",
+            "전원 코드가 모두 꽂혀 있는지 확인하세요.", "지금은 전원 장치가 하나만 고장 나도 서버가 꺼질 수 있습니다."]))
+        self.assertEqual((made["result"]["state"], made["result"]["says"][1:]), ("ok", ["고장은 아니지만 알아 둘 것이 있습니다: 서버 부품"]))
+        self.assertEqual(made["book"]["things"], [])  # The next paper must not call it solved, nor new.
+        # Beside something that is broken it is told as well.
+        given.problems = [problem("part.failed:n2:fan:1", "n2 부품 고장: 1", server="n2")]
+        self.assertEqual((states(given, "parts"), said(given, "parts")[:2]), (["bad"], ["서버 2대의 부품 20개를 확인했습니다.", "D-aquila가 살펴보기 전부터 전원이 들어오지 않던 전원 장치가 1개 있습니다: n1 PSU 1"]))
+        self.assertEqual(inspection.make(given)["result"]["says"], ["고장 1건이 있습니다.", "고장은 아니지만 알아 둘 것이 있습니다: 서버 부품"])
+
+    def test_every_reason_has_one_sentence(self):
+        given = facts()
+        note = lambda kind, name, why: {"kind": kind, "name": name, "why": why}  # noqa: E731
+        given.parts[0]["noted"] = [note("power", "PSU 1", parts.NO_CURRENT), note("power", "PSU 2", parts.BROKEN), note("intrusion", parts.COVER, parts.OPEN), note("fan", parts.SPARES["fan"], parts.NOT_SPARE)]
+        given.parts[0]["unused"] = ["NIC 2", "NIC 3"]
+        given.parts[1]["noted"] = [note("power", "PSU 1", parts.NO_CURRENT), note("power", parts.SPARES["power"], parts.NOT_SPARE), note("memory", "DIMM 1", parts.HPE_MEMORY["notauthenticated"]), note("memory", "DIMM 2", parts.HPE_MEMORY["notauthenticated"])]
+        found = said(given, "parts")
+        self.assertEqual(found[0], "서버 2대의 부품 20개 가운데 14개가 정상입니다.")  # That there is no spare one is no part.
+        self.assertEqual([text for text in found if ": " in text], [
+            "D-aquila가 살펴보기 전부터 전원이 들어오지 않던 전원 장치가 2개 있습니다: n1 PSU 1, n2 PSU 1", "D-aquila가 살펴보기 전부터 정상이 아니던 전원 장치가 1개 있습니다: n1 PSU 2",
+            "예비 전원 장치 없이 돌아가는 서버가 1대 있습니다: n2", "예비 팬 없이 돌아가는 서버가 1대 있습니다: n1", "D-aquila가 살펴보기 전부터 덮개가 열린 것으로 나오던 서버가 1대 있습니다: n1",
+            "고장은 아니지만 알아 둘 부품이 2개 있습니다(정품으로 확인되지 않은 메모리): n2 DIMM 1, n2 DIMM 2", "D-aquila가 살펴본 뒤로 연결된 적이 없는 네트워크 포트 2개는 세지 않았습니다: n1 NIC 2, n1 NIC 3"])
+        for text in (*found, *inspection.make(given)["result"]["says"]):
+            self.assertNotRegex(language.say(text, "en"), language.KOREAN)
+        spare = facts()
+        spare.parts[0]["noted"] = given.parts[0]["noted"][3:4]
+        self.assertEqual(said(spare, "parts")[0], "서버 2대의 부품 20개가 모두 정상입니다.")
+        # Whoever goes there with the cords needs all the names.
+        many = facts()
+        many.parts = [{"name": f"n{number}", "label": f"n{number}", "count": 9, "old": False, "bad": [], "warn": [], "noted": [note("power", "PSU 2", parts.NO_CURRENT)]} for number in range(1, 33)]
+        self.assertTrue(said(many, "parts")[1].endswith(" n29 PSU 2, n30 PSU 2 외 2개"), said(many, "parts")[1])
+        # A port without a cable is nothing that the top of the paper has to speak of.
+        ports = facts()
+        ports.parts[0]["unused"] = ["NIC 2"]
+        self.assertEqual((said(ports, "parts")[0], len(inspection.make(ports)["result"]["says"])), ("서버 2대의 부품 20개가 모두 정상입니다.", 1))
+
+    def test_a_switch_with_a_power_supply_that_never_worked(self):
+        device = {"server": "gear:sw1", "label": "sw1", "kind": "switch", "reach": "ok", "load": None, "wrong": []}
+        self.assertEqual(said(facts(gear=[device]), "gear"), ["장비 1대가 모두 답하고 고장이나 정전이 없습니다."])
+        given = facts(gear=[{**device, "noted": [{"kind": "supply", "name": "전원 장치 2"}, {"kind": "fan", "name": "팬 3"}]}])
+        self.assertEqual((states(given, "gear"), said(given, "gear")), (["ok"], [
+            "장비 1대가 모두 답하고 새로 생긴 고장이나 정전이 없습니다.", "D-aquila가 살펴보기 전부터 정상이 아니던 전원 장치가 1개 있습니다: sw1 전원 장치 2", "전원 코드가 모두 꽂혀 있는지 확인하세요.",
+            "코드가 꽂혀 있는데도 그러면 전원 장치가 고장 났을 수 있습니다.", "D-aquila가 살펴보기 전부터 정상이 아니던 팬이 1개 있습니다: sw1 팬 3", "팬이 돌고 있는지 확인하세요."]))
+        self.assertEqual(inspection.make(given)["result"]["says"][1:], ["고장은 아니지만 알아 둘 것이 있습니다: 스위치와 전원 장치"])
+        for text in (*said(given, "gear"), *inspection.make(given)["result"]["says"]):
+            self.assertNotRegex(language.say(text, "en"), language.KOREAN)
 
     def test_what_is_not_there_has_no_line(self):
         there = {row["id"] for row in rows(facts(slurm="none", nodes=[]))}

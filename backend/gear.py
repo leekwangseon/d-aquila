@@ -1430,13 +1430,13 @@ def in_short(row: Row) -> Row:
     ports = list(row["ports"].values())
     return {
         **{key: value for key, value in row.items() if key not in INSIDE | {"parts", "ports"}}, "ports": [short_port(port) for port in ports],
-        "parts": sum(one["level"] != "empty" for one in row["parts"]), "troubles": [one for one in (*row["parts"], *ports) if one["level"] in TROUBLES],
+        "parts": sum(one["level"] != "empty" for one in row["parts"]), "troubles": [one for one in (*row["parts"], *ports) if one["level"] in TROUBLES], "noted": never_fine(row),
     }
 
 
 def for_the_page(row: Row) -> Row:
     """Everything about one device."""
-    return {**{key: value for key, value in row.items() if key not in INSIDE - {"looked", "says", "cuts"}}, "ports": list(row["ports"].values()), "troubles": [one for one in (*row["parts"], *row["ports"].values()) if one["level"] in TROUBLES]}
+    return {**{key: value for key, value in row.items() if key not in INSIDE - {"looked", "says", "cuts"}}, "ports": list(row["ports"].values()), "troubles": [one for one in (*row["parts"], *row["ports"].values()) if one["level"] in TROUBLES], "noted": never_fine(row)}
 
 
 LETTERS = {"up": "u", "off": "o", "unknown": "?"}
@@ -1475,7 +1475,7 @@ def counted(rows: Iterable[Row]) -> Row:
     rows = list(rows)
     levels = [{"silent": "bad", "refused": "warn", "new": "unknown"}.get(row["reach"], row["level"]) for row in rows]
     return {
-        "count": len(rows), **{level: levels.count(level) for level in ("bad", "warn")}, "unknown": bool(rows) and levels.count("unknown") == len(rows),
+        "count": len(rows), **{level: levels.count(level) for level in ("bad", "warn")}, "noted": sum(row["reach"] == "ok" and bool(never_fine(row)) for row in rows), "unknown": bool(rows) and levels.count("unknown") == len(rows),
         "devices": [{key: row[key] for key in ("name", "label", "kind", "model", "maker", "address", "serial", "serials") if row.get(key)} for row in rows],  # So that the search finds them.
     }
 
@@ -1579,6 +1579,11 @@ def in_a_title(device: str, one: Row) -> str:
     if one["kind"] in {"output", "battery", "test", "other"} or device == UPS and one["kind"] != "fan" or name == word:
         return what
     return f"{name} {SHORTER.get(what, what) if name.startswith(word) and what.startswith(word) else what}"
+
+
+def never_fine(row: Row) -> list[Row]:
+    """The power supplies and fans that were not well when somebody looked for the first time, and are not to this day, see judge_parts(). No alarm speaks of them. Any other note says only what a part says already."""
+    return [{"kind": one["kind"], "name": one["name"]} for one in row.get("parts") or () if one["level"] == "note" and one["kind"] in REMEMBERED]
 
 
 def of_a_port(port: Row) -> str:

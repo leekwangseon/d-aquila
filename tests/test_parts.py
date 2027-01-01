@@ -889,7 +889,7 @@ class Together(Asking):
         server = self.one({"power": "on", "watts": 1}, report=report, state="ok", entries=self.sources.book.entries(), disk=parts.counted([{"name": "3", "level": "bad"}, {"name": "4", "level": "ok"}]))
         self.assertEqual([server[key] for key in ("source", "why", "level", "watts", "inlet", "hottest")], ["bmc", "", "bad", 412.0, 23.0, {"name": "CPU1 Temp", "celsius": 61.0}])
         self.assertEqual(server["kinds"]["fan"], {"level": "bad", "count": 2, "bad": 1, "warn": 0, "note": 0, "unknown": 0, "empty": 0, "names": ["Fan 3A", "팬 예비"]})
-        self.assertEqual((server["bad"], server["warn"], server["note"]), (2, 1, 3))
+        self.assertEqual((server["bad"], server["warn"], server["note"]), (2, 1, 2))
         self.assertEqual([(one["kind"], one["name"], one["level"], one["why"]) for one in server["troubles"]], [("fan", "Fan 3A", "bad", server["parts"]["fan"][0]["why"]), ("memory", "DIMM A2", "warn", server["parts"]["memory"][0]["why"])])
         self.assertEqual(server["parts"]["fan"][0]["said"], "Fan 3A RPM is less than the lower critical threshold.")
         self.assertEqual(server["parts"]["memory"][0]["said"], "Correctable memory error rate exceeded for DIMM_A2.")
@@ -901,6 +901,18 @@ class Together(Asking):
         cell = parts.counted(several)
         self.assertEqual([cell[key] for key in ("level", "count", "bad", "warn", "names")], ["bad", 2, 1, 0, ["PSU 2", "전원 예비"]])
         self.assertEqual([one["name"] for one in parts.troubled({"power": several})], ["PSU 2"])
+
+    def test_what_was_never_fine_has_a_list_of_its_own(self):
+        """It is no trouble, but no report may count it among what is fine."""
+        report = self.report(idrac9())
+        self.assertEqual((parts.noted(report["parts"]), parts.unused(report["parts"])), ([{"kind": "power", "name": "PSU 2", "why": parts.NO_CURRENT}], ["NIC.Integrated.1-2"]))
+        spare = {"name": "전원 예비", "level": "note", "why": parts.NOT_SPARE, "spare": True}
+        self.assertEqual([one["name"] for one in parts.noted({"power": [{"name": "PSU 1", "level": "ok", "why": ""}, spare]})], ["전원 예비"])  # Nothing else tells why there is none.
+        book = self.sources.book
+        book.servers = [self.one(report=report, state="ok")]
+        with mock.patch.object(parts, "BOOK", book):
+            self.assertEqual([(row["server"], row["part"], row["name"], row["level"]) for row in parts.never_fine()], [("node01", "power", "PSU 2", "note")])
+            self.assertNotIn("PSU 2", [row["name"] for row in parts.health()])
 
     def test_more_broken_parts_than_anybody_reads(self):
         report = {**self.report(idrac9()), "parts": {"fan": [parts.make_part(f"Fan {number}", "bad" if number < 12 else "warn") for number in range(13)]}}
@@ -1059,7 +1071,19 @@ class Addresses(unittest.TestCase):
         self.assertEqual([(server["name"], [one["name"] for one in server["parts"]]) for server in answer["troubles"]], [("node01", ["Fan 3A", "DIMM A2"])])
         self.assertEqual(answer["count"], sum(cell["count"] for kind, cell in self.server["kinds"].items() if kind != "disk"))
         with mock.patch.object(self.api, "PARTS", mock.Mock(take=lambda wait: None)):
-            self.assertEqual(self.api.get_parts(short=True), {"count": 0, "troubles": [], "gear": {"count": 0, "bad": 0, "warn": 0, "unknown": False, "devices": []}})
+            self.assertEqual(self.api.get_parts(short=True), {"count": 0, "troubles": [], "noted": 0, "gear": {"count": 0, "bad": 0, "warn": 0, "noted": 0, "unknown": False, "devices": []}})
+
+    def test_what_was_never_fine_is_not_counted_among_the_fine(self):
+        """The page of the parts, the overview, the inspection and the big report."""
+        answer = self.api.get_parts()
+        self.assertEqual(answer["noted"], {"count": 1, "first": [("node01", "PSU 2")]})
+        self.assertEqual(self.api.get_parts(short=True)["noted"], 1)
+        row, = self.api.parts_to_inspect()
+        self.assertEqual(([one["name"] for one in row["noted"]], row["unused"]), (["PSU 2"], ["NIC.Integrated.1-2"]))
+        whole = [one for several in self.server["parts"].values() for one in several if one["level"] not in {"empty", "unknown"}]
+        self.assertEqual(row["count"], sum(not one.get("spare") for one in whole) - 1)  # That there is no spare one is no part, and a port without a cable is as good as an empty slot.
+        self.book.servers = [self.server]
+        self.assertEqual([row["name"] for row in self.api.hardware_for_report(0, NOW)["noted"]], ["PSU 2"])
 
     def test_a_new_name_counts_at_once(self):
         layout = ({}, [], [], {"node01": "Big one"})

@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 import json
 import re
+import shutil
+import subprocess
 import unittest
 from collections import Counter
 from collections.abc import Iterator
@@ -257,6 +259,15 @@ class SayTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(language.say(text, "en"), said)
 
+    def test_the_names_of_several_parts_in_one_line(self):
+        """Not every part has a number behind its name."""
+        for text, said in (
+            ("pdu01 내부 전원, leaf01 전원 이중화, leaf01 팬 4", "pdu01 internal power, leaf01 power redundancy, leaf01 fan 4"), ("pdu01 내부 전원, node01 PSU 1 외 3개", "pdu01 internal power, node01 PSU 1 and 3 more"),
+            ("node01 전원 예비, node02 서버 덮개", "node01 spare power supply, node02 cover"), ("모르는 글, node01", "모르는 글, node01"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(language.say(text, "en"), said)
+
     def test_every_word_for_what_is_wrong_is_english_behind_a_name(self):
         for korean in (*english()["states"], *english()["names"]):
             with self.subTest(text=korean):
@@ -275,6 +286,19 @@ class SayTests(unittest.TestCase):
         self.assertEqual(language.own_name("학습 3일", "en"), "학습 3일")
         self.assertEqual(language.own_name("CPU 기본 작업", "ko"), "CPU 기본 작업")
         self.assertEqual(language.say("매월 1일 (작업 12)", "en"), "매월 1일 (job 12)")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_page_says_it_like_the_mails(self):
+        """The same text stands in a mail and on the page, and each of them has a translator of its own."""
+        texts = [
+            *(key.replace("{}", value) for part in ("before", "server", "names", "states") for key in english()[part] for value in (("7", "leaf01 팬 4") if "{}" in key else ("",))), *(f"leaf01 {key}" for part in ("names", "states") for key in english()[part]),
+            "pdu01 내부 전원, leaf01 전원 이중화, leaf01 팬 4", "pdu01 내부 전원, node01 PSU 1 외 3개", "모르는 글, node01", "모르는 글", "서버 부품 · 스위치와 전원 장치", "2일 3시간", "매월 1일 (작업 12)", "oss01 ME484 (2) 7번 디스크 고장", "node01", "",
+        ]
+        page = 'globalThis.document = { cookie: "", documentElement: { classList: { add() {} } }, addEventListener() {} };'
+        scripts = "\n".join((ROOT / name).read_text(encoding="utf-8") for name in ("english.js", "lang.js"))
+        done = subprocess.run(["node", "-"], input=f"{page}\n{scripts}\nconsole.log(JSON.stringify({json.dumps(texts)}.map(fromServer)));", capture_output=True, encoding="utf-8", timeout=60)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual([(text, on_page) for text, on_page in zip(texts, json.loads(done.stdout), strict=True) if on_page != language.say(text, "en")], [])
 
     def test_it_is_english_until_the_reader_chooses_korean(self):
         self.assertEqual(language.of_reader({"d_aquila_language": "ko"}), "ko")

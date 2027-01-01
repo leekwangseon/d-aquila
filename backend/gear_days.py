@@ -139,6 +139,11 @@ def wrong_now(row: Row) -> list[str]:
     return [gear.in_a_title(row["kind"], one) for one in row["parts"] if one["level"] in gear.TROUBLES] + ports
 
 
+def noted_now(row: Row) -> list[str]:
+    """What was not well from the beginning, see gear.never_fine(). Of a device that says nothing now nobody can tell it."""
+    return [f"{one['name']}: 처음부터 정상이 아님" for one in gear.never_fine(row)] if row["reach"] == "ok" else []
+
+
 def cuts_in(row: Row, first: float, last: float, now: float) -> list[Row]:
     """How often the power was gone in this time, and for how long. Also what was over so soon that nobody was told."""
     return [
@@ -183,7 +188,7 @@ def chapter(book: ledger.Ledger, days: tuple[date, date], span: tuple[float, flo
             "load": mean_of(load), "load_max": rounded(load[2]), "load_at": day.get("at") or "", "watts": mean_of(watts, 0), "watts_max": rounded(watts[2], 0), "kwh": rounded(watts[0] / 60_000) if watts[1] >= 1 else None,
             "charge": rounded(day.get("charge"), 0), "heat": rounded(day.get("heat"), 0), "used": day.get("used"), "sockets": day.get("sockets"),
             "cuts": len(mine), "cut_seconds": sum(cut["seconds"] for cut in mine), "troubles": told[name, False], "links": told[name, True],
-            "level": state_of(row) if of_now and row else None, "wrong": wrong_now(row) if of_now and row else [],
+            "level": state_of(row) if of_now and row else None, "wrong": wrong_now(row) if of_now and row else [], "noted": noted_now(row) if of_now and row else [],
             "old": [one["kind"] for one in row.get("parts") or () if of_now and one["kind"] == "battery" and one["level"] in gear.TROUBLES],
         })
     order = [gear.UPS, gear.ATS, gear.PDU, gear.SWITCH, gear.OTHER]
@@ -191,7 +196,9 @@ def chapter(book: ledger.Ledger, days: tuple[date, date], span: tuple[float, flo
 
 
 def state_of(row: Row) -> str:
-    return {"silent": "bad", "refused": "warn", "new": "unknown"}.get(row["reach"], row["level"])
+    """"note" only where the report says what it is about. A port that never was as fast as it could be is nothing for a report."""
+    level = "ok" if row["level"] == "note" and not noted_now(row) else row["level"]
+    return {"silent": "bad", "refused": "warn", "new": "unknown"}.get(row["reach"], level)
 
 
 def rounded(value: float | None, digits: int = 1) -> float | None:

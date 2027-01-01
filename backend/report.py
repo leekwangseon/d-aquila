@@ -1220,7 +1220,7 @@ def make(book: ledger.Ledger, graphs: Callable[[float, float], list[tuple[int, d
         "jobs": job_sums(of_days, days),
         "storage": {"limit": limits.storage, "places": [{**row, "limit": limits.at(row["place"]).storage} for row in storage(book, begin, end)], "disks": disks_now(facts.get("disks")), "hidden": facts.get("hidden") or [], "pools": facts.get("pools") or [], "events": book.disks(first, last), "since": book.disks_since()},
         "power": power(measured, price, zone),
-        "hardware": {"events": None, "health": None, "inventory": None, **(facts.get("hardware") or {})},
+        "hardware": {"events": None, "health": None, "noted": None, "inventory": None, **(facts.get("hardware") or {})},
         "equipment": inventory.with_sums(equipment(facts.get("servers") or [], facts.get("warranty") or {}), facts.get("disks")),
         "changes": changes(book, facts["audit"], first, last, now),
     }
@@ -1234,7 +1234,7 @@ def make(book: ledger.Ledger, graphs: Callable[[float, float], list[tuple[int, d
     if not report["facts"]["now"]:
         # What is broken today says nothing about a time long ago.
         report["storage"] |= {"disks": disks_now(None), "hidden": [], "pools": []}
-        report["hardware"] |= {"health": None, "inventory": None}
+        report["hardware"] |= {"health": None, "noted": None, "inventory": None}
     report["advice"] = advice(report)
     report["known"] = known_since(book, measured)
     report["glance"] = glance(report, before, troubles(book, earlier, first, now), book.jobs(before_begin, before_end), storage(book, before_begin, before_end), price, zone)
@@ -1586,8 +1586,8 @@ DISK_WORDS = {
 }
 POOL_WORDS = {"damaged": "손상된 데이터 있음", "repaired": "잘못된 데이터를 고침", "differs": "맞지 않는 데이터 있음", "unchecked": "60일 넘게 검사 안 함", "ok": "정상", "unknown": "모름"}
 STATUS_WORDS = {"ok": "됨", "denied": "거절됨"}
-LEVEL_WORDS = {"bad": "고장", "warn": "주의", "info": "알림"}
-DEVICE_WORDS = {"bad": "문제 있음", "warn": "주의", "ok": "정상", "note": "정상", "unknown": "알 수 없음"}
+LEVEL_WORDS = {"bad": "고장", "warn": "주의", "note": "참고", "info": "알림"}
+DEVICE_WORDS = {"bad": "문제 있음", "warn": "주의", "ok": "정상", "note": "참고", "unknown": "알 수 없음"}
 SERVICE_WORDS = {"ok": "정상", "bad": "문제 있음", "late": "늦음", "failed": "실패", "new": "알 수 없음"}
 EXCHANGED_WORDS = {"power": "전원 장치", "memory": "메모리", "processor": "CPU", "card": "확장 카드", "network": "네트워크 카드", "fan": "팬", "battery": "배터리"}
 CHANGED_WORDS = {"cores": "CPU 코어 수", "memory_mb": "메모리 (MB)", "gpus": "GPU 수", "kernel": "커널", "os": "운영체제", "nvidia_driver": "GPU 드라이버", "slurm": "Slurm", "bios": "BIOS", "bmc": "BMC"}
@@ -1784,7 +1784,7 @@ def sheets_of(report: dict[str, Any], reader: str, which: str = "whole") -> list
     ], [
         [row["label"], named(row["kind"]), row["place"], row["maker"], row["model"], row["tag"], row["serial"], row["firmware"], row["until"] or None, row["share"], row["silent_minutes"], row["planned_minutes"] or None, row["troubles"],
          row["links"] if row["sockets"] else None, row["restarts"], row["load"], row["load_max"], row["load_at"], row["watts"], row["watts_max"], row["kwh"], row["cuts"] if row["kind"] == gear.UPS else None, round(row["cut_seconds"] / 60, 1) if row["kind"] == gear.UPS else None,
-         row["charge"], row["heat"], row["used"], row["sockets"], DEVICE_WORDS.get(row["level"] or "", ""), ", ".join(map(say, row["wrong"]))] for row in report["devices"]["rows"]
+         row["charge"], row["heat"], row["used"], row["sockets"], DEVICE_WORDS.get(row["level"] or "", ""), ", ".join(map(say, [*row["wrong"], *row["noted"]]))] for row in report["devices"]["rows"]
     ], sparse=True)
     sheet("정전 기록", [("시작", "time"), ("끝", "time"), ("길이 (분)", "number"), ("UPS", "text")], [[row["since"], row["ended"], round(row["seconds"] / 60, 1), ", ".join(row["labels"])] for row in report["devices"]["cuts"]])
     sheet("서비스", [
@@ -1794,7 +1794,7 @@ def sheets_of(report: dict[str, Any], reader: str, which: str = "whole") -> list
         [row["label"], row["came"], row["failed"], row["late"], row["last"], SERVICE_WORDS.get(row["state"] or "", "")] for row in report["services"]["tasks"]
     ])
     hardware = report["hardware"]
-    sheet("부품 상태", [("서버", "text"), ("부품", "text"), ("상태", "text"), ("이유", "text")], [[row["server"], row["name"], LEVEL_WORDS.get(row["level"], ""), row["why"]] for row in hardware["health"] or []])
+    sheet("부품 상태", [("서버", "text"), ("부품", "text"), ("상태", "text"), ("이유", "text")], [[row["server"], row["name"], LEVEL_WORDS.get(row["level"], ""), row["why"]] for row in [*(hardware["health"] or []), *(hardware["noted"] or [])]])
     sheet("하드웨어 기록", [("시각", "time"), ("서버", "text"), ("정도", "text"), ("내용", "text")], [[row["time"], row["server"], LEVEL_WORDS.get(row["level"], ""), row["text"]] for row in hardware["events"] or []])
     sheet("펌웨어", [("서버", "text"), ("이름", "text"), ("버전", "text")], [[row["server"], part.get("name"), part.get("version")] for row in hardware["inventory"] or [] for part in row.get("firmware") or []])
     sheet("장비", [("이름", "text"), ("종류", "text"), ("랙과 자리", "text"), ("제조사", "text"), ("모델", "text"), ("서비스 태그", "text"), ("일련번호", "text"), ("보증 끝", "date"), ("CPU 코어", "whole"), ("메모리 (GB)", "whole"), ("GPU 수", "whole"), ("GPU 모델", "text"), ("운영체제", "text"), ("커널", "text"), ("GPU 드라이버", "text"), ("Slurm", "text"), ("BIOS", "text"), ("BMC", "text")], [
