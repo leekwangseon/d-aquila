@@ -6800,6 +6800,14 @@ button.log-head:hover {
   font-size: 15px;
 }
 
+.incident-over {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .incident-rows h2 span {
   color: var(--muted);
   font-weight: 400;
@@ -8438,8 +8446,79 @@ button.log-head:hover {
   font-weight: 700;
 }
 
+.rack-signs small {
+  color: var(--soft);
+  font-size: 11px;
+}
+
+.rack-signs small.warn { color: var(--warn); }
+.rack-signs small.bad { color: var(--bad); }
+
+.rack-signs small:empty,
 .rack-signs em:empty {
   display: none;
+}
+
+.rack-power > div {
+  display: grid;
+  gap: 6px;
+}
+
+.rack-power > div:empty,
+.rack-power > p:empty {
+  display: none;
+}
+
+.rack-power > p {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rack-power > div button {
+  --light: var(--good-fill);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+  background: rgba(var(--veil), 0.06);
+  color: var(--ink);
+  text-align: left;
+}
+
+.rack-power > div button:hover,
+.rack-power > div button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+.rack-power button.warn { --light: var(--warn-fill); }
+.rack-power button.bad { --light: var(--bad-fill); }
+
+.rack-power button strong {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.rack-power button b {
+  font-size: 13px;
+  text-align: right;
+}
+
+.rack-power button i {
+  grid-column: 1 / -1;
+  height: 7px;
+  border-radius: 4px;
+  background: linear-gradient(var(--light), var(--light)) 0 0 / var(--part) 100% no-repeat, rgba(var(--veil), 0.18);
+}
+
+.rack-power button small {
+  color: var(--soft);
+  font-size: 12px;
+}
+
+.rack-power button small:last-child {
+  text-align: right;
 }
 
 .rack-disks {

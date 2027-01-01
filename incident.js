@@ -24,6 +24,8 @@ let incidentDays = 92;
 let incidentWords = "";
 let [incidentKind, incidentServer, incidentUrgent, incidentOpen] = ["", "", false, ""];
 let incidentAll = false;
+let incidentAway = false; // whether what was put out of sight is shown all the same
+let incidentClearing = ""; // why that did not work
 const incidentWordsOf = new WeakMap(); // the row of a list -> everything in it in which somebody may look for a word
 let incidentDrawn = []; // from what the list on the screen was made
 let incidentName = ""; // the report that is open, or is being opened
@@ -144,6 +146,9 @@ function buildIncidents(host) {
     if (button?.dataset.incident) openIncident(button.dataset.incident);
     if (button?.id === "incidentMore") { incidentAll = true; drawIncidentRows(); }
     if (button?.id === "incidentRetry") loadIncidents();
+    if (button?.id === "incidentAway") { incidentAway = !incidentAway; drawIncidentRows(); }
+    if (button?.id === "incidentClear") clearIncidents(incidentList.now);
+    if (button?.id === "incidentUnclear") clearIncidents(0);
   });
   element("incidentBack").addEventListener("click", closeIncident);
   element("incidentPrint").addEventListener("click", printIncident);
@@ -171,6 +176,20 @@ async function loadIncidents() {
   } catch (error) {
     if (days !== incidentDays) return;
     incidentTrouble = error.message;
+  }
+  drawIncidentRows();
+}
+
+// Out of sight is what was over when this list came. What ended since then nobody has seen yet.
+async function clearIncidents(until) {
+  const buttons = ["incidentClear", "incidentUnclear"].map(element).filter(Boolean);
+  buttons.forEach((button) => { button.disabled = true; });
+  try {
+    const { cleared } = await apiPost("/api/problems/clear", { until });
+    [incidentList, incidentAway, incidentClearing] = [{ ...incidentList, cleared }, false, ""];
+  } catch (error) {
+    incidentClearing = error.message;
+    buttons.forEach((button) => { button.disabled = false; });
   }
   drawIncidentRows();
 }
@@ -244,7 +263,7 @@ function drawIncidentRows() {
   drawIncidentChoices();
   put("troublesNow", here && incidentOpen !== "over" ? troublesNow() : "");
   // The page of the troubles is drawn every 15 seconds, and thousands of rows would hold a slow PC each time.
-  const from = [incidentList, incidentTrouble, incidentAll, here, incidentOpen, incidentKind, incidentServer, incidentUrgent, incidentWords];
+  const from = [incidentList, incidentTrouble, incidentAll, here, incidentOpen, incidentKind, incidentServer, incidentUrgent, incidentWords, incidentAway, incidentClearing];
   if (from.every((one, index) => one === incidentDrawn[index])) return;
   incidentDrawn = from;
   if (here && incidentOpen === "now") {
@@ -262,18 +281,32 @@ function drawIncidentRows() {
   const asked = here || incidentOpen ? all.map((group) => incidentPart(group, here || incidentOpen === "over")) : all;
   const groups = asked.filter(({ rows }) => rows.some(isSoughtIncident));
   const open = groups.filter(({ ended }) => !ended).reverse();
-  const over = groups.filter(({ ended }) => ended).reverse();
+  const past = groups.filter(({ ended }) => ended).reverse();
+  // Only the page of the troubles can be cleared. In the reports stands everything.
+  const cleared = here ? incidentList.cleared : null;
+  const left = cleared ? past.filter(({ ended }) => ended > cleared.until) : past;
+  const over = incidentAway ? past : left;
   const shown = incidentAll ? over : over.slice(0, INCIDENT_ROWS);
   const part = (title, rows) => (rows.length ? `<h2>${title} <span>${rows.length}</span></h2>${rows.map(incidentRow).join("")}` : "");
   put("incidentRows", [
     incidentTrouble && careRow({ tone: "warn", title: t("새 목록을 불러오지 못해 전에 불러온 목록을 보여 드립니다"), detail: incidentTrouble }),
-    part(t("이어지고 있는 장애"), open), over.length ? `<h2>${t("끝난 장애")} <span>${over.length}</span></h2>${shown.map(incidentRow).join("")}` : "",
+    part(t("이어지고 있는 장애"), open), over.length ? `<div class="incident-over"><h2>${t("끝난 장애")} <span>${over.length}</span></h2>${here && left.length && !incidentIsSearched() && can("admin.manage") ? `<button class="ghost-action" type="button" id="incidentClear" title="${t("끝난 장애를 모든 사람의 이 목록에서 치웁니다. 기록은 지우지 않으므로 리포트에는 그대로 나오고, 언제든지 다시 볼 수 있습니다.")}">${t("목록 비우기")}</button>` : ""}</div>${shown.map(incidentRow).join("")}` : "",
     over.length > shown.length && `<button class="more-events" type="button" id="incidentMore">${t`나머지 ${over.length - shown.length}건 보기`}</button>`,
-    !groups.length && (incidentIsSearched() || (incidentOpen && !here)
+    !groups.length && past.length === left.length && (incidentIsSearched() || (incidentOpen && !here)
       ? careRow({ tone: "off", title: t("찾는 장애가 없습니다"), detail: t("다른 말로 찾거나 기간을 늘려 보세요.") })
       : careRow({ tone: "ok", title: here ? t("이 기간에 끝난 장애가 없습니다") : t("이 기간에는 장애가 없었습니다"), detail: t("장애가 생기면 여기에 나오고, 누르면 보고서가 거의 다 쓰인 채로 열립니다.") })),
+    here && incidentClearing && `<p class="form-error" role="alert">${escapeHtml(incidentClearing)}</p>`,
+    past.length > left.length && incidentClearedRow(past.length - left.length, cleared),
     incidentList.more > 0 && `<p class="report-note">${t`장애가 너무 많아서 오래된 ${incidentList.more}건은 빠졌습니다. 기간을 줄이면 빠짐없이 나옵니다.`}</p>`
   ].filter(Boolean).join(""));
+}
+
+// Nothing is lost, and everybody can see that and how to get it back.
+function incidentClearedRow(count, { by, at }) {
+  return careRow({
+    tone: "off", title: t`치워 둔 장애 ${count}건`, detail: t`${by || "D-aquila"} 님이 ${incidentWhen(at)}에 목록을 비웠습니다. 기록과 리포트에는 그대로 있습니다.`,
+    after: `<button class="ghost-action" type="button" id="incidentAway">${incidentAway ? t("치운 장애 숨기기") : t("치운 장애 보기")}</button>${can("admin.manage") ? `<button class="ghost-action" type="button" id="incidentUnclear">${t("목록에 다시 넣기")}</button>` : ""}`
+  });
 }
 
 // --- opening and leaving a report -------------------------------------------------------------------
@@ -890,7 +923,7 @@ addReportKind("incident", {
   open: showIncidents,
   reset: () => {
     forgetIncident();
-    [incidentList, incidentTrouble, incidentWords, incidentAll, troublesAll] = [null, "", "", false, false];
+    [incidentList, incidentTrouble, incidentWords, incidentAll, troublesAll, incidentAway, incidentClearing] = [null, "", "", false, false, false, ""];
     [incidentKind, incidentServer, incidentUrgent, incidentOpen] = ["", "", false, ""];
     element("troublesHost").replaceChildren();
     const { host } = REPORT_KINDS.get("incident") || {};

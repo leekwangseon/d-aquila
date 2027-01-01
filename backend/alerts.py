@@ -38,7 +38,7 @@ START_AFTER_KIND = {
     # A server that is started again for a new kernel is away for as long.
     "target.down": 330, "server.down": 330, "cluster.problem": 0,  # The other D-aquila waited already.
     # A server that starts again needs some minutes until every card, cable and clock is ready, and a room does not get hot in two.
-    "gpu.failed": 300, "link.down": 300, "room.hot": 300, "clock.wrong": 600,
+    "gpu.failed": 300, "link.down": 300, "room.hot": 300, "rack.power": 300, "clock.wrong": 600,
     # Somebody who puts a new version there starts a service again as well. And when many servers have the same, all of them should be in one message.
     "service.failed": 300, "server.restarted": 300,
     # A switch needs some minutes to start as well. When the power is gone, the battery of a UPS may last for only five.
@@ -159,6 +159,7 @@ PROBLEMS = {
     "gpu.failed": "GPU 고장 또는 사라짐",
     "gpu.hot": "GPU가 너무 뜨거움",
     "room.hot": "서버실이 너무 더움",
+    "rack.power": "랙의 전력이 거의 참",
     "disk.full": "저장 공간이 거의 참",
     "disk.failed": "디스크 고장과 이상 징후",
     "part.failed": "서버 부품 고장과 이상 징후",
@@ -647,7 +648,7 @@ def is_urgent(key: str) -> bool:
 
 
 # Of these only the worst is urgent.
-CAN_BE_URGENT = URGENT | {"gpu.hot", "disk.full", "cluster.problem"}
+CAN_BE_URGENT = URGENT | {"gpu.hot", "disk.full", "rack.power", "cluster.problem"}
 
 
 def happens_once(key: str) -> bool:

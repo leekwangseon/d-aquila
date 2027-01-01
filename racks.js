@@ -249,16 +249,59 @@ function drawRacks() {
   });
 }
 
+// What the servers of a rack take, against what somebody gave to it. Where some of them have no meter, the sum is only the least that it can be.
+function rackPower({ watts, whole, watts_max: given }) {
+  const share = given && watts ? watts / given : null;
+  const [used, most, percent] = [Charts.format(watts, "W"), Charts.format(given, "W"), share === null ? "" : `${Math.floor(share * 100)}%`];
+  const left = Charts.format(Math.abs(given - watts), "W");
+  return {
+    share, percent: share === null ? "" : whole ? percent : t`${percent} 이상`, level: share === null ? "" : share >= 1 ? "bad" : share >= 0.8 ? "warn" : "ok",
+    used: !watts ? t("사용량 모름") : whole ? used : t`${used} 이상`, given: given ? most : "",
+    left: share === null ? "" : share > 1 ? (whole ? t`${left} 넘음` : t`${left} 이상 넘음`) : whole ? t`${left} 남음` : t`많아야 ${left} 남음`
+  };
+}
+
+function drawRackPower(racks, servers) {
+  const known = racks.filter((rack) => rack.watts || rack.watts_max), editor = can("racks.arrange");
+  const given = known.some((rack) => rack.watts_max);
+  element("rackPower").hidden = !known.length || (!given && !editor);
+  if (element("rackPower").hidden) return;
+  const rows = known.map((rack) => ({ rack, ...rackPower(rack) })).sort((a, b) => (b.share ?? -1) - (a.share ?? -1));
+  put("rackPowerList", !given ? "" : rows.map(({ rack, share, percent, level, used, given: most, left }) => `<button type="button" class="${level}" data-power="${escapeHtml(rack.id)}" aria-pressed="${rack.id === rackChosen}">
+    <strong>${escapeHtml(rackTitle(rack))}</strong><b>${escapeHtml(percent)}</b>${share === null ? "" : `<i style="--part: ${Math.min(share * 100, 100).toFixed(1)}%"></i>`}
+    <small>${escapeHtml(most ? `${used} / ${most}` : used)}</small><small>${escapeHtml(left || (most ? "" : t("배정한 전력을 적지 않음")))}</small></button>`).join(""));
+  const partly = given && rows.some(({ rack }) => rack.watts_max && !rack.whole), devices = given && servers.some(isGear);
+  put("rackPowerNote", [
+    !given && t("랙마다 배정한 전력을 적으면 지금 쓰는 전력과 비교해 보여 줍니다."), partly && t("이상이라고 나온 랙에는 전력을 읽지 못하는 서버나 저장 장치가 있습니다. 실제로는 더 많이 씁니다."), devices && t("스위치와 전원 장치가 쓰는 전력은 넣지 않았습니다.")
+  ].filter(Boolean).join(" "));
+  element("rackPowerEdit").hidden = !editor || !!rackDraft;
+}
+
+document.querySelector("#rackPowerList").addEventListener("click", ({ target }) => {
+  const id = target.closest("[data-power]")?.dataset.power;
+  if (id) chooseRack(id);
+});
+
+// Straight to the field, for the rack that is chosen or the first one without a number.
+document.querySelector("#rackPowerEdit").addEventListener("click", () => {
+  if (!rackDraft) startRackEdit();
+  if (!rackDraft) return;
+  chooseRack(rackChosen || (shownRacks().find((rack) => !rack.watts_max) || shownRacks()[0]).id);
+  const field = document.querySelector("#rackForm").elements.watts;
+  field.scrollIntoView({ block: "center" });
+  field.focus({ preventScroll: true });
+});
+
 function drawRackSigns(racks) {
   const host = document.querySelector("#rackSigns");
-  const text = (rack) => `${rack.used} / ${rack.units}U${rack.watts ? ` · ${rack.whole ? Charts.format(rack.watts, "W") : t`${Charts.format(rack.watts, "W")} 이상`}` : ""}`;
+  const text = (rack) => `${rack.used} / ${rack.units}U${rack.watts ? ` · ${rackPower(rack).used}` : ""}`;
   const same = host.children.length === racks.length && racks.every((rack, index) => host.children[index].dataset.rack === rack.id);
   if (!same) {
     host.replaceChildren(...racks.map((rack) => {
       const sign = document.createElement("button");
       sign.type = "button";
       sign.dataset.rack = rack.id;
-      sign.append(document.createElement("strong"), document.createElement("span"), document.createElement("em"));
+      sign.append(document.createElement("strong"), document.createElement("span"), document.createElement("small"), document.createElement("em"));
       return sign;
     }));
   }
@@ -266,7 +309,11 @@ function drawRackSigns(racks) {
     const sign = host.children[index];
     sign.children[0].textContent = rackTitle(rack);
     sign.children[1].textContent = text(rack);
-    sign.children[2].textContent = rack.broken ? t`고장 난 디스크 ${rack.broken}개` : "";
+    // A line of its own: wider signs would touch each other, and then the picture hides some of them.
+    const { share, level } = rackPower(rack);
+    sign.children[2].textContent = share === null ? "" : t`전력 ${Math.floor(share * 100)}%`;
+    sign.children[2].className = level;
+    sign.children[3].textContent = rack.broken ? t`고장 난 디스크 ${rack.broken}개` : "";
     sign.style.setProperty("--tone", rack.color);
     sign.setAttribute("aria-pressed", String(rack.id === rackChosen));
   });
@@ -316,6 +363,7 @@ function drawRackPanel(servers, racks) {
   setText("#rackDeviceTroubles", inWords(troubled(devices)));
   document.querySelector("#rackDeviceTroubles").classList.toggle("bad", troubled(devices) > 0);
   drawDiskList(servers);
+  drawRackPower(racks, servers);
 
   const picker = document.querySelector("#rackServerPick");
   if (document.activeElement !== picker) {
@@ -953,7 +1001,7 @@ function putRackPlan({ racks, servers, labels }) {
 }
 
 const RACK_CLASH = {
-  names: { "": "", called: t("랙 이름"), units: t("높이 (U)"), pdu_watts: t("전력 용량 (W)") }, words: { called: (name) => rackTitle({ name }) },
+  names: { "": "", called: t("랙 이름"), units: t("높이 (U)"), pdu_watts: t("배정한 전력 (W)") }, words: { called: (name) => rackTitle({ name }) },
   where: ([kind, name]) => (kind === "racks" ? rackTitle(rackNamed(name) || rackData.racks.find((rack) => rack.id === name)) || name : kind === "labels" ? t`${plainNameOf(name)}의 이름` : labelOf(name))
 };
 

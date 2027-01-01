@@ -241,6 +241,47 @@ def judge_room(air: Mapping[str, float], limits: Limits = Limits()) -> Findings:
 
 
 # ---------------------------------------------------------------------------
+# The power of the racks
+# ---------------------------------------------------------------------------
+
+RACK_NEAR, RACK_OVER = 90, 100  # Percent of what somebody gave to the rack.
+RACK_ENDS_BELOW = 5  # So much lower it is over, so that it does not come and go.
+
+
+def kilowatts(watts: float) -> str:
+    return f"{watts / 1000:.1f} kW"
+
+
+def judge_racks(racks: Iterable[Mapping[str, Any]], known: Iterable[str], meters: dict[str, int]) -> Findings:
+    """`racks`: what each takes ("watts"), what it was given ("watts_max"), and how many of its servers say what they take ("meters").
+
+    `known`: the problems of this kind that are written down. `meters`: how many spoke when a rack was too full. With fewer, a smaller sum proves nothing.
+    """
+    found, there = Findings(), set()
+    for rack in racks:
+        near, over = f"rack.power:{rack['id']}", f"rack.power:{rack['id']} severe"
+        if not rack["watts_max"]:
+            continue
+        there |= {near, over}
+        if not rack["watts"]:
+            continue
+        share = 100 * rack["watts"] / rack["watts_max"]
+        if share >= RACK_NEAR:
+            meters[rack["id"]] = rack["meters"]
+            detail = f"지금 {kilowatts(rack['watts'])}를 쓰고, 배정한 전력은 {kilowatts(rack['watts_max'])}입니다."
+            if rack["watts_from"] != "server":
+                detail = f"지금 {kilowatts(rack['watts'])}를 쓰고, 배정한 전력은 {kilowatts(rack['watts_max'])}입니다. 전력을 읽지 못하는 서버가 있어 실제로는 더 많이 씁니다."
+            if share >= RACK_OVER:
+                found.bad.append(Problem("rack.power", f"{rack['id']} severe", f"{rack['name']} 배정한 전력을 넘음 ({share:.0f}%)", detail))
+            else:
+                found.bad.append(Problem("rack.power", rack["id"], f"{rack['name']} 전력 {share:.0f}% 사용", detail))
+        if rack["meters"] >= meters.get(rack["id"], 0):
+            found.good |= {key for key, limit in ((near, RACK_NEAR), (over, RACK_OVER)) if share < limit - RACK_ENDS_BELOW}
+    found.gone = set(known) - there  # The rack is gone, or nobody says any more what it was given.
+    return found
+
+
+# ---------------------------------------------------------------------------
 # Cables
 # ---------------------------------------------------------------------------
 

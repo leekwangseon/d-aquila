@@ -37,13 +37,14 @@ PAGE = """
   const incidentTitle = (row) => fromServer(row.title), incidentPlace = (row) => shownName(row.server || "");
   let incidentRow = ({ rows }) => `<past ${rows.map(({ id }) => id).join("+")}>`;
   let [incidentList, incidentTrouble, incidentWords, incidentAll, incidentKind, incidentServer, incidentUrgent, incidentOpen] = [null, "", "", false, "", "", false, ""];
+  let [incidentAway, incidentClearing] = [false, ""]; const incidentWhen = (time) => `시각 ${time}`;
   let currentView = "troubles", arrived = 1, allowed = [], rows = [], troubleSaid = "", troubleAnswer = { may: true, problems: [], pauses: [] }, troubleSum = null;
   const troubleRows = () => rows, mayCare = () => troubleAnswer.may, can = (ability) => troubleAnswer.may || allowed.includes(ability), canOpen = () => true, buildIncidents = () => {}, loadIncidents = () => asked.push("past");
   const tell = (value) => console.log(JSON.stringify(value));
 """
 LIST = "\n".join([
     *re.findall(r"^(?:const (?:incidentIsSearched|incidentEnd|incidentWordsOf)|let incidentDrawn) = .*$", INCIDENT, re.M),
-    *(part(INCIDENT, name) for name in ("incidentGroups", "incidentPart", "isSought", "isSoughtIncident", "fillChoice", "drawIncidentChoices", "drawIncidentRows")), PAGE_OF_TROUBLES, (ROOT / "together.js").read_text(encoding="utf-8")
+    *(part(INCIDENT, name) for name in ("incidentGroups", "incidentPart", "isSought", "isSoughtIncident", "fillChoice", "drawIncidentChoices", "drawIncidentRows", "incidentClearedRow", "clearIncidents")), PAGE_OF_TROUBLES, (ROOT / "together.js").read_text(encoding="utf-8")
 ])
 SOME = """
   rows = [
@@ -97,6 +98,32 @@ class ThePage(unittest.TestCase):
         self.assertEqual(run_page(self, SOME + """
           currentView = "report"; const look = (open) => { incidentOpen = open; drawIncidentRows(); return [shown.troublesNow, shown.incidentRows.match(/<past .*?>/g)]; }; tell([look(""), look("now"), look("over")]);
         """), [["", ["<past p3>", "<past p2>", "<past p1>"]], ["", ["<past p3>"]], ["", ["<past p2>", "<past p1>"]]])
+
+    def test_the_list_of_what_is_over_can_be_cleared(self):
+        before, after, away, searched, viewer, later, all_gone, reports = run_page(self, SOME + """
+          allowed = ["admin.manage"]; troubleAnswer.may = false;
+          const look = (more = () => {}) => { more(); drawIncidentRows(); return [(shown.troublesNow + shown.incidentRows).match(/<(?:page|past) .*?>/g), ["incidentClear", "incidentAway", "incidentUnclear"].filter((id) => shown.incidentRows.includes(`id="${id}"`)), /치워 둔 장애 \\d+건/.exec(shown.incidentRows)?.[0], shown.incidentRows.includes("찾는 장애가 없습니다") || shown.incidentRows.includes("이 기간에 끝난")]; };
+          const cleared = (until) => { incidentList = { ...incidentList, cleared: { until, by: "kim", at: 9 } }; };
+          tell([look(), look(() => cleared(5)), look(() => { incidentAway = true; }), look(() => { incidentAway = false; incidentServer = "node01"; }), look(() => { incidentServer = ""; allowed = []; }), look(() => { allowed = ["admin.manage"]; cleared(4); }),
+            look(() => cleared(6)), look(() => { currentView = "report"; })]);
+        """)
+        now = ["<page look>", "<page a>", "<page b>", "<page c>"]
+        self.assertEqual(before, [[*now, "<past p2>", "<past p1>"], ["incidentClear"], None, False])
+        self.assertEqual(after, [[*now, "<past p2>"], ["incidentClear", "incidentAway", "incidentUnclear"], "치워 둔 장애 1건", False])
+        self.assertEqual(away, [[*now, "<past p2>", "<past p1>"], ["incidentClear", "incidentAway", "incidentUnclear"], "치워 둔 장애 1건", False])
+        self.assertEqual(searched, [["<page look>", "<page a>"], ["incidentAway", "incidentUnclear"], "치워 둔 장애 1건", False])  # Whoever looks for it learns that it is there.
+        self.assertEqual(viewer, [[*now, "<past p2>"], ["incidentAway"], "치워 둔 장애 1건", False])
+        self.assertEqual(later, [[*now, "<past p2>", "<past p1>"], ["incidentClear"], None, False])
+        self.assertEqual(all_gone, [now, ["incidentAway", "incidentUnclear"], "치워 둔 장애 2건", False])
+        self.assertEqual(reports, [["<past p3>", "<past p2>", "<past p1>"], [], None, False])  # There everything stands.
+
+    def test_clearing_asks_the_server_and_says_when_it_failed(self):
+        self.assertEqual(run_page(self, SOME + """
+          allowed = ["admin.manage"]; incidentList.now = 7; let fails = false; const sent = [];
+          const apiPost = async (path, body) => { sent.push([path, body.until]); if (fails) throw new Error("가득 참"); return { cleared: body.until ? { until: body.until, by: "kim", at: 8 } : null }; };
+          const has = () => ["<past p1>", "가득 참"].map((text) => shown.incidentRows.includes(text));
+          (async () => { drawIncidentRows(); await clearIncidents(incidentList.now); const one = has(); await clearIncidents(0); const two = has(); fails = true; await clearIncidents(7); tell([sent, one, two, has()]); })();
+        """), [[["/api/problems/clear", 7], ["/api/problems/clear", 0], ["/api/problems/clear", 7]], [False, False], [True, False], [True, True]])
 
     def test_what_is_over_of_an_event_that_goes_on_is_among_what_is_over(self):
         """Three of four servers that went off together are back. Nobody could find them before the last one was back, too."""

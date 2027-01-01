@@ -41,7 +41,7 @@ GROUPS = {
     "servers": ("서버와 서비스", ("node.down", "node.drain", "slurm.down", "server.down", "service.failed", "server.restarted", "memory.out", "clock.wrong", "target.down", "service.down", "service.certificate", "task.late", "task.failed")),
     "storage": ("저장소와 디스크", ("storage.down", "disk.full", "disk.failed")),
     "parts": ("GPU와 서버 부품", ("gpu.failed", "gpu.hot", "part.failed")),
-    "room": ("정전, 온도, 네트워크", ("ups.power", "room.hot", "link.down", "gear.failed", "gear.down")),
+    "room": ("정전, 온도, 네트워크", ("ups.power", "room.hot", "rack.power", "link.down", "gear.failed", "gear.down")),
     "aquila": ("D-aquila와 연결된 클러스터", ("aquila.trouble", "aquila.off", "cluster.silent", "cluster.problem")),
     "warranty": ("장비 보증", ("warranty.ends",)),
 }

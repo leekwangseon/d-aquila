@@ -516,5 +516,15 @@ class Troubles(unittest.TestCase):
         self.assertIn("serverSeconds()", pauses)
 
 
+class ScriptOrderTests(unittest.TestCase):
+    def test_no_file_uses_at_once_what_comes_only_later(self):
+        # Such a file stops in the middle when the page loads, and nothing of it works.
+        page = (ROOT / "index.html").read_text(encoding="utf-8")
+        names = re.findall(r'<script src="\./([\w.-]+\.js)', page)
+        self.assertIn("settings.js", names)
+        for name in names[:names.index("settings.js")]:
+            self.assertNotRegex((ROOT / name).read_text(encoding="utf-8"), r"(?m)^(element|put|putRows)\(", name)
+
+
 if __name__ == "__main__":
     unittest.main()

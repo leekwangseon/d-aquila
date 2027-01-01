@@ -75,6 +75,7 @@ SETTINGS: dict[str, tuple[str, Callable[[Any], str]] | None] = {
     "site": None,
     "storage_arrays": ("더한 저장소 장비", count),
     "unwatched": ("지켜보지 않는 서버", count),
+    "troubles_cleared": None,  # Who did it.
     "storage_limits": ("알림 기준이 따로 있는 저장 공간", count),
     "gear": ("더한 스위치와 전원 장치", count),
     "services": ("지켜보는 서비스", count),

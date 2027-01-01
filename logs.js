@@ -76,6 +76,7 @@ const CHANGE_DISK = t("먼저 중요한 파일을 다른 곳에 복사해 두세
 // What D-aquila finds itself has a title of the server (alerts.Problem). The first pattern that fits explains it, and tests/test_log_page.py knows
 // which one has to fit.
 const LOG_PROBLEMS = [
+  [/(^| )(배정한 전력을 넘음 \(|전력 \d+% 사용$)/, { icon: "heat", means: t("랙의 서버들이 쓰는 전력을 더한 값이 그 랙에 배정한 전력에 가깝거나 넘었습니다. 차단기가 내려가면 랙 전체가 한꺼번에 꺼집니다."), advice: t("이 랙에 서버를 더 넣지 마세요. 오래 이어지면 서버를 다른 랙으로 옮기거나 전력을 더 배정받고, 적어 둔 전력이 맞는지도 확인하세요.") }],
   // Told by another cluster: its name stands before the dot, and what is wrong there behind it.
   [/^.+ · /, { icon: "server", means: t("연결된 다른 클러스터에서 생긴 일을 그곳의 D-aquila가 알려 왔습니다."), advice: t("클러스터 화면에서 그 클러스터를 찾아 그곳의 D-aquila를 열고, 거기서 자세한 내용을 확인하세요.") }],
   [/소식 끊김$/, {
@@ -1648,7 +1649,7 @@ const AUDIT_NAMES = {
   "access.update": t("사람과 권한 바꾸기"), "alerts.update": t("장애 알림 바꾸기"), "alerts.limit": t("저장 공간의 알림 기준 바꾸기"), "alerts.test": t("시험 알림 보내기"),
   "alerts.take": t("장애 맡기"), "alerts.release": t("장애 맡기 취소"), "alerts.pause": t("알림 잠시 멈추기"), "alerts.resume": t("알림 멈춤 풀기"),
   "drill.start": t("알림 훈련 시작"), "drill.take": t("알림 훈련 맡기"), "drill.stop": t("알림 훈련 멈추기"),
-  "alerts.ignore": t("서비스나 폴더를 지켜보지 않기"), "alerts.watch": t("서비스나 폴더를 다시 지켜보기"),
+  "alerts.ignore": t("서비스나 폴더를 지켜보지 않기"), "alerts.watch": t("서비스나 폴더를 다시 지켜보기"), "alerts.clear": t("끝난 장애 목록 비우기"), "alerts.unclear": t("치운 장애를 목록에 다시 넣기"),
   "admin.check": t("점검 켜고 끄기"), "admin.version": t("맞는 버전 정하기"), "admin.warranty": t("장비 보증 바꾸기"), "admin.lifecycle.update": t("점검, 버전, 보증 바꾸기"),
   "report.settings": t("리포트의 표지와 메일 바꾸기"), "report.note": t("리포트에 의견 쓰기"), "report.incident": t("장애 보고서 쓰기"), "report.check": t("점검 보고서 보관하기"), "report.handover": t("인수인계서 보관하기"), "report.test": t("리포트를 시험으로 보내기"),
   "backup.make": t("사본 만들기"), "backup.download": t("사본 내려받기"), "backup.restore": t("사본으로 되살리기"), "support.make": t("문의용 파일 만들기")

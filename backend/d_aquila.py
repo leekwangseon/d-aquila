@@ -482,6 +482,10 @@ class WatchRequest(BaseModel):
     what: str = Field(max_length=300)
 
 
+class ClearRequest(BaseModel):
+    until: float = Field(ge=0, allow_inf_nan=False)  # When the list came that somebody saw. 0 puts everything back.
+
+
 class StorageLimitRequest(BaseModel):
     place: str = Field(min_length=1, max_length=1100)
     limit: int | None  # None: the same as for all. 0: nobody wants to hear how full it is.
@@ -757,6 +761,11 @@ def complete_alert_channels(stored: dict[str, Any]) -> dict[str, Any]:
     return {**usual, **stored, "enabled_events": events, "known_problems": sorted(alerts.PROBLEMS)}
 
 
+def cleared_before(saved: Any) -> dict[str, Any]:
+    """When somebody cleared the list of what is over. Without a time in it, it would hide everything."""
+    return saved if isinstance(saved, dict) and isinstance(saved.get("until"), (int, float)) else {}
+
+
 def chosen_prometheus(saved: dict[str, Any]) -> dict[str, Any]:
     """What an administrator set on the settings screen.
 
@@ -785,6 +794,7 @@ def load_runtime_config() -> dict[str, Any]:
             "site": {},
             "storage_arrays": [],
             "unwatched": [],
+            "troubles_cleared": {},
             "storage_limits": {},
             "server_notes": {},
             "gear": [],
@@ -824,6 +834,7 @@ def complete_settings(data: dict[str, Any]) -> dict[str, Any]:
         "site": data.get("site") or {},
         "storage_arrays": data.get("storage_arrays") or [],
         "unwatched": data.get("unwatched") or [],
+        "troubles_cleared": cleared_before(data.get("troubles_cleared")),
         "storage_limits": dict(data.get("storage_limits") or {}),
         "server_notes": dict(data.get("server_notes") or {}),
         "gear": data.get("gear") or [],
@@ -3677,6 +3688,17 @@ def asked_strictly(query: str) -> list[dict[str, Any]] | None:
     return rows
 
 
+RACK_METERS: dict[str, int] = {}
+
+
+def look_at_racks() -> alerts.Findings:
+    known = WATCHER.problems.known({"rack.power"})
+    given = {rack["id"] for rack in hardware.clean_racks(rack_layout()[1]) if rack["watts_max"]}
+    if not given:
+        return alerts.Findings(gone=set(known))
+    return devices.judge_racks([rack for rack in hardware_view()["racks"] if rack["id"] in given], known, RACK_METERS)
+
+
 def own_gpu_count() -> int | None:
     """What nvidia-smi or the kernel says about this server. A card that is divided into slices (MIG) counts once. None: nobody can tell."""
     output, error = run_command_optional(["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"], timeout=4)
@@ -4033,7 +4055,7 @@ def message_writer() -> alerts.Writer:
 # By the names in sight.py.
 LOOKS = {
     "servers": alerts.Look(look_at_cluster), "space": alerts.Look(look_at_disks, alerts.DISKS_SILENT), "spaces": alerts.Look(look_at_spaces), "disks": alerts.Look(look_at_bays),
-    "parts": alerts.Look(look_at_parts), "devices": alerts.Look(look_at_devices), "inside": alerts.Look(look_at_inside), "signs": alerts.Look(look_at_signs), "clusters": alerts.Look(look_at_clusters), "gear": alerts.Look(look_at_gear),
+    "parts": alerts.Look(look_at_parts), "devices": alerts.Look(look_at_devices), "racks": alerts.Look(look_at_racks), "inside": alerts.Look(look_at_inside), "signs": alerts.Look(look_at_signs), "clusters": alerts.Look(look_at_clusters), "gear": alerts.Look(look_at_gear),
     "services": alerts.Look(look_at_services),
 }
 
@@ -6420,7 +6442,7 @@ def hardware_view(servers: list[dict[str, Any]] | None = None) -> dict[str, Any]
     for rack in shown:
         inside = [server for server in servers if server["rack"] == rack["id"] and server["kind"] != hardware.GEAR]
         measured = [server for server in inside if server["watts"]]
-        rack["watts"] = sum(server["watts"] for server in measured) or None
+        rack["watts"], rack["meters"] = sum(server["watts"] for server in measured) or None, len(measured)
         rack["watts_from"] = "server" if measured and len(measured) == len(inside) and all(server["watts_from"] == "server" for server in inside) else "part" if measured else ""
     for server in servers:
         server["label"] = labels.get(server["name"]) or server.get("called") or server["name"]
@@ -6951,6 +6973,21 @@ def watch_thing(request: WatchRequest, username: str = Cookie(default=None, alia
         INSIDE["at"] = -math.inf
         audit("alerts.watch", user, {"name": " ".join(filter(None, gone.values()))}, "ok")
     return shown_problems(user)
+
+
+@app.post("/api/problems/clear")
+def clear_ended(request: ClearRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """What was over by then leaves the list on the page of the troubles, for everybody. Nothing is deleted: the reports and the log have all of it."""
+    user = session_user(username)
+    require_permission(user, "ops.view")
+    require_permission(user, "admin.manage")
+    now = time.time()
+    with changing_settings("troubles_cleared"):
+        # What ended since the list came stays, as nobody has seen it there.
+        RUNTIME_CONFIG["troubles_cleared"] = {"until": min(request.until, now), "by": user or "", "at": now} if request.until else {}
+        save_runtime_config()
+    audit("alerts.clear" if request.until else "alerts.unclear", user)
+    return {"cleared": RUNTIME_CONFIG["troubles_cleared"] or None}
 
 
 def seen_now(place: str) -> bool:
@@ -8532,7 +8569,7 @@ def with_cover(shown: dict[str, Any] | None, user: str | None) -> dict[str, Any]
 @app.get("/api/incidents")
 def list_incidents(days: int = 92) -> dict[str, Any]:
     """The troubles of so many days, each with the report that somebody wrote about it."""
-    return {**INCIDENTS.overview(max(1, min(days, ledger.KEEP_DAYS)), time.time()), "zone": time_zone_name()}
+    return {**INCIDENTS.overview(max(1, min(days, ledger.KEEP_DAYS)), time.time()), "zone": time_zone_name(), "cleared": RUNTIME_CONFIG.get("troubles_cleared") or None}
 
 
 @app.get("/api/incidents/{name}")
@@ -9839,7 +9876,7 @@ WATCHING = {
         "/api/auth/login", "/api/auth/logout", "/api/auth/screen", "/api/access-model", "/api/admin/check", "/api/admin/version", "/api/admin/warranty",
         "/api/alert-channels", "/api/alert-channels/telegram", "/api/alert-channels/test", "/api/alert-channels/test-next", "/api/backups/make", "/api/clusters/add", "/api/clusters/change", "/api/clusters/code",
         "/api/clusters/connect", "/api/clusters/disconnect", "/api/clusters/news", "/api/clusters/page", "/api/clusters/remove", "/api/drill", "/api/drill/stop", "/api/drill/take", "/api/gear", "/api/gear/accept", "/api/gear/remove", "/api/gear/search", "/api/hardware/layout",
-        "/api/incidents/{name}", "/api/news", "/api/ondemand", "/api/papers/check", "/api/papers/handover", "/api/problems/ignore", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/problems/watch",
+        "/api/incidents/{name}", "/api/news", "/api/ondemand", "/api/papers/check", "/api/papers/handover", "/api/problems/clear", "/api/problems/ignore", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/problems/watch",
         "/api/programs/forget", "/api/prometheus/address", "/api/readers", "/api/readers/remove", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/screens", "/api/screens/remove", "/api/servers/name", "/api/servers/note", "/api/site",
         "/api/plans", "/api/plans/end", "/api/plans/remove", "/api/plans/skip",
         "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/services", "/api/services/remove", "/api/services/try", "/api/tasks", "/api/tasks/key", "/api/tasks/remove",

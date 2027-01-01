@@ -203,6 +203,27 @@ class RoomTests(unittest.TestCase):
         self.assertIn("gpu03 (41°C)", found.detail)
         self.assertIsNone(language.KOREAN.search(language.say(found.detail, "en")))
 
+    def test_the_power_of_a_rack(self):
+        def look(watts, *, given=10_000, meters=4, whole=True, known=(), memory=None):
+            rack = {"id": "r1", "name": "랙 1", "watts": watts, "watts_max": given, "watts_from": "server" if whole else "part", "meters": meters}
+            return devices.judge_racks([rack], known, {} if memory is None else memory)
+
+        near, over = "rack.power:r1", "rack.power:r1 severe"
+        self.assertEqual((look(8400).bad, look(8400).good), ([], {near, over}))
+        self.assertEqual((look(8700).bad, look(8700).good), ([], {over}))  # It does not come and go.
+        self.assertEqual([(one.key, one.title, alerts.is_urgent(one.key)) for watts in (9100, 11_200) for one in look(watts).bad], [(near, "랙 1 전력 91% 사용", False), (over, "랙 1 배정한 전력을 넘음 (112%)", True)])
+        self.assertEqual(look(9700).good, set())
+        self.assertEqual((look(None).bad, look(None).good, look(None).gone), ([], set(), set()))
+        self.assertEqual(look(9100, given=0, known=[near]).gone, {near})
+        self.assertEqual(devices.judge_racks([], [near], {}).gone, {near})
+        for whole in (True, False):
+            for text in (look(9100, whole=whole).bad[0].detail, look(9100).bad[0].title, look(11_200).bad[0].title):
+                self.assertIsNone(language.KOREAN.search(language.say(text.replace("랙 1", "r1"), "en")), text)
+        # When a server stops saying what it takes, the rack does not take less.
+        memory = {}
+        look(9100, memory=memory)
+        self.assertEqual((look(6000, meters=3, whole=False, memory=memory).good, look(6000, memory=memory).good), (set(), {near, over}))
+
     def test_one_or_two_servers_have_to_agree(self):
         self.assertEqual(devices.judge_room({"a": 35, "b": 24}).bad, [])
         self.assertEqual(len(devices.judge_room({"a": 35, "b": 33}).bad), 1)

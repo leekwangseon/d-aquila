@@ -2182,12 +2182,12 @@ def most_in_an_hour(times: list[float]) -> int:
 
 # Which topic a problem of alerts.py belongs to. All others are about jobs.
 PROBLEM_TOPICS = {
-    "gpu.hot": "hardware", "gpu.failed": "hardware", "room.hot": "hardware", "disk.failed": "hardware", "part.failed": "hardware", "disk.full": "storage", "storage.down": "storage", "target.down": "service",
+    "gpu.hot": "hardware", "gpu.failed": "hardware", "room.hot": "hardware", "rack.power": "hardware", "disk.failed": "hardware", "part.failed": "hardware", "disk.full": "storage", "storage.down": "storage", "target.down": "service",
     "server.down": "system", "service.failed": "service", "server.restarted": "system", "memory.out": "system", "clock.wrong": "system", "aquila.off": "system", "aquila.trouble": "system", "link.down": "network", "gear.down": "network", "gear.failed": "hardware", "ups.power": "hardware", "cluster.silent": "network", "cluster.problem": "service",
     "service.down": "service", "service.certificate": "service", "task.late": "service", "task.failed": "service",
 }
 # Problems of this server itself, of the whole cluster, and of other clusters, whose servers have no name here.
-NOTICED_HERE = {"slurm.down", "disk.full", "room.hot", "aquila.off", "aquila.trouble", "cluster.silent", "cluster.problem", "service.down", "service.certificate", "task.late", "task.failed"}
+NOTICED_HERE = {"slurm.down", "disk.full", "room.hot", "rack.power", "aquila.off", "aquila.trouble", "cluster.silent", "cluster.problem", "service.down", "service.certificate", "task.late", "task.failed"}
 
 
 class Answer:

@@ -699,6 +699,12 @@
                 <div data-devices hidden><span>스위치·전원</span><strong id="rackDeviceCount">–</strong></div>
                 <div data-devices hidden><span>확인할 장비</span><strong id="rackDeviceTroubles">–</strong></div>
               </div>
+              <section class="rack-card rack-power" id="rackPower" hidden>
+                <h3>랙 전력</h3>
+                <div id="rackPowerList"></div>
+                <p id="rackPowerNote"></p>
+                <button class="ghost-action" type="button" id="rackPowerEdit">배정한 전력 적기</button>
+              </section>
               <section class="rack-card rack-disks" id="rackDisks" hidden>
                 <h3>확인할 디스크</h3>
                 <div id="rackDiskList"></div>
@@ -740,7 +746,7 @@
                 <label>높이 (U)
                   <input name="units" type="number" min="1" max="60" required />
                 </label>
-                <label>전력 용량 (W)
+                <label>배정한 전력 (W)
                   <input name="watts" type="number" min="0" max="1000000" placeholder="모름" />
                 </label>
                 <button class="ghost-action" type="button" id="rackRemove">빈 랙 지우기</button>

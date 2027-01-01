@@ -15,6 +15,8 @@ SCRIPT = (ROOT / "logs.js").read_text(encoding="utf-8")
 # How the titles of the problems end that D-aquila finds itself, and words of the explanation that fits. The longest end counts: a server that is
 # "Slurm에서만 꺼짐" is not "꺼짐".
 EXPLAINED = {
+    "전력 1% 사용": "차단기가 내려가면",
+    "배정한 전력을 넘음 (1%)": "차단기가 내려가면",
     "Slurm에서만 꺼짐": "서버는 켜져 있는데",
     "꺼짐": "서버가 꺼졌거나",
     "점검 상태": "새 작업을 받지 않고",

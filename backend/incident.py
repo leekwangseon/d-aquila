@@ -36,7 +36,7 @@ TOGETHER, NEAR = 300, 1800
 # on its first day D-aquila finds all of them within a minute.
 AT_ONCE = {"node.down", "server.down", "server.restarted", "service.failed", "target.down", "storage.down", "link.down", "slurm.down", "aquila.off", "room.hot", "gpu.hot", "ups.power", "gear.down", "service.down"}
 # Each of these is a matter of its own, unless it is about the same server.
-ALONE = {"disk.failed", "part.failed", "gpu.failed", "disk.full", "clock.wrong", "gear.failed", "memory.out", "service.certificate", "task.late", "task.failed"}
+ALONE = {"disk.failed", "part.failed", "gpu.failed", "disk.full", "rack.power", "clock.wrong", "gear.failed", "memory.out", "service.certificate", "task.late", "task.failed"}
 # These are about no server, but not about the whole cluster either.
 OF_THE_LISTS = {*services.KINDS, *tasks.KINDS}
 # After a trouble the logs still arrive, and the graphs show how it went on.
@@ -50,7 +50,7 @@ LONGEST_FOR_JOBS = 3 * DAY
 
 # Which numbers say something about it. The first two that anybody knows are drawn.
 GRAPHS = {
-    "gpu.hot": ("gpu_temp", "gpu"), "gpu.failed": ("gpu_temp", "gpu"), "room.hot": ("air", "power"), "disk.full": ("storage",), "slurm.down": ("cpu", "gpu"),
+    "gpu.hot": ("gpu_temp", "gpu"), "gpu.failed": ("gpu_temp", "gpu"), "room.hot": ("air", "power"), "rack.power": ("power",), "disk.full": ("storage",), "slurm.down": ("cpu", "gpu"),
     "storage.down": ("network", "cpu"), "link.down": ("network", "cpu"), "part.failed": ("power", "gpu_temp", "cpu"),
     "node.down": ("cpu", "gpu_temp", "power", "memory"), "node.drain": ("cpu", "gpu_temp", "memory"), "server.down": ("cpu", "power", "memory"), "target.down": ("cpu", "memory"),
     "service.failed": ("cpu", "memory"), "server.restarted": ("power", "cpu", "memory"), "memory.out": ("memory", "cpu"),

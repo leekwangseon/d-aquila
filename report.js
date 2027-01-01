@@ -24,7 +24,7 @@ const REPORT_TROUBLES = {
   "node.down": t("서버 꺼짐"), "node.drain": t("점검 상태"), "slurm.down": t("Slurm 응답 없음"), "gpu.hot": t("GPU 과열"), "disk.full": t("저장 공간 부족"),
   "disk.failed": t("디스크 고장과 이상 징후"), "part.failed": t("부품 고장"), "storage.down": t("저장소 끊김"), "target.down": t("측정 중단"), "aquila.off": t("D-aquila 서버 꺼짐"),
   "service.failed": t("서버의 서비스 멈춤"), "server.restarted": t("저절로 다시 켜짐"), "memory.out": t("메모리 부족"),
-  "server.down": t("서버 응답 없음"), "gpu.failed": t("GPU 고장"), "room.hot": t("더운 서버실"), "link.down": t("네트워크 연결 끊김"), "ups.power": t("정전과 UPS 이상"), "gear.failed": t("스위치·전원 장치 고장"), "gear.down": t("스위치·전원 장치 응답 없음"), "clock.wrong": t("틀린 서버 시계"),
+  "server.down": t("서버 응답 없음"), "gpu.failed": t("GPU 고장"), "room.hot": t("더운 서버실"), "rack.power": t("거의 찬 랙 전력"), "link.down": t("네트워크 연결 끊김"), "ups.power": t("정전과 UPS 이상"), "gear.failed": t("스위치·전원 장치 고장"), "gear.down": t("스위치·전원 장치 응답 없음"), "clock.wrong": t("틀린 서버 시계"),
   "service.down": t("감시하는 서비스 이상"), "service.certificate": t("서비스 인증서 기간이 끝남"), "task.late": t("정기 작업 소식 없음"), "task.failed": t("정기 작업 실패"), "aquila.trouble": t("D-aquila 자체의 문제"),
   "cluster.silent": t("다른 클러스터의 소식 끊김"), "cluster.problem": t("다른 클러스터의 장애")
 };

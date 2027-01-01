@@ -369,6 +369,27 @@ class Addresses(unittest.TestCase):
             d_aquila.save_incident("000000000000", d_aquila.IncidentRequest())
         self.assertEqual(refused.exception.status_code, 403)
 
+    def test_an_administrator_clears_the_list_and_nothing_is_lost(self):
+        config, told = {}, []
+        ask = lambda until: d_aquila.clear_ended(d_aquila.ClearRequest(until=until))["cleared"]
+        with mock.patch.object(d_aquila, "session_user", lambda _: "kim"), mock.patch.object(d_aquila, "RUNTIME_CONFIG", config), mock.patch.object(d_aquila, "save_runtime_config"), mock.patch.object(d_aquila, "audit", lambda action, *_: told.append(action)):
+            with mock.patch.object(d_aquila, "has_permission", lambda _user, what: what != "admin.manage"), self.assertRaises(HTTPException) as refused:
+                ask(5)
+            self.assertEqual((refused.exception.status_code, config), (403, {}))
+            with mock.patch.object(d_aquila, "has_permission", lambda *_: True):
+                one = ask(5)
+                self.assertEqual((one["until"], one["by"]), (5, "kim"))
+                self.assertEqual(d_aquila.list_incidents()["cleared"], one)
+                self.assertLess(ask(9e12)["until"], 9e11)  # Nobody clears what has not happened yet.
+                self.assertIsNone(ask(0))
+                self.assertIsNone(d_aquila.list_incidents()["cleared"])
+        self.assertEqual(told, ["alerts.clear", "alerts.clear", "alerts.unclear"])
+        kept = {"until": 5.0, "by": "kim", "at": 6.0}
+        self.assertEqual([d_aquila.complete_settings({"troubles_cleared": one})["troubles_cleared"] for one in (kept, {}, {"until": "x"}, [1], None)], [kept, {}, {}, {}, {}])
+        for wrong in (-1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                d_aquila.ClearRequest(until=wrong)
+
     def test_the_open_troubles_and_the_logs_name_the_report(self):
         row = trouble(place="n1 weak")
         name = care.trouble_id("node.down", "n1 weak", T0 + 0.7)
