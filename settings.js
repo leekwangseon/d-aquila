@@ -1028,6 +1028,9 @@ const PROBLEM_NOTES = {
   "gear.failed": t("스위치나 전원 장치의 팬, 전원, 온도 등에 이상이 있을 때"),
   "gear.down": t("스위치, UPS, 랙 전원 장치가 답하지 않을 때"),
   "service.down": t("'서비스 감시'에 더한 웹 화면이나 포트가 답하지 않거나 오류를 낼 때"),
+  "kube.down": t("연결한 쿠버네티스의 API 서버가 답하지 않거나 읽기 계정을 거절할 때"),
+  "kube.node": t("쿠버네티스 노드가 준비되지 않았거나 메모리, 디스크 공간이 모자랄 때"),
+  "kube.pod": t("늘 떠 있어야 하는 파드가 계속 다시 시작하거나 시작하지 못할 때. 한 번 돌고 끝나는 작업(Job)은 알리지 않습니다."),
   "service.certificate": t("'서비스 감시'에 더한 서비스의 인증서가 끝나기 30일, 14일, 7일, 1일 전과 끝났을 때"),
   "task.late": t("백업 같은 정기 작업이 끝났다는 신호가 제때 오지 않을 때"),
   "task.failed": t("정기 작업이 실패했다고 알려 왔을 때"),
@@ -1938,7 +1941,7 @@ function careStates() {
 const CARE_ANSWERS = { checks: "admin", versions: "admin", warranty: "admin", place: "admin", links: "links", alarms: "alarms", people: "access", private: "way", clusters: "clusterSetup", services: "services", jobs: "policy", backup: "backups" };
 
 const CARE_PAGES = {
-  checks: drawChecks, versions: drawVersions, warranty: () => { drawWarrantyNews(); fillForm(careForms.warrantyForm); }, links: () => { drawLinks(); drawReaders(); }, alarms: drawAlarms,
+  checks: drawChecks, versions: drawVersions, warranty: () => { drawWarrantyNews(); fillForm(careForms.warrantyForm); }, links: () => { drawLinks(); drawReaders(); drawKubeCare(); }, alarms: drawAlarms,
   people: () => { drawPeoplePage(); drawScreens(); }, private: drawPrivate, place: () => fillForm(careForms.placeForm), clusters: () => drawClusterSetup(), jobs: drawJobSettings, backup: () => { drawBackups(); drawAway(); }, services: () => drawServicesPage()
 };
 
@@ -2042,7 +2045,7 @@ async function loadCare(again = false) {
     return own.answer;
   };
   await Promise.all([
-    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("clusterSetup", "/api/clusters/settings"), ask("services", "/api/services"), ask("readers", "/api/readers", linux && can("admin.manage")), ask("screens", "/api/screens", linux && can("admin.manage")), ask("backups", "/api/backups", can("admin.manage")), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux), ask("way", "/api/tls", linux),
+    ask("admin", `/api/admin?fresh=${again}`), ask("alarms", "/api/alert-channels"), ask("clusterSetup", "/api/clusters/settings"), ask("services", "/api/services"), ask("kube", "/api/kubernetes/settings", linux && can("admin.manage")), ask("readers", "/api/readers", linux && can("admin.manage")), ask("screens", "/api/screens", linux && can("admin.manage")), ask("backups", "/api/backups", can("admin.manage")), ask("access", "/api/access-model", linux), ask("links", "/api/discovery", linux), ask("way", "/api/tls", linux),
     ask("watched", "/api/prometheus/config", linux && installed.collects), ask("policy", "/api/job-policy", jobsHere), ask("partitions", "/api/partitions", jobsHere), ask("templates", "/api/job-templates", jobsHere)
   ]);
 }

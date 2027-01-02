@@ -415,7 +415,7 @@ class Watching(unittest.TestCase):
             answer["jobs"] = d_aquila.WATCHER.job_queue is None
         """)
         # These are only offered where there is something of the kind.
-        self.assertEqual(answer, {"kinds": ["cluster.problem", "cluster.silent", "gear.down", "gear.failed", "service.certificate", "service.down", "task.failed", "task.late", "ups.power"], "saved": 200, "jobs": True})
+        self.assertEqual(answer, {"kinds": ["cluster.problem", "cluster.silent", "gear.down", "gear.failed", "kube.down", "kube.node", "kube.pod", "service.certificate", "service.down", "task.failed", "task.late", "ups.power"], "saved": 200, "jobs": True})
         self.assertIn("job.submit", json.loads(self.settings.read_text(encoding="utf-8"))["alert_channels"]["enabled_events"])
 
 

@@ -79,6 +79,7 @@ SETTINGS: dict[str, tuple[str, Callable[[Any], str]] | None] = {
     "storage_limits": ("알림 기준이 따로 있는 저장 공간", count),
     "gear": ("더한 스위치와 전원 장치", count),
     "services": ("지켜보는 서비스", count),
+    "kubernetes": ("지켜보는 쿠버네티스", count),
     "tasks": ("지켜보는 정기 작업", count),
     "planned_work": ("점검 일정", count),
     "server_notes": None,  # People, and how to reach them.

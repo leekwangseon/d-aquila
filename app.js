@@ -16,7 +16,7 @@ let approvalTrouble = "";
 let refreshTimer = null;
 let currentUser = { username: "", role: "", permissions: [] };
 // What this installation is: "monitor" only watches, "full" has jobs, files and Jupyter as well.
-let installed = { mode: "full", collects: true, admins_only: false, ondemand_url: "", clusters: false, slurm: true, asRoot: false };
+let installed = { mode: "full", collects: true, admins_only: false, ondemand_url: "", clusters: false, kubernetes: false, slurm: true, asRoot: false };
 
 const loginScreen = document.querySelector("#loginScreen");
 const appShell = document.querySelector("#appShell");
@@ -30,6 +30,7 @@ const viewTitles = {
   overview: t("운영 개요"),
   troubles: t("장애"),
   clusters: t("클러스터"),
+  kubernetes: t("쿠버네티스"),
   resources: t("리소스 사용량"),
   graphs: t("그래프"),
   hardware: t("하드웨어"),
@@ -179,7 +180,7 @@ function onlyWatches() {
 }
 
 function learnInstallation(auth) {
-  installed = { mode: auth.mode, collects: auth.collects, admins_only: auth.admins_only, ondemand_url: auth.ondemand_url, clusters: Boolean(auth.clusters), slurm: auth.slurm !== false, asRoot: auth.as_root === true };
+  installed = { mode: auth.mode, collects: auth.collects, admins_only: auth.admins_only, ondemand_url: auth.ondemand_url, clusters: Boolean(auth.clusters), kubernetes: Boolean(auth.kubernetes), slurm: auth.slurm !== false, asRoot: auth.as_root === true };
   document.body.classList.toggle("monitor-mode", onlyWatches());
   document.body.classList.toggle("reads-prometheus", !installed.collects);
   document.body.classList.toggle("no-login", auth.auth_mode === "disabled");
@@ -222,6 +223,7 @@ function showApp(auth) {
   document.querySelectorAll(".own-files").forEach((element) => { element.hidden = !opensFiles(); });
   showSubmitButtons(can("jobs.submit"));
   showClusterMenu(installed.clusters);
+  showKubeMenu(installed.kubernetes);
   showSlurm();
   // Settings that a person may see but not change.
   document.querySelectorAll("fieldset[data-manage]").forEach((fields) => { fields.disabled = !fields.dataset.manage.split(" ").some(can); });
@@ -240,6 +242,7 @@ function showApp(auth) {
   if (isNewUser) resetLogs();
   if (isNewUser) resetReportKinds();
   if (isNewUser) resetClusters();
+  if (isNewUser) resetKube();
   if (isNewUser) selectJobTab(onlyWatches() ? "queue" : "mine");
   if (isNewUser) {
     followAddress(true);
@@ -738,6 +741,7 @@ async function refreshData() {
   if (currentView === "settings") loadCare();
   if (inLogs()) loadLogs();
   if (inClusters()) loadClusters();
+  if (inKube()) loadKube();
   const pieces = [
     () => BIG_LISTS[currentView]?.(),
     drawTroubles,
@@ -777,6 +781,7 @@ function switchView(view) {
   else showReportPages(false);
   drawFindNote();
   if (view === "clusters") openClusters();
+  if (view === "kubernetes") openKube();
   if (view === "troubles") openTroublesPage();
   // There is nothing to list before the first answers.
   if (arrived) BIG_LISTS[view]?.();

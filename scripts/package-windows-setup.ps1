@@ -32,6 +32,7 @@ $addData = @(
   "english.js;.",
   "jobs.js;.",
   "keep.js;.",
+  "kubernetes.js;.",
   "lang.js;.",
   "limits.js;.",
   "logs.js;.",

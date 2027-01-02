@@ -133,6 +133,10 @@ function troubleWay({ kind, place, server }) {
   if (kind === "part.failed") return toView("hardware", t("부품 상태 보기"), () => openPartServer(first, second || null));
   if (isGearName(server)) return toView("hardware", t("장비 보기"), () => openGear(server.slice(5)));
   if (kind === "target.down") return toSettings("links");
+  if (kind.startsWith("kube.")) return toView("kubernetes", t("쿠버네티스 보기"), () => {
+    [kubeShown, kubeWhich, kubeFind] = [first.split("/")[0], null, ""];
+    loadKube();
+  });
   if (/^(service\.(down|certificate)|task\.)/.test(kind)) return toSettings("services"); // What stopped inside a server (service.failed) belongs to that server.
   if (kind === "aquila.trouble" && place.startsWith("sight ")) return toSettings("links");
   if (kind === "aquila.trouble") return toSettings({ certificate: "checks", copy: "backup" }[mildestKey(place)] || "alarms");

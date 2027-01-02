@@ -43,7 +43,7 @@ FULL = {
     "access_model": {**d_aquila.default_access_model(), "admin_users": ["kim"], "viewer_users": ["bora"]},
     "storage_arrays": [{"name": "me5", "address": "10.0.0.9", "username": "u", "password": "p", "cipher": "c"}],
     "gear": [{"name": "leaf1", "address": "10.0.0.8", "user": "u", "community": "c", "cipher": "c"}],
-    "services": [{"id": "1", "name": "portal", "address": "https://x/y?token=1", "kind": "web"}], "tasks": [{"id": "2", "name": "backup", "key": "k"}],
+    "services": [{"id": "1", "name": "portal", "address": "https://x/y?token=1", "kind": "web"}], "kubernetes": [{"id": "8", "name": "lab", "address": "https://10.0.0.6:6443", "ca": "c", "token": "k", "added": 1}], "tasks": [{"id": "2", "name": "backup", "key": "k"}],
     "report": {**d_aquila.default_report(), "recipients": ["a"], "customer": "c"}, "site": {"name": "s", "facility": "f"}, "ondemand_url": "https://x", "prometheus_read_url": "http://u:p@x:9090",
     "clusters": [{"id": "3", "name": "c", "key": "k", "page": "p"}], "centers": [{"id": "4", "name": "c", "key": "k", "address": "a"}], "job_templates": [{"id": "t", "name": "n", "script": "s"}],
     "approvals": [{"id": "a", "username": "u", "job_name": "j"}], "installation": "i", "restored": {}, "unwatched": ["n"], "storage_limits": {"n1:/var": 95}, "facility_layout": {"racks": [{"name": "r"}]}, "admin_lifecycle": {}, "job_policy": {"enabled": True},

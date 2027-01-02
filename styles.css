@@ -9304,6 +9304,72 @@ tr.warn .part-what b { color: var(--warn); }
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
 }
 
+/* Kubernetes: nodes and pods. */
+
+[data-view-panel="kubernetes"].active,
+#kubeBody:not([hidden]) {
+  display: grid;
+  gap: 16px;
+}
+
+#kubeClusters { justify-self: start; }
+#kubeSubmit { margin-top: 12px; }
+#kubeNodes, #kubePods { overflow-x: auto; }
+
+.kube-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.kube-table { width: 100%; }
+
+.kube-table :is(th, td) {
+  padding: 9px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.kube-table td { overflow-wrap: anywhere; }
+.kube-table td small { display: block; color: var(--muted); font-size: 13px; }
+.kube-table tbody tr.bad { box-shadow: 3px 0 0 var(--bad-fill) inset; }
+.kube-table tbody tr.warn { box-shadow: 3px 0 0 var(--warn-fill) inset; }
+
+.kube-chip {
+  display: inline-block;
+  margin: 0 6px 3px 0;
+  padding: 2px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--round);
+  font-size: 13px;
+}
+
+.kube-chip.ok { border-color: var(--good-fill); color: var(--good); }
+.kube-chip.warn { border-color: var(--warn-fill); color: var(--warn); }
+.kube-chip.bad { border-color: var(--bad-fill); color: var(--bad); }
+
+.kube-gpus { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.kube-gpus meter { width: 80px; }
+
+@media (max-width: 760px) {
+  /* A row becomes a card. What a number means stands in front of it. */
+  .kube-table, .kube-table tbody { display: block; }
+  .kube-table thead { display: none; }
+
+  .kube-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .kube-table td { padding: 0; border: 0; }
+  .kube-table td:nth-child(-n + 2) { flex: 1 0 100%; }
+  .kube-table td[data-name]::before { margin-right: 6px; color: var(--muted); font-size: 13px; content: attr(data-name); }
+}
+
 /* How the servers and the switches are connected. */
 
 .panel.link-panel {

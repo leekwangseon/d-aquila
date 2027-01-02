@@ -1,5 +1,12 @@
 [
   {
+    "id": "2027-01-02-kubernetes",
+    "day": "2027-01-02",
+    "go": "care:links",
+    "ko": {"title": "쿠버네티스의 노드와 파드도 볼 수 있습니다", "text": "쓰고 있다면 '연결'의 '쿠버네티스 연결하기'에 나온 명령을 한 번 실행하고 연결 코드를 붙여 넣으세요. 보기만 하고 아무것도 바꾸지 않습니다."},
+    "en": {"title": "Kubernetes nodes and pods can be watched too", "text": "If you use it, run the command under 'Connect Kubernetes' in 'Connections' once and paste the connection code. D-aquila only looks and changes nothing."}
+  },
+  {
     "id": "2027-01-02-links",
     "day": "2027-01-02",
     "go": "view:hardware",

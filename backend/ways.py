@@ -38,7 +38,7 @@ PLACES = ("mail", "teams", "slack", "telegram")
 MOST_PLACES = 20
 # What a place can be for. Every kind of problem stands in one of them.
 GROUPS = {
-    "servers": ("서버와 서비스", ("node.down", "node.drain", "slurm.down", "server.down", "service.failed", "server.restarted", "memory.out", "clock.wrong", "target.down", "service.down", "service.certificate", "task.late", "task.failed")),
+    "servers": ("서버와 서비스", ("node.down", "node.drain", "slurm.down", "server.down", "service.failed", "server.restarted", "memory.out", "clock.wrong", "target.down", "service.down", "service.certificate", "task.late", "task.failed", "kube.down", "kube.node", "kube.pod")),
     "storage": ("저장소와 디스크", ("storage.down", "disk.full", "disk.failed")),
     "parts": ("GPU와 서버 부품", ("gpu.failed", "gpu.hot", "part.failed")),
     "room": ("정전, 온도, 네트워크", ("ups.power", "room.hot", "rack.power", "link.down", "gear.failed", "gear.down")),

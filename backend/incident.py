@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
-from backend import alerts, care, gear, ledger, report, services, tasks
+from backend import alerts, care, gear, kube, ledger, report, services, tasks
 from backend.hardware import expand_hosts, natural
 
 
@@ -34,11 +34,11 @@ MOST_ROWS, MOST_TOGETHER = 3000, 500
 TOGETHER, NEAR = 300, 1800
 # One cause, like a power failure, can bring all of these at once. A weak disk or a full storage of the same minute is mostly another matter:
 # on its first day D-aquila finds all of them within a minute.
-AT_ONCE = {"node.down", "server.down", "server.restarted", "service.failed", "target.down", "storage.down", "link.down", "slurm.down", "aquila.off", "room.hot", "gpu.hot", "ups.power", "gear.down", "service.down"}
+AT_ONCE = {"node.down", "server.down", "server.restarted", "service.failed", "target.down", "storage.down", "link.down", "slurm.down", "aquila.off", "room.hot", "gpu.hot", "ups.power", "gear.down", "service.down", "kube.down", "kube.node"}
 # Each of these is a matter of its own, unless it is about the same server.
-ALONE = {"disk.failed", "part.failed", "gpu.failed", "disk.full", "rack.power", "clock.wrong", "gear.failed", "memory.out", "service.certificate", "task.late", "task.failed"}
+ALONE = {"disk.failed", "part.failed", "gpu.failed", "disk.full", "rack.power", "clock.wrong", "gear.failed", "memory.out", "service.certificate", "task.late", "task.failed", "kube.pod"}
 # These are about no server, but not about the whole cluster either.
-OF_THE_LISTS = {*services.KINDS, *tasks.KINDS}
+OF_THE_LISTS = {*services.KINDS, *tasks.KINDS, *kube.KINDS}
 # After a trouble the logs still arrive, and the graphs show how it went on.
 SETTLED = 900
 # So long after its end a trouble gets its facts kept without being asked. The logs reach back seven days.

@@ -45,7 +45,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from backend import accounts, alerts, care, certificates, clusters, copy_away, devices, disk_words, disks, drill, exchanged, file_transfer, filling, forms, gear, gear_days, gpu_makers, handover, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, kept, language, ledger, links, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, news, one_server, own_files, papers, parts, patience, planned, power, reach, readers, report, report_mail, request_origin, screens, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, support, tasks, upkeep, version, watched, ways
+from backend import accounts, alerts, care, certificates, clusters, copy_away, devices, disk_words, disks, drill, exchanged, file_transfer, filling, forms, gear, gear_days, gpu_makers, handover, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, kept, kube, language, ledger, links, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, news, one_server, own_files, papers, parts, patience, planned, power, reach, readers, report, report_mail, request_origin, screens, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, support, tasks, upkeep, version, watched, ways
 from backend.language import Language
 from backend.mode import MODE, web_address
 from backend.own_files import keep_private, write_whole
@@ -133,6 +133,8 @@ OPS_PATHS = {
     "/api/servers/{name}/past",
     "/api/services",
     "/api/services/history",
+    "/api/kubernetes",
+    "/api/kubernetes/settings",
     "/api/support",
     "/api/targets",
     "/api/tls",
@@ -158,6 +160,7 @@ async def lifespan(_app: FastAPI):
     BACKUPS.start()
     support.HEARD.listen()
     SERVICES.start()
+    KUBE.start()
     if BROUGHT_BACK is not None:
         audit("backup.restore", None, {"made": BROUGHT_BACK.get("made"), "before": BROUGHT_BACK.get("before")})
     threading.Thread(target=send_events, name="event-messages", daemon=True).start()
@@ -800,6 +803,7 @@ def load_runtime_config() -> dict[str, Any]:
             "server_notes": {},
             "gear": [],
             "services": [],
+            "kubernetes": [],
             "tasks": [],
             "readers": [],
             "screens": [],
@@ -840,6 +844,7 @@ def complete_settings(data: dict[str, Any]) -> dict[str, Any]:
         "server_notes": dict(data.get("server_notes") or {}),
         "gear": data.get("gear") or [],
         "services": data.get("services") or [],
+        "kubernetes": data.get("kubernetes") or [],
         "tasks": data.get("tasks") or [],
         "readers": data.get("readers") or [],
         "screens": data.get("screens") or [],
@@ -1285,6 +1290,7 @@ def me(response: Response, d_aquila_session: str | None = Cookie(default=None, a
         "ondemand_url": ondemand_url(),
         "role": user_role(username or screen),
         "clusters": has_permission(username, "ops.view") and bool(connected_clusters()),
+        "kubernetes": has_permission(username, "ops.view") and bool(typed_kubernetes()),
         "slurm": bool(username or screen) and slurm_here(),
         "https_port": certificates.TLS.port if certificates.TLS.on else 0,
         "as_root": works_as_root(username),
@@ -4061,6 +4067,12 @@ def look_at_services() -> alerts.Findings:
     return found
 
 
+def look_at_kubernetes() -> alerts.Findings:
+    """Asked in a thread of its own as well."""
+    known = {key for key, item in list(WATCHER.problems.items.items()) if item["kind"] in kube.KINDS}
+    return kube.judge(KUBE.rows(), known, time.time(), server_called(), servers_off()) if known or typed_kubernetes() else alerts.Findings()
+
+
 def look_at_own_files() -> alerts.Findings:
     """D-aquila itself. The graphs are written every 15 seconds, so they know first when nothing can be written any more, and when it works again."""
     AUDIT.again(AUDIT_LOG_PATH)
@@ -4139,7 +4151,7 @@ def told_here() -> dict[str, Any]:
 
 WATCHER = alerts.Watcher(
     GENERATED_DIR,
-    [*LOOKS.values(), alerts.Look(look_at_fabric), alerts.Look(look_at_own_files), alerts.Look(look_at_sight)],
+    [*LOOKS.values(), alerts.Look(look_at_fabric), alerts.Look(look_at_kubernetes), alerts.Look(look_at_own_files), alerts.Look(look_at_sight)],
     lambda: told_here(),
     message_writer,
 )
@@ -6678,6 +6690,7 @@ def alert_events() -> dict[str, str]:
     asked_for = {
         "cluster.silent": bool(others), "cluster.problem": any(row.get("tell") for row in others), **dict.fromkeys((gear.POWER_KIND, gear.FAILED_KIND, gear.DOWN_KIND), devices_there),
         **dict.fromkeys(services.KINDS, bool(typed_services() or still & set(services.KINDS))), **dict.fromkeys(tasks.KINDS, bool(typed_tasks() or still & set(tasks.KINDS))),
+        **dict.fromkeys(kube.KINDS, bool(typed_kubernetes() or still & set(kube.KINDS))),
     }
     return {kind: words for kind, words in events.items() if asked_for.get(kind, True)}
 
@@ -7819,6 +7832,76 @@ def without(rows: list[dict[str, Any]], wanted: str) -> tuple[str, list[dict[str
     if not gone:
         raise HTTPException(status_code=404, detail="목록에 없습니다. 다른 사람이 이미 뺐을 수 있습니다.")
     return gone["name"], [row for row in rows if row is not gone]
+
+
+# ---------------------------------------------------------------------------
+# Kubernetes, see kube.py
+# ---------------------------------------------------------------------------
+
+
+def typed_kubernetes() -> list[dict[str, Any]]:
+    return [row for row in RUNTIME_CONFIG.get("kubernetes") or [] if isinstance(row, dict)]
+
+
+KUBE = kube.Clusters(typed_kubernetes)
+
+
+class KubernetesRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=60_000)
+    name: str = Field(default="", max_length=40)
+
+
+@app.get("/api/kubernetes")
+def get_kubernetes(id: str = "", which: Literal["auto", "", "wrong", "gpu"] = "auto", find: str = Query(default="", max_length=100), username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    require_permission(session_user(username), "ops.view")
+    rows, now = sorted(KUBE.rows(), key=lambda row: hardware.natural(row["name"])), time.time()
+    row = next((row for row in rows if row["id"] == id), None) or next((row for row in rows if row["state"] == "bad"), rows[0] if rows else None)
+    if which == "auto":  # What is wrong comes first, where anything is.
+        which = "wrong" if row and not find and any(kube.is_wrong(pod, now) for pod in row["pods"]) else ""
+    return {"clusters": [{key: row[key] for key in ("id", "name", "state")} for row in rows], "shown": kube.for_the_page(row, now, server_called(), which, find) if row else None, "which": which}
+
+
+def kubernetes_settings() -> dict[str, Any]:
+    """The key of a cluster is never shown again."""
+    rows = [{**{key: row[key] for key in ("id", "name", "address", "state", "said")}, "nodes": len(row["nodes"]), "pods": len(row["pods"])} for row in KUBE.rows()]
+    return {"clusters": sorted(rows, key=lambda row: hardware.natural(row["name"]))}
+
+
+@app.get("/api/kubernetes/settings")
+def get_kubernetes_settings(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    require_permission(session_user(username), "admin.manage")
+    return kubernetes_settings()
+
+
+@app.post("/api/kubernetes")
+def add_kubernetes(request: KubernetesRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """Another cluster, or a new code for one that is here: that is the one with the same address. It is asked at once."""
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    try:
+        said = kube.read_code(request.code)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    with changing_settings("kubernetes"):
+        before = next((row for row in typed_kubernetes() if row["address"] == said["address"]), None)
+        name = " ".join(request.name.split()) or (before or said)["name"] or "kubernetes"
+        row = {**said, "id": before["id"] if before else secrets.token_hex(6), "name": name, "added": time.time()}
+        RUNTIME_CONFIG["kubernetes"] = [*one_more(typed_kubernetes(), row["id"] if before else "", name, kube.MOST), row]
+        save_runtime_config()
+    audit("kubernetes.change" if before else "kubernetes.add", user, {"name": name, "address": row["address"]}, "ok")
+    KUBE.ask(row)
+    return {**kubernetes_settings(), "added": row["id"]}
+
+
+@app.post("/api/kubernetes/remove")
+def remove_kubernetes(request: ListedRequest, username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    user = session_user(username)
+    require_permission(user, "admin.manage")
+    with changing_settings("kubernetes"):
+        name, RUNTIME_CONFIG["kubernetes"] = without(typed_kubernetes(), request.id)
+        save_runtime_config()
+    audit("kubernetes.remove", user, {"name": name}, "ok")
+    return kubernetes_settings()
 
 
 @app.post("/api/tasks")
@@ -9718,7 +9801,7 @@ def disconnect_center(request: ClusterRequest, username: str = Cookie(default=No
     return cluster_settings()
 
 
-PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "handover.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "keep.js", "lang.js", "limits.js", "links.js", "logs.js", "names.js", "news.js", "papers.js", "parts.js", "pauses.js", "plans.js", "racks.js", "ranges.js", "readers.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "screens.js", "server.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "together.js", "troubles.js", "troubles_page.js", "wall.js", "ways.js"}
+PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "handover.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "keep.js", "kubernetes.js", "lang.js", "limits.js", "links.js", "logs.js", "names.js", "news.js", "papers.js", "parts.js", "pauses.js", "plans.js", "racks.js", "ranges.js", "readers.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "screens.js", "server.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "together.js", "troubles.js", "troubles_page.js", "wall.js", "ways.js"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -9934,7 +10017,7 @@ WATCHING = {
         "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/accounts", "/api/accounts/check", "/api/admin",
         "/api/alert-channels", "/api/audit", "/api/backups", "/api/backups/{name}", "/api/clusters", "/api/clusters/curves", "/api/clusters/settings", "/api/clusters/summary", "/api/discovery",
         "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/gear", "/api/gear/{name:path}", "/api/handover", "/api/hardware", "/api/history", "/api/history/nodes", "/api/history/troubles", "/api/incidents", "/api/incidents/{name}",
-        "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/links", "/api/live", "/api/live/nodes", "/api/logs", "/api/news", "/api/nodes", "/api/papers/handover/{number}/changes",
+        "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/kubernetes", "/api/kubernetes/settings", "/api/links", "/api/live", "/api/live/nodes", "/api/logs", "/api/news", "/api/nodes", "/api/papers/handover/{number}/changes",
         "/api/papers/handover/{number}/excel", "/api/papers/{kind}", "/api/papers/{kind}/{number}", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/problems", "/api/readers", "/api/report", "/api/report.xlsx",
         "/api/report/settings", "/api/screens", "/api/servers/{name}", "/api/servers/{name}/past", "/api/services", "/api/services/history", "/api/summary", "/api/support", "/api/system", "/api/targets", "/api/tls", "/api/tls/authority", readers.PATH,
     },
@@ -9947,7 +10030,7 @@ WATCHING = {
         "/api/incidents/{name}", "/api/news", "/api/ondemand", "/api/papers/check", "/api/papers/handover", "/api/problems/clear", "/api/problems/ignore", "/api/problems/pause", "/api/problems/resume", "/api/problems/take", "/api/problems/watch",
         "/api/programs/forget", "/api/prometheus/address", "/api/readers", "/api/readers/remove", "/api/report/note", "/api/report/settings", "/api/report/test", "/api/screens", "/api/screens/remove", "/api/servers/name", "/api/servers/note", "/api/site",
         "/api/plans", "/api/plans/end", "/api/plans/remove", "/api/plans/skip",
-        "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/services", "/api/services/remove", "/api/services/try", "/api/tasks", "/api/tasks/key", "/api/tasks/remove",
+        "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/kubernetes", "/api/kubernetes/remove", "/api/services", "/api/services/remove", "/api/services/try", "/api/tasks", "/api/tasks/key", "/api/tasks/remove",
         "/api/storage/arrays", "/api/storage/arrays/remove", "/api/storage/empty", "/api/storage/forget", "/api/storage/limit",
     },
 }

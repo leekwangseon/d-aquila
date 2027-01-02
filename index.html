@@ -98,6 +98,10 @@
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6v5H9zM3 16h6v5H3zM15 16h6v5h-6zM12 8v4M6 16v-4h12v4"/></svg>
             <span>클러스터</span>
           </button>
+          <button class="nav-item" type="button" data-view="kubernetes" hidden>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.500l8 4.500v10l-8 4.500-8-4.500v-10z"/><path d="M4 7l8 4.500L20 7M12 11.500v10"/></svg>
+            <span>쿠버네티스</span>
+          </button>
           <button class="nav-item" type="button" data-view="resources" data-permission="ops.view">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
             <span>리소스</span>
@@ -411,6 +415,29 @@
             <p class="care-hint bad" id="troubleSays" role="status"></p>
           </div>
           <div id="troublesHost"></div>
+        </section>
+        <section class="view" data-view-panel="kubernetes">
+          <div class="segmented" id="kubeClusters" role="group" aria-label="쿠버네티스 고르기" hidden></div>
+          <div id="kubeVerdict" aria-live="polite"></div>
+          <div id="kubeBody" hidden>
+            <section class="panel"><div class="cluster-sums" id="kubeSums"></div></section>
+            <article class="panel">
+              <div class="panel-header"><div><h2>노드</h2></div></div>
+              <div id="kubeNodes"></div>
+            </article>
+            <article class="panel">
+              <div class="panel-header"><div><h2>파드</h2></div></div>
+              <div class="kube-tools">
+                <div class="segmented" id="kubeWhich" role="group" aria-label="볼 파드"></div>
+                <label class="log-search">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M16.500 16.500L21 21"/></svg>
+                  <input id="kubeSearch" type="search" maxlength="100" placeholder="파드, 네임스페이스, 노드 이름" aria-label="검색" autocomplete="off" spellcheck="false" />
+                </label>
+              </div>
+              <div id="kubePods"></div>
+              <p class="care-hint" id="kubeMore"></p>
+            </article>
+          </div>
         </section>
         <section class="view" data-view-panel="clusters">
           <section class="panel log-top" id="clusterTop" data-tone="todo">
@@ -1509,6 +1536,25 @@
                     </form>
                   </details>
                 </section>
+                <section class="care-card" id="kubeCard" hidden>
+                  <div class="care-rows" id="kubeRows"></div>
+                  <details class="advanced-fields">
+                    <summary>쿠버네티스 연결하기</summary>
+                    <form id="kubeForm" novalidate>
+                      <fieldset data-manage="admin.manage">
+                        <p class="care-hint">1. kubectl을 쓸 수 있는 서버에서, 내려받은 D-aquila 폴더로 가서 이 명령을 실행하세요. 노드와 파드의 목록만 읽는 계정을 만들고 연결 코드를 보여 줍니다.</p>
+                        <div id="kubeCommand"></div>
+                        <p class="care-hint">2. 연결 코드를 여기에 붙여 넣으세요. 비밀번호와 같으니 다른 사람에게 보이지 마세요.</p>
+                        <div class="form-grid">
+                          <label class="care-field">연결 코드<input id="kubeCode" type="password" maxlength="60000" autocomplete="off" spellcheck="false" placeholder="KUBE1." /></label>
+                          <label class="care-field">이름 (비우면 쿠버네티스에 적힌 이름)<input id="kubeName" maxlength="40" autocomplete="off" /></label>
+                        </div>
+                        <p class="care-hint" id="kubeSays" role="status"></p>
+                        <button class="primary-action" type="submit" id="kubeSubmit">연결하기</button>
+                      </fieldset>
+                    </form>
+                  </details>
+                </section>
                 <section class="care-card">
                   <div id="prometheusLink"></div>
                   <details class="advanced-fields">
@@ -2326,6 +2372,7 @@ date</textarea>
     <script src="./ways.js?v=20261227-hidden"></script>
     <script src="./news.js?v=20261227-hidden"></script>
     <script src="./services.js?v=20261227-hidden"></script>
+    <script src="./kubernetes.js?v=20270102-kubernetes"></script>
     <script src="./readers.js?v=20261227-hidden"></script>
     <script src="./screens.js?v=20261227-hidden"></script>
     <script src="./logs.js?v=20261227-hidden"></script>

@@ -43,6 +43,8 @@ START_AFTER_KIND = {
     "service.failed": 300, "server.restarted": 300,
     # A switch needs some minutes to start as well. When the power is gone, the battery of a UPS may last for only five.
     "gear.down": 330, "ups.power": 60,
+    # A node that starts again is away as long as any server. A pod that starts again once is nothing, see LATELY in kube.py.
+    "kube.down": 330, "kube.node": 330, "kube.pod": 720,
     # Whoever put these on the list said how long to wait, see services.py and tasks.py.
     "service.down": 0, "service.certificate": 0, "task.late": 0, "task.failed": 0,
 }
@@ -173,6 +175,9 @@ PROBLEMS = {
     "service.certificate": "서비스 인증서 기간이 끝남",
     "task.late": "정기 작업 소식 없음",
     "task.failed": "정기 작업 실패",
+    "kube.down": "쿠버네티스를 볼 수 없음",
+    "kube.node": "쿠버네티스 노드의 이상",
+    "kube.pod": "쿠버네티스 파드의 이상",
     "target.down": "측정 프로그램 중단",
     "aquila.trouble": "D-aquila 자체의 문제",
     # These two are only offered where other clusters send their news, see alert_events in d_aquila.py.
@@ -183,7 +188,7 @@ PROBLEMS = {
     "warranty.ends": "장비 보증이 곧 끝남",
 }
 # Something does not work right now, and somebody has to know at night as well. A disk that may fail one day can wait, see is_urgent.
-URGENT = {"node.down", "slurm.down", "server.down", "service.failed", "gpu.failed", "room.hot", "storage.down", "disk.failed", "part.failed", "link.down", "ups.power", "gear.failed", "gear.down", "service.down", "service.certificate", "task.late", "task.failed", "aquila.trouble", "aquila.off", "cluster.silent"}
+URGENT = {"node.down", "slurm.down", "server.down", "service.failed", "gpu.failed", "room.hot", "storage.down", "disk.failed", "part.failed", "link.down", "ups.power", "gear.failed", "gear.down", "service.down", "service.certificate", "task.late", "task.failed", "kube.down", "kube.node", "aquila.trouble", "aquila.off", "cluster.silent"}
 # These happen and are over. Nobody mends them, so people hear of them once, and never that they were solved.
 ONCE = {"server.restarted", "memory.out"}
 EVENTS = {

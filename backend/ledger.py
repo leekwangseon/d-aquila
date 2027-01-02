@@ -891,7 +891,7 @@ def server_in_trouble(row: dict[str, Any]) -> str:
     if row.get("server"):
         return str(row["server"])
     kind, place, title = row["kind"], str(row["place"]), str(row["title"])
-    if kind in {"gpu.failed", "link.down", "clock.wrong", "gear.down", "gear.failed", "ups.power", "service.down", "service.certificate", "task.late", "task.failed", *inside.KINDS}:
+    if kind in {"gpu.failed", "link.down", "clock.wrong", "gear.down", "gear.failed", "ups.power", "service.down", "service.certificate", "task.late", "task.failed", "kube.down", "kube.node", "kube.pod", *inside.KINDS}:
         return str(row.get("server") or "")
     if kind in {"node.down", "node.drain", "gpu.hot"}:
         return re.sub(" (weak|severe)$", "", place)
