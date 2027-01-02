@@ -303,7 +303,7 @@ bash() {{ echo "asked: $D_AQUILA_WATCH_DISKS" >&3; [ -z "{python}" ] || : > "$DI
     @unittest.skipIf(os.name == "nt", "needs bash")
     def test_a_timer_that_nobody_wants_any_more_leaves_no_old_news(self):
         """D-aquila would call the disks silent for a week, and send people to look whether the server is on."""
-        there = 'watch_disks "$FOLDER/lib/metrics"; : > "$FOLDER/lib/metrics/d-aquila-disks.prom"; : > "$FOLDER/lib/metrics/d-aquila-states.prom"; : > "$FOLDER/lib/metrics/other.prom"; rm "$FOLDER/calls"'
+        there = 'watch_disks "$FOLDER/lib/metrics"; : > "$FOLDER/lib/metrics/d-aquila-disks.prom"; : > "$FOLDER/lib/metrics/d-aquila-states.prom"; : > "$FOLDER/lib/metrics/d-aquila-fabric.prom"; : > "$FOLDER/lib/metrics/other.prom"; rm "$FOLDER/calls"'
         said = self.on_a_server(there, "export D_AQUILA_WATCH_DISKS=false", 'watch_disks ""', 'cat "$FOLDER/calls"', 'ls "$FOLDER/lib/metrics"')
         self.assertEqual(said, [
             "The disks of this server are not watched any more, and neither are its services and folders.",
@@ -327,6 +327,10 @@ bash() {{ echo "asked: $D_AQUILA_WATCH_DISKS" >&3; [ -z "{python}" ] || : > "$DI
         # The question about the cables goes through the whole network. Of all servers only the one with D-aquila always asks it.
         own = self.on_a_server('D_AQUILA_OWN_SERVER=true', 'watch_disks "$FOLDER/lib/metrics"', 'grep ^ExecStart "$FOLDER/units/d-aquila-fabric.service"')
         self.assertTrue(own[0].endswith(" --always"), own)
+        # Also after somebody installed the programs on it as on any other server.
+        again = self.on_a_server('D_AQUILA_OWN_SERVER=true', 'watch_disks "$FOLDER/lib/metrics"', 'unset D_AQUILA_OWN_SERVER', 'watch_disks "$FOLDER/lib/metrics"', 'grep ^ExecStart "$FOLDER/units/d-aquila-fabric.service"',
+                                 ': > "$FOLDER/lib/metrics/d-aquila-fabric.prom"', 'export D_AQUILA_WATCH_DISKS=false', 'watch_disks "" > /dev/null', 'ls "$FOLDER/lib/metrics"')
+        self.assertEqual((again[0].endswith(" --always"), again[1:]), (True, []), again)
 
     @unittest.skipIf(os.name == "nt", "needs bash")
     def test_a_server_without_the_timer_is_left_alone(self):

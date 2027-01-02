@@ -977,7 +977,7 @@ class ProblemBook:
         bad = {problem.key for problem in found.bad}
         for key, item in list(self.items.items()):
             if key not in bad:
-                self._not_bad(key, item, "good" if key in found.good else "gone" if key in found.gone else "", now)
+                self._not_bad(key, item, "good" if key in found.good else "gone" if key in found.gone or item["kind"] not in PROBLEMS else "", now)  # A newer version knew more kinds. Here no look ever ends them.
         # When the power comes back, a thousand can end at once. The ledger comes once a minute, and has to see how each of them ended.
         late = len(self.past) - MOST_REMEMBERED
         self.past = [row for place, row in enumerate(self.past) if now - row["ended"] < (REMEMBER if place >= late else UNSTEADY_WITHIN)]
@@ -1483,6 +1483,13 @@ class ProblemBook:
         """The remembered problems of these kinds, and whether they are open."""
         with self._lock:
             return {key: bool(item["opened"] and not item.get("closed")) for key, item in self.items.items() if item["kind"] in kinds}
+
+    def ending(self, since: float) -> list[str]:
+        """The names of those that look over, while nobody is sure yet, and of those that were not sure at that time. No list showed them then."""
+        with self._lock:
+            rows = [(item["kind"], key.split(":", 1)[1], item["since"]) for key, item in self.items.items() if item["opened"] and item.get("ended") and not item.get("closed")]
+            rows += [(row["kind"], row["place"], row["since"]) for row in self.past if self._ended.get(f"{row['kind']}:{row['place']}", 0) > since]
+            return [care.report_id(*row) for row in rows]
 
     def open_problems(self) -> list[dict[str, Any]]:
         with self._lock:

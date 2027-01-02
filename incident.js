@@ -284,7 +284,7 @@ function drawIncidentRows() {
   const past = groups.filter(({ ended }) => ended).reverse();
   // Only the page of the troubles can be cleared. In the reports stands everything.
   const cleared = here ? incidentList.cleared : null;
-  const left = cleared ? past.filter(({ ended }) => ended > cleared.until) : past;
+  const left = cleared ? past.filter(({ ended, rows }) => ended > cleared.until || rows.some(({ id }) => cleared.kept?.includes(id))) : past;
   const over = incidentAway ? past : left;
   const shown = incidentAll ? over : over.slice(0, INCIDENT_ROWS);
   const part = (title, rows) => (rows.length ? `<h2>${title} <span>${rows.length}</span></h2>${rows.map(incidentRow).join("")}` : "");

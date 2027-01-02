@@ -377,8 +377,9 @@ class Addresses(unittest.TestCase):
                 ask(5)
             self.assertEqual((refused.exception.status_code, config), (403, {}))
             with mock.patch.object(d_aquila, "has_permission", lambda *_: True):
-                one = ask(5)
-                self.assertEqual((one["until"], one["by"]), (5, "kim"))
+                with mock.patch.object(d_aquila.WATCHER.problems, "ending", lambda since: [f"since {since:g}"]):
+                    one = ask(5)
+                self.assertEqual((one["until"], one["by"], one["kept"]), (5, "kim", ["since 5"]))
                 self.assertEqual(d_aquila.list_incidents()["cleared"], one)
                 self.assertLess(ask(9e12)["until"], 9e11)  # Nobody clears what has not happened yet.
                 self.assertIsNone(ask(0))

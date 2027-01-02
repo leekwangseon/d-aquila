@@ -111,7 +111,7 @@ class Program(unittest.TestCase):
 class Cables(unittest.TestCase):
     def setUp(self):
         self.fabric = links.Fabric()
-        self.fabric.take(1000, read(SAID))
+        self.fabric.take([(1000, read(SAID))])
 
     def judge(self, now=5000, **more):
         about = {"server_of": server_of, "off": set(), "told": set(), "watched": set(), "known": ()} | more
@@ -129,43 +129,43 @@ class Cables(unittest.TestCase):
         self.assertEqual((found.bad, len(found.good)), ([], 3 + 3 + 2))
 
     def test_a_cable_between_switches(self):
-        self.fabric.take(1600, without((LEAF1, "40")))
+        self.fabric.take([(1600, without((LEAF1, "40")))])
         [problem] = self.judge(now=1700).bad
         self.assertEqual((problem.title, problem.since), ("InfiniBand 스위치 ib-leaf1, ib-core 사이의 케이블 1개가 끊김", 1600))
         self.assertIn("케이블 2개 중 1개가 남아", problem.detail)
         self.assertIn("포트 40에", problem.detail)
         self.assertEqual(self.judge(now=1700, watched={"ib-core"}).bad, [])  # It says so itself.
-        self.fabric.take(2200, read(SAID))
+        self.fabric.take([(2200, read(SAID))])
         self.assertIn(problem.key, self.judge(now=2300).good)
 
     def test_a_dead_switch_is_one_problem(self):
         for at in (1600, 2200):
-            self.fabric.take(at, without((LEAF2, None)))
+            self.fabric.take([(at, without((LEAF2, None)))])
         [problem] = self.judge(now=2300).bad
         self.assertEqual(problem.title, "InfiniBand 스위치 ib-leaf2의 모든 연결이 끊김")
         self.assertIn("gpu03", problem.detail)
 
     def test_the_cable_of_a_server(self):
-        self.fabric.take(1600, without((LEAF1, "2")))
+        self.fabric.take([(1600, without((LEAF1, "2")))])
         self.assertEqual(self.judge(now=1700).bad, [])  # It may only have been started again.
-        self.fabric.take(2200, without((LEAF1, "2")))
+        self.fabric.take([(2200, without((LEAF1, "2")))])
         self.assertEqual([(one.title, one.server) for one in self.judge(now=2300).bad], [("gpu02 InfiniBand 연결 끊김", "gpu02")])
         self.assertEqual(self.judge(now=2300, off={"gpu02"}).bad, [])
         self.assertEqual(self.judge(now=2300, told={"gpu02"}).bad, [])
 
     def test_a_cable_that_was_moved_or_given_up(self):
         moved = [{**one, "b_port": "7"} if one["a"].endswith("a2") else one for one in read(SAID)]
-        self.fabric.take(1600, moved)
+        self.fabric.take([(1600, moved)])
         self.assertFalse([one for one in self.fabric.cables.values() if "gone" in one])
         gone = [one for one in moved if not one["a"].endswith("a1")]
-        self.fabric.take(2200, gone)
-        self.fabric.take(2200 + links.ACCEPT_AFTER, gone)
+        self.fabric.take([(2200, gone)])
+        self.fabric.take([(2200 + links.ACCEPT_AFTER, gone)])
         key = "link.down:fabric H-b8599f03000000a1 1"
         found = self.judge(now=2300 + links.ACCEPT_AFTER, known=[key])
         self.assertEqual((found.bad, found.gone), ([], {key}))
 
     def test_an_old_reading_says_nothing(self):
-        self.fabric.take(1600, without((LEAF1, "2")))
+        self.fabric.take([(1600, without((LEAF1, "2")))])
         found = self.judge(now=1600 + links.OLD + 1, known=["link.down:fabric x"])
         self.assertEqual((found.bad, found.good, found.gone), ([], set(), set()))
 
@@ -180,9 +180,84 @@ class Cables(unittest.TestCase):
     def test_the_newest_of_two_servers_counts(self):
         rows = [{"metric": {"__name__": "d_aquila_fabric_read_seconds", "instance": name}, "value": at} for name, at in (("a", 5.0), ("b", 9.0))]
         rows += [{"metric": {"__name__": "d_aquila_fabric_link", "instance": name, **read(SAID)[at]}, "value": 1.0} for at, name in enumerate("ab")]
-        at, several = links.newest_reading(rows)
-        self.assertEqual((at, [one["a"] for one in several]), (9.0, [read(SAID)[1]["a"]]))
-        self.assertEqual(links.newest_reading([]), (0.0, []))
+        self.assertEqual([(at, [one["a"] for one in several]) for at, several in links.readings(rows)], [(5.0, [read(SAID)[0]["a"]]), (9.0, [read(SAID)[1]["a"]])])
+        self.assertEqual(links.readings([]), [])
+        self.assertEqual([self.fabric.take([(at, read(SAID))]) for at in (900, 1000, 1001, 1001)], [False, False, True, False])
+        self.assertFalse(self.fabric.take([]))  # Nobody could ask.
+
+    def test_two_networks_do_not_know_of_each_other(self):
+        """gpu01 has a port in each of them. Each is read by a server of its own, at another time."""
+        other = [{"a": "H-b8599f03000000a1", "a_name": "gpu01 mlx5_0", "a_port": "2", "b": "S-x", "b_name": "MF0;st1:MQM8700/U1", "b_port": "1", "speed": ""},
+                 {"a": "H-b8599f03000000b9", "a_name": "cpu01 mlx5_0", "a_port": "1", "b": "S-x", "b_name": "MF0;st1:MQM8700/U1", "b_port": "2", "speed": ""}]
+        for at in (1300, 1900, 2500):
+            for several in ([(at, other), (at - 300, read(SAID))], [(at, other), (at + 300, read(SAID))]):
+                self.assertTrue(self.fabric.take(several))
+                self.assertFalse(self.fabric.take(several))
+                found = self.judge(now=several[1][0] + 305)
+                self.assertEqual((found.bad, len(found.good)), ([], 3 + 3 + 2 + 3))
+        # One is not read any more. The other is, and what is broken in it is told.
+        late = 2800 + links.OLD
+        for at in (late, late + 600):
+            self.fabric.take([(at, without((LEAF2, None))), (2500, other)])
+        found = self.judge(now=late + 605, known=["link.down:fabric S-x"])
+        self.assertEqual([one.place for one in found.bad], [f"fabric {LEAF2}"])
+        self.assertEqual((found.gone, [key for key in found.good if "S-x" in key or "b9" in key]), (set(), []))
+        [net] = links.pictures([], self.fabric, {}, server_of, set(), {}, late + 605)
+        self.assertEqual({one["name"]: one["state"] for one in net["switches"]}, {"ib-core": "ok", "ib-leaf1": "ok", "ib-leaf2": "down", "st1": "unknown"})
+        # A cable goes from one into the other. The rest of the first one stays as it is.
+        moved = [*other, {"a": "H-b8599f03000000a3", "a_name": "gpu03 mlx5_0", "a_port": "1", "b": "S-x", "b_name": "MF0;st1:MQM8700/U1", "b_port": "3", "speed": ""}]
+        self.fabric.take([(6000, read(SAID)), (6000, other)])
+        self.fabric.take([(6000, read(SAID)), (6300, moved)])
+        self.assertEqual([key for key, one in self.fabric.cables.items() if "gone" in one or "a3" in key], ["H-b8599f03000000a3:1-S-x:3"])
+        self.fabric.take([(2500 + links.ACCEPT_AFTER + 6300, read(SAID))])
+        self.assertEqual(self.judge(now=9000 + links.ACCEPT_AFTER, known=["link.down:fabric S-x"]).gone, {"link.down:fabric S-x"})
+
+    def test_a_network_that_breaks_in_two(self):
+        """Each of the two servers that read it sees only its half. Only the cables in between are broken."""
+        core = without((LEAF2, None))
+        leaf = [one for one in read(SAID) if LEAF2 in (one["a"], one["b"]) and CORE not in (one["a"], one["b"])]
+        for turn in range(1, 5):
+            for several in ([(1000 + 600 * turn, core), (700 + 600 * turn, leaf)], [(1000 + 600 * turn, core), (1300 + 600 * turn, leaf)]):
+                self.fabric.take(several)
+                self.assertEqual([one.title for one in self.judge(now=1305 + 600 * turn).bad], ["InfiniBand 스위치 ib-leaf2, ib-core 사이의 케이블 1개가 끊김"], several[1][0])
+
+    def test_two_servers_that_read_the_same_network(self):
+        cut = without((LEAF1, "40"))
+        self.assertFalse(self.fabric.take([(1000, read(SAID)), (1000, read(SAID))]))
+        self.fabric.take([(1600, cut), (1300, read(SAID))])
+        self.assertEqual(self.judge(now=1610).bad, [])  # The older one may just not know yet.
+        self.fabric.take([(1600, cut), (1900, cut)])
+        self.assertEqual([one.since for one in self.judge(now=1910).bad], [1900])
+        self.fabric.take([(2200, cut), (1300, read(SAID))])  # The old one again, as after a start of Prometheus.
+        self.assertEqual(len(self.judge(now=2210).bad), 1)
+
+    def test_a_switch_that_is_cut_off_altogether(self):
+        """Its only cable to the others was taken out, and the port over there is in use again at once."""
+        new = {"a": "H-b8599f03000000c7", "a_name": "cpu01 mlx5_0", "a_port": "1", "b": CORE, "b_name": "MF0;ib-core:MQM8700/U1", "b_port": "3", "speed": ""}
+        cut = [*without((LEAF2, None)), new]
+        for first in ([(1600, cut)], [(1600, cut), (1000, read(SAID))]):  # Prometheus passes on what the server itself knows a minute earlier.
+            self.fabric = links.Fabric()
+            for several in ([(1000, read(SAID))], first, [(1600, cut), (1600, cut)], [(2200, cut)]):
+                self.fabric.take(several)
+            self.assertEqual([one.server for one in self.judge(now=2205).bad], ["gpu03"])
+            self.assertEqual(sum(LEAF2 in key for key in self.fabric.cables), 1)
+
+    def test_a_server_that_comes_back_gets_time(self):
+        for at in (1600, 2200, 2800):  # It is off for half an hour,
+            self.fabric.take([(at, without((LEAF1, "2")))])
+            self.assertEqual(self.judge(now=at + 5, off={"gpu02"}).bad, [])
+        self.assertEqual(self.judge(now=2900).bad, [])  # and is on again before anybody has read the network.
+        self.fabric.take([(3400, without((LEAF1, "2")))])
+        self.assertEqual(self.judge(now=3405).bad, [])
+        self.fabric.take([(4000, without((LEAF1, "2")))])
+        self.assertEqual([(one.server, one.since) for one in self.judge(now=4005).bad], [("gpu02", 2805)])
+
+    def test_the_file_of_the_version_before(self):
+        before = self.fabric.as_data()
+        before = {**before, "cables": {key: {name: value for name, value in one.items() if name != "read"} for key, one in before["cables"].items()}}
+        self.fabric.load(before)
+        self.fabric.take([(1600, without((LEAF1, "40")))])
+        self.assertEqual(len(self.judge(now=1700).bad), 1)
 
 
 class Picture(unittest.TestCase):
@@ -215,11 +290,11 @@ class Picture(unittest.TestCase):
 
     def test_infiniband(self):
         fabric = links.Fabric()
-        fabric.take(1000, read(SAID))
+        fabric.take([(1000, read(SAID))])
         [net] = self.draw([switch("sw-a", [], called="ib-leaf1")], fabric)
         self.assertEqual((net["kind"], [(one["name"], one["tier"], one["state"], one.get("gear")) for one in net["switches"]]), ("infiniband", [("ib-core", 2, "ok", None), ("ib-leaf1", 1, "ok", "sw-a"), ("ib-leaf2", 1, "ok", None)]))
         self.assertEqual(sorted((one["count"], one["speed"]) for one in net["links"]), [(1, 200e9), (2, 200e9)])
-        fabric.take(1600, without((LEAF2, None)))
+        fabric.take([(1600, without((LEAF2, None)))])
         [net] = self.draw([], fabric, now=1700)
         self.assertEqual([(one["state"], one["lost"]) for one in net["switches"] if one["name"] == "ib-leaf2"], [("down", ["gpu03"])])  # Also now that all its cables look cut.
         [net] = self.draw([], fabric, now=1600 + links.OLD + 1)

@@ -204,9 +204,9 @@ class RoomTests(unittest.TestCase):
         self.assertIsNone(language.KOREAN.search(language.say(found.detail, "en")))
 
     def test_the_power_of_a_rack(self):
-        def look(watts, *, given=10_000, meters=4, whole=True, known=(), memory=None):
-            rack = {"id": "r1", "name": "랙 1", "watts": watts, "watts_max": given, "watts_from": "server" if whole else "part", "meters": meters}
-            return devices.judge_racks([rack], known, {} if memory is None else memory)
+        def look(watts, *, given=10_000, whole=True, known=(), memory=None, says=("server",) * 4, now=1000, elsewhere=("n3",)):
+            rack = {"id": "r1", "name": "랙 1", "watts": watts, "watts_max": given, "watts_from": "server" if whole else "part"}
+            return devices.judge_racks([rack], known, {} if memory is None else memory, {"r1": {f"n{at}": how for at, how in enumerate(says) if how is not None}}, {*elsewhere, *(f"n{at}" for at, how in enumerate(says) if how is not None)}, now)
 
         near, over = "rack.power:r1", "rack.power:r1 severe"
         self.assertEqual((look(8400).bad, look(8400).good), ([], {near, over}))
@@ -215,14 +215,57 @@ class RoomTests(unittest.TestCase):
         self.assertEqual(look(9700).good, set())
         self.assertEqual((look(None).bad, look(None).good, look(None).gone), ([], set(), set()))
         self.assertEqual(look(9100, given=0, known=[near]).gone, {near})
-        self.assertEqual(devices.judge_racks([], [near], {}).gone, {near})
+        self.assertEqual(devices.judge_racks([], [near], {}, {}, set(), 0).gone, {near})
         for whole in (True, False):
             for text in (look(9100, whole=whole).bad[0].detail, look(9100).bad[0].title, look(11_200).bad[0].title):
                 self.assertIsNone(language.KOREAN.search(language.say(text.replace("랙 1", "r1"), "en")), text)
         # When a server stops saying what it takes, the rack does not take less.
+        def after(*says, watts=6000, later=60, full=("server",) * 4, **more):
+            memory = {}
+            look(9100, memory=memory, says=full)
+            return look(watts, memory=memory, known=[near], says=says, now=1000 + later, **more).good
+
+        four, both = ("server",) * 4, {near, over}
+        self.assertEqual((after(*four), after(*four[1:], "")), (both, set()))
+        self.assertEqual(after(*four[1:], "gpu"), set())  # Its board is silent, and its GPUs are not all of it.
+        self.assertEqual(after(*four[1:], "server", full=(*four[1:], "gpu")), both)
+        self.assertEqual((after(*four[1:], None), after(*four[1:], "off")), (both, both))  # Moved to another rack, or switched off: what people do about it.
+        self.assertEqual((after(*four[1:], None, elsewhere=()), after(*four[1:], None, elsewhere=(), later=devices.RACK_GONE)), (set(), both))  # Not on any list: Slurm may be silent.
+        self.assertEqual((after(*["off"] * 4, watts=None), after(*[""] * 4, watts=None)), (both, set()))
+        self.assertEqual((after(*four[1:], "away"), after("server", "server", "away", "away"), after(*["away"] * 4, watts=None)), (both, set(), set()))  # Many at once: the network.
+        self.assertEqual((after(watts=None), after(watts=None, later=devices.RACK_GONE)), (set(), both))  # An empty rack.
+        self.assertEqual(after(*four[1:], "", later=devices.RACK_NEWS), both)  # Its meter is gone for good.
+        # While it is too full, one that falls silent is not forgotten, but not for ever either.
         memory = {}
-        look(9100, memory=memory)
-        self.assertEqual((look(6000, meters=3, whole=False, memory=memory).good, look(6000, memory=memory).good), (set(), {near, over}))
+        look(10_500, memory=memory)
+        for at, good in ((1050, set()), (1000 + devices.RACK_NEWS // 2, set()), (1000 + devices.RACK_NEWS, {over})):
+            self.assertEqual(look(9100, memory=memory, known=[near, over], says=(*four[1:], "gpu"), now=at).good, good)
+        # After a start nobody knows who spoke before, and not every board has told something yet.
+        for watts, good in ((6000, both), (9200, {over})):
+            memory = {}
+            self.assertEqual([look(watts, memory=memory, known=[near, over], now=1000 + later).good for later in (0, 60, devices.RACK_BEGIN)], [set(), set(), good])
+        memory = {}
+        self.assertEqual([look(None, memory=memory, known=[near], says=(), now=1000 + later).good for later in (0, devices.RACK_BEGIN, devices.RACK_GONE)], [set(), set(), both])
+        look(6000, memory=memory)
+        self.assertEqual(memory, {})
+
+    def test_what_the_program_tells_of_the_racks(self):
+        from backend import d_aquila
+
+        server = lambda name, rack, watts, how, on=True: {"name": name, "rack": rack, "kind": "server", "watts": watts, "watts_from": how, "on": on}  # noqa: E731
+        view = {"racks": [{"id": "r1", "name": "랙 1", "watts": 950, "watts_max": 1000, "watts_from": "server"}, {"id": "r2", "name": "랙 2", "watts": 5, "watts_max": 0, "watts_from": "server"}]}
+        view["servers"] = [server("a", "r1", 500, "server"), server("b", "r1", 450, "server"), {**server("sw", "r1", None, ""), "kind": d_aquila.hardware.GEAR}, {**server("shelf", "r1", None, ""), "kind": d_aquila.hardware.BOX}, server("c", "r2", 5, "server")]
+        known = {}
+        with mock.patch.multiple(d_aquila, RACK_MEMORY={}, hardware_view=lambda: view, servers_off=lambda: set(), powers_of_boards=lambda: boards, LOOKED={"nodes": [], "servers": {}, "reached": {}, "quiet": set()}, rack_layout=lambda: ({}, [], [], {})), \
+                mock.patch.object(d_aquila.hardware, "clean_racks", lambda _: view["racks"]), mock.patch.object(d_aquila.WATCHER.problems, "known", lambda _: known):
+            boards = {}
+            self.assertEqual([one.key for one in d_aquila.look_at_racks().bad], ["rack.power:r1"])
+            self.assertEqual(list(d_aquila.RACK_MEMORY["r1"]["who"]), ["a", "b"])
+            known = {"rack.power:r1": True}
+            view["racks"][0]["watts"], view["servers"][1] = 500, server("b", "r1", None, "", False)
+            self.assertEqual(d_aquila.look_at_racks().good, set())
+            boards = {"b": {"power": "off", "looked": 1}}
+            self.assertIn("rack.power:r1", d_aquila.look_at_racks().good)
 
     def test_one_or_two_servers_have_to_agree(self):
         self.assertEqual(devices.judge_room({"a": 35, "b": 24}).bad, [])

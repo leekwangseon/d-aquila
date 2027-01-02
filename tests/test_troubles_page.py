@@ -100,12 +100,13 @@ class ThePage(unittest.TestCase):
         """), [["", ["<past p3>", "<past p2>", "<past p1>"]], ["", ["<past p3>"]], ["", ["<past p2>", "<past p1>"]]])
 
     def test_the_list_of_what_is_over_can_be_cleared(self):
-        before, after, away, searched, viewer, later, all_gone, reports = run_page(self, SOME + """
+        before, after, away, searched, viewer, later, all_gone, reports, just_ending = run_page(self, SOME + """
           allowed = ["admin.manage"]; troubleAnswer.may = false;
           const look = (more = () => {}) => { more(); drawIncidentRows(); return [(shown.troublesNow + shown.incidentRows).match(/<(?:page|past) .*?>/g), ["incidentClear", "incidentAway", "incidentUnclear"].filter((id) => shown.incidentRows.includes(`id="${id}"`)), /치워 둔 장애 \\d+건/.exec(shown.incidentRows)?.[0], shown.incidentRows.includes("찾는 장애가 없습니다") || shown.incidentRows.includes("이 기간에 끝난")]; };
           const cleared = (until) => { incidentList = { ...incidentList, cleared: { until, by: "kim", at: 9 } }; };
           tell([look(), look(() => cleared(5)), look(() => { incidentAway = true; }), look(() => { incidentAway = false; incidentServer = "node01"; }), look(() => { incidentServer = ""; allowed = []; }), look(() => { allowed = ["admin.manage"]; cleared(4); }),
-            look(() => cleared(6)), look(() => { currentView = "report"; })]);
+            look(() => cleared(6)), look(() => { currentView = "report"; }),
+            look(() => { currentView = "troubles"; cleared(6); incidentList.cleared.kept = ["p1"]; })]);
         """)
         now = ["<page look>", "<page a>", "<page b>", "<page c>"]
         self.assertEqual(before, [[*now, "<past p2>", "<past p1>"], ["incidentClear"], None, False])
@@ -116,6 +117,7 @@ class ThePage(unittest.TestCase):
         self.assertEqual(later, [[*now, "<past p2>", "<past p1>"], ["incidentClear"], None, False])
         self.assertEqual(all_gone, [now, ["incidentAway", "incidentUnclear"], "치워 둔 장애 2건", False])
         self.assertEqual(reports, [["<past p3>", "<past p2>", "<past p1>"], [], None, False])  # There everything stands.
+        self.assertEqual(just_ending, [[*now, "<past p1>"], ["incidentClear", "incidentAway", "incidentUnclear"], "치워 둔 장애 1건", False])  # It was on no list when somebody pressed the button.
 
     def test_clearing_asks_the_server_and_says_when_it_failed(self):
         self.assertEqual(run_page(self, SOME + """

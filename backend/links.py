@@ -26,6 +26,7 @@ KIND = "link.down"
 OLD = 1800  # The cables are read every ten minutes. What is older does not say how it is now.
 ACCEPT_AFTER = 7 * 86400  # People live with it like this, or the cable was taken out on purpose.
 SURE = 2  # So many readings in a row have to miss the cable of a server: one that starts again is away for a moment.
+STILL_SEEN = 900  # Of two servers that read the same network, each sees only its part when it breaks in two. A little more than the time between two readings.
 NO_NAME = re.compile(r"MT\d+\b|.*\b(Mellanox|ConnectX|Connect-?IB|Technologies)\b", re.I)
 OF_A_SWITCH = re.compile(r"(?:MF\d+;)?([^:;]+?)(?::[^/]*)?(?:/(.+))?")
 
@@ -47,8 +48,8 @@ def name_in_fabric(node: str, said: str) -> str:
     return f"{name}/{inside.removesuffix('/U1')}" if inside and inside != "U1" else name  # A large one is many switches in one box.
 
 
-def newest_reading(rows: Iterable[Row]) -> tuple[float, list[Row]]:
-    """Several servers may have asked the same network. The last one counts."""
+def readings(rows: Iterable[Row]) -> list[tuple[float, list[Row]]]:
+    """What each server read, the newest at the end. Several may have asked the same network, or each a network of its own."""
     by_server: dict[str, tuple[float, list[Row]]] = {}
     for row in rows:
         labels = row["metric"]
@@ -59,41 +60,104 @@ def newest_reading(rows: Iterable[Row]) -> tuple[float, list[Row]]:
         elif labels.get("__name__") == "d_aquila_fabric_link" and all(labels.get(key) for key in ("a", "a_port", "b", "b_port")):
             several.append(labels)
         by_server[server] = read, several
-    return max(((read, several) for read, several in by_server.values() if several), key=lambda one: one[0], default=(0.0, []))
+    return sorted(((read, several) for read, several in by_server.values() if several), key=lambda one: one[0])
+
+
+def joints(one: Mapping[str, str]) -> list[str]:
+    """Where this cable meets others. A server passes nothing on: its two ports can be in two networks."""
+    return [one[end] if one[end].startswith("S-") else f"{one[end]} {one[f'{end}_port']}" for end in ("a", "b")]
+
+
+def hang_together(cables: Mapping[str, Row]) -> list[list[str]]:
+    """The cables of each network, over any number of switches."""
+    at: dict[str, list[str]] = {}
+    for key, one in cables.items():
+        for place in joints(one):
+            at.setdefault(place, []).append(key)
+    found, left = [], set(cables)
+    for first in cables:
+        if first not in left:
+            continue
+        left.discard(first)
+        together = [first]
+        for key in together:  # It grows meanwhile.
+            for place in joints(cables[key]):
+                beside = [one for one in at.pop(place, ()) if one in left]
+                left.difference_update(beside)
+                together += beside
+        found.append(together)
+    return found
 
 
 class Fabric:
-    """Remembers the cables, because one that is broken is simply missing from the next reading."""
+    """Remembers the cables, because one that is broken is simply missing from the next reading of its network."""
 
     def __init__(self) -> None:
         self.read = 0.0
         self.cables: dict[str, Row] = {}
+        self._asked: tuple[tuple[float, int], ...] = ()
 
     def load(self, data: Any) -> None:
         cables = data.get("cables") if isinstance(data, Mapping) else None
         self.cables = {str(key): dict(one) for key, one in cables.items() if isinstance(one, Mapping) and {"a", "a_name", "a_port", "b", "b_name", "b_port", "speed"} <= one.keys()} if isinstance(cables, Mapping) else {}
         self.read = float(data["read"]) if self.cables and isinstance(data.get("read"), (int, float)) else 0.0
+        for one in self.cables.values():  # Older versions knew only one network.
+            if not isinstance(one.get("read"), (int, float)):
+                one["read"] = self.read
 
     def as_data(self) -> Row:
         return {"read": self.read, "cables": self.cables}
 
-    def take(self, read: float, links: Iterable[Mapping[str, str]]) -> bool:
-        """Whether this was a new reading."""
-        if read <= self.read:
+    def take(self, read: Iterable[tuple[float, Iterable[Mapping[str, str]]]]) -> bool:
+        """What every server read last (readings). Returns whether this was news.
+
+        A reading says nothing about the cables of another network, and a cable is there as long as somebody still sees it.
+        """
+        read = sorted(((at, [*several]) for at, several in read), key=lambda one: -one[0])
+        asked = tuple((at, len(several)) for at, several in read)
+        if asked == self._asked:
             return False
-        now_there, used = {}, set()
-        for link in links:
-            if "Aggregation Node" in f"{link.get('a_name')} {link.get('b_name')}":
-                continue  # A part inside the switch, and no server.
-            one = {key: str(link.get(key) or "") for key in ("a", "a_name", "a_port", "b", "b_name", "b_port", "speed")}
-            now_there[f"{one['a']}:{one['a_port']}-{one['b']}:{one['b_port']}"] = one
-            used |= {(one["a"], one["a_port"]), (one["b"], one["b_port"])}
-        for key, old in self.cables.items():
-            # One whose end is plugged in elsewhere by now was moved, and is not broken.
-            if key not in now_there and not used & {(old["a"], old["a_port"]), (old["b"], old["b_port"])} and read - old.get("gone", read) < ACCEPT_AFTER:
-                now_there[key] = {**old, "gone": old.get("gone", read), "missed": old.get("missed", 0) + 1}
-        self.read, self.cables = read, now_there
-        return True
+        self._asked = asked
+        seen: dict[str, Row] = {}
+        plugged: dict[tuple[str, str], str] = {}  # What is in a port now. The newest word counts.
+        for at, several in read:
+            for link in several:
+                if "Aggregation Node" in f"{link.get('a_name')} {link.get('b_name')}":
+                    continue  # A part inside the switch, and no server.
+                one: Row = {key: str(link.get(key) or "") for key in ("a", "a_name", "a_port", "b", "b_name", "b_port", "speed")} | {"read": at}
+                key, ends = f"{one['a']}:{one['a_port']}-{one['b']}:{one['b_port']}", ((one["a"], one["a_port"]), (one["b"], one["b_port"]))
+                before = self.cables.get(key)
+                known = bool(before and before["read"] >= at)
+                if key in seen or known and "gone" in before or any(plugged.get(end, key) != key for end in ends):
+                    continue
+                seen[key] = before if known else one
+                plugged.update(dict.fromkeys(ends, key))
+        # One whose end is plugged in elsewhere by now was moved, and is not broken. What hung on it between two switches belonged to the same network all the same.
+        moved = {key for key, one in self.cables.items() if key not in seen and any((one[end], one[f"{end}_port"]) in plugged for end in ("a", "b"))}
+        every = seen | {key: one for key, one in self.cables.items() if key not in seen and (key not in moved or one["a"].startswith("S-") and one["b"].startswith("S-"))}
+        networks = [(keys, max((seen[key]["read"] for key in keys if key in seen), default=0.0)) for keys in hang_together(every)]
+        # What was cut off from its network altogether is still a part of it: both were read at the same time before.
+        followed = {self.cables[key]["read"]: at for keys, at in networks if at for key in keys if key in self.cables}
+        newest, now_there = max([self.read, *(at for at, _several in read)]), {}
+        for keys, at in networks:
+            for key in keys:
+                if key in moved:
+                    before = self.cables[key]
+                    if "gone" not in before and at - before["read"] < STILL_SEEN:  # An older reading may still show what hung on it.
+                        now_there[key] = before
+                    continue
+                one, old = seen.get(key), self.cables.get(key)
+                if one and at - one["read"] < STILL_SEEN:
+                    now_there[key] = one
+                    continue
+                old = old or one
+                last = at or ("gone" in old and followed.get(old["read"])) or 0.0
+                if last > old["read"]:
+                    old = {**old, "read": last, "gone": old.get("gone", last), "missed": old.get("missed", 0) + 1}
+                if newest - old["read"] < ACCEPT_AFTER and newest - old.get("gone", newest) < ACCEPT_AFTER:
+                    now_there[key] = old
+        news, self.read, self.cables = now_there != self.cables, newest, now_there
+        return news
 
 
 def called(one: Row, end: str) -> str:
@@ -104,7 +168,7 @@ def called(one: Row, end: str) -> str:
 def judge(fabric: Fabric, now: float, server_of: Callable[[str], str], off: Collection[str], told: Collection[str], watched: Collection[str], known: Iterable[str]) -> Findings:
     """What is broken in the InfiniBand network.
 
-    off: servers that are off, so their cables are dark for a good reason. told: servers that tell of their own cables.
+    off: servers that are off, so their cables are dark for a good reason. They begin anew when the server is back. told: servers that tell of their own cables.
     watched: switches that are asked over SNMP and tell of their ports themselves. known: the problems from here that are written down.
     """
     found, there = Findings(), set()
@@ -116,10 +180,13 @@ def judge(fabric: Fabric, now: float, server_of: Callable[[str], str], off: Coll
         for end in ("a", "b"):
             at.setdefault(one[end], []).append(one)
             names[one[end]] = called(one, end)
+    old = {node for node, several in at.items() if any(now - one["read"] > OLD for one in several)}  # Of these networks nobody can tell.
     dead = {node for node, several in at.items() if node.startswith("S-") and len(several) > 1 and all("gone" in one for one in several)}
     for node in (node for node in at if node.startswith("S-")):
         key, name = f"{KIND}:fabric {node}", names[node]
         there.add(key)
+        if node in old:
+            continue
         if node not in dead:
             found.good.add(key)
         elif name.lower() not in watched:
@@ -135,14 +202,20 @@ def judge(fabric: Fabric, now: float, server_of: Callable[[str], str], off: Coll
         place = f"fabric {one[end]} {one[f'{end}_port']}"
         server = server_of(names[one[end]])
         there.add(f"{KIND}:{place}")
+        if now - one["read"] > OLD:
+            continue
         if "gone" not in one:
             found.good.add(f"{KIND}:{place}")
-        elif server and server not in told and server not in off and one[far] not in dead and one["missed"] >= SURE:
+        elif server in off:
+            one.update(missed=0, since=now)  # Right after its start nobody has read the network again yet.
+        elif server and server not in told and one[far] not in dead and one["missed"] >= SURE:
             detail = f"스위치 {names[one[far]]}의 포트 {one[f'{far}_port']}에 연결돼 있었습니다. 케이블과 서버의 InfiniBand 카드를 확인하세요. 일부러 뺐다면 7일 뒤에 이 알림이 끝납니다."
-            found.bad.append(Problem(KIND, place, f"{server} InfiniBand 연결 끊김", detail, one["gone"], server=server))
+            found.bad.append(Problem(KIND, place, f"{server} InfiniBand 연결 끊김", detail, one.get("since", one["gone"]), server=server))
     for (near, far), several in pairs.items():
         place, cut = f"fabric {near} {far}", [one for one in several if "gone" in one]
         there.add(f"{KIND}:{place}")
+        if near in old:
+            continue
         if not cut:
             found.good.add(f"{KIND}:{place}")
         elif not {near, far} & dead and not {names[near].lower(), names[far].lower()} & set(watched):
@@ -207,7 +280,7 @@ def bits(speed: str) -> float | None:
 
 
 def of_fabric(fabric: Fabric, now: float, server_of: Callable[[str], str], gears: Iterable[Row]) -> Net:
-    net, fresh = Net(), now - fabric.read <= OLD
+    net = Net()
     asked = {word.lower(): row for row in gears for word in (row.get("called"), row["name"]) if word}
     used: dict[str, str] = {}  # A name that two switches share belongs to the first. The other gets its number behind it.
     names: dict[str, str] = {}
@@ -225,13 +298,13 @@ def of_fabric(fabric: Fabric, now: float, server_of: Callable[[str], str], gears
             else:
                 net.ends[shown] = "server" if server else "other"
     for one in fabric.cables.values():
-        net.add(names[one["a"]], names[one["b"]], "fabric", state="unknown" if not fresh else "cut" if "gone" in one else "ok", port=one["a_port"], speed=bits(one["speed"]))
+        net.add(names[one["a"]], names[one["b"]], "fabric", state="unknown" if now - one["read"] > OLD else "cut" if "gone" in one else "ok", port=one["a_port"], speed=bits(one["speed"]))
     states: dict[str, list[str]] = {}
     for pair, told in net.cables.items():
         for name in pair:
             states.setdefault(name, []).extend(cable["state"] for cable in told["fabric"])
     for name, switch in net.switches.items():
-        switch["state"] = "unknown" if not fresh else "ok" if "ok" in states[name] else "down" if len(states[name]) > 1 else "unknown"
+        switch["state"] = "ok" if "ok" in states[name] else "down" if len(states[name]) > 1 and "unknown" not in states[name] else "unknown"
     return net
 
 

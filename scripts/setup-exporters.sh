@@ -468,7 +468,7 @@ leave_disks() {
   systemctl disable --now d-aquila-disks.timer >/dev/null 2>&1 || true
   for name in d-aquila-look d-aquila-disks d-aquila-states d-aquila-fabric; do
     [ -e "$units/$name.service" ] || continue
-    wrote="$(sed -n 's/^ExecStart=.* --out "\{0,1\}\([^ "]*\)"\{0,1\} .*/\1/p' "$units/$name.service" 2>/dev/null || true)"
+    wrote="$(sed -n 's/^ExecStart=.* --out "\{0,1\}\([^ "]*\)"\{0,1\}\( .*\)\{0,1\}$/\1/p' "$units/$name.service" 2>/dev/null || true)"
     systemctl stop "$name.service" >/dev/null 2>&1 || true
     [ -z "$wrote" ] || rm -f "$wrote"
   done
@@ -477,7 +477,7 @@ leave_disks() {
 
 # Once a minute a timer writes down how the disks are and what goes on inside the server, and node_exporter passes it on. It only reads.
 watch_disks() {
-  local folder="$1" python programs=/opt/d-aquila-exporters
+  local folder="$1" python own="${D_AQUILA_OWN_SERVER:-}" programs=/opt/d-aquila-exporters
   if [ "${D_AQUILA_WATCH_DISKS:-true}" != "true" ]; then
     leave_disks
     return 0
@@ -541,13 +541,15 @@ Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=60
 SERVICE
+  # Somebody may install the programs of this server again like those of any other. It stays the one that always asks.
+  ! grep -q '^ExecStart=.* --always$' /etc/systemd/system/d-aquila-fabric.service 2>/dev/null || own=true
   cat > /etc/systemd/system/d-aquila-fabric.service <<SERVICE
 [Unit]
 Description=D-aquila: how the InfiniBand network is connected
 
 [Service]
 Type=oneshot
-ExecStart=$python -I $programs/fabric-links.py --out "$folder/d-aquila-fabric.prom"${D_AQUILA_OWN_SERVER:+ --always}
+ExecStart=$python -I $programs/fabric-links.py --out "$folder/d-aquila-fabric.prom"${own:+ --always}
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=90

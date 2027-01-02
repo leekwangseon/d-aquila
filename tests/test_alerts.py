@@ -429,6 +429,22 @@ class JudgeTests(unittest.TestCase):
         # A hard disk came in its place.
         self.assertIn(f"{key} worn weak", alerts.judge_bays([self.box("ok")], {}, {f"{key} worn weak": True}).good)
 
+    def test_a_problem_of_a_newer_version_ends(self):
+        """Somebody went back to this version, and the file holds a kind that it has never heard of."""
+        with tempfile.TemporaryDirectory() as folder:
+            book = alerts.ProblemBook(Path(folder) / "book.json")
+            new, old = (alerts.Problem(kind, "x", "trouble") for kind in ("quantum.flat", "link.down"))
+            with mock.patch.dict(alerts.PROBLEMS, {"quantum.flat": "new"}):
+                for now in range(1000, 1700, 60):
+                    book.update(alerts.Findings([new, old]), now)
+            self.assertEqual((len(book.open_problems()), book.ending(0)), (2, []))
+            book.update(alerts.Findings(), 1700)
+            self.assertEqual(book.ending(1700), [alerts.care.trouble_id("quantum.flat", "x", 1000)])  # It is over, and not sure yet.
+            for now in (1760, 1900):
+                book.update(alerts.Findings(), now)
+            self.assertEqual(([row["key"] for row in book.open_problems()], book.ending(1900)), ([old.key], []))
+            self.assertEqual(book.ending(1750), [alerts.care.trouble_id("quantum.flat", "x", 1000)])  # The list of that time did not have it yet.
+
     def test_what_the_check_of_a_pool_found(self):
         damaged, mended = "disk.failed:oss01:zfs tank damaged", "disk.failed:oss01:zfs tank mended weak"
         said = lambda **more: {"oss01": {"fresh": True, "unsure": [], "pools": [{"pool": "zfs tank", "name": "tank", "last": 1e9, "damaged": 0, "mended": 0, "how": "", "much": 0, "state": "ok", **more}]}}  # noqa: E731

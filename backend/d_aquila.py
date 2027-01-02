@@ -3695,7 +3695,7 @@ def asked_strictly(query: str) -> list[dict[str, Any]] | None:
     return rows
 
 
-RACK_METERS: dict[str, int] = {}
+RACK_MEMORY: dict[str, dict[str, Any]] = {}
 
 
 def look_at_racks() -> alerts.Findings:
@@ -3703,7 +3703,15 @@ def look_at_racks() -> alerts.Findings:
     given = {rack["id"] for rack in hardware.clean_racks(rack_layout()[1]) if rack["watts_max"]}
     if not given:
         return alerts.Findings(gone=set(known))
-    return devices.judge_racks([rack for rack in hardware_view()["racks"] if rack["id"] in given], known, RACK_METERS)
+    view, away, boards = hardware_view(), servers_off(), powers_of_boards()
+    asleep = {name for row in LOOKED["nodes"] or [] if ASLEEP.search(str(row.get("state") or "")) for name in names_of(row)}
+    says: dict[str, dict[str, str]] = {}
+    for server in view["servers"]:
+        if server["rack"] in given and server["kind"] not in {hardware.GEAR, hardware.BOX}:
+            name, on = server["name"], server.get("on")
+            off = on is not True and (name in asleep or (boards.get(disks.short(name)) or {}).get("power") == "off")
+            says.setdefault(server["rack"], {})[name] = server["watts_from"] or ("off" if off else "away" if on is False or on is None and name in away else "")
+    return devices.judge_racks([rack for rack in view["racks"] if rack["id"] in given], known, RACK_MEMORY, says, {server["name"] for server in view["servers"]}, time.monotonic())
 
 
 def own_gpu_count() -> int | None:
@@ -4043,7 +4051,7 @@ def look_at_fabric() -> alerts.Findings:
     if IS_WINDOWS or time.monotonic() - FABRIC_LOOK["at"] < FABRIC_SECONDS:
         return FABRIC_LOOK["found"]
     rows = [*(asked_strictly(links.QUESTION) or []), *({**row, "metric": {**row["metric"], "instance": ""}} for row in own_numbers(OWN_FABRIC) or [])]
-    if FABRIC.take(*links.newest_reading(rows)):
+    if FABRIC.take(links.readings(rows)):
         keep_on_disk(FABRIC_PATH, json.dumps(FABRIC.as_data(), ensure_ascii=False))
     tell_themselves = {server for server, ports in DEVICES["ports"].items() if any(map(devices.is_infiniband, ports))}
     watched_switches = {word.lower() for row in gear_view() if row["reach"] != "new" and row["ports"] for word in (row.get("called"), row["name"]) if word}
@@ -7038,8 +7046,8 @@ def clear_ended(request: ClearRequest, username: str = Cookie(default=None, alia
     require_permission(user, "admin.manage")
     now = time.time()
     with changing_settings("troubles_cleared"):
-        # What ended since the list came stays, as nobody has seen it there.
-        RUNTIME_CONFIG["troubles_cleared"] = {"until": min(request.until, now), "by": user or "", "at": now} if request.until else {}
+        # What ended since the list came stays, as nobody has seen it there. Neither has anybody seen what is just ending: it may come back, and is on no list until it is sure.
+        RUNTIME_CONFIG["troubles_cleared"] = {"until": min(request.until, now), "by": user or "", "at": now, "kept": WATCHER.problems.ending(request.until)} if request.until else {}
         save_runtime_config()
     audit("alerts.clear" if request.until else "alerts.unclear", user)
     return {"cleared": RUNTIME_CONFIG["troubles_cleared"] or None}

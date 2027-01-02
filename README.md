@@ -1155,7 +1155,7 @@ D-aquila는 읽기만 합니다. 장비를 끄거나 설정을 바꾸는 기능�
 | InfiniBand | `ibnetdiscover`가 읽은 케이블. D-aquila가 설치된 서버나 서브넷 매니저(`opensm`)가 도는 서버에서 10분에 한 번 읽습니다. |
 | Slurm에 적힌 구성 | 위의 둘이 없을 때 `topology.conf`의 내용. 지금 끊겼는지는 알 수 없습니다. |
 
-InfiniBand를 보려면 그 서버가 InfiniBand에 연결되어 있고 `infiniband-diags` 패키지가 있어야 합니다. 다른 설정은 없습니다. 서브넷 매니저가 다른 서버에서 돌면 그 서버에 [측정 프로그램](#노드에-exporter-설치)도 설치하세요. 직접 볼 수도 있습니다: `sudo python3 /opt/d-aquila-exporters/fabric-links.py --show`
+InfiniBand를 보려면 그 서버가 InfiniBand에 연결되어 있고 `infiniband-diags` 패키지가 있어야 합니다. 다른 설정은 없습니다. 서브넷 매니저가 다른 서버에서 돌면 그 서버에 [측정 프로그램](#노드에-exporter-설치)도 설치하세요. 서로 떨어진 InfiniBand 네트워크가 여러 개면 네트워크마다 한 서버가 읽어야 합니다. 직접 볼 수도 있습니다: `sudo python3 /opt/d-aquila-exporters/fabric-links.py --show`
 
 - InfiniBand 스위치가 멈추거나 스위치 사이의 케이블이 빠지면 [장애 알림](#장애-알림)을 보냅니다. 꺼진 서버의 케이블은 알리지 않습니다. 일부러 뺀 케이블은 7일 뒤에 그림에서도 사라집니다.
 - 이더넷 스위치가 답하지 않으면 알림에 그 스위치로만 연결된 서버의 이름도 적습니다.

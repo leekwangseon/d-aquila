@@ -7,8 +7,9 @@ then on, so that a card that was taken out on purpose does not stand in the list
 
 from __future__ import annotations
 
+import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from statistics import median
 from typing import Any
@@ -246,28 +247,41 @@ def judge_room(air: Mapping[str, float], limits: Limits = Limits()) -> Findings:
 
 RACK_NEAR, RACK_OVER = 90, 100  # Percent of what somebody gave to the rack.
 RACK_ENDS_BELOW = 5  # So much lower it is over, so that it does not come and go.
+RACK_BEGIN = 600  # After a start the boards of the servers need a while until all of them told what they take.
+RACK_GONE, RACK_NEWS = 3600, 86400  # So long a server may be missing from the lists, or say less than before, until the others are enough.
+SAYS = ("", "away", "gpu", "server", "off")  # How much a server says: nothing, not even that it is on, what its GPUs take, what all of it takes. One that is off takes nothing.
 
 
 def kilowatts(watts: float) -> str:
     return f"{watts / 1000:.1f} kW"
 
 
-def judge_racks(racks: Iterable[Mapping[str, Any]], known: Iterable[str], meters: dict[str, int]) -> Findings:
-    """`racks`: what each takes ("watts"), what it was given ("watts_max"), and how many of its servers say what they take ("meters").
+def judge_racks(racks: Iterable[Mapping[str, Any]], known: Iterable[str], memory: dict[str, dict[str, Any]], says: Mapping[str, Mapping[str, str]], everywhere: Collection[str], now: float) -> Findings:
+    """`racks`: what each takes ("watts") and what it was given ("watts_max"). `says`: for each rack its servers, and how much each of them says (SAYS).
 
-    `known`: the problems of this kind that are written down. `meters`: how many spoke when a rack was too full. With fewer, a smaller sum proves nothing.
+    `known`: the problems of this kind that are written down. `memory`: who spoke since a rack was too full, how much, and when last. While one of them says
+    less, a smaller sum proves nothing. `everywhere`: all servers, also those in other racks. now: of a clock that nobody sets.
     """
-    found, there = Findings(), set()
+    found, there, known = Findings(), set(), set(known)
     for rack in racks:
         near, over = f"rack.power:{rack['id']}", f"rack.power:{rack['id']} severe"
         if not rack["watts_max"]:
             continue
         there |= {near, over}
-        if not rack["watts"]:
-            continue
-        share = 100 * rack["watts"] / rack["watts_max"]
-        if share >= RACK_NEAR:
-            meters[rack["id"]] = rack["meters"]
+        inside, before = says.get(rack["id"], {}), memory.get(rack["id"])
+        share = 100 * (rack["watts"] or 0) / rack["watts_max"]
+        if share < RACK_NEAR and not {near, over} & known:
+            memory.pop(rack["id"], None)
+            before = None
+        elif before is None:  # With a known problem, D-aquila was started again and has forgotten who spoke.
+            before = memory[rack["id"]] = {"at": now if {near, over} & known else -math.inf, "who": {}}
+        if before:
+            begins = share >= RACK_NEAR or now - before["at"] < RACK_BEGIN
+            for name, how in inside.items():
+                how_before = before["who"].get(name, ("", 0))[0]
+                if how in {"gpu", "server"} and (SAYS.index(how) >= SAYS.index(how_before) if how_before else begins):
+                    before["who"][name] = how, now
+        if rack["watts"] and share >= RACK_NEAR:
             detail = f"지금 {kilowatts(rack['watts'])}를 쓰고, 배정한 전력은 {kilowatts(rack['watts_max'])}입니다."
             if rack["watts_from"] != "server":
                 detail = f"지금 {kilowatts(rack['watts'])}를 쓰고, 배정한 전력은 {kilowatts(rack['watts_max'])}입니다. 전력을 읽지 못하는 서버가 있어 실제로는 더 많이 씁니다."
@@ -275,10 +289,28 @@ def judge_racks(racks: Iterable[Mapping[str, Any]], known: Iterable[str], meters
                 found.bad.append(Problem("rack.power", f"{rack['id']} severe", f"{rack['name']} 배정한 전력을 넘음 ({share:.0f}%)", detail))
             else:
                 found.bad.append(Problem("rack.power", rack["id"], f"{rack['name']} 전력 {share:.0f}% 사용", detail))
-        if rack["meters"] >= meters.get(rack["id"], 0):
+        if (rack["watts"] or set(inside.values()) <= {"off"}) and (before is None or all_accounted_for(before, inside, everywhere, now)):
             found.good |= {key for key, limit in ((near, RACK_NEAR), (over, RACK_OVER)) if share < limit - RACK_ENDS_BELOW}
-    found.gone = set(known) - there  # The rack is gone, or nobody says any more what it was given.
+    found.gone = known - there  # The rack is gone, or nobody says any more what it was given.
     return found
+
+
+def all_accounted_for(before: Mapping[str, Any], inside: Mapping[str, str], everywhere: Collection[str], now: float) -> bool:
+    """Whether a smaller sum means that the rack takes less."""
+    if now - before["at"] < (RACK_BEGIN if inside else RACK_GONE):
+        return False
+    away = 0
+    for name, (how_before, at) in before["who"].items():
+        how = inside.get(name)
+        if how is None:
+            if name not in everywhere and now - at < RACK_GONE:  # In no rack at all: the lists can have gaps.
+                return False
+        elif SAYS.index(how) < SAYS.index(how_before) and now - at < RACK_NEWS:
+            if how != "away":
+                return False
+            away += 1
+    # A server that does not answer is off, most likely. When many do not, it is more likely that nobody can reach them.
+    return 2 * away < len(before["who"]) or not away
 
 
 # ---------------------------------------------------------------------------
