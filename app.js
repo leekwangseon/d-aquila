@@ -703,6 +703,7 @@ async function refreshData() {
   latestGear = latestParts.gear || {};
   latestServices = keepAnswer("services", servicesData);
   element("gearTab").hidden = !latestGear.count && !can("admin.manage"); // Whoever cannot add any has nothing to see there.
+  element("linkTab").hidden = !latestParts.links;
   latestNodeError = nodeData.error || "";
   learnNames(serversNow.labels);
   learnLimits(troubleAnswer?.limits);
@@ -953,9 +954,9 @@ async function openAddress(address, turn) {
       openView("hardware");
     });
     // Whether there are switches comes with the first answers.
-    if (place === "gear") {
+    if (place === "gear" || place === "links") {
       if (!(await untilThere(() => arrived, turn))) return true;
-      if (!latestParts.unavailable && !isShown(element("gearTab"))) return false;
+      if (!latestParts.unavailable && !isShown(element(place === "gear" ? "gearTab" : "linkTab"))) return false;
     }
     const [rows, open] = { parts: [() => partData?.servers, openPartServer], gear: [() => gearData?.devices, openGear] }[place] || [];
     const isKnown = () => rows()?.some((row) => row.name === name);

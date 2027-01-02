@@ -307,22 +307,26 @@ bash() {{ echo "asked: $D_AQUILA_WATCH_DISKS" >&3; [ -z "{python}" ] || : > "$DI
         said = self.on_a_server(there, "export D_AQUILA_WATCH_DISKS=false", 'watch_disks ""', 'cat "$FOLDER/calls"', 'ls "$FOLDER/lib/metrics"')
         self.assertEqual(said, [
             "The disks of this server are not watched any more, and neither are its services and folders.",
-            "disable --now d-aquila-disks.timer", "stop d-aquila-look.service", "stop d-aquila-disks.service", "stop d-aquila-states.service", "other.prom",
+            "disable --now d-aquila-disks.timer", "stop d-aquila-look.service", "stop d-aquila-disks.service", "stop d-aquila-states.service", "stop d-aquila-fabric.service", "other.prom",
         ])
 
     @unittest.skipIf(os.name == "nt", "needs bash")
-    def test_one_timer_starts_two_programs_that_do_not_wait_for_each_other(self):
+    def test_one_timer_starts_programs_that_do_not_wait_for_each_other(self):
         """A disk that hangs must not silence what the other one tells, and the other way round. A timer does not fire while the service that it starts still runs, so that one has to end at once."""
         units = 'cd "$FOLDER/units"; grep -H -e ^Wants -e ^ExecStart -e ^After -e ^Type -e ^Unit= -e ^TimeoutStartSec *.service *.timer; ls'
         python = shutil.which("python3", path="/usr/bin:/bin")
         self.assertEqual(self.on_a_server('watch_disks "$FOLDER/lib/metrics"', units, 'ls "$FOLDER/programs"'), [
             "d-aquila-disks.service:Type=oneshot",
             f'd-aquila-disks.service:ExecStart={python} -I /programs/disk-states.py --out "/lib/metrics/d-aquila-disks.prom" --memory /lib/disks.json', "d-aquila-disks.service:TimeoutStartSec=120",
-            "d-aquila-look.service:Wants=d-aquila-disks.service d-aquila-states.service", "d-aquila-look.service:Type=oneshot", "d-aquila-look.service:ExecStart=/bin/true",
+            "d-aquila-fabric.service:Type=oneshot", f'd-aquila-fabric.service:ExecStart={python} -I /programs/fabric-links.py --out "/lib/metrics/d-aquila-fabric.prom"', "d-aquila-fabric.service:TimeoutStartSec=90",
+            "d-aquila-look.service:Wants=d-aquila-disks.service d-aquila-states.service d-aquila-fabric.service", "d-aquila-look.service:Type=oneshot", "d-aquila-look.service:ExecStart=/bin/true",
             "d-aquila-states.service:Type=oneshot", f'd-aquila-states.service:ExecStart={python} -I /programs/server-states.py --out "/lib/metrics/d-aquila-states.prom" --memory /run/d-aquila-states.json',
             "d-aquila-states.service:TimeoutStartSec=60", "d-aquila-disks.timer:Unit=d-aquila-look.service",
-            "d-aquila-disks.service", "d-aquila-disks.timer", "d-aquila-look.service", "d-aquila-states.service", "disk-states.py", "server-states.py",
+            "d-aquila-disks.service", "d-aquila-disks.timer", "d-aquila-fabric.service", "d-aquila-look.service", "d-aquila-states.service", "disk-states.py", "fabric-links.py", "server-states.py",
         ])
+        # The question about the cables goes through the whole network. Of all servers only the one with D-aquila always asks it.
+        own = self.on_a_server('D_AQUILA_OWN_SERVER=true', 'watch_disks "$FOLDER/lib/metrics"', 'grep ^ExecStart "$FOLDER/units/d-aquila-fabric.service"')
+        self.assertTrue(own[0].endswith(" --always"), own)
 
     @unittest.skipIf(os.name == "nt", "needs bash")
     def test_a_server_without_the_timer_is_left_alone(self):
@@ -1340,7 +1344,7 @@ echo "ufw $*" >> "$(dirname "$0")/changed"
         self.run_mode("generate-scripts")
         script = self.kept / "scripts" / "install-node-exporter-remote.sh"
         text = script.read_text(encoding="utf-8")
-        for program in ("disk-states.py", "server-states.py"):
+        for program in ("disk-states.py", "server-states.py", "fabric-links.py"):
             self.assertEqual(text.count((SCRIPTS / program).read_text(encoding="utf-8")), 1, program)
         self.assertEqual(subprocess.run(["bash", "-n", str(script)], capture_output=True, timeout=30).returncode, 0)
         self.assertIn("--collector.textfile.directory=$METRICS", text)

@@ -45,7 +45,7 @@ PAGE = """
   globalThis.document = {
     querySelectorAll: (what) => (what === "dialog[open]" ? (dialog ? [dialog] : []) : pages), body: { classList: { contains: () => !slurm } }
   };
-  const element = (id) => ({ care: { classList: { contains: (name) => care.has(name) } }, careBack, gearTab })[id] || note;
+  const element = (id) => ({ care: { classList: { contains: (name) => care.has(name) } }, careBack, gearTab, linkTab: gearTab })[id] || note;
   const setText = (id, text) => { said.push(text); };
   const viewTitles = Object.fromEntries("overview clusters graphs hardware jobs nodes logs report settings".split(" ").map((name) => [name, name]));
   const hidden = new Set(["clusters"]), canOpen = (view) => !hidden.has(view);
@@ -56,7 +56,7 @@ PAGE = """
   const wall = { open: false }, openWall = () => { wall.open = true; tellAddress(true); }, closeWall = () => { if (wall.open) { wall.open = false; tellAddress(true); } };
   const switchView = (view) => { tellAddress(); nodeShown = ""; note.hidden = true; if (view !== "overview") closeWall(); currentView = view; window.scrollY = 0; if (view === "hardware") openHardware(); if (view === "settings") care.clear(); };
   const openView = (view) => switchView(view);
-  const HARD_TABS = ["racks", "parts", "gear", "log", "stock"];
+  const HARD_TABS = ["racks", "parts", "gear", "links", "log", "stock"];
   let hardTab = "racks", partServer = null, partKind = null, gearOne = null, partTrouble = "", partData = null, gearData = null;
   const openHardware = () => tellAddress();
   const openPartServer = (name) => { partServer = { name }; hardTab = "parts"; openHardware(); }, openGear = (name) => { gearOne = name ? { name } : null; hardTab = "gear"; openHardware(); };
@@ -138,7 +138,7 @@ class Addresses(unittest.TestCase):
 
     def test_every_screen_opens_by_its_address_and_keeps_it(self):
         """After loading the page again, or when somebody sent it."""
-        addresses = ["#overview", "#graphs", "#jobs", "#nodes", "#logs", "#hardware/racks", "#hardware/stock", "#hardware/parts/node01", "#hardware/gear/leaf%20(1)", "#report", "#report/check", "#report/incident",
+        addresses = ["#overview", "#graphs", "#jobs", "#nodes", "#logs", "#hardware/racks", "#hardware/stock", "#hardware/parts/node01", "#hardware/gear/leaf%20(1)", "#hardware/links", "#report", "#report/check", "#report/incident",
                      "#report/incident/0123456789ab", "#settings", "#settings/alarms", "#server/node01", "#wall"]
         self.assertEqual(self.run_page(f"""
           const seen = []; partData = {{ ready: true, servers: [{{ name: "node01" }}] }}; gearData = {{ devices: [{{ name: "leaf (1)" }}] }};

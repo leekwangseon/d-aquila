@@ -40,6 +40,7 @@ Slurm, GPU, 병렬 저장소, 서버의 관리 보드(BMC)는 있으면 스스�
 - iDRAC처럼 팬, 전원 장치, 메모리까지 모든 서버의 [부품 상태와 하드웨어 기록](#서버-부품과-하드웨어-기록)을 한 화면에
 - 웹 화면과 로그인 서버가 답하는지, 백업 같은 작업이 제때 끝났는지 [지켜보기](#서비스-감시). 인증서가 끝나기 전에도 알림
 - 스위치, UPS, 랙 전원 장치의 [고장과 정전](#스위치와-전원-장치). 남은 배터리 시간과 포트마다 연결 상태까지
+- 서버와 스위치의 [연결 구조](#연결-구조). 이더넷과 InfiniBand의 끊긴 연결, 스위치가 멈추면 영향을 받는 서버와 작업까지
 - 지금 있는 장애와 지난 장애를 한곳에서 찾고 보고서로 쓰는 [장애](#지금-문제가-있는지-보기) 화면. 어느 화면을 보고 있어도 브라우저 탭에 장애 수가 나옴
 - 언제 어느 서버에서 무슨 일이 있었고 무엇을 하면 되는지 쉬운 말로 알려 주는 [로그](#로그와-변경-기록) 화면
 - 누가 언제 로그인하고 무엇을 바꿨는지 적는 [변경 기록](#변경-기록)
@@ -428,7 +429,7 @@ Slurm이 없는 클러스터에서는 위처럼 [서버의 이름을 적어](#�
 
 ```bash
 sudo systemctl disable --now node-exporter d-aquila-disks.timer
-sudo rm -rf /etc/systemd/system/node-exporter.service /etc/systemd/system/d-aquila-disks.* /etc/systemd/system/d-aquila-states.service /etc/systemd/system/d-aquila-look.service /opt/d-aquila-exporters /var/lib/d-aquila
+sudo rm -rf /etc/systemd/system/node-exporter.service /etc/systemd/system/d-aquila-disks.* /etc/systemd/system/d-aquila-states.service /etc/systemd/system/d-aquila-look.service /etc/systemd/system/d-aquila-fabric.service /opt/d-aquila-exporters /var/lib/d-aquila
 ```
 
 방화벽에 더한 규칙은 `sudo firewall-cmd --list-rich-rules`나 `sudo ufw status`에 9100 포트로 나옵니다. 함께 지우면 됩니다.
@@ -1018,7 +1019,7 @@ D-aquila가 설치된 서버에 Lustre가 연결(마운트)되어 있으면, 저
 
 ```bash
 sudo systemctl disable --now d-aquila-disks.timer
-sudo rm -rf /etc/systemd/system/d-aquila-disks.* /etc/systemd/system/d-aquila-states.service /etc/systemd/system/d-aquila-look.service /opt/d-aquila-exporters/disk-states.py /opt/d-aquila-exporters/server-states.py /var/lib/d-aquila
+sudo rm -rf /etc/systemd/system/d-aquila-disks.* /etc/systemd/system/d-aquila-states.service /etc/systemd/system/d-aquila-look.service /etc/systemd/system/d-aquila-fabric.service /opt/d-aquila-exporters/disk-states.py /opt/d-aquila-exporters/server-states.py /opt/d-aquila-exporters/fabric-links.py /var/lib/d-aquila
 ```
 
 ### RAID 컨트롤러 뒤의 디스크
@@ -1097,7 +1098,7 @@ sudo python3 /opt/d-aquila-exporters/disk-states.py --show
 
 ### 부품을 보는 화면
 
-`하드웨어` 화면의 위쪽에서 고릅니다. 첫 번째는 [3D 랙](#3d-랙)이고, 나머지 셋은 운영자와 관리자만 봅니다. Windows Edition에는 없습니다.
+`하드웨어` 화면의 위쪽에서 고릅니다. 첫 번째는 [3D 랙](#3d-랙)이고, 나머지는 운영자와 관리자만 봅니다. [스위치·전원](#스위치와-전원-장치)과 [연결 구조](#연결-구조)는 보여 줄 것이 있을 때만 나옵니다. Windows Edition에는 없습니다.
 
 | 탭 | 보이는 것 |
 | --- | --- |
@@ -1142,6 +1143,24 @@ D-aquila는 읽기만 합니다. 장비를 끄거나 설정을 바꾸는 기능�
 - 어느 포트에 어느 서버가 꽂혀 있는지는 스위치가 기억하는 주소(MAC)와 LLDP로 압니다. 따로 적을 것이 없습니다.
 - 비밀번호나 커뮤니티 이름을 장비에서 바꾸면 `상태를 볼 수 없음`이라고 알립니다. `관리/설정`의 `연결`에서 다시 적으세요.
 - UPS와 스위치, 전원 전환 장치는 랙에도 그려지고, 다른 장비처럼 끌어서 옮길 수 있습니다. 랙 뒤에 세워 두는 랙 전원 장치는 그리지 않습니다.
+
+### 연결 구조
+
+하드웨어 화면의 `연결 구조`는 서버와 스위치가 어떻게 이어져 있는지 그림으로 보여 줍니다. 끊긴 연결은 빨간색, 일부만 끊긴 연결은 노란색입니다. 스위치를 누르면 그 스위치가 멈췄을 때 연결이 끊기는 서버, 다른 길이 남는 서버, 그 서버에서 지금 실행 중인 작업의 수가 나옵니다. 아는 연결이 없으면 이 탭은 보이지 않습니다.
+
+| 네트워크 | 어떻게 아는가 |
+| --- | --- |
+| 이더넷 | 위에서 더한 스위치가 포트마다 알려 주는 연결된 장비 |
+| InfiniBand | `ibnetdiscover`가 읽은 케이블. D-aquila가 설치된 서버나 서브넷 매니저(`opensm`)가 도는 서버에서 10분에 한 번 읽습니다. |
+| Slurm에 적힌 구성 | 위의 둘이 없을 때 `topology.conf`의 내용. 지금 끊겼는지는 알 수 없습니다. |
+
+InfiniBand를 보려면 그 서버가 InfiniBand에 연결되어 있고 `infiniband-diags` 패키지가 있어야 합니다. 다른 설정은 없습니다. 서브넷 매니저가 다른 서버에서 돌면 그 서버에 [측정 프로그램](#노드에-exporter-설치)도 설치하세요. 직접 볼 수도 있습니다: `sudo python3 /opt/d-aquila-exporters/fabric-links.py --show`
+
+- InfiniBand 스위치가 멈추거나 스위치 사이의 케이블이 빠지면 [장애 알림](#장애-알림)을 보냅니다. 꺼진 서버의 케이블은 알리지 않습니다. 일부러 뺀 케이블은 7일 뒤에 그림에서도 사라집니다.
+- 이더넷 스위치가 답하지 않으면 알림에 그 스위치로만 연결된 서버의 이름도 적습니다.
+- 그림에는 스위치가 알려 준 연결만 나옵니다. 더하지 않은 스위치나 SNMP로 이웃을 알려 주지 않는 스위치의 연결은 빠집니다.
+
+InfiniBand는 `ibnetdiscover`의 출력 예로 만들고 시험했습니다. 실제 장비에서 다르게 나오면 알려 주세요.
 
 ### 어느 제조사의 장비를 볼 수 있나
 
@@ -1690,7 +1709,7 @@ curl --cacert d-aquila-authority.crt -H "Authorization: Bearer $(cat d-aquila.ke
 | 저장소 서버 응답 없음 (`storage.down`) | 예 | Lustre 저장소의 서버가 응답하지 않거나 저장소가 이 서버에서 끊겼을 때. 여러 서버가 함께 쓰는 저장소(NFS 등)가 응답하지 않을 때. 이 서버가 켜질 때마다 연결하던 디스크나 저장소(`/etc/fstab`)가 빠져 있을 때. 다른 서버에서도 [폴더](#서버의-서비스와-폴더)가 빠지면 알립니다. 어느 서버든 디스크에 오류가 생겨 읽기 전용으로 바뀌었을 때 |
 | 디스크 고장과 이상 징후 (`disk.failed`) | 고장만 | 디스크가 고장 났거나 곧 고장 날 것 같을 때 ([디스크와 저장소 장비](#디스크와-저장소-장비)). 디스크 여러 개나 상자 전체가 한꺼번에 사라졌을 때와, RAID나 ZFS에 디스크가 빠져 있는데 어느 슬롯인지 모를 때도 알립니다. 아직 쓸 수 있는 디스크의 이상 징후는 급한 장애가 아닙니다. |
 | 서버 부품 고장과 이상 징후 (`part.failed`) | 고장만 | 팬, 전원 장치, 메모리 같은 서버 부품이 고장 났거나 이상이 있을 때 ([서버 부품과 하드웨어 기록](#서버-부품과-하드웨어-기록)). [메모리 오류가 나거나 메모리가 줄었을 때](#메모리-오류와-전송-오류)도 알립니다. |
-| 네트워크 연결이 끊기거나 느려짐 (`link.down`) | 일부만 | 전에 연결되어 있던 포트가 끊기거나 전보다 느릴 때. 서버의 연결이 자꾸 끊겼다가 붙거나 [전송 오류](#메모리-오류와-전송-오류)가 늘 때. 스위치를 더하면 [스위치의 포트](#스위치와-전원-장치)도 봅니다. InfiniBand가 끊겼을 때와, 스위치에서 서버나 다른 스위치로 가는 연결이 끊겼을 때만 급한 장애입니다. |
+| 네트워크 연결이 끊기거나 느려짐 (`link.down`) | 일부만 | 전에 연결되어 있던 포트가 끊기거나 전보다 느릴 때. 서버의 연결이 자꾸 끊겼다가 붙거나 [전송 오류](#메모리-오류와-전송-오류)가 늘 때. 스위치를 더하면 [스위치의 포트](#스위치와-전원-장치)도 봅니다. [InfiniBand의 케이블](#연결-구조)도 봅니다. InfiniBand가 끊겼을 때와, 스위치에서 서버나 다른 스위치로 가는 연결이 끊겼을 때만 급한 장애입니다. |
 | 정전과 UPS 이상 (`ups.power`) | 정전과 고장만 | UPS가 정전으로 배터리를 쓸 때, 배터리나 UPS에 이상이 있을 때, UPS나 랙 전원 장치를 한계 가까이 쓸 때 ([스위치와 전원 장치](#스위치와-전원-장치)). 이 줄부터 세 줄은 장비를 더하면 나옵니다. |
 | 스위치와 전원 장치의 고장 (`gear.failed`) | 고장만 | 스위치, UPS, 랙 전원 장치의 팬, 전원 장치, 온도 등에 이상이 있을 때 |
 | 스위치와 전원 장치 응답 없음 (`gear.down`) | 예 | 스위치, UPS, 랙 전원 장치의 관리 주소가 답하지 않을 때. 장비가 D-aquila의 계정을 거절하면 급하지 않은 장애로 알립니다. |
@@ -1802,7 +1821,7 @@ D-aquila 서버가 꺼졌다 켜졌다는 알림과 살아 있다는 신호는 �
 - NVIDIA GPU는 오류 번호(Xid)로 압니다. 사용자 프로그램이 낸 오류(Xid 13, 31, 43, 45 등)는 알리지 않습니다. 고장을 뜻하는 번호는 급한 장애이고, 나머지는 이상 징후입니다. 이 값은 서버나 dcgm-exporter를 다시 시작할 때까지 남으므로, 장애도 그때 끝납니다. 이상 징후는 7일이 지나도 끝납니다.
 - GPU 수는 서버마다 가장 많았던 수를 기억합니다. MIG로 나눈 GPU는 한 장으로 셉니다. 측정 프로그램은 답하는데 GPU가 하나도 보이지 않으면 드라이버 문제일 때가 많아서 급하지 않은 장애로 알립니다.
 - 서버실 온도는 관리 보드(BMC)나 ipmi_exporter가 잰 흡기 온도입니다. 세 대 이상이면 가운데 값을 보므로, 한 대만 뜨거울 때는 알리지 않습니다. 둘 다 없으면 서버실 온도는 알 수 없습니다.
-- 케이블은 node_exporter가 알려 줍니다. InfiniBand는 `ib0` 같은 네트워크 카드(IPoIB)가 있는 서버에서만 봅니다. 답하지 않는 서버의 케이블은 알 수 없습니다.
+- 케이블은 node_exporter가 알려 줍니다. InfiniBand는 `ib0` 같은 네트워크 카드(IPoIB)가 있는 서버에서만 이렇게 봅니다. 나머지는 [연결 구조](#연결-구조)에서 읽은 케이블로 봅니다. 답하지 않는 서버의 케이블은 알 수 없습니다.
 - 일부러 GPU나 케이블을 뺐다면 그대로 두세요. 7일이 지나면 지금 상태를 정상으로 봅니다.
 - 여러 서버의 시계가 똑같이 어긋나면, 시계를 비교하는 D-aquila 서버가 틀린 것으로 보고 한 건으로 알립니다.
 

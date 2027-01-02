@@ -126,6 +126,7 @@ function troubleWay({ kind, place, server }) {
     if (!clusterData) await loadClusters();
     if (clusterData) showCluster(first);
   });
+  if (kind === "link.down" && place.startsWith("fabric ")) return can("ops.view") ? toView("hardware", t("연결 구조에서 보기"), () => { linkNet = "infiniband"; chooseHardTab("links"); }) : toServer(server);
   if (kind === "disk.failed") return toDisk(place) || toServer(server);
   if (kind === "part.failed" && /^memory (errors|size)/.test(second)) return toServer(server); // The server tells this itself. No list of parts has it.
   if (kind === "part.failed" && !can("ops.view")) return null;
@@ -163,7 +164,7 @@ function troubleNext({ kind, title, place, detail, server }) {
     "room.hot": cooler,
     "rack.power": t("이 랙에 서버를 더 넣지 말고, 서버를 다른 랙으로 옮기거나 전력을 더 배정받으세요."),
     "gpu.failed": place.endsWith(" driver weak") ? "" : t("서버 제조사에 점검이나 교체를 문의하세요."),
-    "link.down": isGearName(server) ? t("케이블 양쪽이 잘 꽂혀 있는지, 맞은편 장비가 켜져 있는지 확인하세요.") : t("케이블과 스위치 쪽 연결을 확인하세요."),
+    "link.down": place.startsWith("fabric ") ? "" : isGearName(server) ? t("케이블 양쪽이 잘 꽂혀 있는지, 맞은편 장비가 켜져 있는지 확인하세요.") : t("케이블과 스위치 쪽 연결을 확인하세요."),
     "ups.power": /배터리로 동작 중$/.test(title) ? t("정전인지, 차단기가 내려갔는지 바로 확인하세요. 전기가 곧 돌아오지 않으면 서버를 안전하게 끄세요.") : /과부하$|부하가 높음$|한계에 가까움$/.test(title) ? t("서버 몇 대의 전원선을 여유가 있는 다른 전원으로 옮기세요.") : t("UPS 화면에서 이유를 확인하고, 그대로면 제조사에 문의하세요."),
     "gear.failed": /온도/.test(title) ? cooler : t("장비를 확인하고, 그대로면 제조사에 점검이나 교체를 문의하세요."),
     "target.down": place === "prometheus" ? "" : t("서버가 켜져 있는지, 그 서버의 측정 프로그램이 돌고 있는지 확인하세요."),

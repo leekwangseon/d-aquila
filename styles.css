@@ -9304,6 +9304,114 @@ tr.warn .part-what b { color: var(--warn); }
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
 }
 
+/* How the servers and the switches are connected. */
+
+.panel.link-panel {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  padding: 16px 18px;
+}
+
+.link-picture {
+  width: 100%;
+  max-height: 78vh;
+  overflow: auto;
+}
+
+.link-picture svg {
+  display: block;
+  margin: 0 auto;
+}
+
+.link-picture :is(rect, path) { transition: none; }
+.link-picture text { fill: var(--ink); font-size: 12px; }
+.link-picture .name { font-size: 13px; font-weight: 600; }
+.link-picture .more { fill: var(--muted); font-size: 12px; }
+.link-picture [role="button"] { cursor: pointer; }
+.link-picture [role="button"]:focus { outline: none; }
+.link-picture [role="button"]:is(:hover, :focus-visible) > rect { stroke: var(--accent); stroke-width: 2; }
+
+.link-line { fill: none; stroke: var(--good-fill); stroke-width: 2; }
+.link-line.part { stroke: var(--warn-fill); stroke-width: 3; }
+.link-line.cut { stroke: var(--bad-fill); stroke-width: 3; stroke-dasharray: 7 5; }
+.link-line.unknown { stroke: var(--line-strong); stroke-dasharray: 3 4; }
+
+.link-switch > rect { fill: var(--panel); stroke: var(--good-fill); stroke-width: 1.5; }
+.link-switch.down > rect { fill: color-mix(in srgb, var(--bad-fill) 12%, var(--panel)); stroke: var(--bad-fill); stroke-width: 2; }
+.link-switch.down .more { fill: var(--bad); }
+.link-switch.unknown > rect { stroke: var(--line-strong); stroke-dasharray: 4 3; }
+.link-switch.chosen > rect { fill: var(--chosen); stroke: var(--accent); stroke-width: 2.5; }
+
+.link-group > rect { fill: var(--panel-2); stroke: var(--line); }
+.link-member > rect { fill: color-mix(in srgb, var(--good-fill) 16%, var(--panel)); stroke: var(--good-fill); }
+.link-member.part > rect { fill: color-mix(in srgb, var(--warn-fill) 24%, var(--panel)); stroke: var(--warn-fill); }
+.link-member.cut > rect { fill: color-mix(in srgb, var(--bad-fill) 20%, var(--panel)); stroke: var(--bad-fill); }
+.link-member:is(.off, .unknown) > rect { fill: var(--panel); stroke: var(--line-strong); stroke-dasharray: 3 2; }
+.link-member.off text { fill: var(--muted); text-decoration: line-through; }
+.link-group.other .link-member > rect { fill: var(--panel); stroke: var(--line-strong); }
+.link-member.lost > rect { fill: var(--bad-fill); stroke: var(--bad-fill); stroke-dasharray: none; }
+.link-member.lost text { fill: #ffffff; }
+.link-member.slower > rect { fill: var(--warn-fill); stroke: var(--warn-fill); stroke-dasharray: none; }
+
+.link-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.link-legend span::before {
+  display: inline-block;
+  width: 18px;
+  margin-right: 7px;
+  border-top: 3px solid var(--good-fill);
+  vertical-align: middle;
+  content: "";
+}
+
+.link-legend .part::before { border-color: var(--warn-fill); }
+.link-legend .cut::before { border-top: 3px dashed var(--bad-fill); }
+.link-legend .off::before { width: 12px; height: 12px; border: 1px dashed var(--line-strong); }
+.link-legend .unknown::before { border-top: 2px dotted var(--line-strong); }
+
+.panel.link-impact {
+  display: grid;
+  gap: 14px;
+  padding: 16px 18px;
+}
+
+@media (min-width: 1200px) {
+  #linkBody { grid-template-columns: minmax(0, 1fr) 380px; align-items: start; }
+}
+
+.link-impact header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.link-impact h3 { font-size: 17px; font-weight: 600; }
+
+.link-hit {
+  display: flex;
+  gap: 12px;
+}
+
+.link-hit > .part-mark { flex: none; }
+.link-hit > div { min-width: 0; }
+.link-hit small { display: block; color: var(--muted); font-size: 13px; }
+
+.link-hit p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
 .panel.gear-card {
   display: grid;
   align-content: start;

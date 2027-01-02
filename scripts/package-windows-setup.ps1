@@ -52,6 +52,7 @@ $addData = @(
   "names.js;.",
   "parts.js;.",
   "gear.js;.",
+  "links.js;.",
   "pauses.js;.",
   "plans.js;.",
   "racks.js;.",

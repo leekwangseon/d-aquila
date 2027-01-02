@@ -35,7 +35,7 @@ const partLevel = (level) => (PART_LEVELS[level] ? level : "unknown");
 const partMark = (level) => `<svg class="part-mark ${partLevel(level)}" viewBox="0 0 24 24" aria-hidden="true">${PART_LEVELS[partLevel(level)][2]}</svg>`;
 const partWord = (level) => PART_LEVELS[partLevel(level)][0];
 
-const HARD_TABS = ["racks", "parts", "gear", "log", "stock"];
+const HARD_TABS = ["racks", "parts", "gear", "links", "log", "stock"];
 const PART_LOG_LEVELS = { bad: ["bad", t("심각")], warn: ["warn", t("주의")], info: ["todo", t("정보")] };
 const PART_LOG_SPANS = { 7: t("7일"), 30: t("30일"), 90: t("90일"), 400: t("모두") };
 const BMC_LIST = "/etc/d-aquila/bmc.conf";
@@ -98,12 +98,14 @@ function resetParts() {
   ["partSearch", "partLogSearch", "storeSearch"].forEach((id) => { element(id).value = ""; });
   partOpened.clear();
   resetGear();
+  resetLinks();
 }
 
 function partAddress() {
   if (hardTab === "log") return `/api/parts-log?days=${partLogChoice.days}&server=${encodeURIComponent(partLogChoice.server)}`;
   if (hardTab === "stock") return "/api/parts?inventory=true";
   if (hardTab === "gear") return gearOne ? `/api/gear/${encodeURIComponent(gearOne.name)}` : "/api/gear";
+  if (hardTab === "links") return "/api/links";
   return partServer ? `/api/parts/${encodeURIComponent(partServer.name)}` : "/api/parts";
 }
 
@@ -114,7 +116,7 @@ async function loadParts() {
   // Versions change once in a month, and all of them together are a long answer.
   if (hardTab === "stock" && partStore?.ready && Date.now() - storeAsked < 120000) return;
   clearTimeout(partSoon);
-  const question = { address, tab: hardTab, server: hardTab === "gear" ? gearOne : partServer };
+  const question = { address, tab: hardTab, server: hardTab === "links" ? null : hardTab === "gear" ? gearOne : partServer };
   partQuestion = question;
   try {
     const answer = await apiGet(address, 20000);
@@ -123,6 +125,7 @@ async function loadParts() {
     else if (question.tab === "stock") [partStore, storeAsked] = [answer, Date.now()];
     else if (question.server) question.server.data = answer;
     else if (question.tab === "gear") gearData = answer;
+    else if (question.tab === "links") linkData = answer;
     else partData = answer;
     partTrouble = "";
   } catch (error) {
@@ -142,6 +145,7 @@ document.addEventListener("visibilitychange", () => {
 function drawParts() {
   if (!inParts()) return;
   if (hardTab === "gear") drawGear();
+  else if (hardTab === "links") drawConnections();
   else if (hardTab === "log") drawPartLog();
   else if (hardTab === "stock") drawStore();
   else {

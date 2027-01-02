@@ -466,7 +466,7 @@ leave_disks() {
   local units=/etc/systemd/system name wrote
   [ -e "$units/d-aquila-disks.timer" ] || return 0
   systemctl disable --now d-aquila-disks.timer >/dev/null 2>&1 || true
-  for name in d-aquila-look d-aquila-disks d-aquila-states; do
+  for name in d-aquila-look d-aquila-disks d-aquila-states d-aquila-fabric; do
     [ -e "$units/$name.service" ] || continue
     wrote="$(sed -n 's/^ExecStart=.* --out "\{0,1\}\([^ "]*\)"\{0,1\} .*/\1/p' "$units/$name.service" 2>/dev/null || true)"
     systemctl stop "$name.service" >/dev/null 2>&1 || true
@@ -503,12 +503,17 @@ EOF
   cat "$SCRIPT_DIR/server-states.py"
   cat <<'EOF'
 D_AQUILA_SERVER_STATES
+  cat > "$programs/fabric-links.py" <<'D_AQUILA_FABRIC_LINKS'
+EOF
+  cat "$SCRIPT_DIR/fabric-links.py"
+  cat <<'EOF'
+D_AQUILA_FABRIC_LINKS
   # The timer waits until what it started has ended, and a disk that hangs can take minutes. So it starts something that ends at once and
-  # brings the two along. Neither waits for the other: a disk that hangs must not silence the rest.
+  # brings the others along. None waits for another: a disk that hangs must not silence the rest.
   cat > /etc/systemd/system/d-aquila-look.service <<SERVICE
 [Unit]
 Description=D-aquila: once a minute
-Wants=d-aquila-disks.service d-aquila-states.service
+Wants=d-aquila-disks.service d-aquila-states.service d-aquila-fabric.service
 
 [Service]
 Type=oneshot
@@ -535,6 +540,17 @@ ExecStart=$python -I $programs/server-states.py --out "$folder/d-aquila-states.p
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=60
+SERVICE
+  cat > /etc/systemd/system/d-aquila-fabric.service <<SERVICE
+[Unit]
+Description=D-aquila: how the InfiniBand network is connected
+
+[Service]
+Type=oneshot
+ExecStart=$python -I $programs/fabric-links.py --out "$folder/d-aquila-fabric.prom"${D_AQUILA_OWN_SERVER:+ --always}
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=90
 SERVICE
   cat > /etc/systemd/system/d-aquila-disks.timer <<TIMER
 [Unit]
@@ -958,7 +974,7 @@ main() {
     return
   fi
   if [ "$MODE" = "disks" ]; then
-    D_AQUILA_WATCH_DISKS="$WATCH_DISKS" bash <(disks_part; echo "set -e; watch_disks /var/lib/d-aquila/metrics")
+    D_AQUILA_WATCH_DISKS="$WATCH_DISKS" D_AQUILA_OWN_SERVER=true bash <(disks_part; echo "set -e; watch_disks /var/lib/d-aquila/metrics")
     return
   fi
   # Everything of this run, for root alone. No server can have a name with a dot in front.

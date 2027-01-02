@@ -639,6 +639,7 @@
             <button type="button" role="tab" class="active" aria-selected="true" data-hard-tab="racks">3D 랙</button>
             <button type="button" role="tab" aria-selected="false" data-hard-tab="parts">부품 상태</button>
             <button type="button" role="tab" aria-selected="false" data-hard-tab="gear" id="gearTab" hidden>스위치·전원</button>
+            <button type="button" role="tab" aria-selected="false" data-hard-tab="links" id="linkTab" hidden>연결 구조</button>
             <button type="button" role="tab" aria-selected="false" data-hard-tab="log">하드웨어 기록</button>
             <button type="button" role="tab" aria-selected="false" data-hard-tab="stock">부품과 펌웨어</button>
           </div>
@@ -755,6 +756,18 @@
               </form>
             </aside>
           </section>
+
+          <div class="part-page" data-hard-panel="links" hidden>
+            <section class="panel part-top"><div id="linkTop" aria-live="polite"></div></section>
+            <div class="part-page" id="linkBody" hidden>
+              <article class="panel link-panel">
+                <div class="segmented" id="linkNets" role="group" aria-label="볼 네트워크" hidden></div>
+                <div class="link-picture" id="linkPicture"></div>
+                <p class="link-legend"><span class="ok">연결됨</span><span class="part">일부 끊김</span><span class="cut">끊김</span><span class="off">서버 꺼짐</span><span class="unknown">알 수 없음</span></p>
+              </article>
+              <article class="panel link-impact" id="linkImpact" aria-live="polite"></article>
+            </div>
+          </div>
 
           <div class="part-page" data-hard-panel="parts" hidden>
             <div class="part-page" id="partAll">
@@ -2318,6 +2331,7 @@ date</textarea>
     <script src="./logs.js?v=20261227-hidden"></script>
     <script src="./parts.js?v=20261227-hidden"></script>
     <script src="./gear.js?v=20261227-hidden"></script>
+    <script src="./links.js?v=20270102-links"></script>
     <script src="./server.js?v=20261227-hidden"></script>
     <script src="./report_kinds.js?v=20261227-hidden"></script>
     <script src="./report.js?v=20261227-hidden"></script>

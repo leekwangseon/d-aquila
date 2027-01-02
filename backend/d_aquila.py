@@ -27,6 +27,7 @@ from collections import Counter, OrderedDict, deque
 from collections.abc import Callable, Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager, suppress
+from dataclasses import replace
 from datetime import date, datetime, timedelta, tzinfo
 from functools import partial
 from pathlib import Path
@@ -44,7 +45,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 from starlette.routing import Match
 
-from backend import accounts, alerts, care, certificates, clusters, copy_away, devices, disk_words, disks, drill, exchanged, file_transfer, filling, forms, gear, gear_days, gpu_makers, handover, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, kept, language, ledger, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, news, one_server, own_files, papers, parts, patience, planned, power, reach, readers, report, report_mail, request_origin, screens, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, support, tasks, upkeep, version, watched, ways
+from backend import accounts, alerts, care, certificates, clusters, copy_away, devices, disk_words, disks, drill, exchanged, file_transfer, filling, forms, gear, gear_days, gpu_makers, handover, happened, hardware, hears, host_mounts, incident, inside, inspection, jupyter, keeping, kept, language, ledger, links, live, login_guard, lustre, mail_look, messages, metrics_history, naming, network, news, one_server, own_files, papers, parts, patience, planned, power, reach, readers, report, report_mail, request_origin, screens, service_days, services, shorter, sight, signs, slurm_jobs, snmp, spaces, sums, support, tasks, upkeep, version, watched, ways
 from backend.language import Language
 from backend.mode import MODE, web_address
 from backend.own_files import keep_private, write_whole
@@ -4005,7 +4006,48 @@ def look_at_gear() -> alerts.Findings:
     problems = list(WATCHER.problems.items.items())
     # Whose cable is pulled says so itself, and for one that is down, asleep or in maintenance every port that leads to it is dark.
     heard = DEVICES["measured"] | LOOKED["quiet"] | {item["server"] for _key, item in problems if item["kind"] in {"node.down", "server.down", "storage.down"} and item.get("server") and not item.get("ended")}
-    return gear.findings(gear_view(), heard.__contains__, {key: item["server"] for key, item in problems if item["kind"] in gear.ALL_KINDS and gear.is_gear(item.get("server"))})
+    rows = gear_view()
+    found = gear.findings(rows, heard.__contains__, {key: item["server"] for key, item in problems if item["kind"] in gear.ALL_KINDS and gear.is_gear(item.get("server"))})
+    for place, problem in enumerate(found.bad):
+        if problem.kind == gear.DOWN_KIND and not problem.place.endswith(" weak") and (alone := links.only_way(rows, problem.place, server_called())):
+            found.bad[place] = replace(problem, detail=gear.one_line(problem.detail, f"이 스위치로만 연결된 서버 {len(alone)}대: {alerts.listed(alone)}"))
+    return found
+
+
+# The cables of InfiniBand, see links.py.
+FABRIC, FABRIC_PATH = links.Fabric(), GENERATED_DIR / "fabric.json"
+FABRIC_LOOK: dict[str, Any] = {"at": -math.inf, "found": alerts.Findings(), "read": False}
+FABRIC_SECONDS = 55
+
+
+def server_called() -> Callable[[str], str]:
+    """What the lists call the server with this name. "" when there is no such server."""
+    known = {name.split(".")[0].lower(): name for name in {*HARDWARE_FACTS["servers"], *DEVICES["measured"], *(row["name"] for row in LOOKED["nodes"] or DEVICES["nodes"])} if not watched.is_address(name)}
+    known |= {name.split(".")[0].lower(): called for name, called in called_in_lists().items() if not watched.is_address(name)}
+    return lambda name: known.get(name.split(".")[0].lower(), "")
+
+
+def look_at_fabric() -> alerts.Findings:
+    if not FABRIC_LOOK["read"]:
+        FABRIC_LOOK["read"] = True
+        try:
+            FABRIC.load(json.loads(FABRIC_PATH.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+    if IS_WINDOWS or time.monotonic() - FABRIC_LOOK["at"] < FABRIC_SECONDS:
+        return FABRIC_LOOK["found"]
+    rows = [*(asked_strictly(links.QUESTION) or []), *({**row, "metric": {**row["metric"], "instance": ""}} for row in own_numbers(OWN_FABRIC) or [])]
+    if FABRIC.take(*links.newest_reading(rows)):
+        keep_on_disk(FABRIC_PATH, json.dumps(FABRIC.as_data(), ensure_ascii=False))
+    tell_themselves = {server for server, ports in DEVICES["ports"].items() if any(map(devices.is_infiniband, ports))}
+    watched_switches = {word.lower() for row in gear_view() if row["reach"] != "new" and row["ports"] for word in (row.get("called"), row["name"]) if word}
+    known = {key for key in WATCHER.problems.known({links.KIND}) if key.startswith(f"{links.KIND}:fabric ")}
+    FABRIC_LOOK.update(found=links.judge(FABRIC, time.time(), server_called(), servers_off(), tell_themselves, watched_switches, known), at=time.monotonic())
+    return FABRIC_LOOK["found"]
+
+
+def has_links() -> bool:
+    return bool(FABRIC.cables or HARDWARE_FACTS["switches"] or any(port.get("peer") for row in gear_view() for port in row["ports"].values()))
 
 
 def look_at_services() -> alerts.Findings:
@@ -4097,7 +4139,7 @@ def told_here() -> dict[str, Any]:
 
 WATCHER = alerts.Watcher(
     GENERATED_DIR,
-    [*LOOKS.values(), alerts.Look(look_at_own_files), alerts.Look(look_at_sight)],
+    [*LOOKS.values(), alerts.Look(look_at_fabric), alerts.Look(look_at_own_files), alerts.Look(look_at_sight)],
     lambda: told_here(),
     message_writer,
 )
@@ -5608,7 +5650,7 @@ ASKED_BOARDS = asker(BOARD_DISKS, power.BMC_FILE, power.boards)
 
 
 # What the timer on this server writes (scripts/setup-exporters.sh). Reading it here needs no Prometheus.
-OWN_DISKS, OWN_STATES = "/var/lib/d-aquila/metrics/d-aquila-disks.prom", "/var/lib/d-aquila/metrics/d-aquila-states.prom"
+OWN_DISKS, OWN_STATES, OWN_FABRIC = (f"/var/lib/d-aquila/metrics/d-aquila-{name}.prom" for name in ("disks", "states", "fabric"))
 METRIC_LINE = re.compile(r'(\w+)(?:\{(.*)\})?\s+(\S+)')
 METRIC_LABEL = re.compile(r'(\w+)="((?:[^"\\]|\\.)*)"')
 
@@ -6048,7 +6090,7 @@ def parts_in_short() -> dict[str, Any]:
         levels = {level: sum(one["level"] == level for one in several) for level in parts.TROUBLES}
         found += [{"name": server["name"], "label": server["label"], **levels, "parts": several[:parts.MOST_NAMED]}] if several else []
     unseen = bool(servers) and not PARTS.is_new(ANSWER_OLD)
-    return {"count": count, "troubles": found, "noted": noted_in_short(servers)["count"], "gear": gear.counted(gear_view()), **({"unseen": True} if unseen else {})}
+    return {"count": count, "troubles": found, "noted": noted_in_short(servers)["count"], "gear": gear.counted(gear_view()), "links": has_links(), **({"unseen": True} if unseen else {})}
 
 
 @app.get("/api/parts")
@@ -7398,6 +7440,32 @@ def get_one_gear(name: str, username: str = Cookie(default=None, alias=SESSION_C
     if not found:
         raise HTTPException(status_code=404, detail="이 이름의 장비를 찾지 못했습니다.")
     return {**gear.for_the_page(found), "history": gear_history(found["id"])}
+
+
+# Which jobs run on which server, for the picture of the connections. Several who look at it share one question to Slurm.
+JOBS_ON = {"at": -math.inf, "found": {}}
+
+
+def jobs_on_servers() -> dict[str, list[str]]:
+    if time.monotonic() - JOBS_ON["at"] > 15:
+        found: dict[str, list[str]] = {}
+        try:
+            for job in slurm_jobs.queue(None, ["-t", "running"], sizes=False):
+                for node in hardware.expand_hosts(job["nodelist"]):
+                    found.setdefault(node, []).append(job["id"])
+        except HTTPException:
+            pass
+        JOBS_ON.update(at=time.monotonic(), found=found)
+    return JOBS_ON["found"]
+
+
+@app.get("/api/links")
+def get_links(username: str = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
+    """How the servers and the switches are connected."""
+    user = session_user(username)
+    require_permission(user, "ops.view")
+    nets = links.pictures(gear_view(), FABRIC, HARDWARE_FACTS["switches"], server_called(), servers_off(), rack_layout()[3], time.time())
+    return {"nets": nets, "read": FABRIC.read or None, "jobs": jobs_on_servers() if nets and has_permission(user, "jobs.view") and LOOKED["nodes"] else {}}
 
 
 def gear_history(device: str) -> dict[str, Any]:
@@ -9650,7 +9718,7 @@ def disconnect_center(request: ClusterRequest, username: str = Cookie(default=No
     return cluster_settings()
 
 
-PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "handover.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "keep.js", "lang.js", "limits.js", "logs.js", "names.js", "news.js", "papers.js", "parts.js", "pauses.js", "plans.js", "racks.js", "ranges.js", "readers.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "screens.js", "server.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "together.js", "troubles.js", "troubles_page.js", "wall.js", "ways.js"}
+PAGE_FILES = {"answers.js", "app.js", "bays.js", "charts.js", "clash.js", "cluster3d.js", "clusters.js", "core3d.js", "dashboards.js", "directives.js", "english.js", "files.js", "find.js", "gear.js", "handover.js", "hardware3d.js", "hears.js", "incident.js", "index.html", "inspection.js", "jobs.js", "keep.js", "lang.js", "limits.js", "links.js", "logs.js", "names.js", "news.js", "papers.js", "parts.js", "pauses.js", "plans.js", "racks.js", "ranges.js", "readers.js", "report.js", "report_kinds.js", "report_more.js", "scene-kit.js", "screens.js", "server.js", "services.js", "settings.js", "space3d.js", "styles.css", "tab.js", "together.js", "troubles.js", "troubles_page.js", "wall.js", "ways.js"}
 
 
 def mark_of_page(folder: Path) -> str:
@@ -9866,7 +9934,7 @@ WATCHING = {
         "/", "/{name}", "/api/health", "/api/auth/me", "/api/access-model", "/api/accounts", "/api/accounts/check", "/api/admin",
         "/api/alert-channels", "/api/audit", "/api/backups", "/api/backups/{name}", "/api/clusters", "/api/clusters/curves", "/api/clusters/settings", "/api/clusters/summary", "/api/discovery",
         "/api/beat/{key}", "/api/beat/{key}/{code}", "/api/gear", "/api/gear/{name:path}", "/api/handover", "/api/hardware", "/api/history", "/api/history/nodes", "/api/history/troubles", "/api/incidents", "/api/incidents/{name}",
-        "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/live", "/api/live/nodes", "/api/logs", "/api/news", "/api/nodes", "/api/papers/handover/{number}/changes",
+        "/api/incidents/{name}/facts", "/api/inspection", "/api/ipmi", "/api/jobs", "/api/jobs/{job_id}", "/api/links", "/api/live", "/api/live/nodes", "/api/logs", "/api/news", "/api/nodes", "/api/papers/handover/{number}/changes",
         "/api/papers/handover/{number}/excel", "/api/papers/{kind}", "/api/papers/{kind}/{number}", "/api/partitions", "/api/parts", "/api/parts-log", "/api/parts/{server}", "/api/problems", "/api/readers", "/api/report", "/api/report.xlsx",
         "/api/report/settings", "/api/screens", "/api/servers/{name}", "/api/servers/{name}/past", "/api/services", "/api/services/history", "/api/summary", "/api/support", "/api/system", "/api/targets", "/api/tls", "/api/tls/authority", readers.PATH,
     },

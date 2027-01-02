@@ -1071,7 +1071,7 @@ class Addresses(unittest.TestCase):
         self.assertEqual([(server["name"], [one["name"] for one in server["parts"]]) for server in answer["troubles"]], [("node01", ["Fan 3A", "DIMM A2"])])
         self.assertEqual(answer["count"], sum(cell["count"] for kind, cell in self.server["kinds"].items() if kind != "disk"))
         with mock.patch.object(self.api, "PARTS", mock.Mock(take=lambda wait: None)):
-            self.assertEqual(self.api.get_parts(short=True), {"count": 0, "troubles": [], "noted": 0, "gear": {"count": 0, "bad": 0, "warn": 0, "noted": 0, "unknown": False, "devices": []}})
+            self.assertEqual(self.api.get_parts(short=True), {"count": 0, "troubles": [], "noted": 0, "gear": {"count": 0, "bad": 0, "warn": 0, "noted": 0, "unknown": False, "devices": []}, "links": False})
 
     def test_what_was_never_fine_is_not_counted_among_the_fine(self):
         """The page of the parts, the overview, the inspection and the big report."""
